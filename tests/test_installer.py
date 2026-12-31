@@ -285,12 +285,14 @@ class Kit:
         assert code == 0, self.log.read_text(encoding="utf-8", errors="replace")[-6000:]
 
     def uninstall(self, folder: Path, *args: str) -> int:
-        """제거 프로그램은 자기 복사본을 띄우고 먼저 끝나므로, 등록이 사라질 때까지 기다린다."""
+        """제거 프로그램은 자기 복사본을 띄우고 먼저 끝나므로, 그 복사본이 기록을 닫을 때까지 기다린다."""
+        log = self.folder / "uninstall.log"
+        log.unlink(missing_ok=True)
         code = subprocess.run([str(folder / "uninstall/unins000.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
-                               f"/LOG={self.folder / 'uninstall.log'}", *args], timeout=180).returncode
+                               f"/LOG={log}", *args], timeout=180).returncode
         if code == 0:
-            assert until(lambda: registry(UNINSTALL_KEY, "DisplayName") is None)
-            until(lambda: not (folder / "uninstall").exists(), 30)
+            assert until(lambda: log.exists() and "Log closed." in log.read_text(encoding="utf-8", errors="replace"), 90)
+            assert registry(UNINSTALL_KEY, "DisplayName") is None
         return code
 
     def is_exactly(self, folder: Path, bundle: Path, *others: str) -> None:
