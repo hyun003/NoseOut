@@ -9,6 +9,7 @@ import pytest
 from noseout import extractors, indexer, media, ocr, services
 from noseout.indexer import Indexer
 from noseout.store import IndexStore
+from test_code_search import git
 from test_engine_loss import Lab, LabEngine
 from test_index_isolation import states
 from test_review_fixes import FakeEmbedder, wrap, write_text_pdf
@@ -93,6 +94,8 @@ def test_left_out_content_is_neither_opened_nor_sent(tmp_path, touched, kind, ch
     root, other = tmp_path / "chosen", tmp_path / ("other" if change == "dropped" else "chosen/other")
     write(other / f"ORANGE{suffix}", kind)
     root.mkdir(exist_ok=True)
+    if code and git("init", "-q", cwd=tmp_path).returncode != 0:      # 임시 폴더가 이 저장소의 git 무시 목록에 든다
+        pytest.skip("git init failed")
     roots = [root, other] if change == "dropped" else [root]
     assert run_first(tmp_path, roots, code) == {f"ORANGE{suffix}": "done"}
     write(root / f"BAD{DIFFERENT.get(kind, suffix)}", kind)
