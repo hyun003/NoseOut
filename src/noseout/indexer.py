@@ -36,7 +36,7 @@ PDF_STEP = 30
 DOC_STEP = 40
 # 이번 색인에서 엔진이 한 번도 성공하지 못한 종류(글·그림·소리)의 파일이 이만큼 연달아 엔진을 멈추면 파일이 아니라 엔진을 의심한다.
 ENGINE_DOUBT = 3
-# 엔진을 멈춘 파일 가운데 파일 탓인지 확인하지 못한 것(info의 doubt)은 다음 색인에서 다시 읽는다. 거듭 멈추면 그 뒤로는 하루에 한 번만.
+# 엔진을 멈춘 파일 가운데 파일 탓인지 확인하지 못한 것(info의 doubt)은 다음 색인에서 다시 읽는다. 모두 이만큼 멈추면 그 뒤로는 하루에 한 번만.
 DOUBT_TRIES = 3
 DOUBT_REST = 24 * 3600.0
 COMPARE_FILES = 50         # 엔진에 다시 보내 볼 내용을 찾으려고 디스크에서 확인하는 파일 수
@@ -674,13 +674,14 @@ class Indexer:
 
     @staticmethod
     def _older_doubt(state: str, detail: str, kind: str, info: dict) -> dict | None:
-        """확정했는지 적지 않던 버전의 실패. 엔진 장애 탓이었을 수 있어 한 번 다시 읽는다."""
+        """확정했는지 적지 않던 버전의 실패. 엔진 장애 탓이었을 수 있어 다음 색인에서 한 번 다시 읽고, 또 멈추면 하루에 한 번만 읽는다."""
+        tries = DOUBT_TRIES - 1
         cut = re.match(r"read to (\d+), not after: ", detail)
         if state == "done" and cut:
             total = int(info.get("pages" if kind == "pdf" else "chunks", 0))
             end = min(total, extractors.MAX_PAGES if kind == "pdf" else extractors.MAX_CHUNKS)
-            return {"state": "partial", "tries": 0, "read_to": cut[1], "read_end": str(end)} if int(cut[1]) < end else None
-        return {"state": "pending", "tries": 0} if state in ("failed", "done") else None
+            return {"state": "partial", "tries": tries, "read_to": cut[1], "read_end": str(end)} if int(cut[1]) < end else None
+        return {"state": "pending", "tries": tries} if state in ("failed", "done") else None
 
     def _reopen_doubts(self, seen: set[str]) -> None:
         rows = self.store.db.execute("SELECT id, path FROM files WHERE state IN ('failed', 'done') AND (detail LIKE ? OR detail LIKE ?)",

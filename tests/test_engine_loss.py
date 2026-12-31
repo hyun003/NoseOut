@@ -418,6 +418,27 @@ def test_older_index_with_wrongly_failed_files_recovers_once(tmp_path, reason):
         assert Indexer(store, settled).sync([root]).results == {} and not settled.engines
 
 
+def test_older_lone_culprit_is_read_once_and_then_rests(tmp_path, monkeypatch):
+    """이전 버전이 실패로 적은 파일 하나뿐이라 견줄 내용이 없다: 한 번만 다시 읽고, 또 끊기면 하루에 한 번만 읽는다."""
+    root = folder_with(tmp_path, {"bad.txt": "KILL"})
+    kills = lambda part, content: "KILL" in content                       # noqa: E731
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, Lab()).sync([root])
+        file = store.file_at(str(root / "bad.txt"))[1][0]
+        store.clear_content(file)
+        store.finish(file, "failed", indexer.ENGINE_STOPPED)
+        store.commit()
+    launches = []
+    for days in (0, 0, 0, 2, 2):
+        real = 1.8e9 + days * indexer.DOUBT_REST
+        monkeypatch.setattr(indexer.time, "time", lambda: real)
+        monkeypatch.setattr("noseout.store.time.time", lambda: real)
+        lab = Lab(kills)
+        assert index(tmp_path, root, lab)[1] == {"bad.txt": "failed"}
+        launches.append(len(lab.engines))
+    assert launches == [2, 0, 0, 2, 0]
+
+
 def test_older_index_with_a_cut_long_file_is_read_to_the_end(tmp_path):
     text = "\n\n".join(f"Part {n}. {LONG * 4}" for n in range(DOC_STEP + 20))
     root = folder_with(tmp_path, {"long.txt": text})
