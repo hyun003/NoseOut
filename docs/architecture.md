@@ -214,9 +214,10 @@ SearchWindow(app.py) ─► 결과 목록·격자(results.py) │ 미리보기(p
 
   Windows 플러그인은 Qt 6.10부터 폐기 예정이다. AV1은 이 FFmpeg에 소프트웨어 디코더가 없어 GPU가 풀어야 한다. 오류를 알려 주지 않으므로
   2.5초(다른 형식은 6초) 안에 그림이 없으면 이유와 '기본 프로그램으로 열기'를 보인다.
-- 닫을 때는 `setSource(QUrl())`만 부르고 `stop()`은 부르지 않는다. `setSource`가 먼저 멈추므로 하는 일은 같다. PySide 6.12는 `stop()`을
+- 닫을 때는 `setSource(QUrl())`만 부르고 `stop()`은 부르지 않는다. `setSource`가 먼저 멈추므로 하는 일은 같다. PySide 6.12.0은 `stop()`을
   GIL을 쥔 채 부르는데, 끝나는 소리 스레드는 Qt의 신호 연결 잠금을 쥔 채 GIL을 기다린다. 화면 스레드가 `stop()` 안에서 그 잠금을 기다리면
-  둘 다 돌아오지 않아 앱 전체가 멈췄다(2027-01-01 스택으로 확인). `setSource`는 GIL을 놓는다. `tests/test_player_close.py`가 되풀이해 본다.
+  둘 다 돌아오지 않아 앱 전체가 멈췄다(2027-01-01 스택으로 확인). `setSource`는 GIL을 놓는다. PySide 6.12.1은
+  `stop()`에서도 놓는다(PYSIDE-3478). `tests/test_player_close.py`가 확인한다.
 - 장면은 `QVideoWidget`이 아니라 `QVideoSink`로 받아 직접 그린다. `QVideoWidget`은 숨었다가 다시 보이면 Windows에서 검게 남았다.
   변환은 별도 스레드(`FrameReader`)에서 하고, 밀리면 가장 최근 장면만 바꾼다.
 - 색인의 장면 시각은 실제 그림보다 약 1.4초 이르다. 미리보기만 보정한다(`searcher.shown_at`). 색인 값과 외부 재생기로 여는 시각은 그대로다.

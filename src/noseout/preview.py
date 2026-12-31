@@ -369,8 +369,8 @@ class MediaView(QWidget):
             self.reader.latest = self._number
         self.screen.show_image(QImage())
         if self.player is not None and not self.player.source().isEmpty():
-            # stop()을 따로 부르지 않는다: setSource가 먼저 멈춘다. PySide 6.12의 stop()은 GIL을 쥔 채 Qt의 연결 잠금을 기다리는데,
-            # 끝나는 소리 스레드는 그 잠금을 쥔 채 GIL을 기다려 화면이 영영 멈춘다. setSource는 GIL을 놓는다.
+            # stop()을 따로 부르지 않는다: setSource가 먼저 멈춘다. PySide 6.12.0의 stop()은 GIL을 쥔 채 Qt의 연결 잠금을 기다리는데,
+            # 끝나는 소리 스레드는 그 잠금을 쥔 채 GIL을 기다려 화면이 영영 멈춘다(6.12.1에서 고침). setSource는 GIL을 놓는다.
             self.player.setSource(QUrl())
 
     # 재생기가 알려 주는 것
