@@ -154,7 +154,8 @@ class Transcriber:
 
     def interrupt(self) -> None:
         """다른 스레드에서, should_stop이 참이 된 뒤에 부른다. 글 엔진의 답을 기다리는 중이면 엔진을 닫아 바로 풀려나게 한다(소리 엔진은
-        기다리는 동안 should_stop을 스스로 본다)."""
+        기다리는 동안 should_stop을 스스로 본다). 받아쓰는 쪽은 엔진을 띄운 뒤에 should_stop을 다시 보고, 닫힌 엔진에서 난 오류는
+        중지로 다루므로 어느 순간에 불려도 된다."""
         self._drop("text")
 
     # 파일 하나
@@ -283,14 +284,17 @@ class Transcriber:
     # 엔진
 
     def _engine(self, name: str):
-        if name not in self._engines:
+        found = self._engines.get(name)          # 한 번만 찾는다: 그 사이 interrupt가 뺄 수 있다
+        if found is None:
             try:
-                self._engines[name] = self._launch[name]()
+                found = self._engines[name] = self._launch[name]()
             except Exception:
                 if self._stop():          # 띄우는 중에 중지했다
                     raise Stopped from None
                 raise
-        return self._engines[name]
+            if self._stop():              # 띄우는 사이에 중지했다: interrupt가 이미 지나가 이 엔진을 닫아 줄 것이 없다
+                raise Stopped
+        return found
 
     def _words(self, file: _File, samples: np.ndarray) -> list[tuple[float, float, str]]:
         """엔진이 죽으면 새로 띄워 한 번 더 해 본다. 또 죽으면 평범한 소리로 확인해, 엔진이 멀쩡하면 이 조각만 건너뛴다."""
@@ -300,6 +304,8 @@ class Transcriber:
             except speech.BadParts:
                 raise
             except speech.SpeechError as error:
+                if self._stop():
+                    raise Stopped from None
                 log.warning("the speech engine stopped: %s", error)
                 self._drop("speech")
         try:
@@ -308,6 +314,8 @@ class Transcriber:
         except speech.BadParts:
             raise
         except speech.SpeechError as error:
+            if self._stop():
+                raise Stopped from None
             raise EngineTrouble(str(error)) from error
         file.skips += 1
         return []
@@ -321,13 +329,12 @@ class Transcriber:
     def _embed(self, texts: list[str]) -> list:
         for last_try in (False, True):
             try:
-                launched = "text" not in self._engines
                 text_engine = self._engine("text")
-                if launched and self._stop():       # 띄우는 사이에 멈췄다: interrupt가 닫을 엔진이 아직 없었다
-                    raise Stopped
                 self._background(text_engine)
                 return list(text_engine.embed_texts(texts))
             except InputRejected:
+                if self._stop():
+                    raise Stopped from None
                 # 글 하나가 거부되면 하나씩 보내 그 글만 벡터 없이 둔다(단어로는 찾는다)
                 return [None] if len(texts) == 1 else [vector for text in texts for vector in self._embed([text])]
             except requests.RequestException as error:

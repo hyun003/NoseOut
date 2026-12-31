@@ -122,6 +122,56 @@ def test_interrupted_transcription_continues_where_it_was(lab, how):
     assert [line[0] for line in lab.store.lines(file)] == [3, 23, 47, 90]
 
 
+class StopDuringLookup(dict):
+    """엔진 목록. 정한 번째로 글 엔진을 찾은 직후, 화면 스레드가 중지하고 interrupt까지 마친 것처럼 만든다.
+    `running`: 떠 있는 엔진을 찾은 것만 센다."""
+
+    def __init__(self, nth, stop, running=False):
+        super().__init__()
+        self.nth, self.stop, self.running = nth, stop, running
+
+    def _looked(self, name, found):
+        if name == "text" and (found or not self.running):
+            self.nth -= 1
+            if self.nth == 0:
+                self.stop()
+        return found
+
+    def __contains__(self, name):
+        return self._looked(name, super().__contains__(name))
+
+    def get(self, name, default=None):
+        return self._looked(name, super().get(name, default))
+
+
+@pytest.mark.parametrize("nth", range(1, 7))
+def test_stopping_at_any_moment_of_adding_sentences_is_a_normal_stop(lab, monkeypatch, nth):
+    """글 엔진을 찾는 순간마다 중지해 본다. 오류가 아니라 중지로 끝나고, 닫힌 엔진에 보내거나 새 엔진의 답을 기다리지 않는다."""
+    file, stopped, engines = lab.record(content="50"), [], []
+    voices = Voices(said((3, "첫 문장입니다."), (23, "둘째 문장입니다."), (43, "셋째 문장입니다.")))
+
+    class Text:
+        closed = False
+
+        def embed_texts(self, texts):
+            if self.closed:
+                raise requests.ConnectionError("closed")
+            assert not stopped, "멈춘 뒤에 띄운 엔진은 아무도 닫아 주지 않는다"
+            return [vector(len(text)) for text in texts]
+
+        def close(self):
+            self.closed = True
+
+    writer = Transcriber(lab.store, voices.recognizer, lambda: engines.append(Text()) or engines[-1], should_stop=lambda: bool(stopped))
+    writer._engines = StopDuringLookup(nth, lambda: (stopped.append(1), writer.interrupt()))
+    report = writer.run()
+    assert report.stopped == bool(stopped) and report.failed == 0 and all(e.closed for e in engines)
+    state, read_to, _ = lab.store.transcript(file)
+    assert state == ("partial" if stopped else "done") and len(lab.store.lines(file)) == {0: 0, 20: 1, 40: 2, 50: 3}[read_to]
+    assert lab.run(Voices(voices.script)).done == (1 if stopped else 0)
+    assert [line[0] for line in lab.store.lines(file)] == [3, 23, 43]
+
+
 def test_unfinished_file_comes_first(lab):
     a, b = lab.record("a.m4a"), lab.record("b.m4a", "100000")
     Transcriber(lab.store, None, None)

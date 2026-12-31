@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import requests
 
 from noseout import media, speech
 from noseout.extractors import ExtractError, Stopped
@@ -56,10 +57,19 @@ class _Engine:
     def __init__(self, owner, **calls):
         self.owner = owner
         owner.open += 1
+        self.closed = False
         for name, call in calls.items():
-            setattr(self, name, call)
+            setattr(self, name, call if name == "words" else self._unless_closed(call))
+
+    def _unless_closed(self, call):
+        def send(*args):
+            if self.closed:
+                raise requests.ConnectionError("closed")
+            return call(*args)
+        return send
 
     def close(self):
+        self.closed = True
         self.owner.open -= 1
 
 

@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from noseout import app, engine, prefs, services, stats, transcripts  # noqa: E402
 from noseout.indexer import _write_versions  # noqa: E402
 from speech_lab import Voices, lab, said  # noqa: E402,F401
+from test_transcripts import StopDuringLookup  # noqa: E402
 
 SAID = said((3, "얼룩말은 아프리카에 산다."), (41, "다음 달 예산을 정합니다."), (70, "마지막 말입니다 여러분."))
 
@@ -249,6 +250,24 @@ def test_waiting_for_sentence_vectors_does_not_hold_up_the_app(home, tmp_path, h
     assert time.monotonic() - started < 3
     assert engines[0].process.wait(5) is not None and len(engines) == 1          # 멈추는 중에 새로 띄우지 않는다
     assert home.ask("SELECT state, read_to FROM transcripts") == [("partial", 0.0)] and not home.texts()
+
+
+def test_stop_that_meets_the_engine_being_picked_up_is_not_an_error(home, monkeypatch):
+    """받아쓰는 스레드가 글 엔진을 찾은 바로 그때 화면 스레드가 멈춘다: 오류로 알리지 않는다."""
+    home.lab.record()
+    ended, real = [], transcripts.Transcriber.__init__
+
+    def init(self, *args, **options):
+        real(self, *args, **options)
+        if not ended:
+            self._engines = StopDuringLookup(2, application.indexing.stop_transcripts, running=True)
+
+    monkeypatch.setattr(transcripts.Transcriber, "__init__", init)
+    application = home.start()
+    application.indexing.transcribed.connect(lambda report, problem: ended.append((report is not None and report.stopped, problem)))
+    assert wait_for(lambda: ended)
+    assert ended[0] == (True, "") and application.speech_job["state"] != "failed"
+    assert wait_for(lambda: home.done() == [(1,)]) and len(home.texts()) == 3        # 다시 시작하면 끝까지 받아쓴다
 
 
 def test_turned_off_or_without_parts_nothing_happens(home, monkeypatch):
