@@ -709,6 +709,8 @@ def test_alike_and_missing_results_are_said(window):
     window.show_capture_results(window.request, [film(sure=False), page(sure=False)], "", True)
     rows = [window.list.item(i).data(app.ROW) for i in range(window.list.count())]
     assert [row.right for row in rows] == ["비슷한 장면 · 32:10", "비슷한 쪽 · 18쪽"]
+    read = [window.list.item(i).data(Qt.ItemDataRole.AccessibleTextRole) for i in range(2)]       # 화면 읽기 프로그램에도
+    assert all(row.right in text for row, text in zip(rows, read))
     assert window.status.text().startswith("비슷한 것 2개를 찾았습니다.")
     window.show_capture_results(window.request, [], "FFmpeg가 없어 영상은 찾지 못했습니다.", True)
     assert window.status.text() == "이 캡처와 같은 장면이나 쪽을 찾지 못했습니다. FFmpeg가 없어 영상은 찾지 못했습니다."
