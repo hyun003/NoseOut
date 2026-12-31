@@ -1,7 +1,8 @@
 """검색 창 오른쪽의 미리보기: 영상·녹음 재생과 시간 막대, PDF 한 쪽, 사진, 문서·코드의 찾은 부분.
 
 - 사진과 PDF는 loading.Loader가 자기 스레드에서 읽는다. 여기서는 받은 그림만 그린다.
-- 재생은 QtMultimedia(FFmpeg)다. 다른 결과를 고르거나 창을 닫으면 멈추고 원본을 놓는다: 그 뒤에는 이름을 바꾸거나 지울 수 있다.
+- 재생은 QtMultimedia(FFmpeg)다. 장면은 직접 그린다: QVideoWidget은 숨었다가 다시 보이면 Windows에서 검게 남는다(Qt 6.12).
+  다른 결과를 고르거나 창을 닫으면 멈추고 원본을 놓는다: 그 뒤에는 이름을 바꾸거나 지울 수 있다.
 - 재생기를 불러오지 못하거나 이 PC가 풀지 못하는 영상이면 이유를 알리고 기본 프로그램으로 열게 한다.
 """
 
@@ -18,14 +19,14 @@ from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPl
                                QSizePolicy, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from . import look, stats
-from .loading import Answer, Job, Loader
+from .loading import Answer, FrameReader, Job, Loader
 from .results import clock, find_words, paint_strip, spans
 from .searcher import Moment, shown_at
 
 log = logging.getLogger("noseout")
 
 SETTLE_MS = 90            # 화살표를 누르고 있는 동안에는 파일을 열지 않는다
-PICTURE_MS = 6000         # 영상을 열고 이 안에 그림이 하나도 나오지 않으면 풀지 못하는 것으로 본다 (나중에 나오면 다시 보여 준다)
+PICTURE_MS, PICTURE_MS_AV1 = 6000, 2500      # 영상을 열고 이 안에 그림이 하나도 나오지 않으면 풀지 못하는 것으로 본다 (나중에 나오면 다시 보여 준다)
 NO_PLAYER = "재생에 필요한 구성 요소를 불러오지 못해 여기서 재생할 수 없습니다."
 BROKEN = "이 파일을 재생할 수 없습니다. 손상됐거나 지원하지 않는 형식일 수 있습니다."
 NO_PICTURE = "이 PC에서는 이 영상의 그림을 풀 수 없습니다."
@@ -48,16 +49,16 @@ def _utf16(text: str, found: list[tuple[int, int]]) -> list[tuple[int, int]]:
 
 
 # 읽기 스레드. 위젯보다 먼저 지워지면 Qt가 프로세스를 끝내므로 여기서 끝까지 들고 있다가 위젯이 지워지거나 앱이 끝날 때 멈춘다.
-_threads: list[tuple[QThread, Loader]] = []
+_threads: list[tuple[QThread, Loader | FrameReader]] = []
 
 
-def start_loader(owner: QWidget) -> tuple[QThread, Loader]:
-    thread, loader = QThread(), Loader()
+def start_thread(owner: QWidget, loader: Loader | FrameReader) -> QThread:
+    thread = QThread()
     loader.moveToThread(thread)
     owner.destroyed.connect(thread.quit)
     _threads.append((thread, loader))
     thread.start()
-    return thread, loader
+    return thread
 
 
 @atexit.register
@@ -214,6 +215,39 @@ class PlayButton(QAbstractButton):
         painter.drawPolygon(QPolygon([QPoint(6, 5), QPoint(17, 11), QPoint(6, 17)]))
 
 
+class Screen(QWidget):
+    """영상의 지금 장면. 비율을 지켜 가운데에 그린다."""
+
+    resized = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.image = QImage()
+        self.setMinimumHeight(120)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        self.setAccessibleName("영상 화면")
+
+    def show_image(self, image: QImage) -> None:
+        self.image = image
+        self.update()
+
+    def pixels(self) -> QSize:
+        return self.size() * self.devicePixelRatioF()
+
+    def paintEvent(self, _event):  # noqa: N802
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), Qt.GlobalColor.black)
+        if not self.image.isNull():
+            size = self.image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawImage(QRect(QPoint((self.width() - size.width()) // 2, (self.height() - size.height()) // 2), size), self.image)
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self.resized.emit()
+
+
 class MediaView(QWidget):
     """재생 화면(영상), 재생·멈춤, 시각, 시간 막대. 재생기는 처음 쓸 때 만든다."""
 
@@ -222,11 +256,16 @@ class MediaView(QWidget):
     def __init__(self):
         super().__init__()
         self.player = None
-        self.screen: QWidget | None = None
+        self.thread_: QThread | None = None
+        self.reader: FrameReader | None = None
+        self.screen = Screen()
+        self.screen.resized.connect(self._draw)
         self.start = 0.0
         self.path = ""
         self._ready = False           # 첫 순간으로 옮겼다
+        self._number = 0              # 연 영상의 번호: 닫은 영상의 늦은 장면은 버린다
         self._pictures = 0
+        self._frame = None            # 마지막 장면: 창 크기가 바뀌면 다시 그린다
         self.duration = 0.0
         self.play_button = PlayButton()
         self.time = QLabel()
@@ -249,6 +288,7 @@ class MediaView(QWidget):
         row.addWidget(self.hint)
         inside.addLayout(row)
         inside.addWidget(self.bar)
+        self.layout_.addWidget(self.screen, 1)
         self.layout_.addWidget(below)
         self.layout_.addStretch(0)
         self.play_button.clicked.connect(self.toggle)
@@ -264,8 +304,7 @@ class MediaView(QWidget):
         if self.player is not None:
             return True
         try:
-            from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-            from PySide6.QtMultimediaWidgets import QVideoWidget
+            from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
         except ImportError:
             log.exception("media player is not available")
             return False
@@ -276,13 +315,13 @@ class MediaView(QWidget):
         self.player = player
         self.sound = QAudioOutput(self)
         player.setAudioOutput(self.sound)
-        self.screen = QVideoWidget()
-        self.screen.setObjectName("screen")
-        self.screen.setMinimumHeight(120)
-        self.screen.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.layout_.insertWidget(0, self.screen, 1)
-        player.setVideoOutput(self.screen)
-        self.screen.videoSink().videoFrameChanged.connect(self._picture)
+        self.sink = QVideoSink(self)
+        self.sink.videoFrameChanged.connect(self._picture)
+        player.setVideoSink(self.sink)
+        self.reader = FrameReader()
+        self.reader.latest = self._number
+        self.reader.ready.connect(self._drawn)
+        self.thread_ = start_thread(self, self.reader)
         player.mediaStatusChanged.connect(self._status)
         player.positionChanged.connect(self._moved)
         player.durationChanged.connect(self._length)
@@ -302,13 +341,18 @@ class MediaView(QWidget):
             self.trouble.emit(NO_PLAYER)
             return
         self.screen.setVisible(video)
+        self._fit()
         self.layout_.setStretch(self.layout_.count() - 1, 0 if video else 1)
         self.player.setSource(QUrl.fromLocalFile(path))
 
     def close_file(self) -> None:
         """재생을 멈추고 원본을 놓는다."""
         self.waiting.stop()
-        self.path, self._ready, self._pictures = "", False, 0
+        self.path, self._ready, self._pictures, self._frame = "", False, 0, None
+        self._number += 1
+        if self.reader is not None:
+            self.reader.latest = self._number
+        self.screen.show_image(QImage())
         if self.player is not None and not self.player.source().isEmpty():
             self.player.stop()
             self.player.setSource(QUrl())
@@ -316,7 +360,7 @@ class MediaView(QWidget):
     # 재생기가 알려 주는 것
 
     def _status(self, status) -> None:
-        from PySide6.QtMultimedia import QMediaPlayer
+        from PySide6.QtMultimedia import QMediaFormat, QMediaMetaData, QMediaPlayer
 
         if not self.path:
             return
@@ -326,7 +370,8 @@ class MediaView(QWidget):
                 self.screen.hide()
                 self.layout_.setStretch(self.layout_.count() - 1, 1)
             else:
-                self.waiting.start()
+                codec = self.player.metaData().value(QMediaMetaData.Key.VideoCodec)
+                self.waiting.start(PICTURE_MS_AV1 if codec == QMediaFormat.VideoCodec.AV1 else PICTURE_MS)
             self.player.pause()
             self.go(self.start)
         elif status == QMediaPlayer.MediaStatus.InvalidMedia:
@@ -335,10 +380,34 @@ class MediaView(QWidget):
     def _picture(self, frame) -> None:
         if self.path and frame.isValid():
             self._pictures += 1
+            self._frame = frame
+            self._draw()
             if self._pictures == 1:
+                self._fit()
                 if not self.waiting.isActive():      # 늦게 풀렸다: 안내를 거둔다
                     self.trouble.emit("")
                 self.waiting.stop()
+
+    def _draw(self) -> None:
+        if self._frame is not None:
+            self.reader.put(self._number, self._frame, self.screen.pixels())
+
+    def _drawn(self, number: int, image: QImage) -> None:
+        if number == self._number and self.path:
+            if image.isNull():
+                self._no_picture()
+            else:
+                self.screen.show_image(image)
+
+    def _fit(self) -> None:
+        """화면의 높이를 영상의 비율에 맞춘다: 넓은 영상의 위아래에 검은 띠가 남지 않게."""
+        shape = self.sink.videoSize() if self._pictures else QSize()
+        ratio = shape.height() / shape.width() if shape.isValid() and not shape.isEmpty() else 9 / 16
+        self.screen.setMaximumHeight(max(self.screen.minimumHeight(), round(self.width() * ratio)))
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self._fit()
 
     def _no_picture(self) -> None:
         from PySide6.QtMultimedia import QMediaFormat, QMediaMetaData
@@ -464,6 +533,7 @@ class PathLine(QPlainTextEdit):
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setWordWrapMode(QTextOption.WrapMode.WrapAnywhere)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setTabChangesFocus(True)
         self.document().setDocumentMargin(0)
         self.setAccessibleName("파일 경로")
@@ -630,7 +700,8 @@ class Preview(QWidget):
         if hit is None:
             return
         if self.loader is None:
-            self.thread_, self.loader = start_loader(self)
+            self.loader = Loader()
+            self.thread_ = start_thread(self, self.loader)
             self._jobs.connect(self.loader.load)
             self.loader.ready.connect(self._loaded)
         ratio = self.devicePixelRatioF()
@@ -730,9 +801,10 @@ class Preview(QWidget):
     def shutdown(self) -> None:
         """앱을 끝낼 때: 읽던 것을 버리고 스레드를 끝낸다."""
         self.clear("")
-        if self.thread_ is not None:
-            self.thread_.quit()
-            self.thread_.wait(5000)
+        for thread in (self.thread_, self.media.thread_):
+            if thread is not None:
+                thread.quit()
+                thread.wait(5000)
 
 
 def _moments(hit) -> list[Moment]:

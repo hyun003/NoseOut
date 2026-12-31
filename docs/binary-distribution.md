@@ -10,8 +10,8 @@
   단기 일일 릴리스 대신 2년 보관 정책의 2026-09-30 월말 LGPL 릴리스를 고정한다. 상류 보관 종료 전에 URL·해시를 갱신해야 한다.
   인터넷에서 받은 ZIP의 스크립트는 실행 정책에 막힐 수 있다. 그때는 그 폴더에서
   `powershell -ExecutionPolicy Bypass -File ".\FFmpeg 다운로드.ps1"`로 그 한 번만 실행한다(시스템 정책은 바꾸지 않음).
-- 검색 창의 미리보기 재생에는 Qt가 만든 FFmpeg 9.0.1 DLL(LGPL-2.1 이상)을 쓴다. PySide6-Addons 가운데 QtMultimedia와
-  QtMultimediaWidgets만 넣고, 다른 Addons 모듈이 섞이면 `scripts/build_exe.py`가 제작을 멈춘다. 위의 FFmpeg 실행 파일을 받지
+- 검색 창의 미리보기 재생에는 Qt가 만든 FFmpeg 9.0.1 DLL(LGPL-2.1 이상)을 쓴다. PySide6-Addons 가운데 QtMultimedia만
+  넣고, 다른 Addons 모듈이 섞이면 `scripts/build_exe.py`가 제작을 멈춘다. 위의 FFmpeg 실행 파일을 받지
   않아도 재생은 된다. AV1은 그래픽 카드가 지원할 때만 그림이 나온다(이 FFmpeg에는 AV1 소프트웨어 디코더가 없다).
 - Microsoft VC++ 런타임 DLL은 동봉하지 않는다. 사용 순서는 **VC++ 설치 → `NoseOut.exe`(또는 `처음 실행.bat`)**이다.
   1. Microsoft 공식 Visual C++ 2015–2022 x64 런타임(14.44 이상)을 설치한다.

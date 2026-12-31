@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import threading
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -195,3 +196,35 @@ class Loader(QObject):
             answer.problem = UNREADABLE
         if job.number >= self.latest:
             self.ready.emit(answer)
+
+
+class FrameReader(QObject):
+    """재생 중인 영상의 장면을 화면 크기의 그림으로 바꾼다. 밀리면 사이의 장면은 건너뛰고 가장 최근 것만 바꾼다."""
+
+    ready = Signal(int, QImage)       # 그림으로 바꾸지 못하면 빈 그림
+    _wake = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.latest = 0               # 지금 열린 영상의 번호
+        self._next = None
+        self._lock = threading.Lock()
+        self._wake.connect(self._read)
+
+    def put(self, number: int, frame, size: QSize) -> None:
+        """화면 스레드에서 부른다."""
+        with self._lock:
+            waiting, self._next = self._next is not None, (number, frame, size)
+        if not waiting:
+            self._wake.emit()
+
+    @Slot()
+    def _read(self) -> None:
+        with self._lock:
+            (number, frame, size), self._next = self._next, None
+        if number != self.latest:
+            return
+        image = frame.toImage()
+        if image.width() > size.width() or image.height() > size.height():
+            image = image.scaled(size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        self.ready.emit(number, image)

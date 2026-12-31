@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 from PIL import Image  # noqa: E402
 from PySide6.QtCore import QPoint, QSize, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QPalette, QTextCursor  # noqa: E402
+from PySide6.QtGui import QColor, QFontMetrics, QImage, QPalette, QTextCursor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from noseout import app, extractors, loading, look, media, preview, results, rules  # noqa: E402
@@ -201,6 +201,25 @@ def test_late_results_keep_the_chosen_row_and_its_preview(window):
     assert window.current_hit() is hits[1] and window.preview.hit is hits[1] and window.touched
     window.show_results(request, "얼룩말", [hits[0]])          # 고른 파일이 결과에서 빠졌다
     assert window.preview.hit is None and not window.touched
+
+
+def test_enter_means_the_first_result_until_one_is_chosen(window):
+    """이름 결과가 먼저 오고 내용 결과가 그 위에 끼어들어도, 고르기 전에는 첫 줄이 Enter로 열리는 줄이다."""
+    hits = texts(3)
+    window.box.setText("얼룩말")
+    window.debounce.stop()
+    window._send()
+    window.show_name_results(window.request, "얼룩말", [found_name(hits[1].path, "doc")])
+    assert window.current_hit().path == hits[1].path
+    window.show_results(window.request, "얼룩말", hits)
+    assert window.current_hit() is hits[0] and not window.touched
+
+
+def test_progress_line_is_shown_only_when_something_is_left(window):
+    window.set_jobs("이름 등록: 완료 · 남은 분석 0개", False)
+    assert window.jobs.isHidden() and window.jobs.text()
+    window.set_jobs("이름 등록: 진행 중", True)
+    assert not window.jobs.isHidden()
 
 
 def test_hiding_lets_go_and_next_time_is_small(window):
@@ -425,6 +444,17 @@ def test_strip_draws_ranges_and_keeps_short_ones_visible():
     assert results.spans([Moment(5, 9, "frame")], 0, 100) == [(56, 100)]       # 길이를 모르면 마지막 순간까지
 
 
+def test_found_word_stays_visible_in_a_narrow_line(qt):  # noqa: F811
+    metrics = QFontMetrics(look.font())
+    text = "초원에서 무리를 지어 사는 동물 가운데 얼룩말은 줄무늬가 있다"
+    marks = results.find_words(text, ["얼룩말"])
+    assert results.bring_in(text, marks, metrics, 2000) == (text, marks)
+    for width in (metrics.horizontalAdvance("…얼룩말…") + 2, 90, 140, 200):
+        shown, [(start, size)] = results.bring_in(text, marks, metrics, width)
+        assert shown[start: start + size] == "얼룩말"
+        assert "얼룩말" in metrics.elidedText(shown, Qt.TextElideMode.ElideRight, width)
+
+
 def test_labels_are_ranges_for_sound_and_do_not_overlap(qt):  # noqa: F811
     assert preview.moment_label(Moment(3, 6, "frame"), 60) == "0:04"
     assert preview.moment_label(Moment(30, 60, "audio"), 50) == "0:30~0:50"    # 소리는 30초 창보다 자세히 적지 않는다
@@ -507,6 +537,8 @@ def test_video_shows_the_first_moment_and_lets_go_when_another_is_chosen(window,
     assert wait_for(lambda: view._pictures > 0, 20)
     assert view.player.playbackState() == QMediaPlayer.PlaybackState.PausedState and abs(position(window) - 4.5) < 0.2
     assert not view.waiting.isActive() and window.preview.stack.currentWidget() is view
+    assert wait_for(lambda: not view.screen.image.isNull(), 10) and view.screen.image.width() <= view.screen.pixels().width()
+    assert view.screen.maximumHeight() == max(view.screen.minimumHeight(), round(view.width() * 9 / 16))      # 영상 비율에 맞춘 높이
     window.move_selection(1)
     assert view.player.source().isEmpty() and window.preview.stack.currentWidget() is window.preview.text
     wait_for(lambda: window.items[0].data(ROW).thumb is not None, 15)      # 작은 그림을 읽는 ffmpeg도 끝난 뒤
@@ -542,6 +574,10 @@ def test_video_without_a_decodable_picture_is_explained(window, tmp_path, monkey
         @staticmethod
         def isValid():
             return True
+
+        @staticmethod
+        def toImage():
+            return QImage(1600, 900, QImage.Format.Format_RGB32)
 
     view._picture(Frame)                                      # 늦게 풀리면 안내를 거두고 보여 준다
     assert window.preview.stack.currentWidget() is view

@@ -88,6 +88,19 @@ def cover(pixmap: QPixmap, size: QSize, ratio: float) -> QPixmap:
     return out
 
 
+def bring_in(text: str, marks: list[tuple[int, int]], metrics: QFontMetrics, width: int) -> tuple[str, list[tuple[int, int]]]:
+    """첫 일치가 width 밖이면 그 앞을 줄인다: 좁은 줄에서도 찾은 단어가 보인다."""
+    start, size = marks[0]
+    room = width - metrics.horizontalAdvance("…")
+    if metrics.horizontalAdvance(text[: start + size]) <= room:
+        return text, marks
+    for before in (12, 6, 3, 0):
+        cut = max(0, start - before)
+        if metrics.horizontalAdvance("…" + text[cut: start + size]) <= room:
+            break
+    return "…" + text[cut:], [(at - cut + 1, length) for at, length in marks]
+
+
 def _marked_line(painter: QPainter, rect: QRect, row: Row, color: str, colors: look.Look, chosen: bool) -> None:
     found_ground, found_ink = colors.found, colors.found_ink
     if chosen and found_ground == colors.chosen:       # 고대비: 고른 줄의 배경과 같은 색이라 뒤집는다
@@ -101,13 +114,9 @@ def _marked_line(painter: QPainter, rect: QRect, row: Row, color: str, colors: l
         return
     painter.save()
     painter.setClipRect(rect)
-    # 첫 일치가 오른쪽 밖이면 그 앞을 줄인다: 찾은 단어가 늘 보인다
-    text, marks = row.detail, row.marks
-    first = marks[0]
-    if metrics.horizontalAdvance(text[: first[0] + first[1]]) > rect.width() - 8:
-        cut = max(0, first[0] - 12)
-        text, marks = "…" + text[cut:], [(start - cut + 1, size) for start, size in marks]
-    shown = metrics.elidedText(text, Qt.TextElideMode.ElideRight, rect.width() - 4 * len(marks))
+    width = rect.width() - 4 * len(row.marks)
+    text, marks = bring_in(row.detail, row.marks, metrics, width)
+    shown = metrics.elidedText(text, Qt.TextElideMode.ElideRight, width)
     x, at = rect.x(), 0
     for start, size in [*marks, (len(shown), 0)]:
         start, end = min(start, len(shown)), min(start + size, len(shown))
@@ -178,11 +187,14 @@ class _ListDelegate(_Delegate):
         top = QRect(text.x(), text.y(), text.width(), text.height() // 2)
         painter.setFont(look.font())
         metrics = QFontMetrics(look.font())
-        right = min(metrics.horizontalAdvance(row.right) + 1, top.width() // 2) if row.right else 0
+        place = row.right
+        if metrics.horizontalAdvance(place) > top.width() * 0.4:      # 좁으면 위치만: 파일 이름이 먼저다
+            place = place.rsplit(" · ", 1)[-1]
+        right = min(metrics.horizontalAdvance(place) + 1, top.width() // 2) if place else 0
         if right:
             painter.setPen(QColor(sub))
             painter.drawText(top, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                             metrics.elidedText(row.right, Qt.TextElideMode.ElideRight, right))
+                             metrics.elidedText(place, Qt.TextElideMode.ElideRight, right))
         bold = look.font(bold=True)
         painter.setFont(bold)
         painter.setPen(QColor(ink))

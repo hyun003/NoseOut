@@ -17,9 +17,9 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-# PySide6-Addons에서 쓰는 것은 재생(QtMultimedia, QtMultimediaWidgets)뿐이다. PyInstaller가 넣은 파일을 이 목록과 맞춰 본다.
-MULTIMEDIA = {"QtMultimedia.pyd", "QtMultimediaWidgets.pyd", "Qt6Multimedia.dll", "Qt6MultimediaWidgets.dll",
-              "avcodec-63.dll", "avformat-63.dll", "avutil-61.dll", "swresample-7.dll", "swscale-10.dll", "ffmpegmediaplugin.dll"}
+# PySide6-Addons에서 쓰는 것은 재생(QtMultimedia)뿐이다. PyInstaller가 넣은 파일을 이 목록과 맞춰 본다.
+MULTIMEDIA = {"QtMultimedia.pyd", "Qt6Multimedia.dll", "avcodec-63.dll", "avformat-63.dll", "avutil-61.dll",
+              "swresample-7.dll", "swscale-10.dll", "ffmpegmediaplugin.dll"}
 # 재생 플러그인은 FFmpeg 하나만 쓴다. Windows 플러그인은 Qt 6.10부터 폐기 예정이고, 나머지는 QML용이다.
 UNUSED_MULTIMEDIA = ("windowsmediaplugin.dll", "Qt6MultimediaQuick.dll")
 

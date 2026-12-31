@@ -4,7 +4,8 @@
 설정·색인 위치: %LOCALAPPDATA%\\NoseOut (환경 변수 NOSEOUT_HOME으로 바꿀 수 있다). settings.json, index.sqlite, app.log.
 옛 이름(%LOCALAPPDATA%\\DigUpWin, DIGUPWIN_HOME)에서의 이전은 paths.py.
 원본 DigUp의 검색 패널(⇧⌘Space, ↑↓, ↩ 열기, ⌘↩ Finder에서 보기)을 Windows식으로 옮겼다:
-Ctrl+Shift+Space, ↑↓, Enter 열기, Ctrl+Enter 탐색기에서 보기, Esc 숨기기.
+Ctrl+Shift+Space, ↑↓(미리보기), Enter 열기, Ctrl+Enter 탐색기에서 보기, Esc 미리보기 닫기·숨기기.
+Ctrl+P 재생·멈춤, Alt+←→ 이전·다음 순간.
 """
 
 from __future__ import annotations
@@ -23,13 +24,13 @@ from PySide6.QtGui import (QAction, QColor, QFont, QFontMetrics, QGuiApplication
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
                                QKeySequenceEdit, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
-                               QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget, QSystemTrayIcon, QTabWidget,
-                               QVBoxLayout, QWidget)
+                               QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget, QStyledItemDelegate,
+                               QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
 from . import code as code_files
 from . import hotkey, look, opener, paths, prefs, rules, runtime_setup, scope, stats
-from .loading import TOO_LONG, Job
-from .preview import Preview, duration_of, start_loader
+from .loading import TOO_LONG, Job, Loader
+from .preview import Preview, duration_of, start_thread
 from .results import HEAD, INDEX, MORE, ROW, ResultList, Row, badge, find_words, marked
 from .searcher import shown_at, terms
 from .services import (IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
@@ -465,7 +466,13 @@ class Choice(QComboBox):
         self.colors = look.LIGHT
         self.setAccessibleName(name)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setItemDelegate(QStyledItemDelegate(self))      # 목록에 Windows의 강조색 막대를 그리지 않는다
         self.currentIndexChanged.connect(self.updateGeometry)
+
+    def showPopup(self) -> None:  # noqa: N802
+        metrics = QFontMetrics(self.view().font())
+        self.view().setMinimumWidth(max(metrics.horizontalAdvance(self.itemText(i)) for i in range(self.count())) + 48)
+        super().showPopup()
 
     def sizeHint(self) -> QSize:  # noqa: N802
         return QSize(QFontMetrics(look.font(look.SMALL)).horizontalAdvance(self.currentText()) + 24, 22)
@@ -770,7 +777,8 @@ class SearchWindow(QWidget):
 
     def _render(self, text: str) -> None:
         selected = self.current_hit()
-        keep = self.picked or (os.path.normcase(selected.path) if selected is not None else None)
+        # 고른 줄은 결과가 더 와도 지킨다. 아직 고르지 않았으면 Enter로 열리는 것은 늘 첫 결과다
+        keep = self.picked or (os.path.normcase(selected.path) if selected is not None and self.touched else None)
         names_shown, content, both, hidden = merge(self.name_hits, self.content_hits, self.names_expanded)
         self.hits = names_shown + content
         self.words = search_words(text)
@@ -850,9 +858,10 @@ class SearchWindow(QWidget):
             note += (" " if note else "") + "이름 등록이 진행 중이라 이름 결과도 아직 일부입니다."
         return f"일치하는 파일 없음 · {note}" if note else "일치하는 파일 없음"
 
-    def set_jobs(self, text: str) -> None:
+    def set_jobs(self, text: str, busy: bool = True) -> None:
+        """이름 등록과 내용 분석의 상태. 할 일이 남았거나 문제가 있을 때만 줄을 차지한다(끝난 상태는 설정 > 색인 현황에 있다)."""
         self.jobs.setText(text)
-        self.jobs.setVisible(bool(text))
+        self.jobs.setVisible(bool(text) and busy)
 
     # 고르기와 미리보기
 
@@ -1038,7 +1047,8 @@ class SearchWindow(QWidget):
             if key is None or key in self._thumbs or key in self._thumbs_asked:
                 continue
             if self._thumb_loader is None:
-                self._thumb_thread, self._thumb_loader = start_loader(self)
+                self._thumb_loader = Loader()
+                self._thumb_thread = start_thread(self, self._thumb_loader)
                 self._thumb_loader.latest = self._thumb_number
                 self._thumb_jobs.connect(self._thumb_loader.load)
                 self._thumb_loader.ready.connect(self._thumb_ready)
@@ -1057,6 +1067,8 @@ class SearchWindow(QWidget):
                     row = item.data(ROW)
                     row.thumb = pixmap
                     item.setData(ROW, row)
+        for view in (self.list, self.grid):
+            view.viewport().update()        # 같은 Row를 다시 넣은 것이라 목록은 바뀐 줄 모른다
 
     def show_error(self, request: int, message: str) -> None:
         """내용 검색의 문제(엔진 시작 실패 -1, 버전이 다른 색인 등). 이름 결과는 그대로 둔다."""
@@ -2659,11 +2671,14 @@ class App(QObject):
             "unchecked": counts.get("unchecked_roots", 0) if known else 0,
             "running": running, "scope": bool(self.settings.folders or self.settings.extra_files),
             "names_busy": self.name_job["state"] in ("running", "checking")}
+        busy = (self.window.index_info["names_busy"] or running or self.name_job["state"] not in ("idle", "done")
+                or self.ai_job["state"] not in ("idle", "done")
+                or bool(self.window.index_info["remaining"] or self.window.index_info["unchecked"]))
         show = bool(self.settings.folders or self.settings.extra_files or self.settings.name_folders
                     or self.settings.code_folders or self.last_stats.get("names", {}).get("exists")
                     or counts.get("exists"))
         self.window.set_jobs(f"이름 등록: {texts['names']} · 내용 분석: {texts['ai']} · 검색 가능 {texts['searchable']} · "
-                             f"남은 분석 {texts['remaining']}" if show else "")
+                             f"남은 분석 {texts['remaining']}" if show else "", busy)
         if self.preferences.isVisible():
             self.preferences.show_stats(self.last_stats, texts)
 

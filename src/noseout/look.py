@@ -104,6 +104,9 @@ def sheet(look: Look) -> str:
 #page QListWidget {{ border: 0; outline: 0; }}
 #page QComboBox QAbstractItemView {{ border: 1px solid {look.edge}; background: {look.ground}; color: {look.ink};
     selection-background-color: {look.chosen}; selection-color: {look.chosen_ink}; outline: 0; }}
+#page QComboBox QAbstractItemView::item {{ padding: 2px 6px; }}
+#page QComboBox QAbstractItemView::item:hover {{ background: {look.line}; color: {look.ink}; }}
+#page QComboBox QAbstractItemView::item:selected {{ background: {look.chosen}; color: {look.chosen_ink}; }}
 #page #preview {{ border-left: 1px solid {look.edge}; }}
 #page #preview QLabel {{ border: 0; }}
 #page QPlainTextEdit, #page QTextEdit {{ border: 0; selection-background-color: {look.chosen};
@@ -111,7 +114,6 @@ def sheet(look: Look) -> str:
 #page QPlainTextEdit#path {{ border-top: 1px solid {look.line}; color: {look.sub}; padding: 9px {PAD}px; }}
 #page QPushButton#plain {{ border: 1px solid {look.edge}; background: {look.ground}; padding: 6px 12px; }}
 #page QPushButton#plain:hover, #page QPushButton#plain:focus {{ background: {look.chosen}; color: {look.chosen_ink}; }}
-#page #screen {{ background: #000; }}
 #page QScrollBar {{ background: {look.ground}; border: 0; }}
 #page QScrollBar:vertical {{ width: 10px; }}
 #page QScrollBar:horizontal {{ height: 10px; }}
