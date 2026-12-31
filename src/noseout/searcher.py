@@ -240,12 +240,13 @@ class Spoken:
             z[~self.voiced] = -np.inf
         share = np.zeros(len(self))
         said = [self._said(word, pattern) for word, pattern in zip(words, pats)]
-        if said:
+        if len(words) > 1:                        # 띄어쓰기는 받아쓰기가 정한다: "동성 결혼"과 "동성결혼"
+            joined = self._said("".join(words), f'"{"".join(words)}"*')
+            said = [rows | joined for rows in said]
+        if said:                                  # "커피주문"이라고 했어도 "커피 한 잔 주문"의 "한"과 "잔"은 따로 말해야 한다
             said += [self._said(word, None) for word in small]
         for rows in said:
             share[rows] += 1 / len(said)
-        if len(words) > 1:                        # 띄어쓰기는 받아쓰기가 정한다: "동성 결혼"과 "동성결혼"
-            share[self._said("".join(words), f'"{"".join(words)}"*')] = 1
         worded = share > 1 - 1e-6
         counts = (z >= SPEECH_GATE) | worded
         out: dict[int, _Heard] = {}
