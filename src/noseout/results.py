@@ -124,6 +124,7 @@ def _marked_line(painter: QPainter, rect: QRect, row: Row, color: str, colors: l
             if not piece:
                 continue
             width = metrics.horizontalAdvance(piece)
+            found = found and piece != "…"           # 단어는 잘리고 줄임표만 남았다
             if found:
                 painter.fillRect(QRect(x, rect.center().y() - metrics.height() // 2, width + 4, metrics.height() + 1),
                                  QColor(found_ground))
