@@ -1,0 +1,263 @@
+"""앱에서 받아쓰기: 다른 분석 뒤에 시작하고, 물러났다 잇고, 멈추고, 끄고 다시 켠다 (가짜 엔진)."""
+
+import json
+import logging
+import sqlite3
+import threading
+import time
+
+import pytest
+
+pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from noseout import app, prefs, services, stats, transcripts  # noqa: E402
+from noseout.indexer import _write_versions  # noqa: E402
+from speech_lab import Voices, lab, said  # noqa: E402,F401
+
+SAID = said((3, "얼룩말은 아프리카에 산다."), (41, "다음 달 예산을 정합니다."), (70, "마지막 말입니다 여러분."))
+
+
+def wait_for(condition, seconds=10):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        QApplication.processEvents()
+        if condition():
+            return True
+        time.sleep(0.01)
+    return condition()
+
+
+class FakeEmbedder:
+    def embed_texts(self, texts):
+        from speech_lab import meaning_of
+        import numpy as np
+        return np.stack([meaning_of(text) for text in texts])
+
+    def close(self):
+        pass
+
+
+class Home:
+    """앱을 켜고 끄는 곳. 색인에는 이미 분석을 마친 녹음이 있다(받아쓰기 전 버전이 만든 색인과 같다)."""
+
+    def __init__(self, qt, lab, base, monkeypatch):
+        self.qt, self.lab, self.base, self.db = qt, lab, base, base / "index.sqlite"
+        self.voices, self.apps = Voices(SAID), []
+        monkeypatch.setattr(services.SearchService, "start", lambda self: self.ready.emit("준비됨"))
+        monkeypatch.setattr(app.App, "speech_missing", staticmethod(lambda: []))
+        monkeypatch.setattr(app, "check_folder", lambda path: None)
+        _write_versions(lab.store)
+
+    def start(self, **settings):
+        self.base.mkdir(exist_ok=True)
+        if not (self.base / "settings.json").exists() or settings:
+            (self.base / "settings.json").write_text(json.dumps(
+                {"folders": [str(self.lab.folder)], "watch": False, **settings}), encoding="utf-8")
+        made = app.App(self.qt, self.base, index_factory=FakeEmbedder, register_hotkey=False, setup=False,
+                       startup=prefs.Startup(prefs.MemoryRun(), exe=""),
+                       speech_factory=(self.voices.recognizer, self.voices.embedder))
+        self.apps.append(made)
+        made.start()
+        return made
+
+    def ask(self, sql):
+        db = sqlite3.connect(self.db)
+        try:
+            return db.execute(sql).fetchall()
+        except sqlite3.OperationalError:        # 아직 표가 없다
+            return []
+        finally:
+            db.close()
+
+    def texts(self):
+        return [row[0] for row in self.ask("SELECT text FROM lines ORDER BY start")]
+
+    def done(self):
+        return self.ask("SELECT count(*) FROM transcripts WHERE state = 'done'") or [(0,)]
+
+
+@pytest.fixture
+def home(lab, tmp_path, monkeypatch):  # noqa: F811
+    made = Home(QApplication.instance() or QApplication([]), lab, tmp_path, monkeypatch)
+    yield made
+    if made.voices.hold:
+        made.voices.hold.set()
+    for application in made.apps:
+        application.quit()
+
+
+def test_an_older_index_gets_its_sentences_after_the_app_starts(home):
+    home.lab.record()
+    home.lab.record("silent.m4a", "20 silent")
+    before = home.ask("SELECT * FROM files") + home.ask("SELECT * FROM segments")
+    application = home.start()
+    assert wait_for(lambda: home.done() == [(1,)] and not application.speech_active)
+    assert home.texts() == ["얼룩말은 아프리카에 산다.", "다음 달 예산을 정합니다.", "마지막 말입니다 여러분."]
+    assert home.ask("SELECT * FROM files") + home.ask("SELECT * FROM segments") == before
+    assert home.voices.open == 0 and application.speech_job["state"] == "idle"
+    assert application.folders.state.text() == "받아쓰기를 마쳤습니다." and not application.folders.pause_button.isEnabled()
+    assert wait_for(lambda: "완료 1 · 대기 0" in _stats(application))
+
+
+def _stats(application):
+    application.preferences.show_stats(application.last_stats, application._job_texts())
+    return application.preferences.stats_labels["speech"].text()
+
+
+def test_the_search_window_does_not_call_it_indexing(home):
+    home.lab.record()
+    home.voices.hold = threading.Event()
+    application = home.start()
+    assert wait_for(lambda: application.speech_active and not application.index_active)
+    application._search_refreshed("검색할 수 있는 파일 1개")
+    assert application.window.status.text() == "검색할 수 있는 파일 1개"
+    application.index_active = True
+    application._search_refreshed("검색할 수 있는 파일 1개")
+    assert application.window.status.text() == "색인 중 · 검색할 수 있는 파일 1개"
+    application.index_active = False
+
+
+def test_other_work_goes_first_and_the_recording_continues_where_it_was(home):
+    home.lab.record()
+    home.voices.hold = threading.Event()
+    application = home.start()
+    assert wait_for(lambda: application.speech_job["state"] == "running" and home.voices.asked)
+    assert "받아쓰는 중 1/1 · 강의.m4a" in application.window.jobs.text()
+    order = []
+    application.indexing.finished.connect(lambda summary: order.append(("index", list(home.voices.asked))))
+    application.start_indexing([str(home.lab.folder)])
+    home.voices.hold.set()
+    assert wait_for(lambda: home.done() == [(1,)] and not application.speech_active)
+    # 색인은 하던 조각 하나만 기다렸고, 받아쓰기는 그다음 조각부터 이어졌다
+    assert len(order) == 1 and len(order[0][1]) == 1
+    starts = [first for first, _ in home.voices.asked]
+    assert starts == sorted(set(starts)) and len(home.texts()) == 3
+
+
+def test_pause_and_resume(home):
+    home.lab.record()
+    home.voices.hold = threading.Event()
+    application = home.start()
+    assert wait_for(lambda: application.speech_job["state"] == "running" and home.voices.asked)
+    application.folders.pause_button.click()
+    home.voices.hold.set()
+    assert wait_for(lambda: not application.speech_active)
+    asked = len(home.voices.asked)
+    assert application.folders.pause_button.text() == "이어하기" and home.voices.open == 0      # 쉬는 동안 메모리도 놓는다
+    assert "일시정지" in application.window.jobs.text()
+    application.start_indexing([str(home.lab.folder)])       # 쉬는 동안의 색인이 받아쓰기를 깨우지 않는다
+    assert wait_for(lambda: not application.index_active)
+    assert not wait_for(lambda: len(home.voices.asked) > asked, 0.3)
+    assert application.folders.pause_button.text() == "이어하기"
+    application.folders.pause_button.click()
+    assert wait_for(lambda: home.done() == [(1,)] and not application.speech_active)
+    assert len(home.texts()) == 3
+
+
+def test_stop_waits_for_the_next_index(home):
+    home.lab.record()
+    home.voices.hold = threading.Event()
+    application = home.start()
+    assert wait_for(lambda: application.speech_job["state"] == "running" and home.voices.asked)
+    application.folders.stop_button.click()
+    assert wait_for(lambda: not application.speech_active, 3)            # 조각이 끝나기를 기다리지 않는다
+    assert "중지됨" in application.folders.state.text() and not application.watch.held
+    home.voices.hold.set()
+    application._start_speech()
+    assert not application.speech_active
+    application.start_indexing([str(home.lab.folder)])
+    assert wait_for(lambda: home.done() == [(1,)])
+
+
+def test_quit_and_start_again(home):
+    home.lab.record()
+    home.voices.kills = lambda second: second > 0 and home.voices.hold is None and home.voices.__setattr__("hold", threading.Event())
+    application = home.start()
+    assert wait_for(lambda: home.voices.hold is not None and home.ask("SELECT read_to FROM transcripts"))
+    home.voices.kills = lambda second: False
+    assert wait_for(lambda: len(home.voices.asked) >= 3)
+    started = time.monotonic()
+    application.quit()
+    assert time.monotonic() - started < 5 and not application.index_thread.isRunning() and home.voices.open == 0
+    state, read_to = home.ask("SELECT state, read_to FROM transcripts")[0]
+    assert state == "partial" and 0 < read_to < 90
+    home.voices.hold.set()
+    home.voices.asked.clear()
+    home.start()
+    assert wait_for(lambda: home.done() == [(1,)])
+    assert home.voices.asked[0][0] == int(read_to) and len(home.texts()) == 3       # 처음부터 다시 하지 않는다
+
+
+def test_turned_off_or_without_parts_nothing_happens(home, monkeypatch):
+    home.lab.record()
+    application = home.start(transcribe=False)
+    assert not wait_for(lambda: home.voices.launched, 0.5)
+    assert "말한 내용" not in application.window.jobs.text() and not home.ask("SELECT * FROM transcripts")
+    monkeypatch.setattr(app.App, "speech_missing", staticmethod(lambda: ["받아쓰기 엔진"]))
+    assert application.apply_preferences({"transcribe": True}) is None
+    assert not wait_for(lambda: home.voices.launched, 0.5) and "말한 내용" not in application.window.jobs.text()
+    application.preferences.load(application.settings)
+    assert "받아쓰기 엔진" in application.preferences.speech_note.text() and "부품이 없어" in _stats(application)
+    assert not home.ask("SELECT name FROM sqlite_master WHERE name = 'transcripts'")            # 색인도 그대로
+    monkeypatch.setattr(app.App, "speech_missing", staticmethod(lambda: []))
+    application.preferences.speech_box.setChecked(False)
+    assert application.preferences.apply_now() and app.Settings.read(application.settings_path).transcribe is False
+    application.preferences.speech_box.setChecked(True)
+    assert application.preferences.apply_now()
+    assert wait_for(lambda: home.done() == [(1,)])
+
+
+def test_turning_it_off_stops_the_current_recording(home):
+    home.lab.record()
+    home.voices.hold = threading.Event()
+    application = home.start()
+    assert wait_for(lambda: application.speech_job["state"] == "running" and home.voices.asked)
+    application.apply_preferences({"transcribe": False})
+    assert wait_for(lambda: not application.speech_active, 3) and home.voices.open == 0
+    assert application.speech_job["state"] == "idle" and not application.folders.stop_button.isEnabled()
+    application.apply_preferences({"transcribe": True})
+    home.voices.hold.set()
+    assert wait_for(lambda: home.done() == [(1,)])
+
+
+def test_a_broken_engine_is_reported_once(home):
+    home.lab.record()
+    home.voices.dead = True
+    application = home.start()
+    assert wait_for(lambda: application.speech_job["state"] == "failed")
+    launched = len(home.voices.launched)
+    assert "받아쓰기 엔진이 멈췄습니다" in application.window.jobs.text()
+    assert not wait_for(lambda: len(home.voices.launched) > launched, 0.5)
+    home.voices.dead = False
+    application.start_indexing([str(home.lab.folder)])
+    assert wait_for(lambda: home.done() == [(1,)])
+
+
+def test_files_outside_the_scope_are_left_alone(home):
+    home.lab.record("a.m4a")
+    (home.lab.folder / "private").mkdir()
+    home.lab.record("private/b.m4a")
+    application = home.start(exclusions=[str(home.lab.folder / "private")])
+    assert wait_for(lambda: home.done() == [(1,)] and not application.speech_active)
+    assert len(home.ask("SELECT * FROM transcripts")) == 1
+    counted = stats.collect(home.base, [str(home.lab.folder)], [], [], [])["ai"]["speech"]
+    assert counted == {"done": 1, "waiting": 1, "failed": 0}
+
+
+def test_nothing_said_or_named_is_logged(home, caplog):
+    home.lab.record()
+    home.lab.record("비밀회의.m4a", "broken")
+    with caplog.at_level(logging.DEBUG):
+        home.voices.kills = lambda second: second > 0
+        application = home.start()
+        assert wait_for(lambda: len(home.ask("SELECT * FROM transcripts WHERE state != 'partial'")) == 2
+                        and not application.speech_active)
+    assert "speech engine stopped" in caplog.text
+    assert not any(word in caplog.text for word in ("얼룩말", "예산", "비밀회의", "강의"))
+
+
+def test_pending_counts_do_not_need_the_new_tables(home):
+    home.lab.record()
+    assert transcripts.counts(home.lab.store) == {"done": 0, "waiting": 1, "failed": 0}
+    assert stats.collect(home.base, [str(home.lab.folder)], [], [], [])["ai"]["speech"]["waiting"] == 1

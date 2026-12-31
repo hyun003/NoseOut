@@ -45,6 +45,16 @@ def no_real_startup_entries(monkeypatch):
     monkeypatch.setattr(prefs, "RegistryRun", prefs.MemoryRun)
 
 
+@pytest.fixture(autouse=True)
+def no_real_transcription(monkeypatch):
+    """앱을 띄우는 테스트가 이 PC에 받아 둔 받아쓰기 엔진을 돌리지 않는다. 받아쓰기 테스트는 가짜 엔진을 주고 되돌린다."""
+    try:
+        from noseout.app import App
+    except ImportError:
+        return
+    monkeypatch.setattr(App, "speech_missing", staticmethod(lambda: ["받아쓰기 엔진"]))
+
+
 @pytest.fixture(scope="session", autouse=True)
 def delete_leftover_widgets():
     """세션이 끝날 때 남은 최상위 Qt 위젯을 QApplication이 살아 있을 때 지운다. 부모 없는 대화상자가 Python 종료

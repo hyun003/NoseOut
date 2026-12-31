@@ -27,9 +27,10 @@ class Row:
     detail: str = ""                               # 둘째 줄: 찾은 문장이나 폴더
     detail_is_path: bool = False
     marks: list[tuple[int, int]] | None = None     # detail에서 일치한 글자 (시작, 길이)
-    moments: list[Moment] | None = None            # 있으면 둘째 줄 대신 시간 막대
+    moments: list[Moment] | None = None            # 있으면 둘째 줄 대신 시간 막대 (at이 있으면 셋째 줄)
     duration: float = 0.0
     thumb: QPixmap | None = None
+    at: str = ""                                   # 받아쓴 문장의 시각. 있으면 detail과 시간 막대를 함께 보인다
 
 
 def clock(seconds: float) -> str:
@@ -157,7 +158,8 @@ class _Delegate(QStyledItemDelegate):
 
 class _ListDelegate(_Delegate):
     def sizeHint(self, _option, index):  # noqa: N802
-        return QSize(100, look.ROW if index.data(INDEX) >= 0 else look.HEAD)
+        row = index.data(ROW)
+        return QSize(100, look.HEAD if index.data(INDEX) < 0 else look.ROW_SAID if row is not None and row.at else look.ROW)
 
     def paint(self, painter, option, index):
         row, number, colors = index.data(ROW), index.data(INDEX), self.view.colors
@@ -185,7 +187,7 @@ class _ListDelegate(_Delegate):
         width, height = look.THUMB
         self._box(painter, QRect(inside.x(), inside.y() + (inside.height() - height) // 2, width, height), row, colors, chosen)
         text = inside.adjusted(width + look.GAP, 9, 0, -9)
-        top = QRect(text.x(), text.y(), text.width(), text.height() // 2)
+        top = QRect(text.x(), text.y(), text.width(), text.height() // (3 if row.at else 2))
         painter.setFont(look.font())
         metrics = QFontMetrics(look.font())
         place = row.right
@@ -201,8 +203,14 @@ class _ListDelegate(_Delegate):
         painter.setPen(QColor(ink))
         painter.drawText(top, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, QFontMetrics(bold).elidedText(
             row.title, Qt.TextElideMode.ElideMiddle, top.width() - (right + 10 if right else 0)))
-        bottom = QRect(text.x(), top.bottom() + 1, text.width(), text.height() - top.height())
         painter.setFont(look.font())
+        if row.at:
+            said = top.translated(0, top.height())
+            painter.setPen(QColor(sub))
+            painter.drawText(said, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, row.at)
+            _marked_line(painter, said.adjusted(metrics.horizontalAdvance(row.at) + 8, 0, 0, 0), row, ink, colors, chosen)
+            top = said
+        bottom = QRect(text.x(), top.bottom() + 1, text.width(), text.bottom() - top.bottom())
         if row.moments:
             paint_strip(painter, QRect(bottom.x(), bottom.y() + (bottom.height() - look.STRIP) // 2 + 1, bottom.width(), look.STRIP),
                         row.moments, row.duration, colors, chosen)
@@ -273,7 +281,8 @@ class ResultList(QListWidget):
         item.setData(ROW, row)
         # 화면 읽기 프로그램에 읽어 줄 글
         places = f"{len(row.moments)}곳" if row.moments else row.right
-        item.setData(Qt.ItemDataRole.AccessibleTextRole, ", ".join(t for t in (row.title, row.badge, places, row.detail) if t))
+        item.setData(Qt.ItemDataRole.AccessibleTextRole,
+                     ", ".join(t for t in (row.title, row.badge, places, f"{row.at} {row.detail}".strip()) if t))
         if tip:
             item.setToolTip(tip)
         if index == HEAD:

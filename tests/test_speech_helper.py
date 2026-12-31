@@ -1,0 +1,236 @@
+"""받아쓰기 도우미 프로세스: 부품 확인, 주고받기, 멈춤과 종료 (가짜 도우미로). 마지막 시험만 실제 엔진을 쓴다."""
+
+import hashlib
+import io
+import json
+import os
+import struct
+import subprocess
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from noseout import media, speech, transcribe_helper as helper
+from noseout.extractors import Stopped
+
+RATE = media.SAMPLE_RATE
+windows_only = pytest.mark.skipif(os.name != "nt", reason="Windows job objects")
+SOUND = np.ones(RATE, np.int16)
+
+
+@pytest.fixture
+def fake(tmp_path):
+    """받은 조각마다 body를 실행하는 가짜 도우미. (명령, 도우미가 자기 PID를 적는 파일)"""
+    def make(body, hello='{"ready": true}'):
+        path = tmp_path / "fake_helper.py"
+        path.write_text(textwrap.dedent(f"""
+            import json, os, struct, sys, time
+            open({str(tmp_path / "pid")!r}, "w").write(str(os.getpid()))
+            source, target = sys.stdin.buffer, sys.stdout.buffer
+            def send(body):
+                body = body.encode()
+                target.write(struct.pack("<I", len(body)) + body); target.flush()
+            send({hello!r})
+            while head := source.read(4):
+                pcm = source.read(struct.unpack("<I", head)[0])
+                {body}
+        """), encoding="utf-8")
+        return [sys.executable, "-I", str(path)]
+    return make
+
+
+def alive(pid: int) -> bool:
+    import ctypes
+    handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return False
+    code = ctypes.c_uint32()
+    ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+    ctypes.windll.kernel32.CloseHandle(handle)
+    return code.value == 259
+
+
+def gone(tmp_path, seconds=10) -> bool:
+    pid = int((tmp_path / "pid").read_text())
+    until = time.monotonic() + seconds
+    while alive(pid) and time.monotonic() < until:
+        time.sleep(0.05)
+    return not alive(pid)
+
+
+def test_sound_goes_out_and_words_come_back(fake):
+    answer = """send(json.dumps({"status": 0, "words": [[0.5, 1.0, f"소리 {len(pcm)}"]]}, ensure_ascii=False))"""
+    with speech.Recognizer(command=fake(answer)) as engine:
+        assert engine.words(SOUND) == [(0.5, 1.0, f"소리 {RATE * 2}")]
+        assert engine.words(SOUND[:100]) == [(0.5, 1.0, "소리 200")]
+
+
+@pytest.mark.parametrize("status, usable", [(0, True), (18, True), (19, True), (1, False), (13, False)])
+def test_partial_results_are_used(fake, status, usable):
+    """길이나 되풀이 때문에 중간에 그친 결과는 쓴다(지어낸 부분은 뒤에서 거른다). 나머지는 엔진의 오류다."""
+    with speech.Recognizer(command=fake(f"""send('{{"status": {status}, "words": [[0, 1, "a"]]}}')""")) as engine:
+        if usable:
+            assert engine.words(SOUND) == [(0.0, 1.0, "a")]
+        else:
+            with pytest.raises(speech.SpeechError):
+                engine.words(SOUND)
+
+
+@windows_only
+def test_engine_that_dies_or_hangs_is_reported_and_ended(fake, tmp_path, monkeypatch):
+    with speech.Recognizer(command=fake("os._exit(3)")) as engine:
+        for _ in range(2):
+            with pytest.raises(speech.SpeechError, match="ended"):
+                engine.words(SOUND)
+            engine._answers.put(None)
+    monkeypatch.setattr(speech, "ANSWER_SECONDS", 0.5)
+    with speech.Recognizer(command=fake("time.sleep(600)")) as engine:
+        with pytest.raises(speech.SpeechError, match="no answer"):
+            engine.words(SOUND)
+    assert gone(tmp_path)
+
+
+@windows_only
+def test_stop_does_not_wait_for_the_engine(fake, tmp_path):
+    with speech.Recognizer(command=fake("time.sleep(600)")) as engine:
+        started = time.monotonic()
+        with pytest.raises(Stopped):
+            engine.words(SOUND, should_stop=lambda: time.monotonic() - started > 0.5)
+        assert time.monotonic() - started < 5
+    assert gone(tmp_path)
+
+
+def test_bad_parts_are_told_apart_from_other_problems(fake):
+    with pytest.raises(speech.BadParts, match="not the expected file"):
+        speech.Recognizer(command=fake("pass", '{"error": "BadParts: x is not the expected file", "parts": true}'))
+    with pytest.raises(speech.SpeechError, match="memory") as caught:
+        speech.Recognizer(command=fake("pass", '{"error": "RuntimeError: memory", "parts": false}'))
+    assert not isinstance(caught.value, speech.BadParts)
+
+
+@windows_only
+def test_helper_ends_when_the_app_is_killed(fake, tmp_path):
+    """앱이 정리할 틈 없이 죽어도 도우미가 남지 않는다."""
+    app = tmp_path / "app.py"
+    app.write_text(textwrap.dedent(f"""
+        import sys, time
+        sys.path.insert(0, {str(Path(speech.__file__).parents[1])!r})
+        from noseout import speech
+        engine = speech.Recognizer(command={fake("time.sleep(600)")!r})
+        print("ready", flush=True)
+        time.sleep(600)
+    """), encoding="utf-8")
+    process = subprocess.Popen([sys.executable, str(app)], stdout=subprocess.PIPE)
+    try:
+        assert process.stdout.readline().strip() == b"ready"
+        assert alive(int((tmp_path / "pid").read_text()))
+    finally:
+        process.kill()          # venv의 python.exe는 진짜 파이썬을 자식으로 띄우고, 그것도 함께 끝난다
+        process.wait()
+        process.stdout.close()
+    assert gone(tmp_path)
+
+
+def test_engine_settings_are_not_taken_from_the_environment(monkeypatch):
+    for name in ("TRANSCRIBE_ONE", "transcribe_two", "GGML_THREE"):
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setenv("NOSEOUT_TEST_KEEP", "1")
+    kept = {name.upper() for name in speech.helper_environment()}
+    assert "NOSEOUT_TEST_KEEP" in kept and not any(name.startswith(("TRANSCRIBE_", "GGML_")) for name in kept)
+
+
+# 부품 확인
+
+
+@pytest.fixture
+def parts(tmp_path, monkeypatch):
+    folder, model = tmp_path / "engine", tmp_path / "model.gguf"
+    folder.mkdir()
+    model.write_bytes(b"model")
+    monkeypatch.setattr(helper, "MODEL", ("model.gguf", 5, hashlib.sha256(b"model").hexdigest()))
+    monkeypatch.setattr(helper, "LIBRARIES", {name: (1, hashlib.sha256(name.encode()).hexdigest()) for name in ("a.dll", "b.dll")})
+    for name in ("a.dll", "b.dll"):
+        (folder / name).write_bytes(name.encode())
+    (folder / "LICENSE").write_text("MIT")
+    monkeypatch.setattr(speech, "ENGINE_FOLDER", folder)
+    monkeypatch.setattr(speech, "MODEL_FILE", model)
+    monkeypatch.setattr(speech, "find", lambda tool: "C:/ffmpeg/" + tool)
+    return folder, model
+
+
+def test_only_the_expected_files_are_opened(parts):
+    folder, model = parts
+    helper.check_parts(str(folder), str(model))
+    (folder / "extra.dll").write_bytes(b"x")
+    with pytest.raises(helper.BadParts):
+        helper.check_parts(str(folder), str(model))
+    (folder / "extra.dll").unlink()
+    (folder / "b.dll").write_bytes(b"changed")
+    with pytest.raises(helper.BadParts, match="b.dll"):
+        helper.check_parts(str(folder), str(model))
+    (folder / "b.dll").write_bytes(b"b.dll")
+    model.write_bytes(b"other")
+    with pytest.raises(helper.BadParts, match="model"):
+        helper.check_parts(str(folder), str(model))
+
+
+@windows_only
+def test_missing_parts_are_named(parts, monkeypatch):
+    folder, model = parts
+    assert speech.missing() == []
+    model.write_bytes(b"half downloaded")
+    assert speech.missing() == ["받아쓰기 모델"]
+    model.unlink()
+    (folder / "a.dll").unlink()
+    assert speech.missing() == ["받아쓰기 엔진", "받아쓰기 모델"]
+    monkeypatch.setattr(speech, "find", lambda tool: None)
+    assert speech.missing() == ["받아쓰기 엔진", "받아쓰기 모델", "FFmpeg"]
+
+
+def test_helper_refuses_other_arguments(tmp_path):
+    def run(*args):
+        done = subprocess.run([sys.executable, "-I", str(Path(helper.__file__)), *args], capture_output=True, input=b"")
+        size = struct.unpack("<I", done.stdout[:4])[0] if done.stdout else 0
+        return done.returncode, json.loads(done.stdout[4:4 + size] or b"null"), done.stderr
+    assert run() == (2, None, b"") and run("--engine", "x", "--model", "y", "--threads", "many") == (2, None, b"")
+    code, answer, errors = run("--engine", "vendor", "--model", "m.gguf", "--threads", "4")       # 상대 경로는 열지 않는다
+    assert (code, errors) == (1, b"") and "absolute" in answer["error"] and answer["parts"] is True
+
+
+def test_oversized_request_ends_the_helper():
+    class Never:
+        def run(self, pcm):
+            raise AssertionError
+    target = io.BytesIO()
+    helper.serve(io.BytesIO(struct.pack("<I", helper.LONGEST + 2)), target, Never())
+    helper.serve(io.BytesIO(struct.pack("<I", 100) + b"only this"), target, Never())
+    assert target.getvalue() == b""
+
+
+def test_pinned_files_match_the_download_list():
+    """앱이 여는 파일과 내려받기 스크립트가 받는 파일이 같은 것이어야 한다."""
+    listed = json.loads((Path(__file__).parents[1] / "licenses" / "transcribe-download.json").read_text(encoding="utf-8"))
+    assert {f["file"]: (f["bytes"], f["sha256"]) for f in listed["engine"]["libraries"]} == helper.LIBRARIES
+    assert (listed["model"]["file"], listed["model"]["bytes"], listed["model"]["sha256"]) == helper.MODEL
+    assert listed["engine"]["folder"] == speech.ENGINE_FOLDER.name and listed["engine"]["version"] == helper.ENGINE_VERSION
+
+
+@pytest.mark.skipif(bool(speech.missing()), reason="speech engine not in vendor/transcribe and models")
+def test_real_engine_hears_nothing_in_noise_and_words_in_speech(test_data):
+    """한국어 음성 합성으로 만든 메모(make_test_data.py)."""
+    path = test_data / "media" / "음성메모_0917.m4a"
+    if not path.exists() or media.find("ffmpeg") is None:
+        pytest.skip("no Korean voice memo in test_data")
+    rng = np.random.default_rng(0)
+    noise = rng.normal(0, 1500, 10 * RATE).astype(np.int16)
+    with speech.Recognizer() as engine:
+        assert engine.words(noise) == []
+        duration = media.probe(str(path))[0]
+        words = engine.words(next(media.sound(str(path), duration)))
+    text = "".join(word for _, _, word in words)
+    assert len(text) > 10 and any("가" <= ch <= "힣" for ch in text)
+    assert all(0 <= a <= b <= duration + 1 for a, b, _ in words) and [w[0] for w in words] == sorted(w[0] for w in words)

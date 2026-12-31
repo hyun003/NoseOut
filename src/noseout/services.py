@@ -21,12 +21,13 @@ import requests
 from PySide6.QtCore import QObject, Signal, Slot
 
 from . import code as code_files
-from . import engine, names, ntfs, prompts, rules, scope, stats
+from . import engine, names, ntfs, prompts, rules, scope, speech, stats, transcripts
 from .crawler import root_problem
 from .indexer import CODE_COMPONENTS, EngineUnstable, IncompatibleIndex, Indexer, version_problem
 from .reading import ReadingNote
 from .searcher import Searcher
 from .store import IndexStore
+from .workdir import sweep
 
 log = logging.getLogger("noseout")
 
@@ -638,8 +639,11 @@ class IndexService(QObject):
     failed = Signal(str)
     paused_changed = Signal(bool)
     planned = Signal(int)                   # 읽을 파일 목록을 정했다(남은 분석 수를 색인에서 셀 수 있다)
+    heard = Signal(object)                  # 받아쓰기 진행 (transcripts.Progress)
+    transcribed = Signal(object, str)       # 받아쓰기가 끝나거나 멈췄다: transcripts.Report 또는 None(할 일 없음), 오류 안내
 
-    def __init__(self, db: Path, embedder_factory=None, code_db: Path | None = None):
+    def __init__(self, db: Path, embedder_factory=None, code_db: Path | None = None, speech_factory=None):
+        """speech_factory: 받아쓰기의 (소리 엔진, 글 엔진)을 띄우는 함수 둘. 테스트가 바꾼다."""
         super().__init__()
         self.db = Path(db)
         self.code_db = Path(code_db) if code_db else self.db.with_name("code.sqlite")
@@ -655,6 +659,12 @@ class IndexService(QObject):
         self.exclusions: list[str] = []
         self._abort = threading.Event()     # 앱을 끄는 중: 지금 파일도 끝내지 않는다
         self.note = ReadingNote()           # 지금 읽는 파일 (앱이 읽다가 죽으면 다음 색인이 그 파일을 건너뛴다)
+        # 받아쓰기는 색인의 중지와 따로 멈춘다: 다른 작업에 자리를 내주는 것과 그만두는 것이 다르다
+        self._speech_stop = threading.Event()
+        self._speech_yield = threading.Event()
+        self._speech_factory = speech_factory or (
+            lambda: speech.Recognizer(should_stop=self._speech_stop.is_set),
+            lambda: engine.Embedder(engine.ServerConfig(media_model=None), should_stop=self._speech_stop.is_set))
 
     def _indexer(self, store: IndexStore, code: bool = False) -> Indexer:
         return Indexer(store, self._engine, code=code, release=self._close_engine, note=self.note,
@@ -672,6 +682,19 @@ class IndexService(QObject):
         self._abort.clear()
         with self._control:
             self._pause = False
+
+    def prepare_transcripts(self) -> None:
+        """transcribe를 큐에 넣기 전에 부른다(prepare와 같은 이유)."""
+        self._speech_stop.clear()
+        self._speech_yield.clear()
+
+    def yield_transcripts(self) -> None:
+        """받아쓰기가 지금 조각(30초 이하)까지만 넣고 색인 스레드를 비운다. 엔진도 끈다. 다음에 그 자리부터 잇는다."""
+        self._speech_yield.set()
+
+    def stop_transcripts(self) -> None:
+        """받아쓰기를 바로 멈춘다. 하던 조각만 버린다."""
+        self._speech_stop.set()
 
     def request_pause(self) -> None:
         with self._control:
@@ -712,6 +735,11 @@ class IndexService(QObject):
         if closer:
             closer()
         self._embedder = None
+
+    @Slot()
+    def tidy(self) -> None:
+        """앱을 시작할 때 한 번: 지난번에 앱이 갑자기 꺼져 색인 옆에 남은 임시 폴더를 지운다."""
+        sweep(self.db.parent)
 
     @Slot()
     def release_engine(self) -> None:
@@ -877,6 +905,42 @@ class IndexService(QObject):
                 self._close_engine()  # 중지·종료: 엔진도 끈다 (수동 색인의 중지와 같게)
             self.running = False
             self.paused = False
+
+
+    @Slot(list, list)
+    def transcribe(self, folders: list, exclusions: list) -> None:
+        """색인해 둔 영상·녹음에서 말한 내용을 받아쓴다. 다른 색인 작업이 없을 때 App이 부르고, 새 작업이 오면 자리를 내준다.
+        검색 범위(고른 폴더와 '내용 분석'으로 고른 파일) 밖의 파일은 받아쓰지 않는다."""
+        chosen = {os.path.normcase(os.path.abspath(f)) for f in self.extra_files}
+
+        def allowed(path: str) -> bool:
+            return scope.allows(path, folders, exclusions) or os.path.normcase(path) in chosen
+
+        if self._speech_yield.is_set() or self._speech_stop.is_set():
+            self.transcribed.emit(transcripts.Report(stopped=True), "")
+            return
+        self.running = True
+        report, problem = None, ""
+        try:
+            if self.db.exists():
+                with IndexStore(self.db) as store:
+                    if not version_problem(store) and transcripts.waiting(store, allowed):
+                        self._close_engine()     # 자동 갱신 뒤 남겨 둔 색인 엔진: 받아쓰는 동안은 필요 없다
+                        report = transcripts.Transcriber(
+                            store, *self._speech_factory, should_stop=self._speech_stop.is_set,
+                            should_yield=self._speech_yield.is_set, progress=self.heard.emit, allowed=allowed).run()
+        except speech.BadParts as error:
+            log.warning("transcription parts were refused: %s", error)
+            problem = "받아쓰기 엔진이나 모델이 정해 둔 파일과 다릅니다. '받아쓰기 다운로드'로 다시 받으세요."
+        except (speech.SpeechError, transcripts.EngineTrouble) as error:
+            log.warning("transcription stopped: %s", error)
+            problem = "받아쓰기 엔진이 멈췄습니다. 다음에 앱을 켜거나 색인할 때 이어서 합니다."
+        except Exception as error:  # noqa: BLE001
+            log.exception("transcription failed")
+            problem = friendly(error)
+        finally:
+            self.running = False
+        self.transcribed.emit(report, problem)
 
 
 class StatsService(QObject):

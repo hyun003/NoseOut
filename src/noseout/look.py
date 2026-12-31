@@ -15,6 +15,7 @@ from PySide6.QtGui import QFont, QGuiApplication, QPalette
 PAD = 16                  # 창 가장자리와 내용 사이
 GAP = 12                  # 나란히 놓인 것 사이
 ROW = 60                  # 결과 한 줄
+ROW_SAID = 80             # 받아쓴 문장도 보이는 결과 한 줄
 HEAD = 28                 # 묶음 제목 줄, '더 보기' 줄
 THUMB = (60, 40)          # 목록의 작은 그림
 TILE = (184, 164)         # 격자 한 칸

@@ -8,9 +8,14 @@ usage: .venv\\Scripts\\python scripts\\make_fixtures.py
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from noseout import programs  # noqa: E402
 
 OUT = Path(__file__).resolve().parents[1] / "tests" / "fixtures"
 FONT = "C:/Windows/Fonts/arialbd.ttf"
@@ -109,7 +114,7 @@ def main():
     for name, (culture, text) in SPEECH.items():
         path = OUT / f"{name}.wav"
         env = {**__import__("os").environ, "TTS_CULTURE": culture, "TTS_OUT": str(path), "TTS_TEXT": text}
-        result = subprocess.run(["powershell", "-NoProfile", "-Command", TTS], env=env, capture_output=True, text=True)
+        result = subprocess.run([programs.powershell(), "-NoProfile", "-Command", TTS], env=env, capture_output=True, text=True)
         if result.returncode == 0 and path.exists():
             made[name] = {"culture": culture, "text": text}
         else:

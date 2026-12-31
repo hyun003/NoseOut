@@ -1,0 +1,344 @@
+"""색인한 영상·녹음에서 말한 내용을 받아써 문장으로 넣는다. 다른 분석이 모두 끝난 파일만, 하나씩, 가장 낮은 우선순위로 한다.
+
+- 기존 색인은 다시 읽지 않는다: 상태가 'done'인 영상·녹음에 문장만 더한다.
+- 30초 이하 조각마다 문장과 어디까지 했는지를 한 트랜잭션으로 넣는다. 어디서 끊겨도 다음에 그 조각부터 이어진다.
+- 조각 앞에서마다 파일이 그대로인지 본다. 지워지거나 바뀌었으면 그만두고, 바뀐 파일은 색인이 다시 읽은 뒤 처음부터 받아쓴다.
+- 파일 탓에 안 되는 것은 실패로 적고 그 파일이 바뀔 때까지 다시 하지 않는다. 엔진 탓이면 아무 파일도 실패로 적지 않고 멈춘다.
+문장과 파일 이름은 로그에 남기지 않는다.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sqlite3
+import time
+from dataclasses import dataclass, field
+from typing import Callable
+
+import numpy as np
+import requests
+
+from . import media, prompts, rules, scope, search_text, speech
+from .engine import InputRejected
+from .extractors import ExtractError, Stopped
+from .indexer import priority
+from .store import CURRENT_TRANSCRIPTS, IndexStore, signed64
+
+log = logging.getLogger("noseout")
+
+SHORT = 4                 # 글자가 이보다 적은 문장("네.")은 뜻 벡터를 만들지 않는다. 어떤 검색어와도 비슷하게 나온다
+SKIPS = 3                 # 한 파일에서 엔진을 거듭 멈추게 한 조각이 이만큼이면 그 파일은 그만둔다
+BACKGROUND_KEY = "transcripts.background"
+# 문장의 뜻 점수에서 뺄 기준. 짧은 문장은 어떤 검색어와도 코사인이 높아(1차 실험 0.590 대 0.556, docs/progress.md) 문서·그림과 그대로 견줄 수 없다.
+# 녹음의 내용과 관계없는 평범한 문장들의 평균을 빼면 받아쓴 문장이 하나뿐이어도 같은 기준이 된다(results/u1-asr2.json).
+BACKGROUND = [
+    "오늘은 하늘이 맑고 바람이 조금 불어요.", "잠깐 쉬었다가 다시 시작할게요.", "그 얘기는 나중에 다시 하자.",
+    "지금 막 집에 도착했어요.", "다들 잘 지내고 있지요?", "생각보다 시간이 오래 걸렸네요.", "조금만 기다려 주세요.",
+    "이건 어디에 두면 될까요?", "다음에 또 연락할게요.", "오늘 하루도 수고 많으셨어요.", "방금 메시지를 확인했어요.",
+    "그건 잘 모르겠어요.", "이따가 다시 전화할게요.", "벌써 저녁이 다 됐네요.", "날씨가 점점 추워지고 있어요.",
+    "어제 이야기한 대로 진행할게요.", "그럼 그렇게 하기로 해요.", "오랜만에 산책을 했어요.", "음악을 틀어 놓고 일했어요.",
+    "생각난 김에 적어 둘게요.", "창문을 조금 열어 두었어요.", "길이 생각보다 막혔어요.", "이번 주는 조금 바빴어요.",
+    "물 한 잔 마시고 올게요.", "곧 출발할 거예요.", "이 부분은 다시 확인해 볼게요.", "별일 없이 잘 끝났어요.",
+    "내일 다시 이야기해요.", "오후에는 좀 한가할 것 같아요.", "괜찮으면 같이 가요.",
+    "It is a little windy outside today.", "Let me take a short break and come back.", "We can talk about that later.",
+    "I just got home.", "I hope everyone is doing well.", "That took longer than I expected.", "Please wait a moment.",
+    "Where should I put this?", "I will get in touch again soon.", "Thanks for all your work today.",
+    "I just saw your message.", "I am not sure about that.", "I will call you back in a bit.",
+    "It is already getting dark.", "The weather is slowly getting colder.", "Let's go ahead as we discussed.",
+    "Okay, let's do it that way.", "I went for a walk for the first time in a while.", "I worked with some music on.",
+    "Let me write this down before I forget.", "I left the window open a little.", "Traffic was worse than I thought.",
+    "This week has been a bit busy.", "I will grab a glass of water.", "I am leaving soon.", "I will double check this part.",
+    "Everything went fine.", "Let's talk again tomorrow.", "The afternoon should be quieter.", "Come along if you like.",
+]
+
+
+class EngineTrouble(RuntimeError):
+    """받아쓰기나 문장 벡터를 만드는 엔진이 평범한 입력도 처리하지 못한다. 파일 탓이 아니므로 이번 받아쓰기를 멈춘다."""
+
+
+@dataclass
+class Report:
+    done: int = 0
+    failed: int = 0
+    skipped: int = 0
+    later: int = 0            # 지금은 열 수 없어 다음에 다시 볼 파일
+    stopped: bool = False
+
+
+@dataclass
+class Progress:
+    """화면에 보일 진행. 색인에 이미 있는 값만 쓴다."""
+    file: int                 # 몇 번째 파일
+    files: int
+    path: str
+    read_to: float
+    duration: float
+
+
+def waiting(store, allowed: Callable[[str], bool] = lambda path: True) -> list[tuple[int, str]]:
+    """받아쓸 파일 (id, 경로). store는 IndexStore이거나, 읽기만 하는 연결을 담은 것(db, has_transcripts)이다. 하던 것 먼저, 그다음 최근·짧은 것부터."""
+    marks = "NULL" if not store.has_transcripts() else \
+        f"(SELECT t.state FROM {CURRENT_TRANSCRIPTS} WHERE t.file = files.id)"
+    rows = [row for row in store.db.execute(
+        f"""SELECT id, path, kind, size, mtime, {marks} FROM files
+            WHERE kind IN ('audio', 'video') AND state = 'done'
+            AND coalesce(json_extract(info, '$.sound_windows'), '1') != '0'""") if row[5] in (None, "partial") and allowed(row[1])]
+    now = time.time()
+    rows.sort(key=lambda row: (row[5] is None, priority(row[2], row[3], row[4], now), row[1]))
+    return [(row[0], row[1]) for row in rows]
+
+
+def counts(store, allowed: Callable[[str], bool] = lambda path: True) -> dict:
+    """설정의 색인 현황: 받아쓴 파일, 남은 파일, 받아쓰지 못한 파일."""
+    out = {"done": 0, "waiting": len(waiting(store, allowed)), "failed": 0}
+    if store.has_transcripts():
+        for path, state in store.db.execute(f"SELECT f.path, t.state FROM {CURRENT_TRANSCRIPTS}"):
+            if state in out and allowed(path):
+                out[state] += 1
+    return out
+
+
+@dataclass
+class _File:
+    id: int
+    path: str
+    read_to: float = 0.0
+    duration: float = 0.0
+    tail: list = field(default_factory=list)      # 앞 조각의 마지막 문장: 다음 조각에서 이어질 수 있다
+    tail_line: int | None = None
+    before: list = field(default_factory=list)    # 바로 앞 문장의 글 (되풀이 거르기)
+    skips: int = 0
+
+
+class Transcriber:
+    """`recognizer`와 `embedder`는 엔진을 띄우는 함수다. 필요할 때 띄우고 끝나면 닫는다.
+    `should_stop`: 바로 멈춘다(하던 조각은 버린다). `should_yield`: 이 조각까지만 하고 다른 일에 자리를 내준다."""
+
+    def __init__(self, store: IndexStore, recognizer: Callable[[], object], embedder: Callable[[], object],
+                 should_stop: Callable[[], bool] = lambda: False, should_yield: Callable[[], bool] = lambda: False,
+                 progress: Callable[[Progress], None] = lambda p: None, allowed: Callable[[str], bool] = lambda path: True):
+        self.store = store
+        self._launch = {"speech": recognizer, "text": embedder}
+        self._engines: dict[str, object] = {}
+        self._stop, self._yield = should_stop, should_yield
+        self._progress, self._allowed = progress, allowed
+        store.ensure_transcripts()
+
+    def run(self) -> Report:
+        report = Report()
+        try:
+            files = waiting(self.store, self._allowed)
+            for number, (file_id, path) in enumerate(files, 1):
+                if self._stop() or self._yield():
+                    report.stopped = True
+                    break
+                state = self._file(_File(file_id, path), number, len(files))
+                setattr(report, state, getattr(report, state) + 1)
+        except Stopped:
+            report.stopped = True
+        finally:
+            self.store.db.rollback()
+            self.close()
+        return report
+
+    def close(self) -> None:
+        for name in list(self._engines):
+            self._drop(name)
+
+    def _drop(self, name: str) -> None:
+        close = getattr(self._engines.pop(name, None), "close", None)
+        if close:
+            close()
+
+    # 파일 하나
+
+    def _file(self, file: _File, number: int, total: int) -> str:
+        """돌려주는 값: Report의 칸 이름 (done | failed | skipped | later)."""
+        try:
+            if not self._unchanged(file):
+                return "later"
+            known = self.store.transcript(file.id)
+            if known:
+                file.read_to, file.duration = known[1:]
+            else:
+                duration, has_audio, _ = media.probe(file.path, self._stop)
+                self.store.begin_transcript(file.id, speech.MODEL_NAME, duration)
+                file.duration = duration
+                if not has_audio:
+                    return self._finish(file, "skipped", "no sound")
+                self.store.commit()
+            self._progress(Progress(number, total, file.path, file.read_to, file.duration))
+            for samples in self._chunks(file):
+                if self._stop() or self._yield():
+                    raise Stopped
+                if not self._unchanged(file):
+                    return "later"
+                self._chunk(file, samples)
+                if file.skips >= SKIPS:
+                    return self._finish(file, "failed", "the speech engine kept stopping on this file")
+                self._progress(Progress(number, total, file.path, file.read_to, file.duration))
+            return self._finish(file, "done", f"left out {file.skips} parts" if file.skips else None)
+        except ExtractError as error:
+            self.store.db.rollback()
+            return self._finish(file, "failed", str(error)[:300])
+        except (Stopped, requests.RequestException):     # RequestException은 OSError의 하위 클래스라 먼저 가린다
+            raise
+        except OSError:
+            self.store.db.rollback()
+            log.warning("a recording could not be opened for transcription", exc_info=False)
+            return "later"
+
+    def _finish(self, file: _File, state: str, detail: str | None) -> str:
+        if self.store.transcript(file.id) is None:       # 길이도 읽지 못했다
+            self.store.begin_transcript(file.id, speech.MODEL_NAME, file.duration)
+        self.store.set_transcript(file.id, state, file.read_to, detail)
+        self.store.commit()
+        return state
+
+    def _unchanged(self, file: _File) -> bool:
+        """색인이 본 그 파일인가. 링크가 되었거나, 지워졌거나, 바뀌었거나, 클라우드로 올라가 PC에 없으면 열지 않는다(내려받게 된다)."""
+        if not scope.readable_file(file.path):
+            return False
+        now = os.stat(file.path, follow_symlinks=False)
+        row = self.store.db.execute("SELECT size, mtime, inode FROM files WHERE id = ? AND path = ? AND state = 'done'",
+                                    (file.id, file.path)).fetchone()
+        return row == (now.st_size, now.st_mtime, signed64(now.st_ino)) and not rules.is_placeholder(now)
+
+    def _chunks(self, file: _File):
+        """이어서 받아쓸 소리를 30초 이하 조각으로. 조용한 곳에서 자른다."""
+        longest = int(speech.LONGEST * media.SAMPLE_RATE)
+        rest = np.zeros(0, np.int16)
+        for section in media.sound(file.path, file.duration, file.read_to, self._stop):
+            rest = np.concatenate([rest, section])
+            while len(rest) > longest:
+                cut = speech.first_cut(rest)
+                yield rest[:cut]
+                rest = rest[cut:]
+        if len(rest):
+            yield rest
+
+    # 조각 하나
+
+    def _chunk(self, file: _File, samples: np.ndarray) -> None:
+        start, length = file.read_to, len(samples) / media.SAMPLE_RATE
+        words: list = []
+        if not speech.is_silent(samples):
+            words = self._words(file, samples)
+        words = [(start + a, start + min(b, length), text) for a, b, text in words if text.strip()]
+        lines = self._lines(file, words)
+        vectors = iter(self._vectors([line.text for line in lines if self._has_meaning(line.text)]))
+        added = [self.store.add_line(file.id, line.start, line.end, line.text,
+                                     next(vectors) if self._has_meaning(line.text) else None) for line in lines]
+        file.read_to = start + length
+        self.store.set_transcript(file.id, "partial", file.read_to)
+        self.store.commit()
+        # 마지막 문장이 아직 끝나지 않았으면 다음 조각의 말과 이어 붙인다. 이어 붙이기 전에 앱이 꺼져도 지금 넣은 문장은 남는다.
+        last = speech.sentences(words)[-1] if words else []
+        file.tail = last if last and lines and speech.to_line(last) == lines[-1] else []
+        file.tail_line = added[-1] if file.tail else None
+        if lines:
+            file.before = [lines[-1].text]
+
+    def _lines(self, file: _File, words: list) -> list[speech.Line]:
+        """이 조각의 문장들. 앞 조각의 마지막 문장이 이어지면 그 문장을 빼고 이어진 문장으로 바꾼다(같은 트랜잭션)."""
+        before = file.before
+        if file.tail and words and not speech.ends_here(file.tail, words[0][0]):
+            words[:0] = file.tail
+            self.store.remove_line(file.tail_line)
+            before = []
+        return speech.trusted([speech.to_line(group) for group in speech.sentences(words)], before)
+
+    @staticmethod
+    def _has_meaning(text: str) -> bool:
+        return len(speech.letters(text)) >= SHORT and search_text.has_words(text)
+
+    # 엔진
+
+    def _engine(self, name: str):
+        if name not in self._engines:
+            try:
+                self._engines[name] = self._launch[name]()
+            except Exception:
+                if self._stop():          # 띄우는 중에 중지했다
+                    raise Stopped from None
+                raise
+        return self._engines[name]
+
+    def _words(self, file: _File, samples: np.ndarray) -> list[tuple[float, float, str]]:
+        """엔진이 죽으면 새로 띄워 한 번 더 해 본다. 또 죽으면 평범한 소리로 확인해, 엔진이 멀쩡하면 이 조각만 건너뛴다."""
+        for _ in range(2):
+            try:
+                return self._engine("speech").words(samples, self._stop)
+            except speech.BadParts:
+                raise
+            except speech.SpeechError as error:
+                log.warning("the speech engine stopped: %s", error)
+                self._drop("speech")
+        try:
+            time_axis = np.arange(5 * media.SAMPLE_RATE) / media.SAMPLE_RATE
+            self._engine("speech").words((8000 * np.sin(2 * np.pi * 220 * time_axis)).astype(np.int16), self._stop)
+        except speech.BadParts:
+            raise
+        except speech.SpeechError as error:
+            raise EngineTrouble(str(error)) from error
+        file.skips += 1
+        return []
+
+    def _vectors(self, texts: list[str]) -> list:
+        out: list = []
+        for start in range(0, len(texts), 16):
+            out += self._embed([prompts.document(text) for text in texts[start:start + 16]])
+        return out
+
+    def _embed(self, texts: list[str]) -> list:
+        for last_try in (False, True):
+            try:
+                self._background()
+                return list(self._engine("text").embed_texts(texts))
+            except InputRejected:
+                # 글 하나가 거부되면 하나씩 보내 그 글만 벡터 없이 둔다(단어로는 찾는다)
+                return [None] if len(texts) == 1 else [vector for text in texts for vector in self._embed([text])]
+            except requests.RequestException as error:
+                if self._stop():
+                    raise Stopped from None
+                self._drop("text")
+                if last_try:
+                    raise EngineTrouble("the text engine stopped") from error
+                log.warning("the text engine stopped while adding a transcript; launching it again")
+        raise AssertionError
+
+    def _background(self) -> None:
+        """평범한 문장들의 평균 벡터를 한 번 만들어 색인에 적어 둔다. 검색은 이 벡터 하나만 읽는다."""
+        if self.store.meta(BACKGROUND_KEY) is None:
+            vectors = self._engine("text").embed_texts([prompts.document(text) for text in BACKGROUND])
+            self.store.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+                                  (BACKGROUND_KEY, np.mean(vectors, axis=0).astype("<f4").tobytes().hex()))
+
+
+def read(index, path: str) -> tuple[list[tuple[float, float, str]], float | None]:
+    """미리보기가 보일 (문장들, 아직 받아쓰는 중이면 어디까지 했는지). 색인을 읽기만 하고, 열 수 없으면 빈 목록이다."""
+    from . import stats
+
+    if index is None or not stats._wal_ready(index):
+        return [], None
+    try:
+        db = stats._connect(index)
+    except sqlite3.Error:
+        return [], None
+    try:
+        row = db.execute(f"""SELECT t.file, t.state, t.read_to FROM {CURRENT_TRANSCRIPTS}
+                             WHERE f.path = ? COLLATE NOCASE""", (path,)).fetchone()
+        if row is None:
+            return [], None
+        lines = db.execute("SELECT start, stop, text FROM lines WHERE file = ? ORDER BY start, id", (row[0],)).fetchall()
+        return lines, row[2] if row[1] == "partial" else None
+    except sqlite3.Error:                    # 받아쓴 적이 없는 색인에는 표가 없다
+        return [], None
+    finally:
+        db.close()
+
+
+def background(store: IndexStore) -> np.ndarray | None:
+    value = store.meta(BACKGROUND_KEY)
+    return np.frombuffer(bytes.fromhex(value), "<f4") if value else None

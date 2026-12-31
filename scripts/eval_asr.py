@@ -35,7 +35,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import PySide6.QtCore  # noqa: E402,F401  (winrt보다 먼저)
 
 import make_test_data  # noqa: E402  (TTS 함수와 팟캐스트 원문)
-from noseout import engine, media, prompts, search_text  # noqa: E402
+from noseout import engine, media, programs, prompts, search_text  # noqa: E402
 from noseout.indexer import Indexer  # noqa: E402
 from noseout.searcher import Searcher  # noqa: E402
 from noseout.store import IndexStore  # noqa: E402
@@ -131,8 +131,11 @@ def peak_rss_mb(process: subprocess.Popen) -> float | None:
 
 
 def gpu_used_mb() -> int | None:
+    smi = programs.find("nvidia-smi")
+    if not smi:
+        return None
     try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+        out = subprocess.run([smi, "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
                              capture_output=True, text=True, timeout=5).stdout
         return int(out.strip().splitlines()[0])
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):

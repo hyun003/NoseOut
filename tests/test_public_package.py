@@ -96,6 +96,33 @@ def test_build_stops_when_playback_files_are_missing_or_other_addons_slip_in(tmp
         build.keep_only_multimedia(tmp_path)
 
 
+def test_speech_parts_are_left_out_of_the_public_package(tmp_path, monkeypatch):
+    """공개용에는 받는 도구와 목록만 들어간다. 개인용에는 받아 둔 엔진과 모델을 옮긴다."""
+    import json
+
+    build = load("build_exe")
+    listed = json.loads((ROOT / "licenses" / "transcribe-download.json").read_text(encoding="utf-8"))
+    (tmp_path / "licenses").mkdir()
+    (tmp_path / "licenses" / "transcribe-download.json").write_text(json.dumps(listed), encoding="utf-8")
+    folder = tmp_path / "vendor" / "transcribe" / listed["engine"]["folder"]
+    folder.mkdir(parents=True)
+    (folder / "transcribe.dll").write_bytes(b"dll")
+    monkeypatch.setattr(build, "ROOT", tmp_path)
+    bundle = tmp_path / "bundle"
+    (bundle / "models").mkdir(parents=True)
+    build.copy_speech_parts(bundle, public=False)            # 모델이 없으면 엔진만 넣지 않는다
+    assert not (bundle / "vendor").exists()
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / listed["model"]["file"]).write_bytes(b"model")
+    build.copy_speech_parts(bundle, public=True)
+    assert not (bundle / "vendor").exists() and not list((bundle / "models").iterdir())
+    build.copy_speech_parts(bundle, public=False)
+    assert (bundle / "vendor" / "transcribe" / folder.name / "transcribe.dll").read_bytes() == b"dll"
+    assert (bundle / "models" / listed["model"]["file"]).read_bytes() == b"model"
+    for part in (listed["engine"], listed["model"]):
+        assert part["url"].startswith("https://") and re.fullmatch(r"[0-9a-f]{64}", part["sha256"])
+
+
 def test_source_snapshot_leaves_out_internal_documents():
     export = load("export_source")
     internal = {"AGENTS.md", "docs/progress.md", "docs/exe-license-review-20261015.md",

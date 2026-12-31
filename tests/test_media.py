@@ -15,25 +15,81 @@ def tone(seconds: float, amplitude: float = 8000, freq: float = 440) -> np.ndarr
     return (amplitude * np.sin(2 * np.pi * freq * t)).astype(np.int16)
 
 
+def windows(path, folder, **options):
+    """(창들, 길이). 창의 WAV는 다음 창을 받을 때 지워지므로 받는 동안에만 있다."""
+    duration, has_audio, _ = media.probe(str(path))
+    pieces = []
+    for piece in media.audio_windows(str(path), folder, duration, **options) if has_audio else ():
+        assert media.probe(piece.path)[0] <= 30.01
+        pieces.append(piece)
+    return pieces, duration
+
+
 @requires_ffmpeg
 def test_windows_of_long_audio(tmp_path):
     media.write_wav(tone(70), tmp_path / "a.wav")
-    pieces, duration = media.audio_windows(str(tmp_path / "a.wav"), tmp_path)
+    pieces, duration = windows(tmp_path / "a.wav", tmp_path)
     assert round(duration) == 70
     # 30초 창, 25초 간격: 0-30, 25-55, 그리고 50-70 꼬리(앞 창과 겹치지 않는 새 소리 15초 ≥ 2초)
     assert [(round(p.start), round(p.end)) for p in pieces] == [(0, 30), (25, 55), (50, 70)]
-    assert all(media.probe(p.path)[0] <= 30.01 for p in pieces)
+
+
+@requires_ffmpeg
+def test_only_one_window_is_on_disk_at_a_time(tmp_path):
+    media.write_wav(tone(130), tmp_path / "a.wav")
+    folder = tmp_path / "work"
+    folder.mkdir()
+    seen = 0
+    for piece in media.audio_windows(str(tmp_path / "a.wav"), folder, 130.0):
+        assert [str(p) for p in folder.iterdir()] == [piece.path]
+        seen += 1
+    assert seen == 5 and not list(folder.iterdir())
+
+
+@requires_ffmpeg
+def test_long_sound_comes_in_sections_that_join_exactly(tmp_path, monkeypatch):
+    """나눠 읽어도 창과 시각은 한 번에 읽은 것과 같고, 받은 쪽이 일하는 동안 ffmpeg가 파일을 잡고 있지 않다."""
+    rng = np.random.default_rng(3)
+    whole = rng.normal(0, 3000, 100 * media.SAMPLE_RATE).astype(np.int16)
+    media.write_wav(whole, tmp_path / "a.wav")
+    monkeypatch.setattr(media, "SECTION", 35.0)
+    sections = []
+    for section in media.sound(str(tmp_path / "a.wav"), 100.0):
+        sections.append(section)
+        (tmp_path / "a.wav").rename(tmp_path / "b.wav")          # 열려 있으면 Windows가 거부한다
+        (tmp_path / "b.wav").rename(tmp_path / "a.wav")
+    assert [round(len(s) / media.SAMPLE_RATE) for s in sections] == [35, 35, 30]
+    assert np.array_equal(np.concatenate(sections), whole)
+    assert [(p.start, p.end) for p in windows(tmp_path / "a.wav", tmp_path)[0]] == [(0, 30), (25, 55), (50, 80), (75, 100)]
+    # 중간부터, 그리고 길이를 모르는 파일
+    later = np.concatenate(list(media.sound(str(tmp_path / "a.wav"), 100.0, 42.5)))
+    assert np.array_equal(later, whole[int(42.5 * media.SAMPLE_RATE):])
+    unknown = np.concatenate(list(media.sound(str(tmp_path / "a.wav"), 0.0, 42.5)))
+    assert np.array_equal(unknown, later)
+
+
+@requires_ffmpeg
+def test_file_that_cannot_be_searched_is_read_in_order(tmp_path, monkeypatch):
+    """옮겨 가지 못하고 늘 처음부터 나오는 파일: 같은 소리를 되풀이하지 않고 이어서 푼다."""
+    whole = np.random.default_rng(4).normal(0, 3000, 90 * media.SAMPLE_RATE).astype(np.int16)
+    media.write_wav(whole, tmp_path / "a.wav")
+    monkeypatch.setattr(media, "SECTION", 35.0)
+    real = media._pcm
+    monkeypatch.setattr(media, "_pcm", lambda path, seek, length: real(path, [], length))
+    for start in (0.0, 20.0):
+        found = np.concatenate(list(media.sound(str(tmp_path / "a.wav"), 90.0, start)))
+        assert np.array_equal(found, whole[int(start * media.SAMPLE_RATE):])
 
 
 @requires_ffmpeg
 def test_short_tail_and_short_file(tmp_path):
     media.write_wav(tone(31), tmp_path / "a.wav")             # 꼬리의 새 소리 1초 < 2초 → 버림
-    pieces, _ = media.audio_windows(str(tmp_path / "a.wav"), tmp_path)
+    pieces, _ = windows(tmp_path / "a.wav", tmp_path)
     assert [(round(p.start), round(p.end)) for p in pieces] == [(0, 30)]
     media.write_wav(tone(1.5), tmp_path / "b.wav")            # 30초보다 짧은 파일은 통째로 (2초 미만이면 버림)
-    assert media.audio_windows(str(tmp_path / "b.wav"), tmp_path)[0] == []
+    assert windows(tmp_path / "b.wav", tmp_path)[0] == []
     media.write_wav(tone(8), tmp_path / "c.wav")
-    assert [(round(p.start), round(p.end)) for p in media.audio_windows(str(tmp_path / "c.wav"), tmp_path)[0]] == [(0, 8)]
+    assert [(round(p.start), round(p.end)) for p in windows(tmp_path / "c.wav", tmp_path)[0]] == [(0, 8)]
 
 
 @requires_ffmpeg
@@ -41,13 +97,13 @@ def test_silent_windows_are_skipped(tmp_path):
     quiet = np.random.default_rng(0).normal(0, 8, 40 * media.SAMPLE_RATE).astype(np.int16)
     loud = tone(30)
     media.write_wav(np.concatenate([quiet[: 30 * media.SAMPLE_RATE], loud]), tmp_path / "a.wav")
-    pieces, _ = media.audio_windows(str(tmp_path / "a.wav"), tmp_path)
+    pieces, _ = windows(tmp_path / "a.wav", tmp_path)
     assert pieces and all(p.start >= 25 for p in pieces)       # 앞의 무음 창(0-30)은 벡터를 만들지 않는다
 
 
 @requires_ffmpeg
 def test_compressed_audio_and_video_soundtrack(test_data, tmp_path):
-    pieces, duration = media.audio_windows(str(test_data / "media" / "home_show_ep12.m4a"), tmp_path)
+    pieces, duration = windows(test_data / "media" / "home_show_ep12.m4a", tmp_path)
     assert 60 < duration < 70 and [round(p.start) for p in pieces] == [0, 25, 50]
     duration, has_audio, has_video = media.probe(str(test_data / "media" / "clip_2026-08-30.mp4"))
     assert (round(duration), has_audio, has_video) == (15, True, True)
@@ -84,7 +140,9 @@ def test_missing_ffmpeg_is_a_file_error(monkeypatch, tmp_path):
     monkeypatch.setattr(media, "find", lambda tool: None)
     media.write_wav(tone(3), tmp_path / "a.wav")
     with pytest.raises(extractors.ExtractError, match="isn.t installed"):
-        media.audio_windows(str(tmp_path / "a.wav"), tmp_path)
+        media.probe(str(tmp_path / "a.wav"))
+    with pytest.raises(extractors.ExtractError, match="isn.t installed"):
+        list(media.audio_windows(str(tmp_path / "a.wav"), tmp_path, 3.0))
 
 
 def test_hangul_share():

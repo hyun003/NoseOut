@@ -22,11 +22,13 @@ from . import look, stats
 from .loading import Answer, FrameReader, Job, Loader
 from .results import clock, find_words, paint_strip, spans
 from .searcher import Moment, shown_at
+from .sentences import SentenceList, utf16
 
 log = logging.getLogger("noseout")
 
 SETTLE_MS = 90            # 화살표를 누르고 있는 동안에는 파일을 열지 않는다
 PICTURE_MS, PICTURE_MS_AV1 = 6000, 2500      # 영상을 열고 이 안에 그림이 하나도 나오지 않으면 풀지 못하는 것으로 본다 (나중에 나오면 다시 보여 준다)
+AUTOMATIC = "자동으로 받아쓴 글이라 틀린 곳이 있을 수 있습니다."
 NO_PLAYER = "재생에 필요한 구성 요소를 불러오지 못해 여기서 재생할 수 없습니다."
 BROKEN = "이 파일을 재생할 수 없습니다. 손상됐거나 지원하지 않는 형식일 수 있습니다."
 NO_PICTURE = "이 PC에서는 이 영상의 그림을 풀 수 없습니다."
@@ -34,18 +36,10 @@ NO_PICTURE_AV1 = "AV1 형식의 영상입니다. 여기서는 그래픽 카드�
 
 
 def moment_label(moment: Moment, duration: float) -> str:
-    """장면은 시각 하나로, 소리는 30초 창이라 구간으로 적는다."""
+    """장면과 문장은 시각 하나로, 소리는 30초 창이라 구간으로 적는다."""
     if moment.kind == "audio":
         return f"{clock(moment.start)}~{clock(min(moment.end, duration) if duration else moment.end)}"
     return clock(shown_at(moment, duration))
-
-
-def _utf16(text: str, found: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    """Qt의 글자 위치는 UTF-16 기준이다: 그림 문자가 있으면 파이썬의 위치와 어긋난다."""
-    if text.isascii() or max(text, default="") <= "\uffff":
-        return found
-    at = lambda i: len(text[:i].encode("utf-16-le")) // 2  # noqa: E731
-    return [(at(start), at(start + size) - at(start)) for start, size in found]
 
 
 # 읽기 스레드. 위젯보다 먼저 지워지면 Qt가 프로세스를 끝내므로 여기서 끝까지 들고 있다가 위젯이 지워지거나 앱이 끝날 때 멈춘다.
@@ -170,7 +164,8 @@ class TimeBar(QWidget):
     def mouseMoveEvent(self, event):  # noqa: N802
         over = self._moment_at(event.position().toPoint())
         self.setCursor(Qt.CursorShape.PointingHandCursor if over >= 0 else Qt.CursorShape.ArrowCursor)
-        self.setToolTip(moment_label(self.moments[over], self.duration) if over >= 0 else "")
+        self.setToolTip("  ".join(t for t in (moment_label(self.moments[over], self.duration), self.moments[over].text) if t)
+                        if over >= 0 else "")
 
     def _seek_to(self, x: float) -> None:
         self.seek.emit(min(max(x / max(1, self.width()), 0.0), 1.0) * self.duration)
@@ -249,7 +244,7 @@ class Screen(QWidget):
 
 
 class MediaView(QWidget):
-    """재생 화면(영상), 재생·멈춤, 시각, 시간 막대. 재생기는 처음 쓸 때 만든다."""
+    """재생 화면(영상), 재생·멈춤, 시각, 시간 막대, 받아쓴 문장. 재생기는 처음 쓸 때 만든다."""
 
     trouble = Signal(str)     # 재생할 수 없는 이유, ""이면 풀렸다
 
@@ -288,9 +283,18 @@ class MediaView(QWidget):
         row.addWidget(self.hint)
         inside.addLayout(row)
         inside.addWidget(self.bar)
+        self.sentences = SentenceList()
+        self.sentences.chosen.connect(self.go)
+        self.note = QLabel()
+        self.note.setObjectName("sub")
+        self.note.setWordWrap(True)
+        self.note.setContentsMargins(look.PAD, 0, look.PAD, look.GAP)
         self.layout_.addWidget(self.screen, 1)
         self.layout_.addWidget(below)
+        self.layout_.addWidget(self.note)
+        self.layout_.addWidget(self.sentences, 1)
         self.layout_.addStretch(0)
+        self.show_lines([], [])
         self.play_button.clicked.connect(self.toggle)
         self.bar.seek.connect(self.go)
         self.bar.step.connect(self.step)
@@ -330,6 +334,17 @@ class MediaView(QWidget):
         player.errorOccurred.connect(self._error)
         return True
 
+    def show_lines(self, lines: list, words: list[str], read_to: float | None = None, at: float = 0.0) -> None:
+        """받아쓴 문장이 없으면 자리도 차지하지 않는다."""
+        self.sentences.setVisible(bool(lines))
+        self.note.setVisible(bool(lines))
+        self.note.setText(AUTOMATIC + (f" 아직 받아쓰는 중이라 {clock(read_to)}까지만 있습니다." if read_to is not None else ""))
+        self.sentences.show_lines(lines, words, at)
+
+    def _spare(self, video: bool) -> None:
+        """남는 자리: 문장이 있으면 문장이, 없는 녹음에서는 빈칸이 가져간다."""
+        self.layout_.setStretch(self.layout_.count() - 1, 0 if video or self.sentences.lines else 1)
+
     def open(self, path: str, video: bool, moments: list[Moment], duration: float, start: float) -> None:
         """멈춘 채로 start를 보여 준다. 저절로 재생하지 않는다."""
         self.close_file()
@@ -342,7 +357,7 @@ class MediaView(QWidget):
             return
         self.screen.setVisible(video)
         self._fit()
-        self.layout_.setStretch(self.layout_.count() - 1, 0 if video else 1)
+        self._spare(video)
         self.player.setSource(QUrl.fromLocalFile(path))
 
     def close_file(self) -> None:
@@ -368,7 +383,7 @@ class MediaView(QWidget):
             self._ready = True
             if not self.player.hasVideo():
                 self.screen.hide()
-                self.layout_.setStretch(self.layout_.count() - 1, 1)
+                self._spare(False)
             else:
                 codec = self.player.metaData().value(QMediaMetaData.Key.VideoCodec)
                 self.waiting.start(PICTURE_MS_AV1 if codec == QMediaFormat.VideoCodec.AV1 else PICTURE_MS)
@@ -433,8 +448,9 @@ class MediaView(QWidget):
         if self.path and self._ready:
             self._show_time(milliseconds / 1000)
 
-    def _show_time(self, seconds: float) -> None:
+    def _show_time(self, seconds: float, jump: bool = False) -> None:
         self.bar.set_position(seconds)
+        self.sentences.set_position(seconds, jump)
         self.time.setText(f"{clock(seconds)} / {clock(self.duration)}" if self.duration else clock(seconds))
 
     # 사용자가 하는 것
@@ -452,7 +468,7 @@ class MediaView(QWidget):
     def go(self, seconds: float) -> None:
         if self.player is not None and self._ready:
             self.player.setPosition(round(seconds * 1000))
-            self._show_time(seconds)
+            self._show_time(seconds, jump=True)
 
     def step(self, direction: int) -> None:
         to = self.bar.next_from(direction)
@@ -461,6 +477,7 @@ class MediaView(QWidget):
 
     def paint_with(self, colors: look.Look) -> None:
         self.bar.colors = self.play_button.colors = colors
+        self.sentences.paint_with(colors)
         self.bar.update()
         self.play_button.update()
 
@@ -603,6 +620,7 @@ class Preview(QWidget):
         self.settle.setSingleShot(True)
         self.settle.setInterval(SETTLE_MS)
         self.settle.timeout.connect(self._load)
+        self.index = None                        # 받아쓴 문장이 든 색인 (App이 정한다)
         self.thread_: QThread | None = None      # 처음 읽을 때 만든다
         self.loader: Loader | None = None
         self.clear()
@@ -628,6 +646,7 @@ class Preview(QWidget):
             self.loader.latest = self.number
         self.hit = self._playable = None
         self.media.close_file()
+        self.media.show_lines([], [])
         self.area.picture.clear()
         self.path.setPlainText("")
         self.path.hide()
@@ -710,7 +729,8 @@ class Preview(QWidget):
         if what == "pdf":
             size.setWidth(min(2400, round(size.width() * 1.25)))
         page = int(hit.loc) if hit.loc is not None and hit.segment in ("page", "page_image") else 1
-        self._jobs.emit(Job(self.number, what, hit.path, size, page, words=self.words, found=self.colors.found))
+        self._jobs.emit(Job(self.number, what, hit.path, size, page, words=self.words, found=self.colors.found,
+                            index=self.index))
 
     def _loaded(self, answer: Answer) -> None:
         if answer.job.number != self.number or self.hit is None:
@@ -718,17 +738,20 @@ class Preview(QWidget):
         if answer.problem:
             self._say(answer.problem, offer_open=True)
         elif answer.job.what == "check":
-            self._play(self.hit)
+            self._play(self.hit, answer)
         else:
             if answer.job.what == "pdf":
                 self.path.setPlainText(self._path_text(answer.pages))
             self.stack.setCurrentWidget(self.area)
             self.area.show_image(answer.image, answer.job.what == "pdf", answer.at)
 
-    def _play(self, hit) -> None:
+    def _play(self, hit, answer: Answer) -> None:
         moments = _moments(hit)
         duration = duration_of(hit)
         start = shown_at(moments[0], duration) if moments else 0.0
+        if hit.segment == "speech" and hit.loc is not None:
+            start = float(hit.loc)          # 목록에 보인 그 문장부터
+        self.media.show_lines(answer.lines, self.words, answer.read_to, start)
         self.stack.setCurrentWidget(self.media)
         self.media.open(hit.path, hit.kind == "video", moments, duration, start)
 
@@ -767,7 +790,7 @@ class Preview(QWidget):
         prefix = 8 if view is self.code and self.hit.segment == "lines" else 0
         found = [f for f in find_words(text, self.words)[:500]
                  if not prefix or f[0] - (text.rfind("\n", 0, f[0]) + 1) >= prefix]
-        for start, size in _utf16(text, found):
+        for start, size in utf16(text, found):
             selection = QTextEdit.ExtraSelection()
             selection.cursor = QTextCursor(view.document())
             selection.cursor.setPosition(start)
@@ -780,7 +803,7 @@ class Preview(QWidget):
     @staticmethod
     def _reveal(view, found: list[tuple[int, int]]) -> None:
         cursor = QTextCursor(view.document())
-        cursor.setPosition(_utf16(view.toPlainText(), found[:1])[0][0] if found else 0)
+        cursor.setPosition(utf16(view.toPlainText(), found[:1])[0][0] if found else 0)
         view.setTextCursor(cursor)
         view.ensureCursorVisible()
 
