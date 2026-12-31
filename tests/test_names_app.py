@@ -214,6 +214,7 @@ def named_app(qt, tmp_path, test_data, monkeypatch):
 def ask(application, text: str, seconds: float = 10) -> list[str]:
     window = application.window
     window.box.setText(text)
+    window.debounce.stop()      # 여기서 바로 보낸다. 느린 PC에서 입력 대기 타이머가 뒤늦게 한 번 더 보내면 번호가 바뀌어 끝까지 기다린다
     window._send()
     request = window.request
     wait_for(lambda: window.request == request and any(Path(h.path).name for h in window.name_hits), seconds)

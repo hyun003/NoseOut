@@ -10,6 +10,8 @@ sys.path.insert(0, str(ROOT / "src"))
 # 테스트(와 테스트가 띄우는 하위 프로세스)는 실제 %LOCALAPPDATA%\NoseOut·DigUpWin을 쓰거나 옮기지 않는다.
 os.environ["NOSEOUT_HOME"] = str(ROOT / ".tmp" / "pytest-home")
 os.environ.pop("DIGUPWIN_HOME", None)
+# pytest.ini의 --basetemp(.tmp/pytest)는 상위 폴더를 만들지 않는다: 새로 받은 저장소에는 .tmp가 없어 tmp_path가 모두 실패했다.
+(ROOT / ".tmp").mkdir(exist_ok=True)
 
 try:
     # winrt(Windows OCR)를 PySide6보다 먼저 불러오면 PySide6를 불러올 때 프로세스가 죽는다(access violation, 2026-10-13

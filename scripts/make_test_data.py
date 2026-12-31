@@ -367,13 +367,17 @@ def write_wav16(samples, path: Path) -> None:
         w.writeframes(samples.astype("<i2").tobytes())
 
 
-def ffmpeg(*args: str) -> None:
-    import subprocess
-
+def ffmpeg_path() -> str | None:
     sys.path.insert(0, str(ROOT / "src"))
     from noseout import media
 
-    tool = media.find("ffmpeg")
+    return media.find("ffmpeg")
+
+
+def ffmpeg(*args: str) -> None:
+    import subprocess
+
+    tool = ffmpeg_path()
     if not tool:
         raise RuntimeError("ffmpeg not found: vendor/ffmpeg (docs/progress.md 4단계)")
     subprocess.run([tool, "-v", "error", "-y", *args], check=True)
@@ -496,9 +500,13 @@ def main() -> None:
     korean_rules(docs / "long" / "사내_규정.txt")
     misc_files(OUT / "misc")
 
-    # 4단계
-    starts = media_files(OUT / "media")
-    print("podcast topic starts (s):", {k: round(v, 1) for k, v in starts.items()})
+    # 4단계. FFmpeg는 선택 설치라(README) 없으면 음성·영상만 빼고 만든다. 이 파일을 쓰는 테스트는 FFmpeg가 없으면 건너뛴다.
+    if ffmpeg_path():
+        starts = media_files(OUT / "media")
+        print("podcast topic starts (s):", {k: round(v, 1) for k, v in starts.items()})
+    else:
+        (OUT / "media").mkdir(exist_ok=True)
+        print("skip media: ffmpeg not found")
     print(f"test data -> {OUT}")
 
 
