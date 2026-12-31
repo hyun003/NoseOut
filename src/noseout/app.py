@@ -25,7 +25,7 @@ from PySide6.QtGui import (QAction, QColor, QFont, QFontMetrics, QGuiApplication
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
                                QKeySequenceEdit, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
-                               QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget, QStyledItemDelegate,
+                               QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QStackedWidget, QStyledItemDelegate,
                                QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
 from . import code as code_files
@@ -218,6 +218,52 @@ def pick_folder(parent: QWidget, title: str) -> str:
     return url.toLocalFile() if scope.storable(address) else address.removeprefix("file:").lstrip("/")
 
 
+# 화면이 낮거나 배율이 높아도 창이 화면 안에 들어가게 한다: 내용은 스크롤하고 아래 단추는 늘 보인다
+
+
+class Page(QWidget):
+    """스크롤 안의 내용. 자리가 모자랄 때만 스크롤하도록 가장 작은 높이를 알린다(기본값은 목록을 다 펼친 높이다)."""
+
+    def heightForWidth(self, width: int) -> int:
+        return self.layout().minimumHeightForWidth(width) if self.layout().hasHeightForWidth() else -1
+
+    def guard_wheel(self) -> None:
+        """스크롤하다가 고르기 상자 위를 지나도 값이 바뀌지 않게 한다."""
+        for box in self.findChildren(QComboBox):
+            box.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Type.Wheel:
+            event.ignore()      # 스크롤이 받는다
+            return True
+        return super().eventFilter(watched, event)
+
+
+def scrolling(page: Page) -> QScrollArea:
+    area = QScrollArea()
+    area.setFrameShape(QScrollArea.Shape.NoFrame)
+    area.setWidgetResizable(True)
+    area.setWidget(page)
+    area.viewport().setAutoFillBackground(False)
+    page.setAutoFillBackground(False)       # setWidget이 켠다: 탭 바탕이 그대로 보이게
+    page.guard_wheel()
+    return area
+
+
+def fit_to_screen(window: QWidget) -> None:
+    """이미 띄운 창을 제목 표시줄과 테두리까지 작업 영역 안에 넣는다."""
+    handle = window.windowHandle()
+    if handle is None or window.windowState() != Qt.WindowState.WindowNoState:
+        return
+    area = window.screen().availableGeometry().marginsRemoved(handle.frameMargins())
+    now = window.geometry()
+    width, height = min(now.width(), area.width()), min(now.height(), area.height())
+    x = min(max(now.x(), area.x()), area.x() + area.width() - width)
+    y = min(max(now.y(), area.y()), area.y() + area.height() - height)
+    if QRect(x, y, width, height) != now:
+        window.setGeometry(x, y, width, height)
+
+
 class SetupDialog(QDialog):
     """첫 실행: 검색할 폴더를 한 번에 고른다. 고르기 전에는 어떤 폴더의 내용도 읽지 않는다."""
 
@@ -225,11 +271,11 @@ class SetupDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("NoseOut 처음 설정")
         self.setWindowIcon(app_icon())
-        self.resize(640, 420)
         intro = QLabel("내용까지 찾을 폴더를 고르세요(AI가 이 폴더 안의 문서·그림·음성·영상을 읽습니다). 고르기 전에는 "
                        "폴더 안을 열지 않습니다. 최근 파일·작은 문서부터 분석하고 큰 영상·음성은 나중에 읽습니다.")
         intro.setWordWrap(True)
-        layout = QVBoxLayout(self)
+        page = Page()
+        layout = self.choices = QVBoxLayout(page)
         layout.addWidget(intro)
         self.boxes: list[tuple[QCheckBox, str]] = []
         for label, path in candidates:
@@ -249,13 +295,16 @@ class SetupDialog(QDialog):
         self.start_box.setChecked(True)
         layout.addWidget(self.start_box)
         layout.addStretch(1)
+        outer = QVBoxLayout(self)
+        outer.addWidget(scrolling(page), 1)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         self.later_button = QPushButton("나중에")
         self.ok_button = QPushButton("확인")
         buttons.addWidget(self.later_button)
         buttons.addWidget(self.ok_button)
-        layout.addLayout(buttons)
+        outer.addLayout(buttons)
+        self.resize(max(640, page.minimumSizeHint().width() + 40), 420)
         self.ok_button.clicked.connect(self.accept)
         self.later_button.clicked.connect(self.reject)
         self.add_button.clicked.connect(lambda: self.add_folder())
@@ -271,9 +320,13 @@ class SetupDialog(QDialog):
         self.extra.append(os.path.normpath(path))
         box = QCheckBox(f"추가한 폴더  —  {os.path.normpath(path)}")
         box.setChecked(True)
-        self.layout().insertWidget(1 + len(self.boxes), box)
+        self.choices.insertWidget(1 + len(self.boxes), box)
         self.boxes.append((box, os.path.normpath(path)))
         return True
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        fit_to_screen(self)
 
     def chosen(self) -> list[str]:
         return [path for box, path in self.boxes if box.isChecked()]
@@ -1667,7 +1720,8 @@ class FoldersDialog(QWidget):
         self.watch_note = QLabel("감시 중에는 검색 폴더의 상위 폴더를 옮기거나 이름을 바꿀 수 없습니다. "
                                  "그런 작업 전에는 자동 반영을 잠시 끄세요.")
         self.watch_note.setWordWrap(True)
-        layout = QVBoxLayout(self)
+        page = Page()
+        layout = QVBoxLayout(page)
         layout.addWidget(intro)
         layout.addWidget(self.tabs, 1)
         layout.addWidget(scope_note)
@@ -1678,6 +1732,9 @@ class FoldersDialog(QWidget):
         layout.addWidget(self.progress)
         layout.addWidget(self.state)
         layout.addWidget(self.log, 1)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scrolling(page))
 
         self.add_button.clicked.connect(self.add_folder)
         self.remove_button.clicked.connect(self.remove_folder)
@@ -2037,7 +2094,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("NoseOut 설정")
         self.setWindowIcon(app_icon())
-        self.resize(820, 680)
+        self.resize(820, 1000)         # '검색 범위'가 스크롤 없이 보이는 높이. 화면이 낮으면 띄울 때 줄인다
         self.current = current          # () → 지금 적용된 Settings
         self.apply = apply
         self.startup = startup
@@ -2049,7 +2106,7 @@ class SettingsDialog(QDialog):
         self._loading = False
 
         # 일반
-        general = QWidget()
+        general = Page()
         form = QFormLayout(general)
         self.hotkey_edit = QKeySequenceEdit()
         self.hotkey_edit.setMaximumSequenceLength(1)
@@ -2078,7 +2135,7 @@ class SettingsDialog(QDialog):
         self.speech_missing = speech.missing        # App이 자기 것으로 바꾼다
 
         # 화면
-        display = QWidget()
+        display = Page()
         display_form = QFormLayout(display)
         self.theme_box = QComboBox()
         for key, label in THEMES.items():
@@ -2096,7 +2153,7 @@ class SettingsDialog(QDialog):
         display_form.addRow("", window_note)
 
         # 색인 현황 (읽기만, 다른 스레드에서 센다)
-        status = QWidget()
+        status = Page()
         status_layout = QVBoxLayout(status)
         self.stats_state = QLabel("확인 중…")
         self.stats_labels: dict[str, QLabel] = {}
@@ -2127,10 +2184,10 @@ class SettingsDialog(QDialog):
         status_layout.addLayout(status_buttons)
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(general, "일반")
+        self.tabs.addTab(scrolling(general), "일반")
         self.tabs.addTab(folders, "검색 범위")
-        self.tabs.addTab(display, "화면")
-        self.tabs.addTab(status, "색인 현황")
+        self.tabs.addTab(scrolling(display), "화면")
+        self.tabs.addTab(scrolling(status), "색인 현황")
 
         self.defaults_button = QPushButton("기본값 복원…")
         self.defaults_button.setToolTip("일반·화면 설정만 기본값으로 돌립니다. 검색 범위·제외·개별 분석 파일·색인은 그대로입니다.")
@@ -2165,6 +2222,10 @@ class SettingsDialog(QDialog):
         self.tabs.currentChanged.connect(self._tab_changed)
         self._failure_rows: list[tuple[str, str]] = []
         self.load(self.current())
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        fit_to_screen(self)
 
     # 일반·화면: 입력 ↔ 값
 
