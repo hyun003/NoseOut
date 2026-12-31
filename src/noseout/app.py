@@ -2606,7 +2606,7 @@ class App(QObject):
         self.indexing.failed.connect(self._index_failed)
         self.run_changes.connect(self.indexing.run_changes)
         self.run_files.connect(self.indexing.run_files)
-        self.indexing.extra_files = list(self.settings.extra_files)
+        self._tell_indexing()
         self.release_engine.connect(self.indexing.release_engine)
         # 말한 내용 받아쓰기: 색인 스레드가 비었을 때만 돈다
         self.run_transcripts.connect(self.indexing.transcribe)
@@ -2869,7 +2869,7 @@ class App(QObject):
         """중지: 기다리던 '내용 분석'도 함께 멈춘다. 고른 파일 목록에는 남아 있어 다음 '색인 시작'이 읽는다."""
         self._queued_files.clear()
 
-    def _begin_job(self, auto: bool = False) -> None:
+    def _begin_job(self, auto: bool = False, folders: list | None = None) -> None:
         """색인 스레드에 작업을 넣기 전에 늘 함께 하는 일. 앞 작업의 중지가 남아 새 작업까지 멈추지 않게 prepare를 꼭 거친다."""
         self.index_active = True
         self.auto_job = auto
@@ -2880,9 +2880,11 @@ class App(QObject):
         self._update_jobs()
         self.folders.indexing_started(auto=auto)
         self.indexing.prepare()
-        self.indexing.exclusions = list(self.settings.exclusions)
-        self.indexing.code_roots = list(self.settings.code_folders)
-        self.indexing.extra_files = list(self.settings.extra_files)
+        self._tell_indexing(folders)
+
+    def _tell_indexing(self, folders: list | None = None) -> None:
+        self.indexing.set_scope([*self.settings.folders, *(folders or [])], self.settings.exclusions, self.settings.code_folders,
+                                self.settings.extra_files)
 
     def _save_extra(self, files: list) -> None:
         if not self._change_settings(extra_files=list(files)):
@@ -2893,7 +2895,7 @@ class App(QObject):
 
     def _extra_changed(self) -> None:
         self.indexing.yield_transcripts()
-        self.indexing.extra_files = list(self.settings.extra_files)
+        self._tell_indexing()
         self.search_extra.emit(list(self.settings.extra_files))
         self.watch.set_extra(self.settings.extra_files)
 
@@ -3229,6 +3231,7 @@ class App(QObject):
 
     def _scope_changed(self) -> None:
         self.indexing.yield_transcripts()      # 받아쓰는 중이면 새 범위로 다시 시작한다(_speech_ended)
+        self._tell_indexing()                  # 색인하는 중이면 뺀 것은 지금부터 읽지 않는다
         self.window.invalidate_results()  # 범위 밖 파일을 열거나 미리 보지 않게 즉시 비우고 옛 응답도 거부한다
         self.search_scope.emit(self.settings.folders, self.settings.exclusions)
         self.search_code_scope.emit(self.settings.code_folders)
@@ -3286,7 +3289,7 @@ class App(QObject):
             return
         if self.index_active:
             return
-        self._begin_job()
+        self._begin_job(folders=folders)
         self.watch.manual_started()
         self._scan_names()   # 이름 목록도 다시 맞춘다
         self.run_index.emit(list(folders))
@@ -3348,7 +3351,7 @@ class App(QObject):
             return
         self.speech_active = True
         self.indexing.prepare_transcripts()
-        self.indexing.extra_files = list(self.settings.extra_files)
+        self._tell_indexing()
         self.run_transcripts.emit(list(self.settings.folders), list(self.settings.exclusions))
 
     def _speech_progress(self, progress) -> None:

@@ -26,7 +26,7 @@ from PySide6.QtGui import QImage
 from . import code as code_files
 from . import captures, engine, names, ntfs, ocr, prompts, rules, scope, speech, stats, transcripts
 from .crawler import root_problem
-from .indexer import CODE_COMPONENTS, EngineUnstable, IncompatibleIndex, Indexer, version_problem
+from .indexer import Chosen, CODE_COMPONENTS, EngineUnstable, IncompatibleIndex, Indexer, version_problem
 from .reading import ReadingNote
 from .searcher import Searcher
 from .store import IndexStore
@@ -835,6 +835,9 @@ class IndexService(QObject):
         self.paused = False
         self._pause = False
         self._control = threading.Condition()
+        self.folders: list[str] | None = None      # 지금 고른 검색 폴더. App이 알려 주기 전에는 작업에 받은 것(_roots, _paths)을 쓴다
+        self._roots: list[str] = []
+        self._paths: list[str] = []
         self.exclusions: list[str] = []
         self._abort = threading.Event()     # 앱을 끄는 중: 지금 파일도 끝내지 않는다
         self.note = ReadingNote()           # 지금 읽는 파일 (앱이 읽다가 죽으면 다음 색인이 그 파일을 건너뛴다)
@@ -846,9 +849,21 @@ class IndexService(QObject):
             lambda: speech.Recognizer(should_stop=self._speech_stop.is_set),
             lambda: engine.Embedder(engine.ServerConfig(media_model=None), should_stop=self._speech_stop.is_set))
 
+    def set_scope(self, folders: list, exclusions: list, code_roots: list, extra_files: list) -> None:
+        """화면 스레드에서 부른다. 색인하는 중에도 바로 통한다: 그 사이 제외했거나 뺀 것은 다음 파일부터 읽지 않는다."""
+        self.exclusions, self.folders = list(exclusions), list(folders)
+        self.code_roots, self.extra_files = list(code_roots), list(extra_files)
+
     def _indexer(self, store: IndexStore, code: bool = False) -> Indexer:
+        def chosen() -> Chosen:
+            if code:
+                return Chosen(self.code_roots, self.exclusions)
+            if self.folders is None:
+                return Chosen(self._roots, self.exclusions, self.extra_files + self._paths)
+            return Chosen(self.folders, self.exclusions, self.extra_files)
+
         return Indexer(store, self._engine, code=code, release=self._close_engine, note=self.note,
-                       cancelled=self._abort.is_set)
+                       cancelled=self._abort.is_set, chosen=chosen)
 
     def request_stop(self) -> None:
         """화면 스레드에서 부른다: 지금 파일이 끝나면 멈춘다. ffmpeg가 도는 중이면 바로 끊고 그 파일은 다음에 다시 읽는다."""
@@ -958,6 +973,7 @@ class IndexService(QObject):
     @Slot(list)
     def run(self, folders: list) -> None:
         self.running = True
+        self._roots = list(folders)
         summary = self._summary()
         try:
             code_roots = list(self.code_roots)
@@ -1013,6 +1029,7 @@ class IndexService(QObject):
     def run_files(self, paths: list) -> None:
         """이름 결과에서 '내용 분석'을 고른 파일만 읽는다. 같은 색인 스레드라 다른 작업과 겹치지 않는다."""
         self.running = True
+        self._paths = list(paths)
         summary = self._summary()
         summary["files"] = True
         try:
@@ -1068,6 +1085,7 @@ class IndexService(QObject):
         같은 체크포인트를 쓴다. `rescans`(놓친 변경 확인)는 이미 색인한 폴더만 다시 살핀다: 처음 색인은 사용자가 시작한다.
         열 수 없는 고른 폴더는 건너뛰고 그 색인은 지우지 않는다. 엔진은 끄지 않고 남겨 다음 변경을 빨리 읽는다."""
         self.running = True
+        self._roots = list(roots)
         summary = self._summary(auto=True)
         try:
             # 일반 색인과 코드 색인 각각: 아직 만든 적이 없는 색인은 자동 갱신이 만들지 않는다(처음 색인은 사용자가)
