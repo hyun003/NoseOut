@@ -82,6 +82,9 @@ def outer_roots(roots: list[str | Path]) -> list[str]:
     return out
 
 
+UNSTORABLE = "name cannot be stored"     # 짝 없는 서로게이트가 든 이름(scope.storable): 그 항목만 빼고 trouble로 센다
+
+
 @dataclass
 class NameHit:
     """이름 일치 결과. 결과 화면이 AI 결과(searcher.Hit)와 같은 열을 쓰도록 같은 이름의 속성을 둔다."""
@@ -456,7 +459,8 @@ class NameIndex:
             if self._root_usable(root, report) and row is not None and row[0] != "ok":
                 self._sync(root, root, recursive=True, report=report)
                 self._set_root(root, "ok")
-        for folder in sorted({os.path.normcase(f): f for f in folders}.values(), key=len):
+        # 이름을 저장할 수 없는 폴더 안의 변경은 넘긴다. 여기서 실패하면 같은 변경을 끝없이 다시 읽는다.
+        for folder in sorted({os.path.normcase(f): f for f in folders if scope.storable(f)}.values(), key=len):
             root = self._owner(folder)
             if root is None:
                 continue
@@ -552,6 +556,10 @@ class NameIndex:
                 if not self._eligible(path, name, fake_stat(attrs, True)):
                     memo[f] = ("out", None)
                     continue
+                if not scope.storable(name):
+                    self._trouble(path, UNSTORABLE)
+                    memo[f] = ("out", None)
+                    continue
                 memo[f] = ("in", path) if can_list(path, security_id) else ("locked", path)
                 dir_rows.append((path, ppath, name, True))
                 if memo[f][0] == "locked":
@@ -607,7 +615,10 @@ class NameIndex:
                     continue
                 path = os.path.join(ppath, name)
                 if self._eligible(path, name, fake_stat(attrs, False)):
-                    write(path, ppath, name, False)
+                    if scope.storable(name):
+                        write(path, ppath, name, False)
+                    else:
+                        self._trouble(path, UNSTORABLE)
         if report.stopped:
             self._commit(force=True)       # 넣은 것은 남기되(검색됨) 지우기는 하지 않는다: 완료로 보지 않는다
             return
@@ -735,7 +746,7 @@ class NameIndex:
                 report.stopped = True
                 return
             current, deep = stack.pop()
-            listing, unstatable = {}, set()
+            listing, unstatable, unstorable = {}, set(), []
             try:
                 with os.scandir(current) as it:
                     for entry in it:
@@ -745,7 +756,11 @@ class NameIndex:
                             unstatable.add(os.path.normcase(entry.path))
                             self._trouble(entry.path, "could not read its details")
                             continue
-                        if self._eligible(entry.path, entry.name, st):
+                        if not self._eligible(entry.path, entry.name, st):
+                            continue
+                        if not scope.storable(entry.name):
+                            unstorable.append(entry.path)
+                        else:
                             listing[os.path.normcase(entry.path)] = (entry.path, entry.name, st)
             except FileNotFoundError:
                 if os.path.normcase(current) != os.path.normcase(root):
@@ -756,6 +771,12 @@ class NameIndex:
                 self._trouble(current, f"unreadable: {error.strerror or error}")
                 continue
             self.db.execute("DELETE FROM trouble WHERE path = ?", (current,))
+            for (path,) in self.db.execute("SELECT path FROM trouble WHERE reason = ? AND path >= ? AND path < ?",
+                                           (UNSTORABLE, *_prefix_range(current))).fetchall():
+                if os.path.normcase(os.path.dirname(path)) == os.path.normcase(current):
+                    self.db.execute("DELETE FROM trouble WHERE path = ?", (path,))     # 이름을 고쳤거나 지웠을 수 있다
+            for path in unstorable:
+                self._trouble(path, UNSTORABLE)
             report.folders += 1
             dir_fold = self._dir_fold(current, root)
             known = {os.path.normcase(path): (id_, path, is_dir, size, mtime) for id_, path, is_dir, size, mtime in
@@ -814,7 +835,8 @@ class NameIndex:
         return count
 
     def _trouble(self, path: str, reason: str) -> None:
-        self.db.execute("INSERT OR IGNORE INTO trouble(path, reason, since) VALUES(?, ?, ?)", (path, reason, time.time()))
+        self.db.execute("INSERT OR IGNORE INTO trouble(path, reason, since) VALUES(?, ?, ?)",
+                        (scope.printable(path), reason, time.time()))
 
     def _commit(self, force: bool = False) -> None:
         now = time.perf_counter()

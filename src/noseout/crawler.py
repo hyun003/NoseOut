@@ -85,6 +85,9 @@ def file_problem(path: str | Path) -> str | None:
     return None
 
 
+UNSTORABLE = "name cannot be stored"     # 짝 없는 서로게이트가 든 이름(scope.storable): 그 항목만 건너뛴다
+
+
 def crawl_files(paths: list[str | Path]) -> CrawlResult:
     """하나씩 고른 파일들(file_problem을 통과한 것만). 없어진 파일은 결과에 넣지 않아 색인에서 지워진다."""
     result = CrawlResult()
@@ -138,6 +141,9 @@ def _walk(folder: Path, root: Path, in_project: bool, result: CrawlResult, exclu
         result.unreadable.add(str(folder))
         return
     for entry in sorted(entries, key=lambda e: e.name):
+        if not scope.storable(entry.name):
+            result.skipped[scope.printable(entry.path)] = UNSTORABLE
+            continue
         if scope.excluded(entry.path, exclusions):
             result.skipped[entry.path] = "excluded by user"
             continue
