@@ -267,7 +267,6 @@ class Indexer:
         self._note = note or reading.ReadingNote()
         self._cancelled = cancelled or (lambda: False)
         self._part = "text"                   # 엔진에 마지막으로 보낸 것의 종류: text | image | audio
-        self._proven: set[str] = set()        # 이번 색인에서 진짜 파일로 성공한 종류
         self._blamed: dict[str, list] = {}    # 종류 → 아직 성공한 적이 없는데 엔진을 멈춘 파일들 (되돌릴 수 있게 이전 상태와)
         self._recheck: list[int] = []         # 그 뒤에 같은 종류가 성공했다: 엔진은 멀쩡하니 한 번 더 읽어 확정한다
         self._chosen = chosen
@@ -505,19 +504,15 @@ class Indexer:
         return self._chosen() if self._chosen else self._given
 
     def _engine_lost(self, error: Exception, file_id: int, path: str, kind: str, step: tuple[int, int] | None) -> str:
-        """파일을 읽다가 엔진이 죽었거나 답하지 않는다. 엔진을 새로 띄워 같은 종류의 평범한 입력을 보내 본다.
-        - 평범한 입력도 안 되면 엔진 고장이다: 그 오류를 내고 색인을 멈춘다. 파일은 pending으로 남는다.
-        - 평범한 입력은 되면 그 파일을 한 번 더 읽는다. 이번에 되면 잠깐의 장애였다(그래픽 드라이버 재설정 등).
-        - 또 죽고 새 엔진은 여전히 평범한 입력을 처리하면 그 파일을 의심한다: 실패로 적고 다음 파일로 간다. 정말 파일 탓인지는
-          _blame이 가린다. 확인하지 못한 파일은 나중에 다시 읽는다."""
+        """파일을 읽다가 엔진이 죽었거나 답하지 않는다. 엔진을 새로 띄워 같은 종류의 평범한 입력과, 전에 읽어 낸 진짜 내용을 보내 본다.
+        - 둘 가운데 하나라도 안 되면 엔진 탓이다: 색인을 멈춘다. 파일은 pending으로 남는다.
+        - 되면 그 파일을 한 번 더 읽는다. 이번에 되면 잠깐의 장애였다(그래픽 드라이버 재설정 등).
+        - 또 죽고, 새 엔진이 전에 읽어 낸 내용을 다시 읽으면 파일 탓으로 확정한다. 읽어 낸 내용과 이 파일을 번갈아 보내 그때마다 이 파일에서만
+          죽었다는 뜻이다. 앞서 다른 파일을 읽었다는 것만으로는 확정하지 않는다: 그 뒤에 엔진이 고장 났을 수 있다.
+        - 견줄 내용이 색인에 없으면 확정하지 않고 나중에 다시 읽는다(_doubt)."""
         if error is self._start_error or self._launch is None or self._should_stop():
             raise error
         info = self.store.info(file_id)
-        reason = ENGINE_SILENT if isinstance(error, requests.Timeout) else ENGINE_STOPPED
-        if info.get("tries") and self._part in self._proven:
-            # 전에 두 번 멈춰 미뤄 둔 파일이 다른 파일은 읽어 낸 엔진도 멈췄다: 더 볼 것 없이 이 파일 탓이다
-            self._drop_engine()
-            return self._convict(file_id, step, reason)
         self._set_info(file_id, {**info, "suspect": "engine"})     # 여기서 색인이 멈추더라도 다음에는 이 파일을 맨 뒤에 읽는다
         for last_try in (False, True):
             part = self._part
@@ -526,8 +521,12 @@ class Indexer:
             if self._should_stop():
                 raise error
             self._check_engine(part)
-            if last_try:
-                break
+            compared = self._reads_known_content(part, file_id, step)
+            reason = ENGINE_SILENT if isinstance(error, requests.Timeout) else ENGINE_STOPPED
+            if last_try and compared:
+                return self._convict(file_id, step, reason)
+            if last_try or info.get("tries") and not compared:     # 견줄 것 없이 전에도 멈춘 파일: 더 읽어 봐도 알 수 있는 것이 없다
+                return self._doubt(file_id, step, part, reason)
             if not self._scope().allows(path):
                 return "retry later: no longer chosen"     # 그 사이 사용자가 제외했다: 다시 읽지 않고 대기로 남긴다
             try:
@@ -536,8 +535,7 @@ class Indexer:
                 if again is self._start_error or self._should_stop():
                     raise
                 error = again
-        reason = ENGINE_SILENT if isinstance(error, requests.Timeout) else ENGINE_STOPPED
-        return self._blame(file_id, step, part, reason)
+        raise AssertionError("unreachable")
 
     def _drop_engine(self) -> None:
         """엔진을 놓는다. 다음에 필요할 때 새로 띄운다."""
@@ -626,10 +624,8 @@ class Indexer:
             self.embedder.embed_texts([prompts.document(text[: extractors.PAGE_TEXT_LIMIT]) for text in texts])
         return bool(texts)
 
-    def _blame(self, file_id: int, step: tuple[int, int] | None, part: str, reason: str) -> str:
-        """두 번 멈춘 파일을 실패로 적는다. 엔진이 진짜 내용을 읽는다는 증거가 있을 때만 확정하고, 없으면 나중에 다시 읽게 남긴다."""
-        if self._reads_known_content(part, file_id, step) or part in self._proven:
-            return self._convict(file_id, step, reason)
+    def _doubt(self, file_id: int, step: tuple[int, int] | None, part: str, reason: str) -> str:
+        """멈췄지만 견줘 볼 내용이 없어 파일 탓인지 알 수 없다: 실패로 적되 나중에 다시 읽게 남긴다."""
         before = self.store.db.execute("SELECT state, detail, info, indexed_at FROM files WHERE id = ?",
                                        (file_id,)).fetchone()
         info = self.store.info(file_id)
@@ -637,9 +633,8 @@ class Indexer:
                  **{key: info[key] for key in ("read_to", "read_end") if key in info}}
         result = self._give_up(file_id, step, reason)
         self._set_info(file_id, {**self._settled_info(file_id), "doubt": doubt})
-        # 이번 색인에서 이 종류로 성공한 파일이 아직 없다. 이런 파일이 이어지면 "평범한 입력만 되고 진짜 파일은 다 죽는" 엔진일 수
-        # 있으므로, 실패로 적은 것을 되돌리고 멈춘다. 되돌린 파일은 의심 표시가 있어 다음에는 나머지를 먼저 읽는다. 지난번에 의심한
-        # 것은 증거가 아니다: 같은 엔진 장애가 이어졌을 수 있다.
+        # 이런 파일이 이어지면 "평범한 입력만 되고 진짜 파일은 다 죽는" 엔진일 수 있으므로, 실패로 적은 것을 되돌리고 멈춘다. 되돌린
+        # 파일은 의심 표시가 있어 다음에는 나머지를 먼저 읽는다. 지난번에 의심한 것은 증거가 아니다: 같은 엔진 장애가 이어졌을 수 있다.
         blamed = self._blamed.setdefault(part, [])
         blamed.append((*before, file_id))
         if len(blamed) < ENGINE_DOUBT:
@@ -727,7 +722,6 @@ class Indexer:
     def _ask(self, part: str, send: Callable[[Embedder], object]):
         self._part = part
         answer = send(self.embedder)
-        self._proven.add(part)
         self._recheck += [row[-1] for row in self._blamed.pop(part, [])]
         return answer
 

@@ -83,7 +83,7 @@ def test_file_that_kills_the_engine_fails_alone(tmp_path):
     report, found = index(tmp_path, root, lab)
     assert found == {"a.txt": "failed", "b.txt": "done", "c.txt": "done"}
     assert failed_reason(report, "a.txt") == "failed: the engine stopped while reading this file, twice"
-    assert len(lab.engines) == 3                      # 처음, 한 번 더 읽어 보기, 그다음 파일들
+    assert len(lab.engines) == 5                      # 처음에 두 번, 다른 파일을 읽은 뒤 그 내용과 번갈아 두 번 더 끊긴다
     assert not list(tmp_path.glob("noseout-check-*"))
 
 
@@ -282,9 +282,9 @@ def test_lone_culprit_does_not_come_back_every_time(tmp_path, monkeypatch):
     """견줄 내용이 없는 색인에 나쁜 파일 하나뿐이다: 몇 번만 다시 보고, 그 뒤로는 하루에 한 번. 다른 파일을 읽어 내면 바로 확정한다."""
     root = folder_with(tmp_path, {"bad.txt": "KILL"})
     kills = lambda part, content: "KILL" in content                       # noqa: E731
-    for _ in range(indexer.DOUBT_TRIES):
+    for launches in (3, 2, 2):                        # 두 번째부터는 한 번만 읽어 본다(엔진을 새로 띄우는 것은 멀쩡한지 보려고)
         lab = Lab(kills)
-        assert index(tmp_path, root, lab)[1] == {"bad.txt": "failed"} and lab.engines
+        assert index(tmp_path, root, lab)[1] == {"bad.txt": "failed"} and len(lab.engines) == launches
     rested = Lab(kills)
     assert index(tmp_path, root, rested)[1] == {"bad.txt": "failed"} and not rested.engines
     real, days = indexer.time.time, [1]
@@ -305,6 +305,44 @@ def test_file_blamed_early_is_read_once_more_when_the_engine_works(tmp_path):
     lab = Lab()
     lab.kills = lambda part, content: len(lab.engines) <= 2 and "technician" in content
     assert index(tmp_path, root, lab)[1] == {"a.txt": "done", "b.txt": "done"}
+
+
+def test_outage_after_another_file_was_read_blames_no_file(tmp_path):
+    """a가 두 번 끊긴 뒤 b는 읽혔고, 그 직후 진짜 파일마다 끊긴다: 앞서 b를 읽었다는 것만으로 a를 탓하지 않는다."""
+    root = folder_with(tmp_path, {"a.txt": LONG, "b.txt": "OTHER words here " * 60})
+    read = []
+    lab = Lab(lambda part, content: "technician" in content or bool(read) and "OTHER" in content)
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        with pytest.raises(EngineUnstable):
+            Indexer(store, lab).sync([root], progress=lambda d, t, path, r: read.append(path) if path.endswith("b.txt") else None)
+        assert states(store) == {"a.txt": "pending", "b.txt": "done"}
+    assert index(tmp_path, root, Lab())[1] == {"a.txt": "done", "b.txt": "done"}
+
+
+@pytest.mark.parametrize("lost", [1, 2, 3])
+def test_brief_losses_while_reading_a_good_file(tmp_path, lost):
+    """정상 파일을 읽을 때 몇 번 끊겼지만 엔진은 곧 돌아온다. 견줄 내용이 없을 때 두 번, 다른 파일을 읽은 뒤 한 번까지는 그 자리에서 읽어 낸다."""
+    root = folder_with(tmp_path, {"a.txt": LONG, "b.txt": "OTHER words here " * 60})
+    left = [lost]
+
+    def kills(part, content):
+        if "technician" not in content or not left[0]:
+            return False
+        left[0] -= 1
+        return True
+
+    assert index(tmp_path, root, Lab(kills))[1] == {"a.txt": "done", "b.txt": "done"}
+
+
+def test_culprit_is_not_compared_with_its_own_old_content(tmp_path):
+    """버전이 바뀌어 다시 읽는 파일이 이제 엔진을 끊는다. 남아 있는 자기 옛 내용으로 견주면 늘 엔진 탓이 되어 색인이 그 파일에서 되풀이해 멈춘다."""
+    root = folder_with(tmp_path, {"a.txt": "KILL " + LONG, "b.txt": LONG * 5})
+    index(tmp_path, root, Lab())
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        store.db.execute("UPDATE files SET state = 'pending'")
+        store.commit()
+    found = index(tmp_path, root, Lab(lambda part, content: "KILL" in content))
+    assert found[1] == {"a.txt": "done", "b.txt": "done"} and "kept previous index" in failed_reason(found[0], "a.txt")
 
 
 def test_rest_of_a_long_file_survives_an_outage(tmp_path):

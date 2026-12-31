@@ -188,6 +188,7 @@ def test_scope_changed_while_indexing_is_followed_at_once(tmp_path, touched, mon
     assert not [line for line in touched[changed[0]:] if "ORANGE" in line or "LEMON" in line]
     with IndexStore(tmp_path / "index.sqlite") as store:
         assert states(store) == {f"ORANGE{suffix}": "done", f"BAD{suffix}": "failed", f"LEMON{suffix}": "pending"}
+        assert "doubt" in info(store)
 
 
 @pytest.mark.parametrize("kind", ["text", "image", "pdf-page"])
