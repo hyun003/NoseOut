@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
+import sqlite3
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -16,8 +18,10 @@ import requests
 
 from . import code as code_files
 from . import crawler, extractors, media, ocr, prompts, scope, search_text
-from .engine import Embedder
+from .engine import Embedder, InputRejected
 from .store import IndexStore, signed64
+
+log = logging.getLogger("noseout")
 
 PHOTO_BUDGET = 140
 SCREENSHOT_BUDGET = 280
@@ -203,6 +207,11 @@ class SyncReport:
     estimated: float = 0.0                                    # 그 추정 분석 시간(초)
 
 
+def _plain(text: str, limit: int = 300) -> str:
+    """예외 문구를 색인에 적을 수 있게. 짝 없는 서로게이트가 있으면 SQLite가 받지 않아 실패 기록 자체가 실패한다."""
+    return text.encode("utf-8", "replace").decode("utf-8")[:limit]
+
+
 class Indexer:
     def __init__(self, store: IndexStore, embedder: Embedder | Callable[[], Embedder], code: bool = False):
         """`code`: 코드 색인(code.sqlite)을 맞춘다. 코드 파일만 걷고(crawler code=True) 줄 묶음으로 읽는다."""
@@ -210,11 +219,16 @@ class Indexer:
         self._embedder = embedder
         self.code = code
         self.versions = check_versions(store, CODE_COMPONENTS if code else COMPONENTS)
+        self._start_error: Exception | None = None
 
     @property
     def embedder(self) -> Embedder:
         if callable(self._embedder) and not isinstance(self._embedder, Embedder):
-            self._embedder = self._embedder()   # 필요할 때만 서버를 띄운다
+            try:
+                self._embedder = self._embedder()   # 필요할 때만 서버를 띄운다
+            except Exception as error:
+                self._start_error = error           # 파일을 읽다가 났어도 파일 탓이 아니다(_index가 구분한다)
+                raise
         return self._embedder
 
     def sync(self, roots: list[str | Path], finish_long: bool = True,
@@ -411,34 +425,43 @@ class Indexer:
                 return self._code(file_id, path)
             self.store.finish(file_id, "skipped", f"{kind}: not handled")
             return "skipped"
-        except requests.RequestException:
-            # 엔진 장애는 파일 탓이 아니다: 되돌리고 sync를 멈춘다. 파일은 pending(긴 파일은 partial)으로 남아
-            # 다음에 이어진다. (RequestException은 OSError의 하위 클래스라 아래 OSError보다 먼저 잡아야 한다)
+        except Exception as error:  # noqa: BLE001
             self.store.db.rollback()
-            raise
-        except extractors.ExtractError as error:
-            self.store.db.rollback()
-            if step is not None:
-                # 긴 파일의 뒷부분이 깨졌다: 앞에서 읽은 부분은 검색되게 두고 끝낸다 (원본 stopReading)
-                info = self.store.info(file_id)
-                info.pop("read_to", None)
-                info.pop("read_end", None)
-                self.store.finish(file_id, "done", f"read to {step[0]}, not after: {error}", info)
-                return f"done: stopped at {step[0]}: {error}"
-            if self._has_content(file_id):
-                # 버전 때문에 다시 읽던 파일(파일 자체는 그대로): 되돌린 이전 구간이 여전히 이 파일의 내용이다. 지우지 않는다.
-                self.store.finish(file_id, "done", f"kept previous index, re-reading failed: {error}",
-                                  self.store.info(file_id))
-                return f"done: kept previous index ({error})"
-            # 파일 자체의 문제: 파일이 바뀔 때까지 다시 읽지 않는다 (원본과 같음)
-            left_out = isinstance(error, extractors.LeftOut) or str(error).startswith("small image")
-            state = "skipped" if left_out else "failed"
-            self.store.finish(file_id, state, str(error))
-            return f"{state}: {error}"
-        except OSError as error:
-            # 사라졌거나 잠긴 파일: pending(partial)으로 두어 다음 sync에서 다시 시도한다
-            self.store.db.rollback()
-            return f"retry later: {error}"
+            if error is self._start_error or isinstance(error, (requests.RequestException, sqlite3.Error)):
+                # 엔진·색인 DB의 장애는 파일 탓이 아니다: 되돌리고 sync를 멈춘다. 파일은 pending(긴 파일은 partial)으로
+                # 남아 다음에 이어진다. (RequestException은 OSError의 하위 클래스라 아래 OSError보다 먼저 가려야 한다)
+                raise
+            if isinstance(error, extractors.ExtractError):
+                left_out = isinstance(error, extractors.LeftOut) or str(error).startswith("small image")
+                return self._give_up(file_id, step, str(error), "skipped" if left_out else "failed")
+            if isinstance(error, OSError):
+                # 사라졌거나 잠긴 파일: pending(partial)으로 두어 다음 sync에서 다시 시도한다
+                return f"retry later: {error}"
+            if isinstance(error, InputRejected):
+                return self._give_up(file_id, step, str(error))
+            # 예상하지 못한 예외(깨진 파일이 라이브러리 안에서 낸 ValueError 등): 이 파일만 실패로 두고 다음 파일로 간다.
+            # 멈추면 다음 색인도 같은 파일에서 멈춰 나머지를 영영 읽지 못한다.
+            log.exception("unexpected error while indexing a %s file", kind)
+            return self._give_up(file_id, step, f"unexpected {type(error).__name__}: {error}")
+
+    def _give_up(self, file_id: int, step: tuple[int, int] | None, reason: str, state: str = "failed") -> str:
+        """파일 자체의 문제로 이번 읽기를 끝낸다. 이번에 넣은 구간은 이미 되돌린 뒤다."""
+        reason = _plain(reason)
+        if step is not None:
+            # 긴 파일의 뒷부분이 깨졌다: 앞에서 읽은 부분은 검색되게 두고 끝낸다 (원본 stopReading)
+            info = self.store.info(file_id)
+            info.pop("read_to", None)
+            info.pop("read_end", None)
+            self.store.finish(file_id, "done", f"read to {step[0]}, not after: {reason}", info)
+            return f"done: stopped at {step[0]}: {reason}"
+        if self._has_content(file_id):
+            # 버전 때문에 다시 읽던 파일(파일 자체는 그대로): 되돌린 이전 구간이 여전히 이 파일의 내용이다. 지우지 않는다.
+            self.store.finish(file_id, "done", f"kept previous index, re-reading failed: {reason}",
+                              self.store.info(file_id))
+            return f"done: kept previous index ({reason})"
+        # 파일이 바뀔 때까지 다시 읽지 않는다 (원본과 같음)
+        self.store.finish(file_id, state, reason)
+        return f"{state}: {reason}"
 
     def _image(self, file_id: int, path: str, kind: str) -> str:
         info = extractors.image_info(path)

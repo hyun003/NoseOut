@@ -51,6 +51,10 @@ class ServerConfig:
     log: Path | None = None
 
 
+class InputRejected(RuntimeError):
+    """엔진은 정상인데 이 입력만 거절했다. 엔진 장애(requests.RequestException)와 달리 다른 입력은 계속 처리할 수 있다."""
+
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -208,6 +212,18 @@ class Embedder:
         out = np.stack(vectors)
         return out / np.linalg.norm(out, axis=1, keepdims=True)
 
+    def _embed_or_reject(self, send: Callable[[], np.ndarray], probe: Callable[[], object]) -> np.ndarray:
+        """HTTP 오류 응답이 입력 탓인지 엔진 탓인지 가른다. 상태 코드로는 알 수 없어(입력이 문제여도 500이 온다) 같은 종류의
+        평범한 입력 `probe`를 보내 본다. 그것이 되면 InputRejected, 안 되면 원래 오류(엔진 장애)를 낸다. 연결 실패는 그대로 낸다."""
+        try:
+            return send()
+        except requests.HTTPError as error:
+            try:
+                self._embed(probe())
+            except requests.HTTPError:
+                raise error from None
+            raise InputRejected(f"engine rejected this input (HTTP {error.response.status_code})") from error
+
     def _tokenize(self, text: str) -> list[int]:
         reply = self.http.post(f"{self.url}/tokenize",
                                json={"content": text, "add_special": True, "parse_special": True}, timeout=60)
@@ -223,18 +239,41 @@ class Embedder:
 
     def embed_texts(self, texts: list[str]) -> np.ndarray:
         """프롬프트가 이미 붙은 텍스트들 → (N, 768). 토큰 id로 보내므로 길이 상한이 여기서 정해진다."""
-        return self._embed([self.tokens(text) for text in texts])
+        return self._embed_or_reject(lambda: self._embed([self.tokens(text) for text in texts]), lambda: ["ok"])
 
     def embed_image(self, path: str, budget: int = 280) -> np.ndarray:
         png = image_sizing.prepare(path, budget)
-        return self._media(png)
+        return self._media(png, _probe_image)
 
     def embed_audio(self, path: str) -> np.ndarray:
-        return self._media(_first_seconds(path, AUDIO_SECONDS))
+        return self._media(_first_seconds(path, AUDIO_SECONDS), _probe_audio)
 
-    def _media(self, data: bytes) -> np.ndarray:
-        payload = {"prompt_string": MEDIA_MARKER, "multimodal_data": [base64.b64encode(data).decode("ascii")]}
-        return self._embed(payload)[0]
+    def _media(self, data: bytes, probe: Callable[[], bytes]) -> np.ndarray:
+        def payload(media: bytes) -> dict:
+            return {"prompt_string": MEDIA_MARKER, "multimodal_data": [base64.b64encode(media).decode("ascii")]}
+
+        return self._embed_or_reject(lambda: self._embed(payload(data)), lambda: payload(probe()))[0]
+
+
+def _probe_image() -> bytes:
+    from PIL import Image
+
+    out = io.BytesIO()
+    side = 6 * image_sizing.POOLING * image_sizing.PATCH
+    Image.new("RGB", (side, side), (128, 128, 128)).save(out, "PNG")
+    return out.getvalue()
+
+
+def _probe_audio() -> bytes:
+    rate, seconds = 16_000, 2
+    tone = np.sin(np.arange(rate * seconds) * 2 * np.pi * 440 / rate) * 8000
+    out = io.BytesIO()
+    with wave.open(out, "wb") as target:
+        target.setnchannels(1)
+        target.setsampwidth(2)
+        target.setframerate(rate)
+        target.writeframes(tone.astype("<i2").tobytes())
+    return out.getvalue()
 
 
 def _first_seconds(path: str, seconds: int) -> bytes:
