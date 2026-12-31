@@ -28,14 +28,26 @@ NoseOut 자체 코드의 MIT 허가는 외부 라이브러리·모델·코덱의
 | requests, huggingface-hub | Apache-2.0 | https://github.com/psf/requests / https://github.com/huggingface/huggingface_hub |
 | pytest, python-docx, WinRT Python | MIT 계열, 실제 구성별 고지 확인 | https://github.com/pytest-dev/pytest / https://github.com/python-openxml/python-docx / https://github.com/pywinrt/pywinrt |
 | pypdfium2 | BSD-3-Clause / Apache-2.0 및 PDFium 등 의존성별 조건 | https://github.com/pypdfium2-team/pypdfium2 |
-| PySide6-Essentials, shiboken6 | LGPL-3.0 / GPL 선택 조건, Qt 모듈별 라이선스 | https://www.qt.io/development/open-source-lgpl-obligations |
+| PySide6-Essentials, PySide6-Addons(QtMultimedia만 사용), shiboken6 | LGPL-3.0 / GPL 선택 조건, Qt 모듈별 라이선스 | https://www.qt.io/development/open-source-lgpl-obligations |
 | pillow-heif 1.8.1 | Python 소스 BSD-3-Clause. 설치 wheel의 `LICENSES_bundled.txt`는 GPLv2를 명시 | https://github.com/bigcat88/pillow_heif/blob/v1.8.1/LICENSES_bundled.txt |
 | libheif, libde265, x265 | 설치 wheel 고지 기준 LGPLv3, LGPLv3, GPLv2 | 위 pillow-heif 동봉 고지 |
 | llama.cpp | MIT | https://github.com/ggml-org/llama.cpp |
 | EmbeddingGemma 2 | Apache-2.0. 사용한 모델·GGUF 리비전의 LICENSE/NOTICE 확인 | https://ai.google.dev/gemma/docs/embeddinggemma/model_card_2 / https://huggingface.co/ggml-org/embeddinggemma-2-GGUF |
-| FFmpeg | 사용 빌드 기준 LGPLv3. 빌드 옵션·별도 코덱·소스 제공 조건 확인 | https://www.ffmpeg.org/legal.html |
+| FFmpeg 실행 파일 (분석용, 별도로 받음) | 사용 빌드 기준 LGPLv3. 빌드 옵션·별도 코덱·소스 제공 조건 확인 | https://www.ffmpeg.org/legal.html |
+| FFmpeg 9.0.1 DLL (미리보기 재생용, PySide6-Addons에 포함) | LGPL-2.1 이상. Qt가 GPL·비공개 옵션과 패치 없이 빌드 | https://doc.qt.io/qt-6/qtmultimedia-attribution-ffmpeg.html |
 | NVIDIA CUDA DLL | 해당 CUDA 버전의 재배포 목록과 라이선스 | https://docs.nvidia.com/cuda/eula/index.html |
 | PyInstaller | GPL 및 부트로더 예외. PyInstaller 사용만으로 앱 전체가 GPL이 되는 것은 아님 | https://pyinstaller.org/en/stable/license.html |
+
+## 미리보기 재생 (QtMultimedia와 FFmpeg)
+
+검색 창의 미리보기는 PySide6-Addons의 QtMultimedia로 영상과 녹음을 재생합니다. 이 패키지에는 Qt가 만든 FFmpeg 9.0.1의
+공유 DLL(`avcodec-63`, `avformat-63`, `avutil-61`, `swresample-7`, `swscale-10`)이 들어 있습니다.
+DLL에 적힌 라이선스는 "LGPL version 2.1 or later"이고 빌드 옵션에 `--enable-gpl`, `--enable-nonfree`와 외부 코덱 라이브러리가 없습니다.
+분석에 쓰는 `ffmpeg.exe`, `ffprobe.exe`와는 다른 파일이며, 그 둘은 여전히 공개용 구성에 넣지 않습니다.
+고지 원문은 `licenses/FFmpeg-9.0.1`과 `licenses/Qt-6.12.0/qtmultimedia-everywhere-src-6.12.0`에 있습니다.
+
+FFmpeg의 저작권 허가는 H.264, HEVC, AAC 같은 형식의 특허 사용권을 주지 않습니다. 실행 파일을 공개하거나 판매하기 전에
+배포 지역과 방식에 맞는지 따로 확인해야 합니다.
 
 ## 상표와 모델 사용 정책
 
@@ -56,7 +68,7 @@ HEIC를 읽기만 해도 설치된 wheel에서 x265 등 코덱이 제외되었�
 현재 EXE는 공개 배포 조건을 완료한 패키지가 아닙니다.
 
 2026-10-15 추가한 `--public-candidate`는 별도 구성입니다. 이 공개용 구성에는 pillow-heif·libheif·libde265·x265와
-FFmpeg 실행물을 포함하지 않습니다. Microsoft 런타임 DLL과 선택적 Qt Mesa DLL도 제외합니다.
+FFmpeg 실행 파일을 포함하지 않습니다(재생용 FFmpeg DLL은 위 절 참고). Microsoft 런타임 DLL과 선택적 Qt Mesa DLL도 제외합니다.
 FFmpeg는 사용자가 공식 배포처에서 해시를 확인해 직접 받으며, Microsoft 런타임은 공식 설치본을 사용합니다.
 공개용에 동봉한 Python 패키지별 고지는 `licenses/packages`, Qt 원문·제3자 고지는 `licenses/Qt-6.12.0`,
 GNU 전문은 `licenses/GNU`에 있습니다. NVIDIA는 공식 CUDA 13.4.1 패키지와 DLL 해시를 대조한 EULA,

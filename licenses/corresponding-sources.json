@@ -36,6 +36,34 @@
       "bytes": 1745884,
       "sha256": "85929c0c30d6f273f23bd879bb69803ea17b010ab73cab2f8abf95357f6f6bbb",
       "modified": false
+    },
+    {
+      "file": "qtmultimedia-everywhere-src-6.12.0.tar.xz",
+      "url": "https://download.qt.io/official_releases/qt/6.12/6.12.0/submodules/qtmultimedia-everywhere-src-6.12.0.tar.xz",
+      "bytes": 10544184,
+      "sha256": "3143f53b64257ba2a0685c940f5dce476c75871ff86b516de45cfd54ea93a62d",
+      "modified": false
+    },
+    {
+      "file": "ffmpeg-9.0.1.tar.gz",
+      "url": "https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.gz",
+      "bytes": 18122748,
+      "sha256": "657dbf258cce6c0681714b6e40b8ca69e988c67ecfc2f7aab47574e6ebaceb38",
+      "modified": false
+    },
+    {
+      "file": "qt-ffmpeg-build/install-ffmpeg.ps1",
+      "url": "https://raw.githubusercontent.com/qt/qt5/ef25002ed292b132d1ed3246bfcee1d24a9cd966/coin/provisioning/common/windows/install-ffmpeg.ps1",
+      "bytes": 15230,
+      "sha256": "ff062a53615b800df09c43aaa5789f93f0a7ae5afbaf7bc1c35d6ff9e82ba811",
+      "modified": false
+    },
+    {
+      "file": "qt-ffmpeg-build/ffmpeg_config_options.txt",
+      "url": "https://raw.githubusercontent.com/qt/qt5/ef25002ed292b132d1ed3246bfcee1d24a9cd966/coin/provisioning/common/shared/ffmpeg_config_options.txt",
+      "bytes": 198,
+      "sha256": "5331acdc4bb8689719d6319e3ede3babd46793320d5305128224b4ac19bb810c",
+      "modified": false
     }
   ],
   "additional_sources": [

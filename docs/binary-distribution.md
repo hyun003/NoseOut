@@ -10,6 +10,9 @@
   단기 일일 릴리스 대신 2년 보관 정책의 2026-09-30 월말 LGPL 릴리스를 고정한다. 상류 보관 종료 전에 URL·해시를 갱신해야 한다.
   인터넷에서 받은 ZIP의 스크립트는 실행 정책에 막힐 수 있다. 그때는 그 폴더에서
   `powershell -ExecutionPolicy Bypass -File ".\FFmpeg 다운로드.ps1"`로 그 한 번만 실행한다(시스템 정책은 바꾸지 않음).
+- 검색 창의 미리보기 재생에는 Qt가 만든 FFmpeg 9.0.1 DLL(LGPL-2.1 이상)을 쓴다. PySide6-Addons 가운데 QtMultimedia와
+  QtMultimediaWidgets만 넣고, 다른 Addons 모듈이 섞이면 `scripts/build_exe.py`가 제작을 멈춘다. 위의 FFmpeg 실행 파일을 받지
+  않아도 재생은 된다. AV1은 그래픽 카드가 지원할 때만 그림이 나온다(이 FFmpeg에는 AV1 소프트웨어 디코더가 없다).
 - Microsoft VC++ 런타임 DLL은 동봉하지 않는다. 사용 순서는 **VC++ 설치 → `NoseOut.exe`(또는 `처음 실행.bat`)**이다.
   1. Microsoft 공식 Visual C++ 2015–2022 x64 런타임(14.44 이상)을 설치한다.
   2. `NoseOut.exe`를 실행한다. EXE는 NumPy를 불러오기 전에(`runtime_setup.py`) System32의 런타임 다섯 개와 버전을 확인하고,
@@ -36,6 +39,9 @@ Microsoft 공식 설치 안내: <https://learn.microsoft.com/cpp/windows/latest-
 개별 원문과 저작권 고지는 `licenses/`, 패키지별 버전은 `licenses/runtime-packages.json`, 출처와 해시는 소스 목록에 보존한다.
 
 - Qt/PySide6/shiboken6: 해당 공개 구성은 LGPLv3 경로로 사용한다. 라이브러리는 동적으로 연결한다.
+- FFmpeg 9.0.1 DLL: LGPL-2.1 이상. `_internal/PySide6`의 `avcodec-63.dll`, `avformat-63.dll`, `avutil-61.dll`, `swresample-7.dll`,
+  `swscale-10.dll`이다. Qt가 GPL·비공개 옵션 없이, 소스를 고치지 않고 공유 라이브러리로 빌드했다. 고지는 `licenses/FFmpeg-9.0.1`과
+  `licenses/Qt-6.12.0/qtmultimedia-everywhere-src-6.12.0/src/3rdparty/ffmpeg`에 있다.
 - Python·llama.cpp·Pillow·NumPy·PDFium·WinRT 및 기타 라이브러리: 각각의 동봉 라이선스·고지를 따른다.
 - certifi: MPL-2.0. 해당 Python 소스와 인증서 묶음을 대응 소스 ZIP에 함께 제공한다.
 - EmbeddingGemma 2: Apache-2.0. 고정 GGUF 리비전의 README·원모델 리비전·파일 해시와 Apache 전문을 보존한다.
@@ -57,11 +63,12 @@ EmbeddingGemma 2 모델 카드는 배포·사용이 [Gemma Prohibited Use Policy
 
 사용자는 LGPL 라이브러리를 수정·교체하고 수정본을 디버깅하기 위해 필요한 역공학을 할 수 있다.
 NoseOut은 Qt 교체를 막는 서명·무결성 검사를 두지 않는다. 앱을 종료하고 `_internal/PySide6`, `_internal/shiboken6`의
-해당 DLL/PYD를 호환되는 x64·Qt 6.12 ABI 빌드로 교체할 수 있다. 다른 ABI로 변경하면 공개된 앱 소스로 다시 패키징할 수 있다.
+해당 DLL/PYD를 호환되는 x64·Qt 6.12 ABI 빌드로 교체할 수 있다. FFmpeg DLL도 같은 이름의 호환 빌드로 교체할 수 있다. 다른 ABI로 변경하면 공개된 앱 소스로 다시 패키징할 수 있다.
 
 실행 파일 ZIP과 **같은 공개 배포 위치에서** 같은 버전의 `NoseOut-<버전>-corresponding-sources.zip`도 제공해야 한다
 (현재 묶음 이름은 `licenses/corresponding-sources.json`의 `archive`).
-그 묶음에는 사용한 Qt 6.12.0의 qtbase·qtsvg·qtimageformats·qttranslations 및 pyside-setup 공식 소스, certifi 소스·인증서,
+그 묶음에는 사용한 Qt 6.12.0의 qtbase·qtsvg·qtimageformats·qttranslations·qtmultimedia 및 pyside-setup 공식 소스, FFmpeg 9.0.1
+공식 소스와 Qt가 그것을 빌드한 스크립트·옵션(`qt-ffmpeg-build`), certifi 소스·인증서,
 NoseOut 소스·빌드 도구·고정 의존성 목록과 파일별 해시가 들어간다. Qt 소스는 수정하지 않았다.
 Qt 공식 소스의 Windows 빌드 안내와 pyside-setup의 빌드 안내에 따라 MSVC 2022·CMake/Ninja로 호환 라이브러리를 만들 수 있다.
 Qt와 바인딩 소스의 내부 빌드 도구 및 제3자 원문은 원 소스 묶음에 보존되어 있다.
@@ -73,10 +80,13 @@ Qt와 바인딩 소스의 내부 빌드 도구 및 제3자 원문은 원 소스 
 
 공개용 폴더에는 `LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses`, `배포조건.md`, `runtime-setup.json`, `처음 실행.bat`,
 준비 도구와 파일 목록이 있어야 한다.
-HEIC/GPL 코덱·FFmpeg 실행물·독립 Microsoft 런타임 DLL(`msvcp140*`·`vcruntime140*`·`concrt140*`·`vcomp140*`, 자동 준비로
+HEIC/GPL 코덱·FFmpeg 실행 파일(`ffmpeg.exe`, `ffprobe.exe`)·독립 Microsoft 런타임 DLL(`msvcp140*`·`vcruntime140*`·`concrt140*`·`vcomp140*`, 자동 준비로
 생긴 별칭 포함)이 들어 있으면 이 공개 구성과 다른 패키지다.
 `NoseOut.exe`를 한 번이라도 실행했거나 다운로드 도구로 파일을 추가한 폴더를 공개 ZIP 제작에 다시 사용하지 않는다.
 `licenses/Qt-6.12.0`은 `scripts/collect_qt_notices.py`로 공식 소스 묶음에서 고지 원문만 꺼낸 것이다(예제·도구·설정 제외).
+
+공개 전에 정할 것: FFmpeg의 LGPL 허가는 H.264, HEVC, AAC 같은 형식의 특허 사용권을 포함하지 않는다. 배포 지역과 방식에 맞는지
+확인한 뒤 공개한다.
 
 이 문서는 확인한 배포 구성의 라이선스 이행 자료이며 모든 국가의 상표·코덱 특허 또는 모델의 전체 권리에 대한 보증은 아니다.
 실행 파일과 대응 소스를 실제로 공개하는 행위는 이번 준비 작업에 포함되지 않는다.

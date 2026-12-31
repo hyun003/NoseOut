@@ -57,6 +57,44 @@ def test_bundled_qt_notices_are_only_notice_texts():
     assert [p for p in files if not collect.is_notice(PurePosixPath(*p.parts[1:]))] == []
 
 
+def test_playback_parts_have_notices_and_sources():
+    import json
+
+    build = load("build_exe")
+    sources = json.loads((ROOT / "licenses" / "corresponding-sources.json").read_text(encoding="utf-8"))["components"]
+    names = {part["file"] for part in sources}
+    assert {"qtmultimedia-everywhere-src-6.12.0.tar.xz", "ffmpeg-9.0.1.tar.gz", "qt-ffmpeg-build/install-ffmpeg.ps1",
+            "qt-ffmpeg-build/ffmpeg_config_options.txt"} <= names
+    assert all(re.fullmatch(r"[0-9a-f]{64}", part["sha256"]) and part["url"].startswith("https://") for part in sources)
+    assert (ROOT / "licenses" / "FFmpeg-9.0.1" / "COPYING.LGPLv2.1").is_file()
+    notices = ROOT / "licenses" / "Qt-6.12.0" / "qtmultimedia-everywhere-src-6.12.0" / "src" / "3rdparty" / "ffmpeg"
+    assert (notices / "LICENSE.LGPL-2.1-or-later.txt").is_file()
+    assert not build.MULTIMEDIA & set(build.UNUSED_MULTIMEDIA)
+
+
+def test_build_stops_when_playback_files_are_missing_or_other_addons_slip_in(tmp_path, monkeypatch):
+    import importlib.metadata
+
+    build = load("build_exe")
+    listed = {"PySide6_Addons": [f"PySide6/{n}" for n in (*build.MULTIMEDIA, *build.UNUSED_MULTIMEDIA, "Qt6Charts.dll")],
+              "PySide6_Essentials": ["PySide6/Qt6Core.dll"]}
+    monkeypatch.setattr(importlib.metadata, "files", lambda name: listed[name])
+    folder = tmp_path / "_internal" / "PySide6"
+    (folder / "plugins" / "multimedia").mkdir(parents=True)
+    for name in (*build.MULTIMEDIA, "Qt6Core.dll"):
+        (folder / name).write_bytes(b"")
+    (folder / "plugins" / "multimedia" / "windowsmediaplugin.dll").write_bytes(b"")
+    build.keep_only_multimedia(tmp_path)
+    assert not list(tmp_path.rglob("windowsmediaplugin.dll"))
+    (folder / "Qt6Charts.dll").write_bytes(b"")
+    with pytest.raises(SystemExit, match="Qt6Charts"):
+        build.keep_only_multimedia(tmp_path)
+    (folder / "Qt6Charts.dll").unlink()
+    (folder / "avcodec-63.dll").unlink()
+    with pytest.raises(SystemExit, match="avcodec-63"):
+        build.keep_only_multimedia(tmp_path)
+
+
 def test_source_snapshot_leaves_out_internal_documents():
     export = load("export_source")
     internal = {"AGENTS.md", "docs/progress.md", "docs/exe-license-review-20261015.md",
