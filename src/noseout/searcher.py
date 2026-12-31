@@ -158,10 +158,37 @@ class Searcher:
         self.matrix = np.empty((len(rows), DIM), np.float16)
         for i, r in enumerate(rows):
             self.matrix[i] = np.frombuffer(r[3], dtype=np.float16)
-        self.file_kind = dict(self.store.db.execute("SELECT id, kind FROM files"))
+        self.file_kind, self.file_path = {}, {}
+        for file, kind, path in self.store.db.execute("SELECT id, kind, path FROM files"):
+            self.file_kind[file], self.file_path[file] = kind, path.casefold()
+
+    def _still_there(self, file: int, row: int | None) -> tuple[str, str, str | None] | None:
+        """후보가 reload 때 본 그 파일·그 구간이면 (path, kind, info), 아니면 None. 색인은 다른 연결이 바꾸므로 메모리의 번호가
+        옛것일 수 있다. files·segments의 id는 지운 뒤 다시 쓰이므로(AUTOINCREMENT 아님) 번호가 있는 것만으로는 부족하다:
+        경로가 같고, 점수를 매긴 벡터가 지금 그 구간의 벡터와 같아야 한다."""
+        found = self.store.db.execute("SELECT path, kind, info FROM files WHERE id = ?", (file,)).fetchone()
+        if found is None or self.file_path.get(file, found[0].casefold()) != found[0].casefold():
+            return None
+        if row is not None:
+            now = self.store.db.execute("SELECT file, vec FROM segments WHERE id = ?",
+                                        (int(self.row_segment[row]),)).fetchone()
+            if now is None or now[0] != file or now[1] != self.matrix[row].tobytes():
+                return None
+        return found
 
     def search(self, text: str, query_vector: np.ndarray | None, kinds: set[str] | None = None, limit: int = 20,
                z_gate: float = Z_GATE, prefix_last: bool = False, allowed_files: set[int] | None = None) -> list[Hit]:
+        """검색 한 번의 DB 읽기를 한 읽기 트랜잭션으로 묶는다: 도중에 색인이 커밋해도 모든 조회가 같은 시점을 본다."""
+        if self.store.db.in_transaction:
+            return self._search(text, query_vector, kinds, limit, z_gate, prefix_last, allowed_files)
+        self.store.db.execute("BEGIN")
+        try:
+            return self._search(text, query_vector, kinds, limit, z_gate, prefix_last, allowed_files)
+        finally:
+            self.store.db.rollback()      # 읽기만 했다
+
+    def _search(self, text: str, query_vector: np.ndarray | None, kinds: set[str] | None, limit: int, z_gate: float,
+                prefix_last: bool, allowed_files: set[int] | None) -> list[Hit]:
         def allowed(file):
             return ((kinds is None or self.file_kind.get(file) in kinds)
                     and (allowed_files is None or file in allowed_files))
@@ -232,17 +259,22 @@ class Searcher:
             scored[f] = score
 
         hits = []
-        for rank, (f, score) in enumerate(sorted(scored.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]):
+        for f, score in sorted(scored.items(), key=lambda kv: (-kv[1], kv[0])):
+            if len(hits) >= limit:
+                break
             semantic = best.get(f)
+            current = self._still_there(f, semantic[2] if semantic else None)
+            if current is None:
+                continue      # 그 사이 지워졌거나 다시 색인됐다: 이 결과만 뺀다(다음 reload 뒤에 나온다)
+            path, kind, info = current
             kw = keyword.get(f)
             use_meaning = semantic is not None and (semantic[0] >= z_gate or kw is None)
             segment_id = int(self.row_segment[semantic[2]]) if use_meaning else kw[1]
             focus = None
             if self.code:
                 # 이름의 정의는 상위 10개에서만 찾는다: 큰 저장소에서 흔한 이름은 수백 묶음에 있다 (원본과 같음)
-                segment_id, focus = self._code_place(f, segment_id, name if rank < 10 else None, text, words,
+                segment_id, focus = self._code_place(f, segment_id, name if len(hits) < 10 else None, text, words,
                                                      (kw is not None and kw[1] == segment_id) or name is not None)
-            path, kind, info = self.store.db.execute("SELECT path, kind, info FROM files WHERE id = ?", (f,)).fetchone()
             seg_kind, loc, loc_end, stored = self.store.db.execute(
                 "SELECT kind, loc, loc_end, excerpt FROM segments WHERE id = ?", (segment_id,)).fetchone()
             # 단어 발췌는 가리키는 구간에서 나온 것일 때만 (5쪽을 가리키며 2쪽 문장을 보이지 않게)
