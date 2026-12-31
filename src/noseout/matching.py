@@ -4,14 +4,16 @@
 1. 모서리 점마다 주변 밝기 무늬를 뽑아 서로 짝짓고, 짝들이 함께 가리키는 배율과 자리를 찾는다.
 2. 그 자리에 겹쳐 놓고 16픽셀 칸마다 견줘, 무늬가 있는 칸 가운데 같은 칸의 비율을 낸다. 잘린 캡처, 창 테두리, 재생 단추와 자막,
    밝기 차이가 있어도 나머지 칸은 같다.
+3. 여기까지는 밝기만 본다. 거의 같다고 나온 그림은 같은 자리의 색도 견준다: 모양이 같고 색만 다른 도표나 상태 화면은 다른 그림이다.
 numpy와 Pillow만 쓴다. 그림은 메모리에서만 다룬다."""
 
 from __future__ import annotations
 
 import ctypes
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Iterable
 
 import numpy as np
 from PIL import Image
@@ -29,6 +31,19 @@ TRIES = 1500              # 짝 두 개씩 골라 자리를 어림잡아 보는 
 COVER = 0.30              # 캡처의 이만큼은 원본과 겹쳐야 한다. 창 테두리나 바탕만 우연히 맞은 자리를 버린다
 BLOCK = 16
 SAME_BLOCK = 0.70         # 같은 칸으로 볼 상관
+SURE = 0.80               # 이 이상 같으면 색도 견준다
+# 색. 화면이 어둡거나 옅거나 색온도가 조금 다른 것, 압축으로 번진 것은 같은 색으로 본다. 값은 조정용 캡처와 그것을 어둡게·밝게·따뜻하게·
+# 차갑게·옅게 하거나 JPEG 15~60으로 압축한 것, 색상만 돌린 것으로 정했다.
+SHRINK = 4                # 색은 이만큼 줄여 견준다
+COLOR_BLOCK = 0.85        # 무늬가 이만큼 맞는 칸에서만 색을 본다. 반투명한 화면이나 얼굴 영상이 덮인 칸을 거른다
+OTHER_COLOR = 30.0        # 색의 차이가 이보다 크면(0~255 눈금, 밝기를 맞춘 뒤) 다른 색
+RECOLORED = 0.03          # 모양이 이만큼 안으로 비슷하게 맞으면 색이 맞는 쪽을 고른다
+OTHER_BLOCKS = 4          # 다른 색인 칸이 이만큼 있고
+OTHER_SHARE = 0.01        # 본 칸의 이 비율을 넘으면 색이 다른 그림. 움직이는 장면은 0.1초만 어긋나도 몇 칸의 색이 다르다
+STARK = 70.0              # 한 칸이라도 이만큼 다르면 색이 다른 그림: 작은 표시등
+WARMTH = 1.35             # 화면마다 다른 색온도로 볼 채널의 비율
+VIVID = (0.6, 1.5)        # 색의 진하기가 이만큼 달라도 같은 색
+NEUTRAL = 0.12            # 채널이 평균에서 이 비율 안에 있으면 회색: 색온도를 여기서 읽는다
 
 
 @contextmanager
@@ -53,11 +68,16 @@ class Match:
     same: float = 0.0     # 겹친 자리의 무늬 있는 칸 가운데 같은 칸의 비율
     blocks: int = 0       # 같은 칸 수
     cover: float = 0.0    # 캡처에서 원본과 겹친 넓이의 비율
+    colors: bool = True   # 색도 같은지. SURE보다 덜 같으면 견주지 않는다
 
     @property
     def score(self) -> float:
         """겹친 곳이 좁으면 우연히도 같을 수 있다: 같은 칸이 적을수록 낮춘다."""
         return self.same * self.blocks / (self.blocks + 12)
+
+    @property
+    def sure(self) -> bool:
+        return self.score >= SURE and self.colors
 
 
 @dataclass
@@ -67,22 +87,39 @@ class _Level:
     marks: np.ndarray     # (n, 64)
 
 
-def gray(image: Image.Image, side: int) -> np.ndarray:
-    """긴 변이 `side`인 회색 그림."""
-    image = image.convert("L")
+def _sized(image: Image.Image, side: int) -> Image.Image:
     scale = side / max(image.size)
     size = max(1, round(image.width * scale)), max(1, round(image.height * scale))
-    return np.asarray(image.resize(size, Image.Resampling.BILINEAR if scale > 1 else Image.Resampling.BOX if scale < .5
-                                   else Image.Resampling.HAMMING), np.float32)
+    return image.resize(size, Image.Resampling.BILINEAR if scale > 1 else Image.Resampling.BOX if scale < .5 else Image.Resampling.HAMMING)
 
 
-def changed(a: np.ndarray, b: np.ndarray) -> bool:
-    """이어진 두 장면이 다른지. 압축 때문에 흔들린 픽셀은 같은 것으로 보고, 글 한 줄이 더해진 것은 다른 것으로 본다."""
+def gray(image: Image.Image, side: int) -> np.ndarray:
+    """긴 변이 `side`인 회색 그림."""
+    return np.asarray(_sized(image.convert("L"), side), np.float32)
+
+
+@dataclass(frozen=True)
+class Picture:
+    """견줄 원본 한 장."""
+    gray: np.ndarray      # 긴 변이 SIDE
+    colors: np.ndarray    # (높이/SHRINK, 너비/SHRINK, RGB)
+
+    @classmethod
+    def of(cls, image: Image.Image) -> "Picture":
+        return cls(gray(image, SIDE), np.asarray(_sized(image.convert("RGB"), SIDE).reduce(SHRINK)))
+
+
+def changed(a: Picture, b: Picture) -> bool:
+    """이어진 두 장면이 다른지. 압축 때문에 흔들린 픽셀은 같은 것으로 보고, 글 한 줄이 더해지거나 표시등의 색이 바뀐 것은 다른 것으로 본다."""
+    return any(_differ(x, y, side) for x, y, side in ((a.gray, b.gray, BLOCK), (a.colors, b.colors, BLOCK // SHRINK)))
+
+
+def _differ(a: np.ndarray, b: np.ndarray, side: int) -> bool:
     if a.shape != b.shape:
         return True
-    rows, columns = a.shape[0] // BLOCK, a.shape[1] // BLOCK
-    off = np.abs(a[:rows * BLOCK, :columns * BLOCK].astype(np.int16) - b[:rows * BLOCK, :columns * BLOCK])
-    return bool(off.reshape(rows, BLOCK, columns, BLOCK).mean((1, 3)).max(initial=0) > 8)
+    rows, columns = a.shape[0] // side, a.shape[1] // side
+    off = np.abs(a[:rows * side, :columns * side].astype(np.int16) - b[:rows * side, :columns * side])
+    return bool(off.reshape(rows, side, columns, side, -1).mean((1, 3)).max(initial=0) > 8)
 
 
 def _box(a: np.ndarray, radius: int) -> np.ndarray:
@@ -144,11 +181,12 @@ class Capture:
     """캡처 하나. 여러 원본과 견주는 동안 뽑아 둔 점을 다시 쓴다. 여러 스레드가 함께 불러도 된다."""
 
     def __init__(self, image: Image.Image, pool=None):
+        self.image = image.convert("RGB")
         self.levels = list((pool.map if pool else map)(lambda side: _level(gray(image, side)), LEVELS))
 
-    def compare(self, theirs: np.ndarray) -> tuple[Match, "Place | None"]:
-        """`theirs`: 긴 변이 SIDE인 회색 원본. 맞는 자리도 함께 준다: 같은 파일의 다른 장면·쪽은 그 자리에서 바로 견줄 수 있다."""
-        source = _level(theirs.astype(np.float32))
+    def compare(self, theirs: Picture) -> tuple[Match, "Place | None"]:
+        """맞는 자리도 함께 준다: 같은 파일의 다른 장면·쪽은 그 자리에서 바로 견줄 수 있다."""
+        source = _level(theirs.gray.astype(np.float32))
         if len(source.points) < MIN_PAIRS:
             return Match(), None
         found = []
@@ -164,16 +202,35 @@ class Capture:
             rows, best = rows[both], best[both]
             if len(rows) >= MIN_PAIRS:
                 found.append((len(rows), level.gray, level.points[rows], source.points[best]))
-        best_match, best_place, sheet = Match(), None, None
+        places = []
         for _, mine, points, others in sorted(found, key=lambda f: -f[0])[:3]:
             fit = _fit(points, others)
             if fit is not None:
-                place = Place(mine, *fit, source.gray.shape)
-                sheet = sheet or Sheet(source.gray)
-                match = place.compare(sheet)
-                if match.score > best_match.score:
-                    best_match, best_place = match, place
-        return best_match, best_place
+                places.append(Place(self.image, mine, *fit, source.gray.shape))
+        return compare(places, theirs)
+
+
+def compare(places: "list[Place]", theirs: Picture) -> tuple[Match, "Place | None"]:
+    """자리들 가운데 가장 맞는 것."""
+    best, best_place = Match(), None
+    if places:
+        sheet = Sheet(theirs)
+        for place in places:
+            match = place.compare(sheet)
+            if match.score > best.score:
+                best, best_place = match, place
+        if best.score >= SURE:
+            best = replace(best, colors=best_place.same_colors(sheet))
+    return best, best_place
+
+
+def closest(matches: Iterable[Match]) -> Match | None:
+    """가장 맞는 것. 모양이 거의 같은 것이 여럿이면 색까지 같은 것을 고른다."""
+    matches = list(matches)
+    top = max(matches, key=lambda match: match.score, default=None)
+    if top is None or top.score < SURE or top.colors:
+        return top
+    return max((match for match in matches if match.sure and match.score >= top.score - RECOLORED), key=lambda match: match.score, default=top)
 
 
 def _fit(mine: np.ndarray, theirs: np.ndarray) -> tuple[float, np.ndarray] | None:
@@ -220,11 +277,19 @@ def _blocks(a: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return cut, np.sqrt(np.einsum("rcp,rcp->rc", cut, cut))
 
 
+def _cells(colors: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    """줄인 색 그림을 칸마다 (작은 칸 넷, RGB) 평균으로. 칸은 _blocks의 것과 두 픽셀 어긋나지만 색을 보는 데는 상관없다."""
+    rows, columns, half = *shape, BLOCK // SHRINK // 2
+    cut = colors[:rows * 2 * half, :columns * 2 * half].astype(np.float32).reshape(rows, 2, half, columns, 2, half, 3)
+    return cut.mean((2, 5)).transpose(0, 2, 1, 3, 4).reshape(rows, columns, 4, 3)
+
+
 class Place:
     """캡처를 원본의 자리에 맞춰 놓은 것. 원본 픽셀 = scale × 캡처 픽셀 + shift."""
 
-    def __init__(self, mine: np.ndarray, scale: float, shift: np.ndarray, shape: tuple[int, int]):
+    def __init__(self, image: Image.Image, mine: np.ndarray, scale: float, shift: np.ndarray, shape: tuple[int, int]):
         self.shape = shape
+        self._image, self._level, self._fit, self._colors = image, mine.shape, (scale, shift), None
         height, width = shape
         moved = np.asarray(Image.fromarray(mine).transform(
             (width, height), Image.Transform.AFFINE, (1 / scale, 0, -shift[0] / scale, 0, 1 / scale, -shift[1] / scale),
@@ -237,19 +302,52 @@ class Place:
     def compare(self, sheet: "Sheet") -> Match:
         if sheet.shape != self.shape or self.cover < COVER:
             return Match()
+        alike, gain, drawn = self._look(sheet)
+        ratio = self.size / np.maximum(gain * sheet.size, 1e-3)          # 한쪽에만 글자가 있는 칸은 세기가 다르다
+        same = drawn & (alike > SAME_BLOCK) & (ratio > .4) & (ratio < 2.5)
+        return Match(float(same.sum() / max(drawn.sum(), 1)), int(same.sum()), self.cover)
+
+    def _look(self, sheet: "Sheet") -> tuple[np.ndarray, float, np.ndarray]:
+        """(칸마다 무늬의 상관, 캡처의 무늬가 원본보다 센 정도, 무늬가 있는 칸)"""
         alike = np.einsum("rcp,rcp->rc", sheet.pixels, self.pixels) / np.maximum(sheet.size * self.size, 1e-3)
         # 어두운 캡처는 무늬도 옅다: 같은 칸들의 세기 비율로 맞춘 뒤 무늬가 있는 칸을 고른다
         both = self.inside & (alike > SAME_BLOCK) & (sheet.size > 3 * BLOCK)
         gain = float(np.median(self.size[both] / sheet.size[both])) if both.any() else 1.0
-        drawn = self.inside & (np.maximum(sheet.size, self.size / max(gain, .1)) > 5 * BLOCK)
-        ratio = self.size / np.maximum(gain * sheet.size, 1e-3)          # 한쪽에만 글자가 있는 칸은 세기가 다르다
-        same = drawn & (alike > SAME_BLOCK) & (ratio > .4) & (ratio < 2.5)
-        return Match(float(same.sum() / max(drawn.sum(), 1)), int(same.sum()), self.cover)
+        return alike, gain, self.inside & (np.maximum(sheet.size, self.size / max(gain, .1)) > 5 * BLOCK)
+
+    def same_colors(self, sheet: "Sheet") -> bool:
+        gaps = self.color_gaps(sheet)
+        few = (gaps > OTHER_COLOR).sum() < max(OTHER_BLOCKS, OTHER_SHARE * len(gaps))
+        return bool(few and gaps.max(initial=0) < STARK)
+
+    def color_gaps(self, sheet: "Sheet") -> np.ndarray:
+        """무늬가 맞는 칸마다 색이 다른 정도. 덮인 단추와 자막, 창 테두리는 무늬가 맞지 않아 보지 않는다."""
+        alike, gain, drawn = self._look(sheet)
+        look = drawn & (np.abs(alike) > COLOR_BLOCK)         # 색이 바뀌며 바탕보다 밝던 것이 어두워지면 상관이 거꾸로 나온다
+        if self._colors is None:
+            (height, width), (scale, shift) = self.shape, self._fit
+            self._colors = _cells(np.asarray(self._image.resize(self._level[::-1], Image.Resampling.HAMMING).transform(
+                (width, height), Image.Transform.AFFINE, (1 / scale, 0, -shift[0] / scale, 0, 1 / scale, -shift[1] / scale),
+                Image.Resampling.BILINEAR).reduce(SHRINK)), self.inside.shape)
+        mine, theirs = self._colors[look], _cells(sheet.colors, self.inside.shape)[look]          # (칸, 작은 칸 넷, RGB)
+        light, other = mine.mean(2, keepdims=True), theirs.mean(2, keepdims=True)
+        plain = ((np.abs(theirs - other).max(2) < NEUTRAL * other[..., 0]) & (other[..., 0] > 40) & (light[..., 0] > 20))
+        if plain.sum() >= 20:
+            tint = np.median(mine[plain] / light[plain] / (theirs[plain] / other[plain]), axis=0)
+            theirs = theirs * np.clip(tint, 1 / WARMTH, WARMTH)
+            other = theirs.mean(2, keepdims=True)
+        # 캡처의 색 = 진하기 × 원본의 색. 진하기는 밝기나 무늬의 세기가 달라진 만큼과 VIVID 안에서 가장 잘 맞는 값
+        mine, theirs = mine - light, theirs - other
+        gain = max(gain, .2)
+        bright = np.clip(light / np.maximum(other, 1), gain / 2.5, gain * 2.5)
+        fit = (mine * theirs).sum(2, keepdims=True) / np.maximum((theirs * theirs).sum(2, keepdims=True), 1e-3)
+        fit = np.clip(fit, VIVID[0] * np.minimum(bright, gain), VIVID[1] * np.maximum(bright, gain))
+        return np.linalg.norm(mine - fit * theirs, axis=2).max(1, initial=0) / gain
 
 
 class Sheet:
     """원본 한 장을 칸으로 나눠 둔 것. 여러 자리와 견줄 때 다시 쓴다."""
 
-    def __init__(self, theirs: np.ndarray):
-        self.shape = theirs.shape
-        self.pixels, self.size = _blocks(_box(theirs.astype(np.float32), 1))
+    def __init__(self, theirs: Picture):
+        self.shape, self.colors = theirs.gray.shape, theirs.colors
+        self.pixels, self.size = _blocks(_box(theirs.gray.astype(np.float32), 1))

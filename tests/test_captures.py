@@ -1,6 +1,7 @@
 """화면 캡처로 원본 찾기: 견주기(matching), 후보와 확인(captures), 서비스와 검색 창."""
 
 import ctypes
+import io
 import logging
 import os
 import random
@@ -56,6 +57,32 @@ def scene(number: int, size=(1200, 800)) -> Image.Image:
     return image
 
 
+def status(color: str, side: int = 70) -> Image.Image:
+    """설비 상태 화면: 표시등 하나의 색만 뜻이 다르다."""
+    image = slide(11)
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((1080, 560, 1080 + side, 560 + side), color)
+    draw.rectangle((900, 560, 1040, 630), "#1565C0")
+    return image
+
+
+def trend(color: str) -> Image.Image:
+    """선 하나의 색만 다른 꺾은선 그래프."""
+    image = slide(12)
+    heights = np.random.default_rng(3).integers(200, 640, 11).tolist()
+    ImageDraw.Draw(image).line([(700 + 50 * n, height) for n, height in enumerate(heights)], color, 3)
+    return image
+
+
+def recolored(image: Image.Image, turn: int) -> Image.Image:
+    """밝기는 그대로 두고 색상만 돌린 것."""
+    hsv = np.asarray(image.convert("HSV")).copy()
+    hsv[..., 0] = (hsv[..., 0].astype(int) + turn) % 256
+    other = np.asarray(Image.fromarray(hsv, "HSV").convert("RGB")).astype(np.float32)
+    off = np.asarray(image.convert("L"), np.float32) - np.asarray(Image.fromarray(other.astype(np.uint8)).convert("L"), np.float32)
+    return Image.fromarray(np.clip(other + off[..., None], 0, 255).astype(np.uint8))
+
+
 def in_window(image: Image.Image, dark: bool = False) -> Image.Image:
     """재생 창을 통째로 찍은 것: 원본은 작게 들어 있고 둘레에 창과 막대가 있다."""
     out = Image.new("RGB", (1000, 680), "#202020" if dark else "#F0F0F0")
@@ -65,7 +92,7 @@ def in_window(image: Image.Image, dark: bool = False) -> Image.Image:
 
 
 def compare(capture: Image.Image, original: Image.Image) -> matching.Match:
-    return matching.Capture(capture).compare(matching.gray(original, matching.SIDE))[0]
+    return matching.Capture(capture).compare(matching.Picture.of(original))[0]
 
 
 # 견주기
@@ -80,7 +107,7 @@ def compare(capture: Image.Image, original: Image.Image) -> matching.Match:
     lambda image: in_window(image, dark=True)], ids=["그대로", "작게", "일부만", "어둡게", "창째로", "어두운 창째로"])
 def test_a_capture_matches_its_own_slide_and_not_another_with_the_same_layout(change):
     capture = matching.Capture(change(slide(7)))
-    scores = {n: capture.compare(matching.gray(slide(n), matching.SIDE))[0].score for n in (6, 7, 8)}
+    scores = {n: capture.compare(matching.Picture.of(slide(n)))[0].score for n in (6, 7, 8)}
     assert scores[7] >= captures.SURE
     assert max(scores[6], scores[8]) < captures.SHOWN
 
@@ -99,12 +126,14 @@ def test_pictures_without_any_pattern_match_nothing(image):
 
 
 def test_only_real_changes_between_two_frames_count():
-    base = matching.gray(slide(3), matching.SIDE).astype(np.uint8)
-    noise = np.random.default_rng(0).integers(-3, 4, base.shape)
-    assert not matching.changed(base, np.clip(base + noise, 0, 255).astype(np.uint8))
+    base = matching.Picture.of(slide(3))
+    noise = np.random.default_rng(0).integers(-3, 4, (720, 1280, 3))
+    assert not matching.changed(base, matching.Picture.of(Image.fromarray(np.clip(np.asarray(slide(3)) + noise, 0, 255).astype(np.uint8))))
     one_line_more = slide(3)
     ImageDraw.Draw(one_line_more).text((90, 640), "one more line", "#222222", ImageFont.load_default(28))
-    assert matching.changed(base, matching.gray(one_line_more, matching.SIDE).astype(np.uint8))
+    assert matching.changed(base, matching.Picture.of(one_line_more))
+    lamps = [status(color) for color in ("#C62828", "#2A7E2E")]           # 회색으로 보면 같은 빨강과 초록
+    assert matching.changed(*map(matching.Picture.of, lamps))
 
 
 def test_matrix_threads_are_given_back():
@@ -117,6 +146,80 @@ def test_matrix_threads_are_given_back():
         assert count() == 1
         raise KeyError
     assert count() == before
+
+
+# 색
+
+
+def jpeg(image: Image.Image, quality: int) -> Image.Image:
+    data = io.BytesIO()
+    image.save(data, "JPEG", quality=quality)
+    return Image.open(data).convert("RGB")
+
+
+def tinted(image: Image.Image, *by: float) -> Image.Image:
+    return Image.fromarray(np.clip(np.asarray(image, np.float32) * by, 0, 255).astype(np.uint8))
+
+
+@pytest.mark.parametrize("change", [
+    lambda image: image,
+    lambda image: ImageEnhance.Brightness(image).enhance(.4),
+    lambda image: ImageEnhance.Brightness(image).enhance(1.15),
+    lambda image: Image.blend(image, Image.new("RGB", image.size, "white"), .25),
+    lambda image: ImageEnhance.Contrast(image).enhance(.7),
+    lambda image: tinted(image, 1, .93, .8),
+    lambda image: tinted(image, .9, 1, 1.05),
+    lambda image: jpeg(image, 40),
+    lambda image: jpeg(ImageEnhance.Brightness(image.resize((700, image.height * 700 // image.width))).enhance(.7), 60),
+    lambda image: in_window(image, dark=True)],
+    ids=["그대로", "어둡게", "밝게", "옅게", "대비 낮게", "따뜻하게", "차갑게", "압축", "작고 어둡고 압축", "어두운 창째로"])
+@pytest.mark.parametrize("original", [scene(4, (1280, 720)), status("#C62828")], ids=["사진", "상태 화면"])
+def test_a_darker_warmer_or_compressed_capture_is_still_the_same_picture(original, change):
+    assert compare(change(original), original).sure is True          # numpy의 bool이면 JSON에 쓰지 못한다
+
+
+@pytest.mark.parametrize("original, other", [
+    (scene(4), recolored(scene(4), 85)),
+    (scene(4), recolored(scene(4), 43)),
+    (scene(4), scene(4).convert("L").convert("RGB")),
+    (scene(4), tinted(scene(4).convert("L").convert("RGB"), 1, .8, .95)),
+    (status("#C62828"), status("#2A7E2E")),
+    (status("#FBC02D"), status("#2A7E2E")),
+    (status("#C62828", 20), status("#2A7E2E", 20)),
+    (trend("#1565C0"), trend("#E67E22")),
+    (status("#C62828"), status("#5E5E5E"))],
+    ids=["색상만 돌린 사진", "색상을 조금 돌린 사진", "회색 사진", "한 색으로 물들인 사진", "빨간 등과 초록 등", "노란 등과 초록 등", "작은 등", "가는 선", "켜진 등과 꺼진 등"])
+def test_the_same_shapes_in_other_colors_are_only_alike(original, other):
+    for capture, source in ((other, original), (original, other), (ImageEnhance.Brightness(other).enhance(.6), original)):
+        match = compare(capture, source)
+        assert match.score >= captures.SURE and match.sure is False
+
+
+def test_a_picture_in_other_colors_is_shown_as_alike_below_the_real_one(shelf):
+    """QA에서 나온 것: 모양이 같고 색만 다른 그림을 붙이면 원본으로 확정해 보였다."""
+    shelf.photo("chart.png", scene(4), 0)
+    hit, = shelf.find(recolored(scene(4), 85)).ordered()
+    assert not hit.sure and "비슷한 그림" in app.captured_place(hit)
+    shelf.photo("recolored.png", recolored(scene(4), 85), 0)
+    assert [(Path(hit.path).name, hit.sure) for hit in shelf.find(recolored(scene(4), 85)).ordered()] == [("recolored.png", True), ("chart.png", False)]
+    assert [(Path(hit.path).name, hit.sure) for hit in shelf.find(scene(4)).ordered()] == [("chart.png", True), ("recolored.png", False)]
+
+
+def test_the_page_and_the_time_with_the_right_color_are_chosen(shelf):
+    red, green = status("#C62828"), status("#2A7E2E")
+    pages = [slide(1), red, green, slide(2)]
+    pages[0].save(shelf.folder / "status.pdf", "PDF", save_all=True, append_images=pages[1:])
+    file = shelf.add("status.pdf", "pdf", {"pages": 4})
+    for at in range(1, 5):
+        shelf.store.add_segment(file, "page_image", "image", at, vector=unit(0))
+    shelf.store.commit()
+    shelf.film("status.mp4", [(0, slide(1)), (40, red), (100, green), (160, slide(2))], 240.0, 0)
+    for picture, page, start, end in ((red, 2, 40, 100), (green, 3, 100, 160)):
+        hits = {hit.kind: hit for hit in shelf.find(ImageEnhance.Brightness(picture).enhance(.8)).ordered()}
+        assert hits["pdf"].loc == page and hits["pdf"].sure
+        assert hits["video"].sure and [(m.start, m.end) for m in hits["video"].moments] == [(start, end)]
+    hits = shelf.find(status("#FBC02D")).ordered()
+    assert hits and not any(hit.sure for hit in hits)
 
 
 # 후보와 확인. 벡터는 진짜 모델 대신 그림마다 정해 둔 것을 쓴다
@@ -162,7 +265,7 @@ class Shelf:
     def film(self, name: str, shots: list[tuple[float, Image.Image]], duration: float, seed: int) -> None:
         """`shots`: (시작 시각, 그림). 색인은 비슷한 장면을 합치므로 구간 하나뿐이다."""
         (self.folder / name).write_bytes(b"film")
-        self.films[str(self.folder / name)] = [(at, matching.gray(image, matching.SIDE).astype(np.uint8)) for at, image in shots]
+        self.films[str(self.folder / name)] = [(at, matching.Picture.of(image)) for at, image in shots]
         self.store.add_segment(self.add(name, "video", {"duration": duration}), "frame", "image", 0.0, vector=unit(seed), loc_end=duration)
         self.store.commit()
 
@@ -174,7 +277,8 @@ class Shelf:
             if should_stop():
                 raise captures.Stopped
             seen = at // 10 * 10 if keys_only else at
-            yield at, next(picture for begin, picture in reversed(shots) if begin <= seen)
+            picture = next(picture for begin, picture in reversed(shots) if begin <= seen)
+            yield at, picture.gray.astype(np.uint8), picture.colors
             at += step
 
     def find(self, capture: Image.Image, seed: int | None = 0, text: str = "", **options) -> captures.Finder:
@@ -286,11 +390,11 @@ def test_a_real_video_is_read_without_writing_anything(tmp_path):
                     "-r", "10", "-g", "100", str(film)], check=True)
     before = sorted(tmp_path.rglob("*"))
     every = list(media.scan(str(film), 0.0, 24.0, 1.0, 800, False))
-    assert [round(at) for at, _ in every] == list(range(24)) and every[0][1].shape == (450, 800)
+    assert [round(at) for at, *_ in every] == list(range(24)) and every[0][1].shape == (450, 800) and every[0][2].shape == (113, 200, 3)
     part = list(media.scan(str(film), 9.0, 2.0, 1.0, 800, False))
-    assert part[0][0] == 9.0 and not matching.changed(part[0][1], every[9][1])
+    assert part[0][0] == 9.0 and not matching.changed(matching.Picture(*part[0][1:]), matching.Picture(*every[9][1:]))
     keys = list(media.scan(str(film), 0.0, 24.0, 2.0, 800, True))
-    assert keys and not matching.changed(keys[0][1], every[0][1])
+    assert keys and not matching.changed(matching.Picture(*keys[0][1:]), matching.Picture(*every[0][1:]))
     assert sorted(tmp_path.rglob("*")) == before
 
     store = IndexStore(tmp_path / "index.sqlite")
@@ -605,6 +709,8 @@ def test_alike_and_missing_results_are_said(window):
     window.show_capture_results(window.request, [film(sure=False), page(sure=False)], "", True)
     rows = [window.list.item(i).data(app.ROW) for i in range(window.list.count())]
     assert [row.right for row in rows] == ["비슷한 장면 · 32:10", "비슷한 쪽 · 18쪽"]
+    read = [window.list.item(i).data(Qt.ItemDataRole.AccessibleTextRole) for i in range(2)]       # 화면 읽기 프로그램에도
+    assert all(row.right in text for row, text in zip(rows, read))
     assert window.status.text().startswith("비슷한 것 2개를 찾았습니다.")
     window.show_capture_results(window.request, [], "FFmpeg가 없어 영상은 찾지 못했습니다.", True)
     assert window.status.text() == "이 캡처와 같은 장면이나 쪽을 찾지 못했습니다. FFmpeg가 없어 영상은 찾지 못했습니다."
