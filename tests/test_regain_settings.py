@@ -73,7 +73,7 @@ def act(lab, change):  # noqa: F811
         lab.app._persist()
 
 
-ENTRIES = ["add-folder", "add-exclusion", "add-code", "add-name", "add-file", "watch", "editor", "rescan", "index", "save"]
+ENTRIES = ["add-folder", "add-exclusion", "add-code", "add-name", "add-file", "theme", "watch", "editor", "rescan", "index", "save"]
 MADE = {"theme": ("theme", "light"), "watch": ("watch", True), "editor": ("code_editor", "")}
 
 
@@ -147,7 +147,7 @@ def test_lock_that_comes_back_right_after_the_settings_are_read(lost, monkeypatc
     assert lost.settings_path.read_bytes() == lost.disk and not copies(lost)
 
 
-@pytest.mark.parametrize("change", ["add-folder"])
+@pytest.mark.parametrize("change", ["add-folder", "theme"])
 def test_damaged_file_that_is_repaired_just_before_saving(lost, monkeypatch, change):
     """깨진 줄 알고 저장하려는 순간 동기화 프로그램 등이 온전한 파일로 바꿔 놓는다: 덮어쓰지 않는다."""
     lost.unlock()
@@ -181,3 +181,115 @@ def test_damaged_file_is_replaced_after_exactly_its_content_is_kept(lost):
     act(lost, "add-folder")
     assert app.Settings.read(lost.settings_path).folders == [lost.dirs["fresh"]]
     assert (lost.base / "settings.json.bad").read_bytes() == b"{broken" and copies(lost) == ["settings.json.bad"]
+
+
+# 사용자가 바꾼 것과 바꾸지 않은 것
+
+
+def test_input_that_is_not_applied_yet_survives(lost):
+    """설정 창에서 고르고 적용하기 전에 폴더를 추가한다: 손댄 입력은 남고, 손대지 않은 입력은 저장돼 있던 값이 된다."""
+    dialog = lost.app.preferences
+    dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("light"))
+    dialog.start_mode.setCurrentIndex(1)
+    dialog.start_mode.setCurrentIndex(0)
+    dialog.speech_box.setChecked(False)
+    dialog.speech_box.setChecked(True)              # 기본값으로 되돌렸어도 사용자가 고른 것이다(저장돼 있던 값은 끔)
+    lost.unlock()
+    act(lost, "add-folder")
+    values = dialog.values()
+    assert (values["theme"], values["transcribe"], values["result_view"]) == ("light", True, "grid")
+    assert dialog.pending() and dialog.apply_button.isEnabled()
+    assert app.Settings.read(lost.settings_path).theme == "dark"            # 아직 적용하지 않았다
+    dialog.apply_button.click()
+    now = app.Settings.read(lost.settings_path)
+    assert (now.theme, now.transcribe, now.result_view, now.start_in_tray) == ("light", True, "grid", False)
+    assert now.folders == [*lost.saved.folders, lost.dirs["fresh"]] and not dialog.pending()
+
+
+def test_apply_itself_brings_the_settings_back(lost):
+    dialog = lost.app.preferences
+    dialog.speech_box.setChecked(False)
+    dialog.speech_box.setChecked(True)
+    dialog.view_box.setCurrentIndex(dialog.view_box.findData("grid"))
+    dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("light"))
+    assert dialog.apply_button.isEnabled()
+    dialog.warn = lambda title, text: None
+    dialog.apply_button.click()                      # 아직 잠겨 있다: 입력은 그대로 남는다
+    assert dialog.values()["theme"] == "light" and dialog.pending()
+    lost.unlock()
+    dialog.apply_button.click()
+    now = app.Settings.read(lost.settings_path)
+    assert (now.theme, now.result_view, now.transcribe, now.watch) == ("light", "grid", True, False)
+    assert now.folders == lost.saved.folders
+
+
+def test_cancelled_input_does_not_come_back(lost):
+    dialog = lost.app.preferences
+    dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("light"))
+    dialog.cancel_button.click()
+    lost.unlock()
+    act(lost, "add-folder")
+    assert dialog.values()["theme"] == "dark" and not dialog.pending()
+
+
+@pytest.mark.parametrize("stored, chosen", [(True, [False]), (False, [False, True])])
+@pytest.mark.parametrize("then", ["add-folder", "theme", "rescan"])
+def test_automatic_updates_switched_while_locked(lost, stored, chosen, then):
+    lost.unlock()
+    lost.saved.watch = stored
+    lost.saved.save(lost.settings_path)
+    with locked(lost.settings_path):
+        for on in chosen:
+            lost.app.folders.watch_box.setChecked(on)
+        assert lost.app.settings.watch == chosen[-1] and lost.app.settings_lost
+        assert "다음에 설정을 저장할 때" in lost.app.window.notice.text()
+    act(lost, then)
+    assert lost.app.folders.watch_box.isChecked() == lost.app.settings.watch == lost.app.watch.enabled == chosen[-1]
+    assert app.Settings.read(lost.settings_path).watch == chosen[-1]
+
+
+@pytest.mark.parametrize("shown", ["small", "large", "hidden"])
+def test_window_that_was_not_moved_goes_back_to_the_stored_place(lost, monkeypatch, shown):
+    """창을 띄우기만 했다: 되살린 뒤 테마를 적용하고, 숨기고, 꺼도 저장돼 있던 자리가 남는다."""
+    window = lost.app.window
+    monkeypatch.setattr(app, "SETTLE_SECONDS", 0.0, raising=False)
+    window._settled_at = 0.0
+    if shown == "large":
+        window.open_preview()
+    elif shown == "hidden":
+        window.hide()
+    lost.unlock()
+    act(lost, "theme")
+    want = (lost.saved.window_small, lost.saved.window_large)
+
+    def stored():
+        now = app.Settings.read(lost.settings_path)
+        return now.window_small, now.window_large
+
+    assert stored() == want
+    window.summon()
+    if shown == "large":
+        window.close_preview()
+    x, y, w, h = prefs.fit_rect(want[0], app.screen_rects(), app.SMALL_SIZE)
+    assert window.geometry().getRect() == (x, y, w, h)
+    window.hide()
+    assert stored() == want
+    lost.close()
+    assert stored() == want
+
+
+def test_window_the_user_moved_wins(lost):
+    window = lost.app.window
+    window._settled_at = 0.0
+    window.setGeometry(30, 60, 640, 520)             # 옮기고 크기를 바꿨다. 미리보기는 열지 않았다
+    lost.unlock()
+    act(lost, "add-folder")
+    assert window.geometry().getRect() == (30, 60, 640, 520)
+    window.hide()
+    now = app.Settings.read(lost.settings_path)
+    assert now.window_small == [30, 60, 640, 520] and now.window_large == lost.saved.window_large
+    window.summon()
+    window._settled_at = 0.0
+    window.setGeometry(44, 66, 640, 520)                              # 되살린 뒤에 옮긴 것도 남는다
+    window.hide()
+    assert app.Settings.read(lost.settings_path).window_small == [44, 66, 640, 520]

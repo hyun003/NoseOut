@@ -52,6 +52,7 @@ THEMES = {"system": "시스템 설정 따르기", "light": "밝게", "dark": "�
 VIEWS = {"list": "목록", "grid": "그림 격자"}          # 검색 결과의 보기
 SMALL_SIZE, LARGE_SIZE = (560, 460), (960, 640)      # 검색 창의 기본 크기: 처음, 미리보기를 열었을 때
 OLD_SIZES = ([820, 540], [1180, 760])                # 창이 둘이던 때의 기본 크기: 사용자가 정한 크기가 아니다
+SETTLE_SECONDS = 0.5      # 창을 띄우거나 놓은 뒤 Windows가 자리를 다듬는 시간
 STATS_MS = 3000           # 분석·등록 중 색인 현황을 다시 세는 간격
 POLL_MS = 1000            # USN 변경 기록을 읽는 간격 (이름 목록, ntfs.py)
 NAME_METHODS = {"auto": "자동 (변경 기록 사용, 권한 요청 없음)", "ntfs": "빠른 NTFS (처음 등록에 관리자 권한)",
@@ -762,6 +763,10 @@ class SearchWindow(QWidget):
         self.picked: str | None = None   # 사용자가 고른 결과의 경로 (다시 그려도 유지)
         self._wide_from: tuple | None = None     # 넓히기 전 자리와 넓힌 자리: 옮기지 않았으면 닫을 때 제자리로
         self._placing = False            # 창 크기를 코드가 바꾸는 중
+        self._settled_at = 0.0           # 코드가 창을 놓거나 띄운 뒤 Windows가 자리를 다듬는 동안(이 시각까지)의 변화는 사용자가 한 것이 아니다
+        self._placed: dict[str, list[int]] = {}
+        self.adjusted: set[str] = set()  # 사용자가 옮기거나 크기를 바꾼 것 (small | large)
+        self._restored: set[str] = set() # 나중에 되살린 자리(restore_geometry). 사용자가 옮기기 전에는 저장값을 그대로 둔다
         self.code_editor = ""            # 코드 결과를 열 편집기 (설정)
         self.index_info: dict = {}       # 색인·작업 상태 (결과 없음 안내, App._update_jobs)
         self.geometries: dict[str, list[int]] = {"small": [], "large": []}   # 창을 닫을 때 저장, 다음 실행 때 복원
@@ -1257,6 +1262,9 @@ class SearchWindow(QWidget):
             small, placed = self._wide_from
             if (self.x_y()) != tuple(placed):       # 넓은 동안 옮겼으면 옮긴 자리에서 작아진다
                 small = [*self.x_y(), *small[2:]]
+                if "large" in self.adjusted:
+                    self.adjusted.add("small")
+                    self._restored.discard("small")
             small = list(prefs.fit_rect(small, screen_rects(), SMALL_SIZE))
             self._place(small)
             self.geometries["small"] = small
@@ -1272,10 +1280,16 @@ class SearchWindow(QWidget):
 
     def _place(self, rect) -> None:
         self._placing = True
+        self._settled_at = time.monotonic() + SETTLE_SECONDS
         try:
             self.setGeometry(*rect)
         finally:
             self._placing = False
+        self._note_placed()
+
+    def _note_placed(self) -> None:
+        g = self.geometry()
+        self._placed["large" if self.expanded else "small"] = [g.x(), g.y(), g.width(), g.height()]
 
     def apply_geometry(self) -> None:
         """시작할 때: 저장한 작은 창의 자리. 사용자가 바꾸지 않은 옛 기본 크기는 새 기본 크기로."""
@@ -1289,29 +1303,50 @@ class SearchWindow(QWidget):
         else:
             self.resize(*SMALL_SIZE)
 
+    def restore_geometry(self, saved: dict[str, list[int]]) -> None:
+        """이미 띄운 뒤에 설정을 되살렸을 때: 사용자가 옮기지 않은 것은 저장해 둔 자리로 돌린다."""
+        self._restored = {name for name in saved if name not in self.adjusted}
+        self.geometries.update({name: list(saved[name]) for name in self._restored})
+        if "small" in self._restored and self.geometries["small"]:
+            if not self.expanded:
+                self.apply_geometry()
+            elif self._wide_from is not None:      # 미리보기를 닫을 때 돌아갈 자리
+                self._wide_from = (list(self.geometries["small"]), self._wide_from[1])
+
     def reset_geometry(self) -> None:
         """설정 > 화면의 기본값: 저장한 크기·위치를 지우고 기본 크기로 화면 가운데에 둔다."""
         self.close_preview()
         self.geometries = {"small": [], "large": []}
+        self._restored = set()
         self._place(prefs.fit_rect([], screen_rects(), SMALL_SIZE))
 
-    def _remember_geometry(self, hiding: bool = False) -> None:
+    def _remember_geometry(self, hiding: bool = False, changed: bool = False) -> None:
         # 숨기는 중(hideEvent)에는 isVisible이 이미 거짓이다: 옮기지 않고 닫아도 지금 자리를 남긴다
         if (hiding or self.isVisible()) and not self._placing and self.windowState() == Qt.WindowState.WindowNoState:
-            g = self.geometry()
-            self.geometries["large" if self.expanded else "small"] = [g.x(), g.y(), g.width(), g.height()]
+            g, name = self.geometry(), "large" if self.expanded else "small"
+            now = [g.x(), g.y(), g.width(), g.height()]
+            if time.monotonic() < self._settled_at:
+                self._placed[name] = now
+            elif changed and now != self._placed.get(name):      # 창이 옮겨졌다는 이벤트가 왔다
+                self.adjusted.add(name)
+                self._restored.discard(name)
+            if name not in self._restored:
+                self.geometries[name] = now
 
     def moveEvent(self, event):  # noqa: N802
         super().moveEvent(event)
-        self._remember_geometry()
+        self._remember_geometry(changed=True)
 
     def resizeEvent(self, event):  # noqa: N802
         super().resizeEvent(event)
-        self._remember_geometry()
+        self._remember_geometry(changed=True)
         self._thumb_timer.start()
 
     def showEvent(self, event):  # noqa: N802
+        self._settled_at = time.monotonic() + SETTLE_SECONDS
         super().showEvent(event)
+        if "small" not in self.adjusted:
+            self._note_placed()
         square_corners(self)
 
     def hideEvent(self, event):  # noqa: N802
@@ -2116,6 +2151,7 @@ class SettingsDialog(QDialog):
         self.open_folder = opener.open_folder
         self.base: Path | None = None
         self._loading = False
+        self.touched: set[str] = set()  # 연 뒤로 사용자가 손댄 입력 (values의 이름)
 
         # 일반
         general = Page()
@@ -2219,10 +2255,11 @@ class SettingsDialog(QDialog):
 
         self.hotkey_default.clicked.connect(
             lambda: self.hotkey_edit.setKeySequence(QKeySequence(self._qt_sequence(hotkey.DEFAULT))))
-        for signal in (self.hotkey_edit.keySequenceChanged, self.launch_box.toggled, self.speech_box.toggled, self.start_mode.currentIndexChanged,
-                       self.theme_box.currentIndexChanged, self.view_box.currentIndexChanged,
-                       self.reset_window_box.toggled):
-            signal.connect(self._edited)
+        for name, signal in (("hotkey", self.hotkey_edit.keySequenceChanged), ("launch_at_login", self.launch_box.toggled),
+                             ("transcribe", self.speech_box.toggled), ("start_in_tray", self.start_mode.currentIndexChanged),
+                             ("theme", self.theme_box.currentIndexChanged), ("result_view", self.view_box.currentIndexChanged),
+                             ("reset_window", self.reset_window_box.toggled)):
+            signal.connect(lambda *_args, name=name: self._edited(name))
         self.ok_button.clicked.connect(self.accept)
         self.cancel_button.clicked.connect(self.reject)
         self.apply_button.clicked.connect(self.apply_now)
@@ -2245,16 +2282,23 @@ class SettingsDialog(QDialog):
     def _qt_sequence(text: str) -> str:
         return "+".join("Meta" if p.strip().lower() == "win" else p.strip() for p in text.split("+"))
 
-    def load(self, settings: Settings) -> None:
-        """적용된 설정으로 입력을 되돌린다(열 때, 취소, 적용 성공 뒤)."""
+    def _fill(self, values: dict) -> None:
+        self.hotkey_edit.setKeySequence(QKeySequence(self._qt_sequence(values["hotkey"])))
+        self.launch_box.setChecked(values["launch_at_login"])
+        self.start_mode.setCurrentIndex(1 if values["start_in_tray"] else 0)
+        self.speech_box.setChecked(values["transcribe"])
+        self.theme_box.setCurrentIndex(max(0, self.theme_box.findData(values["theme"])))
+        self.view_box.setCurrentIndex(max(0, self.view_box.findData(values["result_view"])))
+        self.reset_window_box.setChecked(values["reset_window"])
+
+    def load(self, settings: Settings, keep_touched: bool = False) -> None:
+        """적용된 설정으로 입력을 되돌린다(열 때, 취소, 적용 성공 뒤). keep_touched: 사용자가 손댄 입력은 남긴다(설정을 되살렸을 때)."""
+        if not keep_touched:
+            self.touched.clear()
+        now = self.values()
         self._loading = True
-        self.hotkey_edit.setKeySequence(QKeySequence(self._qt_sequence(settings.hotkey)))
-        self.launch_box.setChecked(settings.launch_at_login)
-        self.start_mode.setCurrentIndex(1 if settings.start_in_tray else 0)
-        self.speech_box.setChecked(settings.transcribe)
-        self.theme_box.setCurrentIndex(max(0, self.theme_box.findData(settings.theme)))
-        self.view_box.setCurrentIndex(max(0, self.view_box.findData(settings.result_view)))
-        self.reset_window_box.setChecked(False)
+        self._fill({**{name: getattr(settings, name) for name in now if name != "reset_window"}, "reset_window": False,
+                    **{name: now[name] for name in self.touched}})
         self._loading = False
         self._show_startup_state(settings)
         self._show_speech_state()
@@ -2276,9 +2320,11 @@ class SettingsDialog(QDialog):
     def pending(self) -> bool:
         return self.values() != self.applied_values()
 
-    def _edited(self, *_args) -> None:
+    def _edited(self, name: str = "") -> None:
         if self._loading:
             return
+        if name:
+            self.touched.add(name)
         problem = prefs.hotkey_problem(self.values()["hotkey"])
         self.hotkey_note.setText(problem or "Ctrl·Alt·Win 중 하나 이상과 글자·숫자·F1~F12·Space 등을 함께 누르세요. "
                                  "다른 프로그램이 쓰는 조합이면 적용할 때 알려 주고 기존 단축키를 유지합니다.")
@@ -2346,13 +2392,7 @@ class SettingsDialog(QDialog):
                 + "\n\n검색 범위·제외 규칙·개별 분석 파일·색인은 바꾸지 않습니다. '적용' 또는 '확인'을 눌러야 반영됩니다.")
         if not self.confirm("기본값 복원", text):
             return False
-        self.hotkey_edit.setKeySequence(QKeySequence(self._qt_sequence(after["hotkey"])))
-        self.launch_box.setChecked(after["launch_at_login"])
-        self.start_mode.setCurrentIndex(1 if after["start_in_tray"] else 0)
-        self.speech_box.setChecked(after["transcribe"])
-        self.theme_box.setCurrentIndex(self.theme_box.findData(after["theme"]))
-        self.view_box.setCurrentIndex(self.view_box.findData(after["result_view"]))
-        self.reset_window_box.setChecked(after["reset_window"])
+        self._fill(after)
         return True
 
     # 색인 현황
@@ -2464,6 +2504,7 @@ class App(QObject):
         self.settings_path = base / "settings.json"
         # settings.json을 읽지 못했고 그 뒤로 사용자가 설정을 저장한 적이 없다: "locked"(열지 못함) | "damaged"(내용이 깨짐)
         self.settings_lost = ""
+        self._unsaved: dict = {}       # 그 사이 사용자가 바꿔 지금 적용했지만 저장하지 못한 것. 되살린 설정보다 우선한다
         settings_notice = ""
         try:
             self.settings = Settings.read(self.settings_path)
@@ -2708,7 +2749,8 @@ class App(QObject):
         self.settings_lost = "locked" if problem.data is None else "damaged"
         if problem.data is None:
             return (f"{head} 원래 파일은 그대로 두었습니다. 다른 프로그램이 쓰는 중일 수 있으니 NoseOut을 끄고 다시 켜 보세요. "
-                    "그 사이 파일이 열리면, 설정을 바꿀 때 원래 설정을 되살리고 이번 변경을 더해 저장합니다.")
+                    "끄지 않아도 파일이 열린 뒤 설정을 바꾸면 원래 설정을 되살립니다. 그때까지 직접 바꾼 것은 그대로 두고 함께 "
+                    "저장합니다.")
         try:
             kept = prefs.keep_copy(self.settings_path, problem.data)
         except OSError as error:
@@ -2719,8 +2761,9 @@ class App(QObject):
         return (f"{head} 원래 파일은 설정 폴더에 {kept.name} 파일로 보관했습니다. 색인은 그대로 있으니 검색 폴더와 제외 폴더를 "
                 "다시 고르면 이어서 쓸 수 있습니다.")
 
-    def _regain_settings(self) -> bool:
-        """켤 때 읽지 못한 설정 파일이 이제 읽히면 그것을 지금 설정으로 삼는다."""
+    def _regain_settings(self, **now) -> bool:
+        """켤 때 읽지 못한 설정 파일이 이제 읽히면 그것을 지금 설정으로 삼는다. 읽지 못한 사이 사용자가 바꾼 것(_unsaved, 설정 창에서 손댄
+        입력, 옮긴 창)과 지금 바꾸는 것(`now`)이 저장돼 있던 것보다 우선이고, 바꾸지 않은 것은 저장돼 있던 값이다."""
         if not self.settings_lost or not self.settings_path.exists():
             return False
         try:
@@ -2729,22 +2772,24 @@ class App(QObject):
             self.settings_lost = "locked" if problem.data is None else "damaged"
             return False
         log.info("settings became readable")
-        before, self.settings = self.settings, saved
-        self.settings_lost = ""
+        before, self.settings = self.settings, replace(saved, **{**self._unsaved, **now})
+        self.settings_lost, self._unsaved = "", {}
         self.window.notice.hide()
-        self.window.code_editor = saved.code_editor
-        self.window.set_view(saved.result_view)
+        self.window.code_editor = self.settings.code_editor
+        if self.window.view_mode.currentData() == before.result_view:
+            self.window.set_view(saved.result_view)
+        self.window.restore_geometry({"small": saved.window_small, "large": saved.window_large})
         apply_theme(self.qt, saved.theme)
-        self.folders.show_scope(saved)
-        self.preferences.load(saved)
+        self.folders.show_scope(self.settings)
+        self.preferences.load(self.settings, keep_touched=True)
         if self.hotkey_live and not self.hotkey.change(saved.hotkey):
             self._hotkey_notice()
         elif not self.hotkey_live:
             self.hotkey.text = saved.hotkey
         self._extra_changed()
         self._scope_changed()
-        if saved.watch != before.watch:
-            self.watch.set_enabled(saved.watch)
+        if self.settings.watch != before.watch:
+            self.watch.set_enabled(self.settings.watch)
         if saved.transcribe != before.transcribe:
             self._speech_toggled()
         return True
@@ -2754,7 +2799,7 @@ class App(QObject):
         if self.settings_lost and self.settings_path.exists():
             self._give_up_damaged()
         settings.save(self.settings_path)
-        self.settings_lost = ""
+        self.settings_lost, self._unsaved = "", {}
 
     def _give_up_damaged(self) -> None:
         """덮어써도 되는지 쓰기 직전에 다시 본다. 되살리려고 읽은 뒤에 잠금이 풀렸을 수 있으므로 앞의 판정을 믿지 않는다. 지금 읽은 내용이 깨져
@@ -2839,10 +2884,13 @@ class App(QObject):
         (앱 시작·자동 실행·범위 변경 때는 요청하지 않는다). method: 이번만 다른 방식(폴더 순회로 전체 확인).
         설정을 읽지 못해 범위가 빈 동안에는 맞추지 않는다: 맞추면 등록해 둔 이름이 모두 지워진다."""
         if self.settings_lost:
+            changed = bool(self._unsaved)
             if not self._regain_settings():
                 how = "검색 폴더를 다시 고르면 맞춥니다." if self.settings_lost == "damaged" else "설정 파일이 열린 뒤 다시 누르세요."
                 self.folders.name_state.setText(f"이름 목록: 설정을 읽지 못해 맞추지 않았습니다(등록해 둔 이름은 그대로). {how}")
                 return
+            if changed:
+                self._persist()    # 읽지 못한 사이 바꾼 것을 되살린 설정과 함께 남긴다
         self.name_job = {"state": "checking", "added": 0}
         self._update_jobs()
         options = {"method": method or self.settings.name_method, "prompt": prompt, "force": force}
@@ -3007,13 +3055,23 @@ class App(QObject):
         self.folders.show_scope(self.settings)
         return new is self.settings
 
+    def _apply_now(self, **values) -> None:
+        """범위가 아닌 설정: 저장하지 못해도 지금 적용한다. 설정 파일을 아직 읽지 못했으면 기억해 두었다가 되살린 설정에 얹는다."""
+        if not self._regain_settings(**values):
+            self.settings = replace(self.settings, **values)
+            if self.settings_lost:
+                self._unsaved.update(values)
+        self.folders.show_scope(self.settings)
+        self._persist()
+
     def _change_scope(self, **values) -> bool:
         changed = self._change_settings(**values)
         if changed:
             self._scope_changed()
         return changed
 
-    def _persist(self, settings: Settings | None = None, lost: str = "이번 변경은 다시 시작하면 사라질 수 있습니다.") -> bool:
+    def _persist(self, settings: Settings | None = None, lost: str = "이번 변경은 지금 적용했습니다. 다음에 설정을 저장할 때 "
+                 "함께 저장하고, 그 전에 NoseOut을 끄면 사라집니다.") -> bool:
         """설정 파일을 안전하게 바꿔 넣는다. 실패하면 기존 파일은 그대로이고, 화면에 알린다. lost: 실패했을 때 이번 변경이 어떻게 되는지."""
         try:
             self._save_settings(settings or self.settings)
@@ -3033,8 +3091,8 @@ class App(QObject):
         values = dict(values)
         reset_window = values.pop("reset_window", False)
         before = self.settings
-        if self._regain_settings():      # 사용자가 기본값에서 바꾼 것만
-            values = {k: v for k, v in values.items() if v != getattr(before, k)}
+        if self._regain_settings():      # 설정 창은 기본값에서 출발했다: 사용자가 바꾼 것만
+            values = {k: v for k, v in values.items() if v != getattr(before, k) or k in self.preferences.touched}
         self._remember_window()
         new = replace(self.settings, **values)
         new.hotkey = prefs.normalize_hotkey(new.hotkey)
@@ -3279,17 +3337,11 @@ class App(QObject):
         self._change_scope(code_folders=list(folders))
 
     def _save_editor(self, editor: str) -> None:
-        self._regain_settings()
-        self.settings.code_editor = editor or ""
-        self.folders.show_scope(self.settings)
+        self._apply_now(code_editor=editor or "")
         self.window.code_editor = self.settings.code_editor
-        self._persist()
 
     def _toggle_watch(self, enabled: bool) -> None:
-        self._regain_settings()
-        self.settings.watch = enabled
-        self.folders.show_scope(self.settings)
-        self._persist()
+        self._apply_now(watch=enabled)
         self.watch.set_enabled(enabled)
 
     def _watch_state(self, text: str) -> None:
