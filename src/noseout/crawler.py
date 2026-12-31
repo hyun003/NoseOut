@@ -5,14 +5,13 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import stat
 import subprocess
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import rules, scope
+from . import programs, rules, scope
 
 DATASET_MINIMUM = 300
 log = logging.getLogger("noseout")
@@ -307,7 +306,7 @@ def _in_project(folder: Path, roots: set[str]) -> bool:
 
 # git이 무시하는 파일 (코드 색인, 원본 GitRepos·GitFiles)
 
-GIT = shutil.which("git")
+GIT = programs.find("git")
 # 받은 폴더의 저장소 설정(.git/config)이 프로그램을 실행하지 못하게 막는다. 명령줄 설정은 저장소 설정보다 우선한다.
 # 원본 DigUp(Crawler.swift의 GitFiles)에서 옮겼다(MIT, THIRD_PARTY_NOTICES.md). 다만 원본처럼 사용자·시스템 설정까지 빼지는
 # 않는다: 사용자의 전역 무시 규칙(core.excludesFile)과 safe.directory가 빠져 색인 대상이 달라지고, 그 설정은 받은 폴더가 아니라
