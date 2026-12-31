@@ -122,6 +122,36 @@ def test_file_that_changes_or_goes_away_midway(lab):
     assert lab.run(voices).later == 1 and lab.store.transcript(file) is None
 
 
+@pytest.mark.parametrize("how", ["deleted", "changed"])
+@pytest.mark.parametrize("during", ["speech", "text"])
+def test_file_that_goes_away_during_the_last_piece_is_not_finished(lab, how, during):
+    """마지막 조각을 엔진에 넘긴 뒤에 지우거나 바꾼다: 그 조각의 문장을 넣지 않고 다 했다고 적지도 않는다."""
+    file = lab.record(content="50")
+    path = lab.folder / "강의.m4a"
+    # 첫 조각의 마지막 문장이 둘째 조각으로 이어진다: 그만둘 때 앞 문장이 사라지면 안 된다
+    voices = Voices([(3, 3.4, "얼룩말입니다."), (19.2, 19.9, "내년"), (20.2, 20.6, "예산입니다."), (41, 41.4, "끝입니다.")])
+    calls = {"speech": "_words", "text": "_embed"}[during]
+    real = getattr(voices, calls)
+
+    def leave(*args):
+        if voices.asked and voices.asked[-1][0] == 20 or during == "speech" and int(args[0][0]) == 1020:
+            path.unlink(missing_ok=True) if how == "deleted" else path.write_text("50 changed")
+        return real(*args)
+    setattr(voices, calls, leave)
+    report = lab.run(voices)
+    assert (report.later, report.done, report.failed) == (1, 0, 0)
+    assert lab.store.transcript(file)[:2] == ("partial", 20.0)
+    assert [text for *_, text in lab.store.lines(file)] == ["얼룩말입니다.", "내년"] and lab.rows("lines_fts") == 2
+
+
+def test_file_deleted_right_after_the_last_piece_is_not_finished(lab):
+    file = lab.record(content="30")
+    path = lab.folder / "강의.m4a"
+    voices = Voices(said((1, "얼룩말 이야기입니다.")))
+    assert lab.run(voices, progress=lambda p: p.read_to == 30 and path.unlink()).later == 1
+    assert lab.store.transcript(file)[0] == "partial"
+
+
 def test_cloud_only_file_is_not_opened(lab, monkeypatch):
     lab.record()
     monkeypatch.setattr(transcripts.rules, "is_placeholder", lambda st: True)

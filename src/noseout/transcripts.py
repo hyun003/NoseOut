@@ -2,7 +2,8 @@
 
 - 기존 색인은 다시 읽지 않는다: 상태가 'done'인 영상·녹음에 문장만 더한다.
 - 30초 이하 조각마다 문장과 어디까지 했는지를 한 트랜잭션으로 넣는다. 어디서 끊겨도 다음에 그 조각부터 이어진다.
-- 조각 앞에서마다 파일이 그대로인지 본다. 지워지거나 바뀌었으면 그만두고, 바뀐 파일은 색인이 다시 읽은 뒤 처음부터 받아쓴다.
+- 조각 앞에서마다, 그리고 문장을 넣기 직전과 다 했다고 적기 직전에 파일이 그대로인지 본다. 지워지거나 바뀌었으면 그만두고, 바뀐
+  파일은 색인이 다시 읽은 뒤 처음부터 받아쓴다.
 - 파일 탓에 안 되는 것은 실패로 적고 그 파일이 바뀔 때까지 다시 하지 않는다. 엔진 탓이면 아무 파일도 실패로 적지 않고 멈춘다.
 문장과 파일 이름은 로그에 남기지 않는다.
 """
@@ -174,7 +175,8 @@ class Transcriber:
                     raise Stopped
                 if not self._unchanged(file):
                     return "later"
-                self._chunk(file, samples)
+                if not self._chunk(file, samples):
+                    return "later"
                 if file.skips >= SKIPS:
                     return self._finish(file, "failed", "the speech engine kept stopping on this file")
                 self._progress(Progress(number, total, file.path, file.read_to, file.duration))
@@ -190,6 +192,9 @@ class Transcriber:
             return "later"
 
     def _finish(self, file: _File, state: str, detail: str | None) -> str:
+        if not self._unchanged(file):                    # 마지막 조각을 받아쓰는 사이 지워졌거나 바뀌었다
+            self.store.db.rollback()
+            return "later"
         if self.store.transcript(file.id) is None:       # 길이도 읽지 못했다
             self.store.begin_transcript(file.id, speech.MODEL_NAME, file.duration)
         self.store.set_transcript(file.id, state, file.read_to, detail)
@@ -200,7 +205,10 @@ class Transcriber:
         """색인이 본 그 파일인가. 링크가 되었거나, 지워졌거나, 바뀌었거나, 클라우드로 올라가 PC에 없으면 열지 않는다(내려받게 된다)."""
         if not scope.readable_file(file.path):
             return False
-        now = os.stat(file.path, follow_symlinks=False)
+        try:
+            now = os.stat(file.path, follow_symlinks=False)
+        except OSError:
+            return False
         row = self.store.db.execute("SELECT size, mtime, inode FROM files WHERE id = ? AND path = ? AND state = 'done'",
                                     (file.id, file.path)).fetchone()
         return row == (now.st_size, now.st_mtime, signed64(now.st_ino)) and not rules.is_placeholder(now)
@@ -220,7 +228,8 @@ class Transcriber:
 
     # 조각 하나
 
-    def _chunk(self, file: _File, samples: np.ndarray) -> None:
+    def _chunk(self, file: _File, samples: np.ndarray) -> bool:
+        """받아써서 넣는다. 받아쓰는 사이 파일이 지워지거나 바뀌었으면 아무것도 넣지 않고 False."""
         start, length = file.read_to, len(samples) / media.SAMPLE_RATE
         words: list = []
         if not speech.is_silent(samples):
@@ -228,6 +237,9 @@ class Transcriber:
         words = [(start + a, start + min(b, length), text) for a, b, text in words if text.strip()]
         lines = self._lines(file, words)
         vectors = iter(self._vectors([line.text for line in lines if self._has_meaning(line.text)]))
+        if not self._unchanged(file):
+            self.store.db.rollback()       # 이어 붙이려고 지운 앞 문장도 돌아온다
+            return False
         added = [self.store.add_line(file.id, line.start, line.end, line.text,
                                      next(vectors) if self._has_meaning(line.text) else None) for line in lines]
         file.read_to = start + length
@@ -239,6 +251,7 @@ class Transcriber:
         file.tail_line = added[-1] if file.tail else None
         if lines:
             file.before = [lines[-1].text]
+        return True
 
     def _lines(self, file: _File, words: list) -> list[speech.Line]:
         """이 조각의 문장들. 앞 조각의 마지막 문장이 이어지면 그 문장을 빼고 이어진 문장으로 바꾼다(같은 트랜잭션)."""
