@@ -266,7 +266,7 @@ class Volume:
 
     def frn_of(self, path: str) -> int | None:
         """경로의 참조 번호(접근 권한 0으로 열어 파일 정보만). 목록을 볼 수 없는 범위 안 폴더도 대개 열린다."""
-        handle = self.k.CreateFileW(path, 0, SHARE_ALL, None, 3, BACKUP_SEMANTICS, None)
+        handle = self.k.CreateFileW(scope.long_path(path), 0, SHARE_ALL, None, 3, BACKUP_SEMANTICS, None)
         if handle == INVALID_HANDLE:
             return None
         try:

@@ -126,6 +126,9 @@ class Settings:
         prefs.atomic_write(path, json.dumps(asdict(self), ensure_ascii=False, indent=2))
 
 
+TOO_LONG = "경로가 260자를 넘어 여기서 열 수 없습니다. 탐색기에서 상위 폴더부터 찾아 들어가세요."
+
+
 def _texts(data: dict, key: str) -> list[str]:
     value = data.get(key, [])
     if not isinstance(value, list):      # 문자열이면 글자 하나하나가 폴더가 된다
@@ -850,7 +853,8 @@ class SearchWindow(QWidget):
             note = opener.open_result(hit.path, page, seconds)
             self.status.setText(note or f"열었습니다: {Path(hit.path).name}")
         except FileNotFoundError:
-            self.status.setText("파일이 더 이상 없습니다(옮겨졌거나 지워짐). 다시 색인하면 목록에서 빠집니다.")
+            self.status.setText(TOO_LONG if scope.too_long(hit.path) else
+                                "파일이 더 이상 없습니다(옮겨졌거나 지워짐). 다시 색인하면 목록에서 빠집니다.")
         except OSError as error:
             log.exception("open failed")
             self.status.setText(f"파일을 열지 못했습니다: {error.strerror or '알 수 없는 오류'}")
@@ -862,7 +866,7 @@ class SearchWindow(QWidget):
         try:
             opener.reveal(hit.path)
         except FileNotFoundError:
-            self.status.setText("파일이 더 이상 없습니다(옮겨졌거나 지워짐).")
+            self.status.setText(TOO_LONG if scope.too_long(hit.path) else "파일이 더 이상 없습니다(옮겨졌거나 지워짐).")
         except OSError:
             log.exception("reveal failed")
             self.status.setText("탐색기를 열지 못했습니다. 다시 시도하세요.")

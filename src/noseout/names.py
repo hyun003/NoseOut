@@ -414,7 +414,7 @@ class NameIndex:
                 continue
             parents[os.path.normcase(parent)] = parent
             try:
-                st = os.lstat(target)
+                st = os.lstat(scope.long_path(target))
                 if stat.S_ISDIR(st.st_mode) and not rules.is_link(st):
                     recurse.add(os.path.normcase(target))
             except OSError:
@@ -516,7 +516,7 @@ class NameIndex:
             if security_id and security_id in verdicts:
                 return verdicts[security_id]
             try:
-                with os.scandir(path):
+                with os.scandir(scope.long_path(path)):
                     ok = True
             except OSError:
                 ok = False
@@ -710,7 +710,7 @@ class NameIndex:
         try:
             for part in relative:
                 current = os.path.join(current, part)
-                st = os.lstat(current)
+                st = os.lstat(scope.long_path(current))
                 if not self._eligible(current, part, st):
                     return "blocked"
         except FileNotFoundError:
@@ -726,7 +726,7 @@ class NameIndex:
         if stat.S_ISDIR(st.st_mode):
             if rules.folder_skip_reason(Path(path)):
                 return False
-            if self.code_roots and self._code_only(path) and rules.code_skip_reason(Path(path)):
+            if self.code_roots and self._code_only(path) and rules.code_skip_reason(Path(scope.long_path(path))):
                 return False     # 코드 폴더: 남의 코드·빌드 산출물·서브모듈 (코드 색인과 같은 폴더 제외)
             if name.casefold() in rules.DRIVE_SYSTEM_FOLDER_NAMES and                     os.path.normcase(os.path.dirname(path)) in self._drive_roots:
                 return False     # 드라이브 최상위의 Windows 관리 폴더(Recovery, PerfLogs, Windows.old 등)
@@ -748,20 +748,21 @@ class NameIndex:
             current, deep = stack.pop()
             listing, unstatable, unstorable = {}, set(), []
             try:
-                with os.scandir(current) as it:
+                with os.scandir(scope.long_path(current)) as it:
                     for entry in it:
+                        path = os.path.join(current, entry.name)     # entry.path에는 \\?\ 가 붙어 있을 수 있다
                         try:
                             st = entry.stat(follow_symlinks=False)
                         except OSError:
-                            unstatable.add(os.path.normcase(entry.path))
-                            self._trouble(entry.path, "could not read its details")
+                            unstatable.add(os.path.normcase(path))
+                            self._trouble(path, "could not read its details")
                             continue
-                        if not self._eligible(entry.path, entry.name, st):
+                        if not self._eligible(path, entry.name, st):
                             continue
                         if not scope.storable(entry.name):
-                            unstorable.append(entry.path)
+                            unstorable.append(path)
                         else:
-                            listing[os.path.normcase(entry.path)] = (entry.path, entry.name, st)
+                            listing[os.path.normcase(path)] = (path, entry.name, st)
             except FileNotFoundError:
                 if os.path.normcase(current) != os.path.normcase(root):
                     report.removed += self._remove(current)

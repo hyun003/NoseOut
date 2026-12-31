@@ -60,10 +60,8 @@ def file_problem(path: str | Path) -> str | None:
     path = Path(os.path.abspath(path))
     try:
         st = os.lstat(path)
-    except FileNotFoundError:
-        return "missing"
     except OSError:
-        return "missing"
+        return "long" if scope.too_long(path) else "missing"
     if stat.S_ISDIR(st.st_mode):
         return "folder"
     if not scope.readable_file(path):
