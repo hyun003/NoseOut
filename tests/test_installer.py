@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import fnmatch
 import importlib.util
 import json
 import os
@@ -23,6 +22,7 @@ from noseout import runtime_setup, workdir
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = (ROOT / "installer" / "noseout.iss").read_text(encoding="utf-8")
+PARTS = ROOT / "installer" / "downloaded-parts.txt"
 # 이름을 다르게 주면 여러 묶음으로 나눠 동시에 돌릴 수 있다(--basetemp도 다르게).
 APP = "NoseOutTest" + os.environ.get("NOSEOUT_INSTALLER_NAME", "")
 
@@ -54,6 +54,19 @@ def test_version_is_written_in_one_place():
     assert sources["archive"] == f"NoseOut-{version}-corresponding-sources.zip"
 
 
+def fits(name: str, shapes: str) -> bool:
+    """[Code]의 FitsAny와 같은 규칙."""
+    kinds = {"h": "[0-9a-f]", "r": "[a-z0-9_]", "u": "[A-Z0-9]", "d": "[0-9]"}
+    for shape in shapes.split("|"):
+        parts = re.split(r"<(\w)(\d+)>", shape)
+        pattern = re.escape(parts[0])
+        for kind, least, rest in zip(parts[1::3], parts[2::3], parts[3::3]):
+            pattern += f"{kinds[kind]}{{{least}{',' if kind == 'd' else ''}}}" + re.escape(rest)
+        if re.fullmatch(pattern, name):
+            return True
+    return False
+
+
 def test_removing_settings_covers_every_file_the_app_creates():
     """설정을 지우고 제거하면 앱이 설정 폴더에 만드는 파일이 남지 않아야 한다."""
     source = "\n".join(p.read_text(encoding="utf-8") for p in (ROOT / "src" / "noseout").glob("*.py"))
@@ -62,36 +75,43 @@ def test_removing_settings_covers_every_file_the_app_creates():
             "startup-error.log"} <= names
     names |= {f"{name}{end}" for name in names if name.endswith(".sqlite") for end in ("-wal", "-shm")}
     names |= {"index.sqlite.reading", "code.sqlite.reading", "app.log.1", "app.log.2", "settings.json.bad",
-              "settings.json.bad-2", "settings.json.ab12cd.tmp"}
-    patterns = constant("DataFiles").split("|")
-    assert {n for n in names if not any(fnmatch.fnmatchcase(n, p) for p in patterns)} == set()
+              "settings.json.bad-2", "settings.json.ab12cd_9.tmp"}
+    shapes = constant("DataFiles")
+    assert {n for n in names if not fits(n, shapes)} == set()
+    for mine in ("settings.json.backup.tmp", "settings.json.bad-mine", "index.sqlite-backup", "app.log.bak", "my.sqlite"):
+        assert not fits(mine, shapes), mine
 
 
 def test_removing_settings_knows_the_working_folders():
-    kinds = re.search(r"Kinds := \[(.+)\];", SCRIPT)[1]
-    assert set(re.findall(r"'(\w+)'", kinds)) == set(workdir.FILES)
-    patterns = constant("WorkFiles").split("|")
-    for name in (workdir.MARK, "0" * 32 + ".wav", f"frame-{'0' * 32}-000100.jpg", "page-12.png", "control.png", "control.wav"):
-        assert any(fnmatch.fnmatchcase(name, p) for p in patterns), name
+    """앱이 스스로 치우는 규칙(workdir.py)과 같은 이름만 지운다."""
+    kinds = re.findall(r"'([^']+)'", re.search(r"Kinds := \[(.+)\];", SCRIPT)[1])
+    shapes = re.findall(r"'([^']+)'", re.search(r"Shapes := \[(.+)\];", SCRIPT)[1])
+    assert kinds == list(workdir.FILES) and len(shapes) == len(kinds)
+    assert f"'{workdir.MARK}|'" in SCRIPT
+    names = ["0" * 32 + ".wav", f"frame-{'0' * 32}-000100.jpg", f"frame-{'0' * 32}-1234567.jpg", "page-1.png", "page-120.png",
+             "control.png", "control.wav", "0" * 31 + ".wav", "0" * 33 + ".wav", f"frame-{'0' * 32}-100.jpg", "page-x.png", "a.wav"]
+    for kind, shape in zip(kinds, shapes):
+        for name in names:
+            assert fits(name, shape) == bool(re.fullmatch(workdir.FILES[kind], name)), (kind, name)
 
 
 def test_runtime_rule_is_the_same_as_the_app():
-    names = re.search(r"Names := \[(.+)\];", SCRIPT)[1]
+    names = re.search(r"Names := \[('vcruntime.+)\];", SCRIPT)[1]
     assert tuple(re.findall(r"'([^']+)'", names)) == runtime_setup.REQUIRED
     assert SCRIPT.count("(14 shl 16) or 44") == 2 and runtime_setup.MIN_VERSION == (14, 44)
 
 
-def test_downloaded_parts_match_the_removal_rules():
-    """제거할 때 지우는 부품의 이름이 실제로 받는 것과 맞는가."""
+def test_every_downloaded_part_is_on_the_removal_list():
+    """제거할 때는 downloaded-parts.txt에 적힌 파일만 지운다. 받는 버전을 올리면 새 이름을 더하고, 옛 이름도 남겨 둔다."""
+    parts = {line.replace("\\", "/") for line in PARTS.read_text(encoding="ascii").splitlines()}
     ffmpeg = json.loads((ROOT / "licenses" / "ffmpeg-download.json").read_text(encoding="utf-8"))
     speech = json.loads((ROOT / "licenses" / "transcribe-download.json").read_text(encoding="utf-8"))
-    assert fnmatch.fnmatchcase(ffmpeg["archive_root"], "ffmpeg-*") and "'ffmpeg-*'" in SCRIPT
-    assert fnmatch.fnmatchcase(speech["engine"]["folder"], "transcribe-*") and "'transcribe-*'" in SCRIPT
-    assert fnmatch.fnmatchcase(speech["model"]["file"], "koasr-nano-*.gguf") and "'koasr-nano-*.gguf'" in SCRIPT
-    for library in speech["engine"]["libraries"]:
-        assert re.fullmatch(r"ggml\.dll|ggml-.*\.dll|transcribe\.dll", library["file"])
-    for name in speech["engine"]["licenses"]:
-        assert re.fullmatch(r"licenses/(ggml/|src/third_party/[^/]+/)?LICENSE", name)
+    engine = f"vendor/transcribe/{speech['engine']['folder']}"
+    assert {f"vendor/ffmpeg/{ffmpeg['archive_root']}/bin/{item['file']}" for item in ffmpeg["binaries"]} <= parts
+    assert {f"{engine}/{item['file']}" for item in speech["engine"]["libraries"]} <= parts
+    assert {f"{engine}/{name}" for name in speech["engine"]["licenses"]} <= parts
+    assert f"models/{speech['model']['file']}" in parts
+    assert not [name for name in parts if ".." in name or not name.startswith(("vendor/ffmpeg/", "vendor/transcribe/", "models/koasr"))]
 
 
 def make_public(folder: Path) -> Path:
@@ -143,13 +163,8 @@ DEFAULT = LOCAL / "Programs" / APP
 UNINSTALL_KEY = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP}_is1"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
-FFMPEG = "vendor/ffmpeg/ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-8.1"
-SPEECH = "vendor/transcribe/transcribe-0.6.0-windows-x86_64-cpu"
-DOWNLOADED = [f"{FFMPEG}/bin/ffmpeg.exe", f"{FFMPEG}/bin/ffprobe.exe", f"{FFMPEG}/doc/ffmpeg.html", f"{FFMPEG}/doc/default.css",
-              f"{FFMPEG}/presets/libvpx-720p.ffpreset", f"{FFMPEG}/LICENSE.txt", f"{SPEECH}/ggml.dll", f"{SPEECH}/ggml-base.dll",
-              f"{SPEECH}/transcribe.dll", f"{SPEECH}/licenses/LICENSE", f"{SPEECH}/licenses/ggml/LICENSE",
-              f"{SPEECH}/licenses/src/third_party/miniz/LICENSE", "models/koasr-nano-450m-v5.1.3-Q8_0.gguf"]
-ALIAS = "_internal/numpy.libs/msvcp140-0123abcd.dll"
+DOWNLOADED = [line.replace("\\", "/") for line in PARTS.read_text(encoding="ascii").splitlines()]
+ALIAS = f"_internal/numpy.libs/msvcp140-{'0a' * 16}.dll"
 KILLED = 99
 
 
@@ -194,7 +209,8 @@ def shortcut(where: str) -> Path:
 
 
 def target_of(link: Path) -> str:
-    return powershell(f"(New-Object -ComObject WScript.Shell).CreateShortcut('{link}').TargetPath")
+    # WScript.Shell은 한국어가 아닌 Windows에서 한글 경로를 ?로 돌려준다.
+    return powershell(f"(New-Object -ComObject Shell.Application).Namespace('{link.parent}').ParseName('{link.name}').GetLink.Path")
 
 
 def tree(folder: Path) -> dict[str, bytes]:
@@ -205,6 +221,12 @@ def put(root: Path, *names: str) -> None:
     for name in names:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(name, encoding="utf-8")
+
+
+def put_mine(root: Path, *names: str) -> None:
+    """새 버전의 파일과 이름은 같고 내용은 다른 사용자의 파일."""
+    for name in names:
+        (root / name).write_text(f"내 {name}", encoding="utf-8")
 
 
 def until(condition, seconds: float = 20) -> bool:
@@ -268,7 +290,7 @@ class Kit:
                                f"/LOG={self.folder / 'uninstall.log'}", *args], timeout=180).returncode
         if code == 0:
             assert until(lambda: registry(UNINSTALL_KEY, "DisplayName") is None)
-            until(lambda: not (folder / "uninstall").exists())
+            until(lambda: not (folder / "uninstall").exists(), 30)
         return code
 
     def is_exactly(self, folder: Path, bundle: Path, *others: str) -> None:
@@ -356,12 +378,13 @@ def test_update_replaces_the_old_version_and_keeps_everything_else(kit, place):
     kit.install(kit.setup_old, folder=place)
     kit.is_exactly(place, kit.old)
     put(DATA, "settings.json", "index.sqlite")
-    put(place, *DOWNLOADED, ALIAS, "내 메모.txt", "_internal/내 파일.txt", "licenses/old/메모.txt", "added.txt")
+    put(place, *DOWNLOADED, ALIAS, "내 메모.txt", "_internal/내 파일.txt", "licenses/old/메모.txt")
+    put_mine(place, "added.txt")
 
     kit.install(kit.setup_new)                       # 폴더를 주지 않아도 설치한 곳을 찾는다
     # 옛 버전의 파일과 런타임 사본은 없어지고, 받은 부품과 직접 넣은 파일은 남는다. 새 버전과 이름이 겹치면 이름을 바꿔 남긴다.
     kit.is_exactly(place, kit.new, *DOWNLOADED, "내 메모.txt", "_internal/내 파일.txt", "licenses/old/메모.txt", "added.txt.이전")
-    assert (place / "added.txt.이전").read_text(encoding="utf-8") == "added.txt"
+    assert (place / "added.txt.이전").read_text(encoding="utf-8") == "내 added.txt"
     assert registry(UNINSTALL_KEY, "DisplayVersion") == "0.2.0"
     assert sorted(tree(DATA)) == ["index.sqlite", "settings.json"]
 
@@ -370,11 +393,64 @@ def test_update_replaces_the_old_version_and_keeps_everything_else(kit, place):
 
 
 @installs
+def test_user_files_with_the_same_name_never_replace_each_other(kit, place):
+    kit.install(kit.setup_old, folder=place)
+    put_mine(place, "added.txt", "added.txt.이전", "added.txt.이전2")
+    shutil.copy2(kit.new / "사용법.txt", place / "사용법.txt")       # 새 버전과 내용까지 같은 파일은 하나만 둔다
+    kit.install(kit.setup_new)
+    kit.is_exactly(place, kit.new, "added.txt.이전", "added.txt.이전2", "added.txt.이전3")
+    assert (place / "added.txt.이전3").read_text(encoding="utf-8") == "내 added.txt"
+    assert (place / "added.txt.이전").read_text(encoding="utf-8") == "내 added.txt.이전"
+
+
+@installs
+def test_lost_list_can_be_repaired_without_deleting_anything(kit, place):
+    """설치한 파일의 목록이 없어지면 무엇이 우리 것인지 알 수 없다. 지우지 않고 모아 두고, 다시 설치하면 고쳐진다."""
+    kit.install(kit.setup_old, folder=place)
+    put(place, "_internal/내 파일.txt")
+    (place / "installed-files.txt").unlink()
+    assert kit.uninstall(place) != 0                  # 앱이 있는데 목록이 없으면 멈춘다
+    kit.install(kit.setup_new)
+    kept = {name for name in tree(place) if name.startswith("이전 파일/")}
+    assert {"이전 파일/_internal/내 파일.txt", "이전 파일/_internal/only-in-old.dll", "이전 파일/models/a.gguf"} <= kept
+    assert "이전 파일/_internal/app.dll" not in kept    # 새 버전과 같은 파일은 하나만 둔다
+    # 새 버전에 없는 이름은 있던 자리에 남는다.
+    kit.is_exactly(place, kit.new, *kept, "removed.txt", "models/old.gguf")
+    assert kit.uninstall(place) == 0
+    assert set(tree(place)) == kept | {"removed.txt", "models/old.gguf"}
+
+
+@installs
+def test_app_deleted_by_hand_can_still_be_taken_off_the_list(kit, place):
+    kit.install(kit.setup_new, folder=place)
+    for item in place.iterdir():
+        if item.name != "uninstall":
+            shutil.rmtree(item) if item.is_dir() else item.unlink()
+    assert kit.uninstall(place) == 0
+    assert not place.exists() and not shortcut("start").exists()
+
+
+@installs
 def test_folder_with_other_files_is_refused(kit, place):
     put(place, "사진.jpg", "NoseOut.exe")
     assert kit.run(kit.setup_new, folder=place) != 0
     assert set(tree(place)) == {"사진.jpg", "NoseOut.exe"}
     assert registry(UNINSTALL_KEY, "DisplayName") is None
+
+
+@installs
+def test_folders_that_only_look_like_ours_are_refused(kit, place):
+    """우리 목록이나 표식과 이름만 같은 것이 있는 폴더에는 설치하지 않는다."""
+    for mine in (["installed-files.txt", "사진.jpg"], [".setup/내 파일.txt"], [".setup/new/a.txt", ".setup/old/b.txt", "사진.jpg"]):
+        put(place, *mine)
+        assert kit.run(kit.setup_new, folder=place) != 0
+        assert set(tree(place)) == set(mine)
+        shutil.rmtree(place)
+    kit.install(kit.setup_old, folder=place)
+    put(place, ".setup/내 파일.txt")
+    assert kit.run(kit.setup_new) != 0
+    assert kit.uninstall(place) == 0
+    assert set(tree(place)) == {".setup/내 파일.txt"}
 
 
 @installs
@@ -445,6 +521,19 @@ def test_only_the_engine_left_in_this_folder_is_ended(kit, place, running):
 
 
 @installs
+def test_other_programs_in_the_folder_are_not_ended(kit, place, running):
+    kit.install(kit.setup_old, folder=place)
+    shutil.copy2(kit.exe, place / "llama-server.exe")          # 사용자가 넣은 프로그램. 이름은 같지만 vendor에 있지 않다
+    mine = running(place / "llama-server.exe")
+    kit.install(kit.setup_new)
+    assert mine.poll() is None
+    kit.is_exactly(place, kit.new, "llama-server.exe")
+    assert kit.uninstall(place) == 0
+    assert mine.poll() is None
+    assert set(tree(place)) == {"llama-server.exe"}
+
+
+@installs
 @pytest.mark.parametrize("locked", ["_internal/app.dll", "models/a.gguf", "uninstall/unins000.exe"])
 def test_locked_file_keeps_the_old_version(kit, place, locked):
     """마지막 단계에서 실패해도 옛 버전이 그대로 남고, 풀린 뒤에는 업데이트된다."""
@@ -488,6 +577,19 @@ def test_file_held_until_the_end_is_cleaned_next_time(kit, place):
 
 
 @installs
+def test_folder_can_be_used_again_when_the_uninstaller_could_not_delete_itself(kit, place):
+    put(place, "uninstall/unins000.exe")
+    kit.install(kit.setup_new, folder=place)
+    kit.is_exactly(place, kit.new)
+    assert kit.uninstall(place) == 0
+
+    mine = ["uninstall/unins000.exe", "uninstall/내 파일.txt"]
+    put(place, *mine)
+    assert kit.run(kit.setup_new, folder=place) != 0
+    assert set(tree(place)) == set(mine)
+
+
+@installs
 def test_old_file_still_in_memory_is_not_mistaken_for_a_user_file(kit, place):
     """메모리에 올라 있는 실행 파일은 옮길 수는 있어도 지울 수 없다. 옛 버전의 것은 치워 두었다가 다음에 지운다."""
     import ctypes
@@ -500,10 +602,12 @@ def test_old_file_still_in_memory_is_not_mistaken_for_a_user_file(kit, place):
     module = kernel.LoadLibraryExW(str(place / f"{APP}.exe"), None, 0x20)     # LOAD_LIBRARY_AS_IMAGE_RESOURCE
     assert module, ctypes.get_last_error()
     try:
-        kit.install(kit.setup_new)
-        left = {name for name in tree(place) if name.startswith(".setup/")}
-        assert left == {f".setup/old/{APP}.exe", ".setup/old/installed-files.txt"}
-        assert not [name for name in tree(place) if name.endswith(".이전")]
+        # 두 번째 업데이트도 막히지 않아야 한다.
+        for setup in (kit.setup_new, kit.setup_old, kit.setup_new):
+            kit.install(setup)
+            left = {name for name in tree(place) if name.startswith(".setup/")}
+            assert left == {f".setup/trash1/{APP}.exe", ".setup/noseout-setup"}
+            assert not [name for name in tree(place) if ".이전" in name]
     finally:
         kernel.FreeLibrary(module)
     kit.install(kit.setup_new)
@@ -528,7 +632,7 @@ def test_killed_while_swapping_goes_back_or_finishes(kit, place, moves):
     """새 버전으로 바꾸던 중에 꺼지면 다음에 설치 파일을 실행할 때 옛 버전으로 되돌린 뒤 다시 설치한다."""
     kit.install(kit.setup_old, folder=place)
     put(place, "내 메모.txt")
-    assert kit.run(kit.setup_new, f"/TESTKILLAFTER={moves}") == KILLED
+    assert kit.run(kit.setup_new, f"/TESTKILLAT=move{moves}") == KILLED
     # 공간이 모자란 설치 파일은 정리만 하고 멈춘다. 그때 폴더에는 한 버전만 온전히 있어야 한다.
     assert kit.run(kit.setup_huge) != 0
     version = (place / "_internal/version.txt").read_text()
@@ -538,7 +642,33 @@ def test_killed_while_swapping_goes_back_or_finishes(kit, place, moves):
 
 
 @installs
-@pytest.mark.parametrize("how", ["/TESTKILLCOPY=1", "/TESTKILLAFTER=3", "/TESTKILLAFTER=8"])
+@pytest.mark.parametrize("point", ["cleared-old", "cleared-list"])
+def test_killed_while_going_back_keeps_user_files(kit, place, point):
+    """되돌린 뒤 임시 폴더를 치우다 꺼져도, 새 버전과 이름이 같은 사용자 파일을 새 버전의 것으로 잘못 보지 않는다."""
+    kit.install(kit.setup_old, folder=place)
+    put(place, "내 메모.txt")
+    put_mine(place, "added.txt")
+    with open(place / "models/a.gguf", "rb"):
+        assert kit.run(kit.setup_new, f"/TESTKILLAT={point}") == KILLED
+    assert (place / ".setup").exists()
+    assert kit.run(kit.setup_huge) != 0
+    kit.is_exactly(place, kit.old, "added.txt", "내 메모.txt")
+    assert (place / "added.txt").read_text(encoding="utf-8") == "내 added.txt"
+
+
+@installs
+@pytest.mark.parametrize("point", ["sorted-old", "cleared-old", "cleared-list"])
+def test_killed_while_deleting_the_old_version_finishes_next_time(kit, place, point):
+    kit.install(kit.setup_old, folder=place)
+    put(place, "_internal/내 파일.txt")
+    put_mine(place, "added.txt")
+    assert kit.run(kit.setup_new, f"/TESTKILLAT={point}") == KILLED
+    assert kit.run(kit.setup_huge) != 0
+    kit.is_exactly(place, kit.new, "added.txt.이전", "_internal/내 파일.txt")
+
+
+@installs
+@pytest.mark.parametrize("how", ["/TESTKILLCOPY=1", "/TESTKILLAT=move3", "/TESTKILLAT=move8"])
 def test_killed_first_install_can_be_run_again(kit, place, how):
     assert kit.run(kit.setup_new, how, folder=place) == KILLED
     kit.install(kit.setup_new, folder=place)
@@ -547,34 +677,65 @@ def test_killed_first_install_can_be_run_again(kit, place, how):
     assert not place.exists()
 
 
-@installs
-def test_removing_settings_deletes_only_what_the_app_made(kit, place, tmp_path):
-    outside = tmp_path / "내 사진"
-    put(outside, "가족.jpg", "app.log")
-    kit.install(kit.setup_new, folder=place)
-    put(place, *DOWNLOADED, ALIAS, ".ffmpeg-download-0123/ffmpeg.zip")
-    put(DATA, "settings.json", "settings.json.bad-2", "index.sqlite", "index.sqlite-wal", "code.sqlite", "names.sqlite", "app.log",
-        "app.log.1", "app.lock", "runtime/msvcp140-0123abcd.dll", f"noseout-audio-abcd1234/{'0' * 32}.wav",
-        "noseout-pdf-abcd1234/page-1.png")
-    mine = ["내 메모.txt", "noseout-pdf-abcd1234/내 문서.pdf", "사진/a.jpg"]
-    put(DATA, *mine)
-    # 다른 폴더를 가리키는 폴더: 가리키는 곳의 파일은 그대로 남아야 한다
-    for link in (DATA / "noseout-video-abcd1234", place / "vendor/ffmpeg/ffmpeg-mine", place / "내 사진"):
-        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], check=True, capture_output=True)
+def link(folder: Path, target: Path) -> None:
+    """folder를 target을 가리키는 폴더(junction)로 만든다."""
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(folder), str(target)], check=True, capture_output=True)
 
+
+@installs
+def test_removing_everything_deletes_only_what_the_app_made(kit, place):
+    kit.install(kit.setup_new, folder=place)
+    part = "0a" * 16
+    put(place, *DOWNLOADED, ALIAS, f".ffmpeg-download-{part}/ffmpeg.zip")
+    put(DATA, "settings.json", "settings.json.bad-2", "index.sqlite", "index.sqlite-wal", "code.sqlite", "names.sqlite", "app.log",
+        "app.log.1", "app.lock", f"runtime/msvcp140-{part}.dll", f"noseout-audio-abcd1234/{part}.wav",
+        "noseout-pdf-abcd1234/page-1.png")
+    # 이름이 비슷할 뿐인 사용자의 파일
+    folder = next(name for name in DOWNLOADED if name.endswith("/ffmpeg.exe")).rsplit("/", 2)[0]
+    mine_here = ["내 메모.txt", ".ffmpeg-download-mine/a.mp4", f"{folder}/bin/내 도구.exe", f"{folder}/doc/메모.html",
+                 "vendor/ffmpeg/ffmpeg-mine/bin/ffmpeg.exe", "models/koasr-nano-mine.gguf", "_internal/numpy.libs/msvcp140-mine.dll"]
+    mine_there = ["내 메모.txt", "사진/a.jpg", "settings.json.backup.tmp", "index.sqlite-backup", "runtime/msvcp140-mine.dll",
+                  "noseout-pdf-wxyz1234/page-1.png", "noseout-pdf-wxyz1234/내 문서.pdf", "noseout-audio-내 녹음/a.wav"]
+    put(place, *mine_here)
+    put(DATA, *mine_there)
     assert kit.uninstall(place, "/REMOVEDATA") == 0
-    assert set(tree(outside)) == {"가족.jpg", "app.log"}
-    assert {name for name in tree(DATA) if not name.startswith("noseout-video")} == set(mine)
-    assert {p.name for p in place.iterdir()} == {"vendor", "내 사진"}
-    for link in (DATA / "noseout-video-abcd1234", place / "vendor/ffmpeg/ffmpeg-mine", place / "내 사진"):
-        os.rmdir(link)
+    assert set(tree(place)) == set(mine_here)
+    assert set(tree(DATA)) == set(mine_there)
+
+
+@installs
+def test_nothing_behind_a_link_is_deleted(kit, place, tmp_path):
+    """사용자가 폴더를 다른 곳으로 옮기고 연결해 두었으면(junction), 그곳에 이름이 같은 파일이 있어도 지우지 않는다."""
+    outside = tmp_path / "다른 드라이브"
+    kit.install(kit.setup_new, folder=place)
+    put(place, *DOWNLOADED)
+    put(DATA, "settings.json")
+    speech = next(name for name in DOWNLOADED if name.endswith("/transcribe.dll")).rsplit("/", 1)[0]
+    links = {place / "models": "models", place / "_internal": "_internal", place / speech: "speech", DATA / "runtime": "runtime",
+             DATA / "noseout-audio-abcd1234": "sound"}
+    put(DATA, f"runtime/msvcp140-{'0a' * 16}.dll", f"noseout-audio-abcd1234/{'0a' * 16}.wav")
+    outside.mkdir()
+    for folder, name in links.items():
+        shutil.move(folder, outside / name)
+        link(folder, outside / name)
+    before = tree(outside)
+    assert kit.run(kit.setup_old) != 0                # models가 다른 곳을 가리키면 업데이트하지 않는다
+    assert tree(outside) == before
+    assert kit.uninstall(place, "/REMOVEDATA") == 0
+    assert tree(outside) == before
+    assert {p for root in (place, DATA) for p in root.rglob("*") if p.is_junction()} == set(links)
+    assert not (place / "LICENSE").exists() and not (place / "vendor/llama").exists() and not (DATA / "settings.json").exists()
+    for folder in links:
+        os.rmdir(folder)
 
 
 @installs
 def test_downloaded_parts_and_settings_are_removed_completely(kit, place):
     kit.install(kit.setup_new, folder=place)
-    put(place, *DOWNLOADED, ALIAS, ".transcribe-download-0123/expanded/a/b.dll")
-    put(DATA, "settings.json", "index.sqlite", "runtime/msvcp140-0123abcd.dll")
+    put(place, *DOWNLOADED, ALIAS, f".transcribe-download-{'0a' * 16}/expanded/a/b.dll")
+    put(DATA, "settings.json", "index.sqlite", f"runtime/msvcp140-{'0a' * 16}.dll")
+    (place / "LICENSE").chmod(0o444)                  # 읽기 전용이 된 파일도 남기지 않는다
     assert kit.uninstall(place, "/REMOVEDATA") == 0
     assert not place.exists() and not DATA.exists()
 
