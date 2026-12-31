@@ -1,5 +1,5 @@
 {
- "note": "캡처로 원본 찾기. 재는 방법과 자료는 scripts/eval_captures.py. 캡처 284장과 정답은 결과를 보기 전에 정했고, 방법과 문턱(보임 0.50, 확실 0.80)은 조정용 142장으로만 정했다. 확인용은 문턱을 정한 뒤에 쟀다. 그 뒤 속도 때문에 훑는 범위와 스레드 수를 바꿔 다시 쟀으나 문턱은 그대로고 결과도 같았다. '잘못 보임'은 색인에 없는 것의 캡처에 무언가를 보인 수, '확실하다고'는 '비슷한'이라는 말 없이 보인 수다. 자리는 영상이면 정답 구간의 앞뒤 5초 안, PDF는 같은 쪽이다.",
+ "note": "캡처로 원본 찾기. 재는 방법과 자료는 scripts/eval_captures.py. 캡처 284장과 정답은 결과를 보기 전에 정했고, 방법과 문턱(보임 0.50, 확실 0.80)은 조정용 142장으로만 정했다. 확인용은 문턱을 정한 뒤에 쟀다. 그 뒤 속도 때문에 훑는 범위와 스레드 수를 바꿔 다시 쟀으나 문턱은 그대로고 결과도 같았다. '잘못 보임'은 색인에 없는 것의 캡처에 무언가를 보인 수, '확실하다고'는 '비슷한'이라는 말 없이 보인 수다. 자리는 영상이면 정답 구간의 앞뒤 5초 안, PDF는 같은 쪽이다. 독립 QA 뒤에 색 견주기를 더하고 같은 캡처를 모두 다시 쟀다. 표의 수는 그대로다.",
  "measured": "2027-01-01",
  "materials": {
   "강의": "직접 그린 네 편(36쪽씩, 같은 틀). 조정 2, 확인 2",
@@ -424,184 +424,222 @@
    "확실하다고 잘못 보임": 0
   }
  },
+ "colors": {
+  "note": "모양이 거의 같은(0.80 이상) 결과만 색도 견준다. 기준은 조정용 캡처의 맞은 결과 155개와 그것을 바꾼 것, 직접 그린 표시등·선·글자로 정했다. 확인용은 작은 표시등(한 칸이 70 이상)과 1% 기준을 더하기 전에 한 번 쟀고, 그 값은 고르는 데 쓰지 않았다. 아래 확인용은 최종 코드로 다시 잰 것이다.",
+  "sure_before": {
+   "tune": 155,
+   "confirm": 140
+  },
+  "sure_turned_alike": {
+   "tune": 0,
+   "confirm": 0
+  },
+  "same_picture_called_alike_of_155": {
+   "그대로": 0,
+   "밝기 0.5배": 0,
+   "밝기 0.35배": 0,
+   "밝기 1.2배": 1,
+   "흰 막 25%": 0,
+   "따뜻하게(1, 0.93, 0.78)": 0,
+   "차갑게(0.88, 1, 1.1)": 0,
+   "감마 0.7": 0,
+   "감마 1.5": 1,
+   "대비 0.7배": 0,
+   "대비 1.3배": 0,
+   "채도 0.7배": 0,
+   "채도 1.4배": 0,
+   "JPEG 60": 0,
+   "JPEG 30": 0,
+   "JPEG 15": 2
+  },
+  "other_colors_found_of_155": {
+   "note": "155개에는 색이 거의 없는 글 슬라이드도 있어 모두 찾을 수는 없다",
+   "회색으로": 101,
+   "회색에 분홍을 입혀": 138,
+   "색상 60도": 143,
+   "색상 120도": 145,
+   "색상 180도": 145
+  }
+ },
  "checked_by_eye": [
   "강연 영상의 캡처에 함께 보인 PDF 쪽 27개는 모두 같은 슬라이드였다. 정답에는 영상만 적어 두어 점수에 넣지 않았다.",
   "같은 강의의, 색인에 없는 슬라이드에 '확실하다'고 보인 확인용 6개는 한 줄이 더 있거나 숫자 몇 개만 다른 쪽이었다.",
   "2231 강연은 녹화의 가로세로 비율이 PDF와 달라 영상의 캡처로 PDF의 쪽을 찾지 못했다."
  ],
  "time": {
-  "machine": "Ryzen 7 7800X3D(8코어 16스레드), Windows 11. 다른 프로그램의 CPU 사용률 6~15%일 때 한 장씩. 파일은 이미 한 번 읽어 캐시에 있다. 목록의 첫 줄은 엔진을 켜는 시간을 포함한다.",
+  "machine": "Ryzen 7 7800X3D(8코어 16스레드), Windows 11. 다른 프로그램의 CPU 사용률 10~24%(같은 PC에서 다른 테스트가 돌던 때도 있었다). 한 장씩. 파일은 이미 한 번 읽어 캐시에 있다. 목록의 첫 줄은 엔진을 켜는 시간을 포함한다.",
   "captures": {
    "그래픽카드 있음": [
     {
      "source": "lecture video",
-     "first_result": 1.04,
-     "seconds": 3.88,
-     "cpu_seconds": 4.0
+     "first_result": 1.52,
+     "seconds": 5.46,
+     "cpu_seconds": 5.8
     },
     {
      "source": "lecture pdf",
-     "first_result": 0.83,
-     "seconds": 6.78,
-     "cpu_seconds": 16.3
+     "first_result": 1.33,
+     "seconds": 9.23,
+     "cpu_seconds": 20.2
     },
     {
      "source": "talk video",
-     "first_result": 0.84,
-     "seconds": 8.4,
-     "cpu_seconds": 11.8
+     "first_result": 1.04,
+     "seconds": 9.36,
+     "cpu_seconds": 14.4
     },
     {
      "source": "talk pdf",
-     "first_result": 0.68,
-     "seconds": 7.03,
-     "cpu_seconds": 7.7
+     "first_result": 0.9,
+     "seconds": 7.77,
+     "cpu_seconds": 8.9
     },
     {
      "source": "none: other slides",
      "first_result": null,
-     "seconds": 18.83,
-     "cpu_seconds": 31.5
+     "seconds": 21.97,
+     "cpu_seconds": 36.1
     },
     {
      "source": "movie",
-     "first_result": 2.5,
-     "seconds": 2.95,
-     "cpu_seconds": 7.5
+     "first_result": 3.23,
+     "seconds": 3.79,
+     "cpu_seconds": 9.0
     },
     {
      "source": "none: other movie",
      "first_result": null,
-     "seconds": 6.21,
-     "cpu_seconds": 11.1
+     "seconds": 6.97,
+     "cpu_seconds": 11.7
     },
     {
      "source": "photo",
-     "first_result": 0.85,
-     "seconds": 1.75,
-     "cpu_seconds": 3.1
+     "first_result": 0.88,
+     "seconds": 1.97,
+     "cpu_seconds": 3.2
     },
     {
      "source": "none: other photo",
      "first_result": null,
-     "seconds": 15.03,
-     "cpu_seconds": 28.2
+     "seconds": 17.95,
+     "cpu_seconds": 33.7
     }
    ],
    "그래픽카드 없음": [
     {
      "source": "lecture video",
-     "first_result": 1.12,
-     "seconds": 5.1,
-     "cpu_seconds": 3.8
+     "first_result": 1.58,
+     "seconds": 6.26,
+     "cpu_seconds": 5.6
     },
     {
      "source": "lecture pdf",
-     "first_result": 1.06,
-     "seconds": 7.2,
-     "cpu_seconds": 16.9
+     "first_result": 1.63,
+     "seconds": 9.71,
+     "cpu_seconds": 20.7
     },
     {
      "source": "talk video",
-     "first_result": 1.0,
-     "seconds": 13.78,
-     "cpu_seconds": 19.5
+     "first_result": 1.16,
+     "seconds": 14.28,
+     "cpu_seconds": 20.5
     },
     {
      "source": "talk pdf",
-     "first_result": 0.84,
-     "seconds": 7.3,
-     "cpu_seconds": 8.0
+     "first_result": 0.98,
+     "seconds": 7.64,
+     "cpu_seconds": 8.7
     },
     {
      "source": "none: other slides",
      "first_result": null,
-     "seconds": 19.44,
-     "cpu_seconds": 30.3
+     "seconds": 21.79,
+     "cpu_seconds": 36.1
     },
     {
      "source": "movie",
-     "first_result": 3.44,
-     "seconds": 3.9,
-     "cpu_seconds": 7.8
+     "first_result": 4.1,
+     "seconds": 4.71,
+     "cpu_seconds": 8.9
     },
     {
      "source": "none: other movie",
      "first_result": null,
-     "seconds": 7.17,
-     "cpu_seconds": 11.1
+     "seconds": 7.65,
+     "cpu_seconds": 12.3
     },
     {
      "source": "photo",
-     "first_result": 1.75,
-     "seconds": 2.65,
-     "cpu_seconds": 2.9
+     "first_result": 1.8,
+     "seconds": 2.85,
+     "cpu_seconds": 3.5
     },
     {
      "source": "none: other photo",
      "first_result": null,
-     "seconds": 16.06,
-     "cpu_seconds": 30.7
+     "seconds": 18.07,
+     "cpu_seconds": 33.7
     }
    ],
    "그래픽카드 없음, 논리 코어 4개만": [
     {
      "source": "lecture video",
-     "first_result": 1.13,
-     "seconds": 6.81,
-     "cpu_seconds": 3.7
+     "first_result": 1.51,
+     "seconds": 7.83,
+     "cpu_seconds": 4.9
     },
     {
      "source": "lecture pdf",
-     "first_result": 1.96,
-     "seconds": 14.26,
-     "cpu_seconds": 15.3
+     "first_result": 2.4,
+     "seconds": 16.21,
+     "cpu_seconds": 18.0
     },
     {
      "source": "talk video",
-     "first_result": 1.77,
-     "seconds": 30.53,
-     "cpu_seconds": 17.2
+     "first_result": 2.01,
+     "seconds": 32.25,
+     "cpu_seconds": 19.4
     },
     {
      "source": "talk pdf",
-     "first_result": 1.52,
-     "seconds": 13.77,
-     "cpu_seconds": 7.3
+     "first_result": 1.71,
+     "seconds": 15.06,
+     "cpu_seconds": 9.1
     },
     {
      "source": "none: other slides",
      "first_result": null,
-     "seconds": 43.13,
-     "cpu_seconds": 28.2
+     "seconds": 49.92,
+     "cpu_seconds": 33.9
     },
     {
      "source": "movie",
-     "first_result": 5.92,
-     "seconds": 6.96,
-     "cpu_seconds": 6.9
+     "first_result": 6.21,
+     "seconds": 7.38,
+     "cpu_seconds": 7.1
     },
     {
      "source": "none: other movie",
      "first_result": null,
-     "seconds": 14.74,
-     "cpu_seconds": 10.3
+     "seconds": 15.76,
+     "cpu_seconds": 11.2
     },
     {
      "source": "photo",
-     "first_result": 3.08,
-     "seconds": 4.39,
-     "cpu_seconds": 2.7
+     "first_result": 3.17,
+     "seconds": 4.63,
+     "cpu_seconds": 2.9
     },
     {
      "source": "none: other photo",
      "first_result": null,
-     "seconds": 32.32,
-     "cpu_seconds": 25.4
+     "seconds": 35.61,
+     "cpu_seconds": 30.8
     }
    ]
   },
-  "long_videos": "65분 강의 한 편을 훑는 데 7~8초, 1초마다 키프레임이 있는 79분 녹화 한 편은 15~17초(그래픽카드 있음)."
+  "long_videos": "65분 강의 한 편을 훑는 데 7~8초, 1초마다 키프레임이 있는 79분 녹화 한 편은 15~17초(그래픽카드 있음).",
+  "colors_cost": "색 견주기를 넣기 전과 번갈아 두 번씩 잰 차이는 전체 시간의 10%쯤이다."
  },
  "memory_mb": {
   "note": "캡처를 찾는 동안과 그 뒤 60초만",
