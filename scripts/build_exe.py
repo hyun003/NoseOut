@@ -21,13 +21,16 @@ ROOT = Path(__file__).resolve().parents[1]
 MULTIMEDIA = {"QtMultimedia.pyd", "Qt6Multimedia.dll", "avcodec-63.dll", "avformat-63.dll", "avutil-61.dll",
               "swresample-7.dll", "swscale-10.dll", "ffmpegmediaplugin.dll"}
 # 재생 플러그인은 FFmpeg 하나만 쓴다. Windows 플러그인은 Qt 6.10부터 폐기 예정이고, 나머지는 QML용이다.
-UNUSED_MULTIMEDIA = ("windowsmediaplugin.dll", "Qt6MultimediaQuick.dll")
+# QtMultimediaWidgets는 PyInstaller가 늘 함께 넣는다. 가상 키보드는 GPL 전용이고, Addons를 설치하면 그 플러그인을 따라 Qt Quick까지 들어온다.
+UNUSED_QT = ("windowsmediaplugin.dll", "Qt6MultimediaQuick.dll", "QtMultimediaWidgets.pyd", "Qt6MultimediaWidgets.dll",
+             "qtvirtualkeyboardplugin.dll", "Qt6VirtualKeyboard.dll", "Qt6Quick.dll", "Qt6Qml.dll", "Qt6QmlMeta.dll",
+             "Qt6QmlModels.dll", "Qt6QmlWorkerScript.dll", "Qt6OpenGL.dll")
 
 
 def keep_only_multimedia(bundle: Path) -> None:
-    """쓰지 않는 재생 구성요소를 빼고, 재생에 필요한 파일이 다 있는지와 다른 Addons 모듈이 섞이지 않았는지 확인한다."""
+    """쓰지 않는 Qt 파일을 빼고, 재생에 필요한 파일이 다 있는지와 다른 Addons 모듈이 섞이지 않았는지 확인한다."""
     folder = bundle / "_internal" / "PySide6"
-    for name in UNUSED_MULTIMEDIA:
+    for name in UNUSED_QT:
         for path in folder.rglob(name):
             path.unlink()
     from importlib.metadata import files
