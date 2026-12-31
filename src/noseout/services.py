@@ -29,6 +29,15 @@ from .store import IndexStore
 
 log = logging.getLogger("noseout")
 
+# 검색 엔진을 띄우는 횟수의 상한. 검색에 한 번 성공하면 다시 0부터 센다: 가끔 죽는 엔진은 계속 살리고, 뜨지 못하거나 뜨자마자
+# 죽기를 되풀이하는 엔진은 그만 띄운다. 띄우기에 실패했을 때만 다음 시도 전에 쉰다(GPU 메모리가 비기를 기다린다).
+MAX_LAUNCHES = 3
+LAUNCH_WAIT = (2.0, 10.0)   # 첫 번째, 두 번째 실패 뒤에 쉬는 초
+
+
+class EngineGaveUp(RuntimeError):
+    """검색 엔진을 MAX_LAUNCHES번 띄워도 검색 한 번을 끝내지 못했다."""
+
 
 def friendly(error: BaseException) -> str:
     """예외를 사용자용 한국어 안내로. traceback은 보여 주지 않는다(로그에만)."""
@@ -40,6 +49,10 @@ def friendly(error: BaseException) -> str:
     if isinstance(error, FileNotFoundError) and str(getattr(error, "filename", "") or "").lower().endswith(
             ("llama-server.exe", ".gguf")):
         return "검색 엔진 파일(llama.cpp 또는 모델)을 찾지 못했습니다. vendor\\llama와 models 폴더를 확인하세요."
+    if isinstance(error, EngineGaveUp):
+        return "검색 엔진이 되풀이해서 멈춰 더 시작하지 않습니다. GPU 메모리나 엔진 파일을 확인한 뒤 NoseOut을 다시 시작하세요."
+    if isinstance(error, engine.InputRejected):
+        return "검색 엔진이 이 검색어를 처리하지 못했습니다. 다른 검색어로 찾아 보세요."
     if isinstance(error, (TimeoutError, RuntimeError)) and "llama-server" in str(error):
         return "검색 엔진을 시작하지 못했습니다. GPU 메모리나 엔진 파일을 확인한 뒤 다시 시도하세요."
     if isinstance(error, requests.RequestException):
@@ -129,6 +142,8 @@ class SearchService(QObject):
         self.config = config or engine.ServerConfig(media_model=None)   # 검색은 텍스트 부분만(약 0.3 GB)
         self.latest = 0                  # 화면이 마지막으로 보낸 요청 번호 (오래된 요청은 건너뜀)
         self.embedder: engine.Embedder | None = None
+        self._launches = 0               # 마지막으로 검색에 성공한 뒤 엔진을 띄운 횟수
+        self._engine_down = False        # 띄웠던 엔진이 끊겼다: 다음 검색 때 다시 띄운다
         self.store: IndexStore | None = None
         self.searcher: Searcher | None = None
         self._stop = threading.Event()
@@ -141,16 +156,66 @@ class SearchService(QObject):
     @Slot()
     def start(self) -> None:
         try:
-            self.embedder = engine.Embedder(self.config, should_stop=self._stop.is_set)
-            if self._stop.is_set():
+            if not self._launch():
                 self.shutdown()
                 return
             self._open()
         except Exception as error:  # noqa: BLE001
             self.shutdown()
+            if self._stop.is_set():
+                return
             log.exception("search engine start failed")
             self.failed.emit(-1, friendly(error))
             return
+
+    def _launch(self) -> bool:
+        """검색 엔진을 띄운다. 실패하면 쉬었다가 MAX_LAUNCHES번까지 다시 해 보고, 그래도 안 되면 마지막 오류를 낸다.
+        앱이 끝나는 중이면 띄우지 않고 False."""
+        while not self._stop.is_set():
+            if self._launches >= MAX_LAUNCHES:
+                raise EngineGaveUp("search engine launch limit reached")
+            self._launches += 1
+            try:
+                self.embedder = engine.Embedder(self.config, should_stop=self._stop.is_set)
+            except FileNotFoundError:
+                raise                    # 엔진·모델 파일이 없다: 다시 띄워도 같다
+            except Exception:  # noqa: BLE001
+                if self._stop.is_set():
+                    return False
+                if self._launches >= MAX_LAUNCHES:
+                    raise
+                log.warning("search engine launch %d of %d failed", self._launches, MAX_LAUNCHES, exc_info=True)
+                self.failed.emit(-1, "검색 엔진을 시작하지 못해 다시 시도하는 중입니다.")
+                self._stop.wait(LAUNCH_WAIT[self._launches - 1])
+                continue
+            self._engine_down = False
+            if self._stop.is_set():      # request_stop이 이 엔진을 보기 전에 지나갔을 수 있다
+                self.embedder.close()
+                return False
+            return True
+        return False
+
+    def _embed(self, request: int, prompt: str):
+        """검색어 벡터. 엔진이 끊겼으면 다시 띄워 한 번만 더 해 본다. 그 사이 더 최근 검색이 왔거나 앱이 끝나면 None."""
+        for last_try in (False, True):
+            if self._engine_down and not self._launch():
+                return None
+            if request < self.latest:
+                return None
+            try:
+                vector = self.embedder.embed_texts([prompt])[0]
+            except requests.RequestException:
+                self.embedder.close()    # 응답하지 않을 뿐 살아 있을 수도 있다. 색인 연결과 검색기는 그대로 둔다
+                self._engine_down = True
+                if self._stop.is_set():
+                    return None
+                if last_try:
+                    raise
+                log.warning("search engine connection lost; launching it again", exc_info=True)
+                continue
+            self._launches = 0
+            return None if request < self.latest else vector
+        return None
 
     def _checked(self, path: Path, key: str, components=None) -> IndexStore | None:
         """색인을 열되, 이 프로그램의 벡터와 섞을 수 없으면(엔진이 다름 등) 닫고 안내만 남긴다. 색인은 바꾸지 않는다."""
@@ -268,8 +333,8 @@ class SearchService(QObject):
             self.results.emit(request, text, [])
             return
         try:
-            vector = self.embedder.embed_texts([prompts.query(text)])[0]
-            if request < self.latest:
+            vector = self._embed(request, prompts.query(text))
+            if vector is None:
                 return
             self.results.emit(request, text, self.searcher.search(text, vector, kinds=kinds, limit=30,
                                                                  allowed_files=self.allowed_files))
@@ -286,8 +351,8 @@ class SearchService(QObject):
             self.results.emit(request, text, [])
             return
         try:
-            vector = self.embedder.embed_texts([prompts.code_query(query)])[0]
-            if request < self.latest:
+            vector = self._embed(request, prompts.code_query(query))
+            if vector is None:
                 return
             self.results.emit(request, text, self.code_searcher.search(query, vector, limit=30,
                                                                       allowed_files=self.allowed_code))
