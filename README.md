@@ -45,6 +45,7 @@ Everything 수준의 속도는 측정하지 않았고 주장하지 않습니다.
 
 1. [GitHub Releases](https://github.com/hyun003/NoseOut/releases/latest)에서 `NoseOut-<버전>-setup.exe`를 받아 실행합니다.
    서명하지 않은 파일이라 Windows SmartScreen 경고(“Windows의 PC 보호”)가 뜰 수 있습니다. 받은 위치와 해시를 확인한 뒤 '추가 정보' → '실행'으로 시작합니다.
+   백신이 파일을 검사하는 동안 설치 창이 1분쯤 늦게 뜰 수 있습니다.
 2. [설치]를 누릅니다. 현재 사용자 계정의 `%LOCALAPPDATA%\Programs\NoseOut`에 설치하고 시작 메뉴에 등록합니다. 관리자 권한은 필요 없습니다.
 3. Microsoft Visual C++ 런타임이 없거나 오래된 PC에서는 먼저 런타임을 Microsoft에서 받아 서명을 확인하고 설치합니다(약 19MB, 인터넷 필요).
    이때만 Windows가 권한을 묻습니다.
