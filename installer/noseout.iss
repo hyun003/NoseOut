@@ -147,6 +147,7 @@ const
   WM_ENDSESSION = $16;
   ENDSESSION_CLOSEAPP = 1;
   SMTO_ABORTIFHUNG = 2;
+  ERROR_SHARING_VIOLATION = 32;
   ERROR_CANCELLED = 1223;
 
 #ifdef Testing
@@ -171,6 +172,7 @@ var
   Updating: Boolean;          // 이미 설치된 것을 덮어 설치하는가
   HadStartMenu, HadDesktop: Boolean;
   AppDirExisted, Started, Swapped, Done: Boolean;
+  Gathered: Boolean;          // 제자리에 둘 수 없어 '이전 파일'에 모은 것이 있는가
   DesktopCheck: TNewCheckBox;
   FolderNote, UpdateText, UpdateNote: TNewStaticText;
   UpdateTitle: String;
@@ -212,6 +214,10 @@ function CreateFile(Name: String; Access, Share: DWORD; Security: INT_PTR; Creat
 external 'CreateFileW@kernel32.dll stdcall';
 function GetFileAttributes(Name: String): DWORD;
 external 'GetFileAttributesW@kernel32.dll stdcall';
+function SetFileAttributes(Name: String; Attributes: DWORD): BOOL;
+external 'SetFileAttributesW@kernel32.dll stdcall';
+function GetFileInformationByHandleEx(Handle: THandle; Kind: Integer; Info: INT_PTR; Size: DWORD): BOOL;
+external 'GetFileInformationByHandleEx@kernel32.dll stdcall';
 
 function WinVerifyTrust(Wnd, Action, Data: INT_PTR): LONG;
 external 'WinVerifyTrust@wintrust.dll stdcall delayload';
@@ -270,18 +276,57 @@ begin
   Result := FileExists(Path) or DirExists(Path);
 end;
 
+// 다른 곳을 가리키는 폴더(junction)나 링크인가. OneDrive의 자리표시자도 재분석 지점이지만 다른 곳을 가리키지는 않는다.
 function IsLink(const Path: String): Boolean;
+var
+  Attributes, Tag: DWORD;
+  Handle: THandle;
+  Info: INT_PTR;
+begin
+  Attributes := GetFileAttributes(Path);
+  Result := (Attributes <> $FFFFFFFF) and ((Attributes and $400) <> 0);
+  if not Result then
+    Exit;
+  Handle := CreateFile(Path, 0, 7, 0, 3, $02200000, 0);     // OPEN_EXISTING, 폴더와 링크 자체를 연다
+  if Handle = THandle(-1) then
+    Exit;
+  Info := LocalAlloc($40, 8);
+  if GetFileInformationByHandleEx(Handle, 9, Info, 8) then begin     // FILE_ATTRIBUTE_TAG_INFO: 속성, 종류
+    GetDWORD(Tag, Info + 4, 4);
+    Result := (Tag and $20000000) <> 0;                     // 이름을 대신하는 종류(junction, 심볼릭 링크)
+  end;
+  LocalFree(Info);
+  CloseHandle(Handle);
+end;
+
+// 찾은 것이 그 안을 들여다봐도 되는 폴더인가
+function IsFolder(const Find: TFindRec; const Path: String): Boolean;
+begin
+  Result := ((Find.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and (((Find.Attributes and $400) = 0) or not IsLink(Path));
+end;
+
+procedure MakeWritable(const Path: String);
 var
   Attributes: DWORD;
 begin
   Attributes := GetFileAttributes(Path);
-  Result := (Attributes <> $FFFFFFFF) and ((Attributes and $400) <> 0);
+  if (Attributes <> $FFFFFFFF) and ((Attributes and FILE_ATTRIBUTE_READONLY) <> 0) then
+    SetFileAttributes(Path, Attributes and not FILE_ATTRIBUTE_READONLY);
 end;
 
-// 빈 폴더만 지운다. 다른 곳을 가리키는 폴더(junction)는 안에 파일이 있어도 지워지므로 거른다.
+// 빈 폴더만 지운다. 다른 곳을 가리키는 폴더는 안에 파일이 있어도 지워지므로 거른다. 읽기 전용 표시가 있어도 지우고, 못 지우면 되돌려 놓는다.
 function RemoveEmpty(const Folder: String): Boolean;
+var
+  Attributes: DWORD;
 begin
-  Result := not IsLink(Folder) and RemoveDir(Folder);
+  Attributes := GetFileAttributes(Folder);
+  Result := (Attributes <> $FFFFFFFF) and not IsLink(Folder);
+  if not Result then
+    Exit;
+  MakeWritable(Folder);
+  Result := RemoveDir(Folder);
+  if not Result and ((Attributes and FILE_ATTRIBUTE_READONLY) <> 0) then
+    SetFileAttributes(Folder, Attributes);
 end;
 
 function Staging(const Path: String): String;
@@ -328,15 +373,21 @@ end;
 function ReadList(const FileName: String; const Paths, Sizes: TStringList; var Version: String): Boolean;
 var
   Lines: TArrayOfString;
-  I, P: Integer;
+  I, P, Tries: Integer;
   Path: String;
 begin
   Result := False;
   Version := '';
   Paths.Clear;
   Sizes.Clear;
-  if not LoadStringsFromFile(FileName, Lines) then
-    Exit;
+  // 백신 등이 잠깐 붙들고 있으면 기다린다. 목록이 없는 것으로 잘못 보면 안 된다.
+  Tries := 1;
+  while not LoadStringsFromFile(FileName, Lines) do begin
+    if not FileExists(FileName) or (Tries > RetrySeconds * 4) then
+      Exit;
+    Tries := Tries + 1;
+    Sleep(250);
+  end;
   if (GetArrayLength(Lines) < 2) or (Pos('{#AppName}|', Lines[0]) <> 1) then
     Exit;
   Version := Copy(Lines[0], Length('{#AppName}|') + 1, 50);
@@ -504,7 +555,7 @@ begin
     try
       repeat
         if (Find.Name <> '.') and (Find.Name <> '..') and
-           (((Find.Attributes and $410) <> 0) or not FitsAny(Find.Name, Shapes)) then
+           (((Find.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) or IsLink(Folder + '\' + Find.Name) or not FitsAny(Find.Name, Shapes)) then
           Result := False;
       until not Result or not FindNext(Find);
     finally
@@ -521,7 +572,7 @@ begin
   if FindFirst(Root + '\*', Find) then
     try
       repeat
-        if ((Find.Attributes and $410) = FILE_ATTRIBUTE_DIRECTORY) and FitsAny(Find.Name, Shapes) then
+        if FitsAny(Find.Name, Shapes) and IsFolder(Find, Root + '\' + Find.Name) then
           Names.Add(Find.Name);
       until not FindNext(Find);
     finally
@@ -559,7 +610,7 @@ begin
     Exit;
   Folder := ExtractFileDir(Path);
   while Folder <> '' do begin
-    if DirExists(Root + '\' + Folder) and not RemoveDir(Root + '\' + Folder) then
+    if DirExists(Root + '\' + Folder) and not RemoveEmpty(Root + '\' + Folder) then
       Break;
     Folder := ExtractFileDir(Folder);
   end;
@@ -667,14 +718,67 @@ begin
   end;
 end;
 
-// .setup\new나 .setup\old(Stage)에 남은 것을 하나씩 본다. 목록(Ours)에 있는 우리 파일은 Trash로 치우고(Trash가 없으면 그대로 두고),
-// 나머지는 사용자의 것이므로 Home에 돌려놓는다. 이름이 겹치면 이름을 바꿔 남기고, 내용까지 같으면 하나만 둔다.
-procedure SortOut(const Stage, Folder, Home, Trash: String; const Ours: TStringList);
+// 같은 이름이 있으면 뒤에 .이전, .이전2...를 붙인다.
+function FreeName(const Path: String): String;
 var
-  Find: TFindRec;
-  Path, Target: String;
   Number: Integer;
 begin
+  Result := Path;
+  Number := 1;
+  while Exists(Result) do begin
+    Result := Path + '.이전';
+    if Number > 1 then
+      Result := Result + IntToStr(Number);
+    Number := Number + 1;
+  end;
+end;
+
+function GatherFolder: String;
+begin
+  Result := AppDir + '\이전 파일';
+end;
+
+// 사용자의 파일을 Target에 돌려놓는다. 경로가 너무 길거나 폴더 자리에 파일이 생겨서 그럴 수 없으면 '이전 파일'에 모은다.
+function GiveBack(const Source, Target: String): Boolean;
+var
+  Tries: Integer;
+begin
+  Result := False;
+  for Tries := 1 to RetrySeconds * 4 do begin
+    ForceDirectories(ExtractFileDir(Target));
+    Result := RenameFile(Source, FreeName(Target));
+    if not Result and (Tries > 3) and ForceDirectories(GatherFolder) then begin
+      Result := RenameFile(Source, FreeName(GatherFolder + '\' + ExtractFileName(Source)));
+      Gathered := Gathered or Result;
+      RemoveEmpty(GatherFolder);
+    end;
+    if Result then
+      Break;
+    Sleep(250);
+  end;
+  if Result then
+    Log('사용자 파일을 남김: ' + Target)
+  else
+    Log('사용자 파일을 옮기지 못함: ' + Source);
+end;
+
+procedure TellGathered;
+begin
+  if Gathered then
+    Tell('전에 있던 파일을 따로 모아 두었습니다', '어디에 두어야 할지 알 수 없는 파일을 지우지 않고 아래 폴더로 옮겼습니다. ' +
+      '필요 없으면 지우세요.'#13#10#13#10 + GatherFolder);
+  Gathered := False;
+end;
+
+// .setup\new나 .setup\old(Stage)에 남은 것을 하나씩 본다. 목록(Ours)에 있는 우리 파일은 Trash로 치우고(Trash가 없으면 그대로 두고),
+// 나머지는 사용자의 것이므로 Home에 돌려놓는다. 이름이 겹치면 이름을 바꿔 남기고, 내용까지 같으면 하나만 둔다.
+// 하나라도 옮기지 못하면 False를 돌려준다. 그때는 Stage를 지우면 안 된다.
+function SortOut(const Stage, Folder, Home, Trash: String; const Ours: TStringList): Boolean;
+var
+  Find: TFindRec;
+  Path: String;
+begin
+  Result := True;
   if not FindFirst(Stage + Folder + '\*', Find) then
     Exit;
   try
@@ -684,27 +788,17 @@ begin
       Path := Folder + '\' + Find.Name;
       if CompareText(Path, '\{#ListFile}') = 0 then
         Continue;
-      if (Find.Attributes and $410) = FILE_ATTRIBUTE_DIRECTORY then begin
-        SortOut(Stage, Path, Home, Trash, Ours);
-        RemoveDir(Stage + Path);
+      if IsFolder(Find, Stage + Path) then begin
+        Result := SortOut(Stage, Path, Home, Trash, Ours) and Result;
+        RemoveEmpty(Stage + Path);
       end else if (Ours.IndexOf(Copy(Path, 2, Length(Path))) >= 0) or
           ((CompareText(Folder, '\{#RuntimeFolder}') = 0) and FitsAny(Find.Name, RuntimeCopies)) then begin
         if Trash <> '' then
-          Move(Stage + Path, Trash + Path);
+          Result := Move(Stage + Path, Trash + Path) and Result;
       end else if SameFile(Stage + Path, AppDir + Path) then
-        DeleteOne(Stage, Copy(Path, 2, Length(Path)))
-      else begin
-        Target := Home + Path;
-        Number := 1;
-        while Exists(Target) do begin
-          Target := Home + Path + '.이전';
-          if Number > 1 then
-            Target := Target + IntToStr(Number);
-          Number := Number + 1;
-        end;
-        Log('사용자 파일을 남김: ' + Target);
-        Move(Stage + Path, Target);
-      end;
+        Result := DeleteOne(Stage, Copy(Path, 2, Length(Path))) and Result
+      else
+        Result := GiveBack(Stage + Path, Home + Path) and Result;
     until not FindNext(Find);
   finally
     FindClose(Find);
@@ -717,22 +811,22 @@ function ClearSetup: Boolean;
 var
   I: Integer;
 begin
-  RemoveDir(Staging('old\models'));
-  RemoveDir(Staging('old\vendor'));
-  RemoveDir(Staging('old'));
+  RemoveEmpty(Staging('old\models'));
+  RemoveEmpty(Staging('old\vendor'));
+  RemoveEmpty(Staging('old'));
   Result := not DirExists(Staging('old'));
   if not Result then
     Exit;
   TestPoint('cleared-old');
-  DeleteFile(Staging('new\{#ListFile}'));
+  DeleteOne(AppDir, '.setup\new\{#ListFile}');
   TestPoint('cleared-list');
   Result := DeleteTree(Staging('new'));
   for I := 1 to 99 do
     DelTree(Staging('trash' + IntToStr(I)), True, True, True);
   // 아직 지울 수 없는 것이 trash에 있으면 표식과 함께 두고 다음에 지운다.
   if OnlyHas(AppDir + '\.setup', '{#MarkFile}') then begin
-    DeleteFile(Staging('{#MarkFile}'));
-    RemoveDir(AppDir + '\.setup');
+    DeleteOne(AppDir, '.setup\{#MarkFile}');
+    RemoveEmpty(AppDir + '\.setup');
   end;
 end;
 
@@ -752,8 +846,11 @@ begin
   OldUnits := TStringList.Create;
   Saved := TStringList.Create;
   try
-    if Swapped then
-      Move(AppDir + '\{#ListFile}', Staging('new\{#ListFile}'));
+    // 목록을 물리지 못하면 새 버전이 온전히 들어간 그대로 둔다. 다음 실행이 이어서 마친다.
+    if Swapped and not Move(AppDir + '\{#ListFile}', Staging('new\{#ListFile}')) then begin
+      Result := False;
+      Exit;
+    end;
     // .setup\old는 바꾸기 직전에 만든다. 없으면 제자리의 파일은 아직 하나도 건드리지 않았다.
     if DirExists(Staging('old')) then begin
       ScanUnits(Saved, Staging('old'));
@@ -773,14 +870,14 @@ begin
         Result := Move(Staging('old\' + Saved[I]), AppDir + '\' + Saved[I]) and Result;
     end;
     Swapped := False;
-    if not Result then
-      Log('되돌리지 못한 파일이 있음')
-    else begin
-      // 새 버전의 폴더에 그 사이 사용자가 넣은 파일이 있으면 제자리에 돌려놓는다. Paths는 새 버전의 목록이다.
-      if DirExists(Staging('old')) and (Paths.Count > 0) then
-        SortOut(Staging('new'), '', AppDir, '', Paths);
-      Result := ClearSetup;
-    end;
+    // 새 버전의 폴더에 그 사이 사용자가 넣은 파일이 있으면 제자리에 돌려놓는다. Paths는 새 버전의 목록이다.
+    if Result and DirExists(Staging('old')) and (Paths.Count > 0) then
+      Result := SortOut(Staging('new'), '', AppDir, '', Paths);
+    if Result then
+      Result := ClearSetup
+    else
+      Log('되돌리지 못한 파일이 있음');
+    TellGathered;
   finally
     Paths.Free;
     Sizes.Free;
@@ -805,14 +902,13 @@ begin
         DeleteListed(Staging('old'), Paths)
       else
         // 옛 버전의 목록이 없으면 무엇이 우리 것인지 알 수 없다. 지우지 않고 한곳에 모아 둔다.
-        Home := AppDir + '\이전 파일';
+        Home := GatherFolder;
       SortOut(Staging('old'), '', Home, NewTrash, Paths);
       TestPoint('sorted-old');
       if OnlyHas(Staging('old'), '{#ListFile}') then
-        DeleteFile(Staging('old\{#ListFile}'));
-      if (Home <> AppDir) and DirExists(Home) then
-        Tell('전에 있던 파일을 따로 모아 두었습니다', '지난번에 설치한 파일의 목록이 없어서, 전에 있던 파일을 지우지 않고 아래 폴더로 옮겼습니다. ' +
-          '필요 없으면 지우세요.'#13#10#13#10 + Home);
+        DeleteOne(AppDir, '.setup\old\{#ListFile}');
+      Gathered := Gathered or ((Home <> AppDir) and DirExists(Home));
+      TellGathered;
     end;
   finally
     Paths.Free;
@@ -829,7 +925,9 @@ end;
 
 function PutMark: Boolean;
 begin
-  Result := ForceDirectories(AppDir + '\.setup') and SaveStringToFile(Staging('{#MarkFile}'), '{#AppName}'#13#10, False);
+  Result := ForceDirectories(AppDir + '\.setup');
+  MakeWritable(Staging('{#MarkFile}'));
+  Result := Result and SaveStringToFile(Staging('{#MarkFile}'), '{#AppName}'#13#10, False);
 end;
 
 // 앞선 설치가 도중에 끊겼으면 정리한다. 바꾸던 중이었으면 옛 버전으로 되돌린다.
@@ -893,6 +991,9 @@ begin
     CloseHandle(Handle);
     Exit;
   end;
+  // 읽기 전용이어서 못 연 것(접근 거부)은 켜져 있는 것이 아니다.
+  if DLLGetLastError <> ERROR_SHARING_VIOLATION then
+    Exit;
   Held := True;
   if LoadStringFromLockedFile(Name, Text) then begin
     P := Pos(#10, Text);
@@ -1313,7 +1414,7 @@ begin
     try
       repeat
         if (Find.Name <> '.') and (Find.Name <> '..') then
-          Result := ((Find.Attributes and $410) = FILE_ATTRIBUTE_DIRECTORY) and (CompareText(Find.Name, 'uninstall') = 0) and
+          Result := IsFolder(Find, Folder + '\' + Find.Name) and (CompareText(Find.Name, 'uninstall') = 0) and
             OnlyHas(Folder + '\uninstall', Uninstaller);
       until not Result or not FindNext(Find);
     finally
@@ -1498,7 +1599,7 @@ begin
   Result := PutMark;
   if not HadSetup then begin
     DeleteFile(Staging('{#MarkFile}'));
-    RemoveDir(AppDir + '\.setup');
+    RemoveEmpty(AppDir + '\.setup');
   end;
   if not Existed then
     RemoveDir(AppDir);
@@ -1516,6 +1617,9 @@ begin
       ExtractFileDrive(AppDir), Gigabytes(NeededBytes, True), Gigabytes(Free, False)]));
 end;
 
+const
+  CloseReason = '설치하려면 {#AppName}을 닫아야 합니다. 설정과 색인은 그대로 남습니다.';
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   // 화면 없이 설치할 때는 건너뛴 화면에서도 불린다. 실제로 거치는 화면에서 한 번만 확인한다.
@@ -1532,6 +1636,10 @@ begin
   WizardForm.DirEdit.Text := AppDir;
   if not FolderAllowed then
     Exit;
+  WaitPage.SetText('{#AppName}이 닫히기를 기다리고 있습니다.', '');
+  // 끊긴 설치를 되돌리면 파일이 바뀌므로 그때는 앱부터 닫는다.
+  if HasMark(AppDir) and not EnsureClosed(CloseReason, WizardSilent) then
+    Exit;
   if not CleanInterrupted then begin
     Tell('지난번 설치를 정리하지 못했습니다', '설치 폴더의 파일을 쓰고 있는 프로그램을 닫거나 Windows를 다시 시작한 뒤 다시 실행하세요.'#13#10#13#10 + AppDir);
     Exit;
@@ -1539,7 +1647,7 @@ begin
   if not SpaceEnough or not EnsureRuntime then
     Exit;
   WaitPage.SetText('{#AppName}이 닫히기를 기다리고 있습니다.', '');
-  Result := EnsureClosed('설치하려면 {#AppName}을 닫아야 합니다. 설정과 색인은 그대로 남습니다.', WizardSilent);
+  Result := EnsureClosed(CloseReason, WizardSilent);
 end;
 
 // ---------------------------------------------------------------- 설치 진행
@@ -1553,6 +1661,7 @@ end;
 procedure SwapIn;
 var
   NewPaths, NewSizes, OldPaths, OldSizes, Units: TStringList;
+  NewCount: Integer;
   Version: String;
   Size: Int64;
   I: Integer;
@@ -1573,6 +1682,7 @@ begin
         SwapFailed('방금 푼 파일이 없어졌거나 바뀌었습니다. 백신 프로그램이 막았는지 확인하세요.'#13#10#13#10 + NewPaths[I]);
     ReadList(AppDir + '\{#ListFile}', OldPaths, OldSizes, Version);
     AddUnits(Units, NewPaths);
+    NewCount := Units.Count;
     AddUnits(Units, OldPaths);
     // 목록은 맨 나중에 바꾼다. .setup\new에 목록이 남아 있으면 바꾸던 중에 끊긴 것이다.
     Units.Add('{#ListFile}');
@@ -1581,7 +1691,8 @@ begin
       if Exists(AppDir + '\' + Units[I]) and not Move(AppDir + '\' + Units[I], Staging('old\' + Units[I])) then
         SwapFailed('다른 프로그램이 쓰고 있는 파일이 있습니다. 그 프로그램을 닫거나 Windows를 다시 시작한 뒤 다시 실행하세요.'#13#10#13#10 +
           AppDir + '\' + Units[I]);
-      if Exists(Staging('new\' + Units[I])) and not Move(Staging('new\' + Units[I]), AppDir + '\' + Units[I]) then
+      TestPoint('lifted ' + Units[I]);
+      if ((I < NewCount) or (I = Units.Count - 1)) and not Move(Staging('new\' + Units[I]), AppDir + '\' + Units[I]) then
         SwapFailed('파일을 옮기지 못했습니다. 백신 프로그램이 막았는지 확인하세요.'#13#10#13#10 + AppDir + '\' + Units[I]);
     end;
     Swapped := True;
@@ -1598,11 +1709,19 @@ end;
 function NewVersionExe(Param: String): String;
 begin
   if not Swapped then
-    SwapIn;
+    try
+      SwapIn;
+    except
+      // Inno는 바로 가기를 만들다 난 다른 오류는 적기만 하고 넘어간다. 어떤 오류든 되돌리게 한다.
+      Log('새 버전으로 바꾸지 못함: ' + GetExceptionMessage);
+      Abort;
+    end;
   Result := AppDir + '\{#AppExe}';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Find: TFindRec;
 begin
   if CurStep = ssInstall then begin
     AppDirExisted := DirExists(AppDir);
@@ -1612,6 +1731,16 @@ begin
       Tell('설치 폴더에 쓸 수 없습니다', AppDir);
       Abort;
     end;
+    // Inno는 이 파일들을 고쳐 쓴다. 읽기 전용이 되어 있으면 업데이트도 제거도 실패한다.
+    if FindFirst(AppDir + '\uninstall\*', Find) then
+      try
+        repeat
+          if FitsAny(Find.Name, Uninstaller) then
+            MakeWritable(AppDir + '\uninstall\' + Find.Name);
+        until not FindNext(Find);
+      finally
+        FindClose(Find);
+      end;
   end else if CurStep = ssPostInstall then begin
     Done := True;
     RemoveOldVersion;
@@ -1661,8 +1790,8 @@ begin
     Tell('{#AppName} 설치 창이 열려 있습니다', '설치를 마치거나 닫은 뒤 다시 제거하세요.');
     Exit;
   end;
-  // 앱을 손으로 지운 뒤라면 목록이 없어도 등록과 바로 가기는 지울 수 있게 한다.
-  Result := HasList(AppDir, Version) or not FileExists(AppDir + '\{#AppExe}');
+  // 앱을 손으로 지운 뒤라면 목록이 없어도 등록과 바로 가기는 지울 수 있게 한다. 표식이 있으면 끊긴 설치를 되돌려 목록을 되찾는다.
+  Result := HasList(AppDir, Version) or HasMark(AppDir) or not FileExists(AppDir + '\{#AppExe}');
   if not Result then
     Tell('설치한 파일의 목록이 없습니다', '무엇을 지워야 하는지 알 수 없어 멈췄습니다. 설치 파일을 다시 실행해 덮어 설치한 뒤 제거하세요.');
 end;
@@ -1801,7 +1930,9 @@ begin
     Sizes := TStringList.Create;
     try
       if ReadList(AppDir + '\{#ListFile}', Paths, Sizes, Version) then
-        Clean := DeleteListed(AppDir, Paths) and Clean;
+        Clean := DeleteListed(AppDir, Paths) and Clean
+      else
+        Clean := Clean and not FileExists(AppDir + '\{#ListFile}');
     finally
       Paths.Free;
       Sizes.Free;
@@ -1809,7 +1940,7 @@ begin
     Clean := RemoveDownloads and Clean;
     // 못 지운 것이 있으면 목록도 남긴다. 그래야 다음 설치나 제거가 우리 파일인 것을 안다.
     if Clean then
-      DeleteFile(AppDir + '\{#ListFile}')
+      DeleteOne(AppDir, '{#ListFile}')
     else
       Left := #13#10 + AppDir;
     if RemoveData and not RemoveSettings then

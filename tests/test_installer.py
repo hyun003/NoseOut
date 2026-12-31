@@ -668,6 +668,85 @@ def test_killed_while_deleting_the_old_version_finishes_next_time(kit, place, po
 
 
 @installs
+def test_files_added_after_a_kill_are_kept(kit, place):
+    """바꾸던 중에 꺼진 뒤 사용자가 새 버전의 폴더에 넣은 파일은, 옛 버전으로 되돌릴 때도 남는다. 옮길 수 없으면 되돌리기를 미룬다."""
+    kit.install(kit.setup_old, folder=place)
+    assert kit.run(kit.setup_new, r"/TESTKILLAT=lifted models\a.gguf") == KILLED
+    late = place / "_internal/나중 파일.txt"
+    assert (place / "_internal/version.txt").read_text() == "0.2.0"
+    put(place, "_internal/나중 파일.txt")
+    with open(late, "rb"):                            # 다른 프로그램이 쓰고 있어 옮길 수 없다
+        assert kit.run(kit.setup_huge) != 0
+        assert [p.read_text(encoding="utf-8") for p in place.rglob("나중 파일.txt")] == ["_internal/나중 파일.txt"]
+    assert kit.run(kit.setup_huge) != 0
+    kit.is_exactly(place, kit.old, "_internal/나중 파일.txt")
+
+
+@installs
+def test_interrupted_update_is_not_touched_while_the_app_is_open(kit, place, running):
+    """끊긴 설치를 정리하면 앱의 파일이 바뀌므로, 앱을 닫기 전에는 아무것도 하지 않는다."""
+    kit.install(kit.setup_old, folder=place)
+    assert kit.run(kit.setup_new, "/TESTKILLAT=move14") == KILLED
+    app = running(kit.old / f"{APP}.exe")
+    before = tree(place)
+    assert kit.run(kit.setup_new) != 0
+    assert app.poll() is None and tree(place) == before
+    kit.install(kit.setup_new, "/CLOSEAPPLICATIONS")
+    kit.is_exactly(place, kit.new)
+
+
+@installs
+def test_interrupted_update_can_be_removed(kit, place):
+    """목록을 바꾸던 순간에 꺼져 목록이 제자리에 없어도 제거할 수 있다."""
+    kit.install(kit.setup_old, folder=place)
+    put(place, "내 메모.txt")
+    assert kit.run(kit.setup_new, "/TESTKILLAT=lifted installed-files.txt") == KILLED
+    assert not (place / "installed-files.txt").exists()
+    assert kit.uninstall(place) == 0
+    assert set(tree(place)) == {"내 메모.txt"}
+
+
+@installs
+def test_read_only_files_do_not_get_in_the_way(kit, place):
+    """백업에서 되살린 폴더처럼 모든 파일과 폴더에 읽기 전용 표시가 있어도 업데이트하고 제거한다."""
+    def mark(sign: str, *where: str) -> None:
+        subprocess.run(["attrib", sign, str(place.joinpath(*where)), "/S", "/D"], check=True)
+
+    kit.install(kit.setup_old, folder=place)
+    put(place, "_internal/내 파일.txt")
+    mark("+R", "*")
+    assert not os.access(place / "uninstall/unins000.dat", os.W_OK)
+    before = tree(place)
+    assert kit.uninstall(place) != 0 and tree(place) == before    # Inno는 제거 기록이 읽기 전용이면 시작하지 않는다
+    kit.install(kit.setup_new)                                    # 설치 파일을 다시 실행하면 풀린다
+    kit.is_exactly(place, kit.new, "_internal/내 파일.txt")
+    mark("+R", "*")
+    mark("-R", "uninstall", "*")
+    assert kit.uninstall(place) == 0
+    assert set(tree(place)) == {"_internal/내 파일.txt"}
+    mark("-R", "*")
+
+
+@installs
+def test_file_whose_folder_became_a_file_is_gathered(kit, place):
+    """사용자가 만든 폴더와 이름이 같은 파일이 새 버전에 생겼으면, 제자리에 둘 수 없는 파일을 '이전 파일'에 모은다."""
+    kit.install(kit.setup_old, folder=place)
+    put(place, "added.txt/내 파일.txt")
+    kit.install(kit.setup_new)
+    kit.is_exactly(place, kit.new, "이전 파일/내 파일.txt")
+    assert (place / "이전 파일/내 파일.txt").read_text(encoding="utf-8") == "added.txt/내 파일.txt"
+
+
+@installs
+def test_lock_file_that_cannot_be_opened_does_not_mean_the_app_is_open(kit, place):
+    put(DATA, "app.lock")
+    (DATA / "app.lock").chmod(0o444)
+    kit.install(kit.setup_new, folder=place)
+    assert kit.uninstall(place, "/REMOVEDATA") == 0
+    assert not DATA.exists()
+
+
+@installs
 @pytest.mark.parametrize("how", ["/TESTKILLCOPY=1", "/TESTKILLAT=move3", "/TESTKILLAT=move8"])
 def test_killed_first_install_can_be_run_again(kit, place, how):
     assert kit.run(kit.setup_new, how, folder=place) == KILLED
