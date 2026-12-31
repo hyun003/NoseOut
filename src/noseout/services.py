@@ -526,6 +526,8 @@ class NameService(QObject):
                 if not any(os.path.normcase(r) in live for r in state["roots"]) or \
                         not any(scope.contains(state["root"], r) for r in index.roots):
                     index.forget_volume(state["root"])   # 이제 그 볼륨에 고른 범위가 없다
+            if not report.stopped:
+                index.reveal(report, self._should_stop, self._progress)
             statuses = engine.statuses
         report.trouble = index.db.execute("SELECT COUNT(*) FROM trouble").fetchone()[0]
         report.seconds = time.perf_counter() - started

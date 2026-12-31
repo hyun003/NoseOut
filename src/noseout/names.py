@@ -258,6 +258,8 @@ class NameIndex:
                         params + outer)
         for excluded in self.exclusions:
             self._delete_under(excluded, include_self=True)
+        # 제외해서 목록에 없는 폴더를 적어 둔다. 제외를 풀면 USN에는 그 폴더의 기록이 없으므로 이 목록을 보고 걷는다(reveal).
+        self._set_gaps(self._gaps() + self.exclusions)
         known = [r for (r,) in self.db.execute("SELECT path FROM roots")]
         for root in known:
             if not any(os.path.normcase(root) == os.path.normcase(o) for o in outer):
@@ -291,6 +293,53 @@ class NameIndex:
     def allowed(self, path: str) -> bool:
         return scope.allows(path, self.roots, self.exclusions)
 
+    # 제외해서 비어 있는 폴더 (USN으로 맞추는 볼륨은 바뀐 것만 읽어, 제외를 푼 폴더가 스스로 돌아오지 않는다)
+
+    def _gaps(self) -> list[str]:
+        return json.loads(self._meta("gaps") or "[]")
+
+    def _set_gaps(self, folders: list[str]) -> None:
+        kept = {os.path.normcase(f): f for f in folders if any(scope.contains(r, f) for r in self.roots)}
+        self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('gaps', ?)",
+                        (json.dumps(sorted(kept.values())),))
+
+    def _filled(self, folder: str) -> None:
+        """folder 아래를 끝까지 맞췄다. 지금도 제외인 폴더는 계속 비어 있다."""
+        self._set_gaps([g for g in self._gaps()
+                        if not scope.contains(folder, g) or scope.excluded(g, self.exclusions)])
+
+    def reveal(self, report: ScanReport, should_stop: Callable[[], bool] | None = None,
+               progress: Callable[[int, str], None] | None = None) -> None:
+        """제외를 푼 폴더만 걸어 되살린다. 다 걸은 폴더만 목록에서 지우므로, 도중에 멈추거나 앱이 꺼져도 다음에 이어서 한다."""
+        opened = [g for g in self._gaps() if self.allowed(g)]
+        for folder in outer_roots(opened):
+            if should_stop and should_stop():
+                report.stopped = True
+                break
+            root = self._owner(folder)
+            if root is None or not self._root_usable(root, report):
+                continue
+            whole = os.path.normcase(folder) == os.path.normcase(root)
+            parent = root if whole or os.path.normcase(os.path.dirname(folder)) == os.path.normcase(root) \
+                else os.path.dirname(folder)
+            # 제외 목록에 적힌 대소문자가 실제와 다를 수 있다: 등록된 경로를 쓴다(다르면 형제 파일까지 새 이름으로 다시 넣는다)
+            known = self.db.execute("SELECT path FROM entries WHERE path = ?", (parent,)).fetchone()
+            parent = known[0] if known else parent
+            verdict = self._ancestors_ok(root, parent)
+            if verdict == "unreadable":
+                self._trouble(folder, "could not check the folder")
+                continue
+            if verdict == "ok":
+                self._sync(parent, root, recursive=whole, report=report, recurse_into={os.path.normcase(folder)},
+                           should_stop=should_stop, progress=progress)
+            if report.stopped:
+                break
+            if self.db.execute("SELECT 1 FROM trouble WHERE path = ?", (parent,)).fetchone():
+                continue     # 목록을 읽지 못했다: 다음에 다시 해 본다
+            self._filled(folder)
+        self._commit(force=True)
+        report.trouble = self.db.execute("SELECT COUNT(*) FROM trouble").fetchone()[0]
+
     # 쓰기
 
     def scan(self, roots: list[str | Path], exclusions: list[str | Path],
@@ -323,6 +372,7 @@ class NameIndex:
                 break
             walked.append(root)
             self._set_root(root, "ok")
+            self._filled(root)
         self._commit(force=True)
         report.trouble = self.db.execute("SELECT COUNT(*) FROM trouble").fetchone()[0]
         report.seconds = time.perf_counter() - started
@@ -567,6 +617,7 @@ class NameIndex:
             removed += self.db.execute("""DELETE FROM entries WHERE path >= ? AND path < ?
                                           AND path NOT IN (SELECT path FROM mft_seen)""", (low, high)).rowcount
             self._set_root(root, "ok")
+            self._filled(root)
         after = sum(self.db.execute("SELECT COUNT(*) FROM entries WHERE path >= ? AND path < ?",
                                     _prefix_range(r)).fetchone()[0] for r in usable)
         self.db.execute("DELETE FROM mft_seen")
