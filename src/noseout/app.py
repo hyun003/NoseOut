@@ -1690,6 +1690,17 @@ class FoldersDialog(QWidget):
         self.method_box.currentIndexChanged.connect(lambda _: self.name_method_changed.emit(self.method_box.currentData()))
         self.walk_check_button.clicked.connect(self.name_walk_check)
 
+    def show_scope(self, settings: Settings) -> None:
+        """목록을 지금 설정과 같게 한다(저장하지 못한 변경을 되돌릴 때). 신호는 보내지 않는다."""
+        for widget, paths in ((self.list, settings.folders), (self.code_list, settings.code_folders),
+                              (self.excluded_list, settings.exclusions), (self.name_list, settings.name_folders),
+                              (self.extra_list, settings.extra_files)):
+            widget.clear()
+            widget.addItems(paths)
+        self.method_box.blockSignals(True)
+        self.method_box.setCurrentIndex(max(0, self.method_box.findData(settings.name_method)))
+        self.method_box.blockSignals(False)
+
     def name_folders(self) -> list[str]:
         return [self.name_list.item(i).text() for i in range(self.name_list.count())]
 
@@ -1709,7 +1720,7 @@ class FoldersDialog(QWidget):
             return False
         self.name_list.addItem(path)
         self.name_folders_changed.emit(self.name_folders())
-        return True
+        return path in self.name_folders()
 
     def remove_name_folder(self) -> None:
         for item in self.name_list.selectedItems():
@@ -1792,7 +1803,7 @@ class FoldersDialog(QWidget):
             return False
         self.code_list.addItem(path)
         self.code_changed.emit(self.code_folders())
-        return True
+        return path in self.code_folders()      # 저장하지 못했으면 App이 목록을 되돌렸다
 
     def remove_code_folder(self) -> None:
         for item in self.code_list.selectedItems():
@@ -1818,7 +1829,7 @@ class FoldersDialog(QWidget):
             return False
         self.excluded_list.addItem(path)
         self.exclusions_changed.emit(self.exclusions())
-        return True
+        return path in self.exclusions()
 
     def remove_exclusion(self) -> None:
         for item in self.excluded_list.selectedItems():
@@ -1838,7 +1849,7 @@ class FoldersDialog(QWidget):
             return False
         self.list.addItem(path)
         self.changed.emit(self.folders())
-        return True
+        return path in self.folders()
 
     def warn_folder(self, problem: str) -> None:
         QMessageBox.warning(self, "이 폴더는 고를 수 없습니다", problem)
@@ -2653,8 +2664,7 @@ class App(QObject):
         self.name_search_thread.start()
         self._poll_timer.start()
         # 이름 목록: 저장된 목록으로 바로 찾을 수 있고, 꺼져 있던 동안의 변경은 뒤에서 맞춘다(처음이면 등록)
-        if not self.settings_lost:       # 설정을 읽지 못해 범위가 빈 것이면 맞추지 않는다: 등록해 둔 이름이 모두 지워진다
-            self._scan_names()
+        self._scan_names()
         self.search_thread.start()
         self.capture_thread.start()
         self.index_thread.start()
@@ -2681,16 +2691,10 @@ class App(QObject):
 
     def _setup_accepted(self) -> None:
         folders = self.setup.chosen()
-        self.settings.folders = folders
-        self.folders.list.clear()
-        self.folders.list.addItems(folders)
-        if self.setup.drive_box.isChecked():
-            self.settings.name_folders = [self.setup.drive]
-            self.folders.name_list.clear()
-            self.folders.name_list.addItems(self.settings.name_folders)
-        self._persist()
-        self._scope_changed()
-        if folders and self.setup.start_box.isChecked():
+        names = {"name_folders": [self.setup.drive]} if self.setup.drive_box.isChecked() else {}
+        saved = self._change_scope(folders=folders, **names)
+        self.folders.show_scope(self.settings)
+        if saved and folders and self.setup.start_box.isChecked():
             self.start_indexing(folders)
 
     def _query(self, request: int, text: str) -> None:
@@ -2709,7 +2713,11 @@ class App(QObject):
 
     def _scan_names(self, force: bool = False, prompt: bool = False, method: str | None = None) -> None:
         """prompt: 이번 등록에 관리자 권한(UAC)을 요청해도 되는가. 사용자가 '빠른 NTFS'를 고르거나 '다시 등록'을 눌렀을 때만 참이다
-        (앱 시작·자동 실행·범위 변경 때는 요청하지 않는다). method: 이번만 다른 방식(폴더 순회로 전체 확인)."""
+        (앱 시작·자동 실행·범위 변경 때는 요청하지 않는다). method: 이번만 다른 방식(폴더 순회로 전체 확인).
+        설정을 읽지 못해 범위가 빈 동안에는 맞추지 않는다: 맞추면 등록해 둔 이름이 모두 지워진다."""
+        if self.settings_lost:
+            self.folders.name_state.setText("이름 목록: 설정을 읽지 못해 맞추지 않았습니다(등록해 둔 이름은 그대로). 검색 폴더를 다시 고르면 맞춥니다.")
+            return
         self.name_job = {"state": "checking", "added": 0}
         self._update_jobs()
         options = {"method": method or self.settings.name_method, "prompt": prompt, "force": force}
@@ -2717,9 +2725,7 @@ class App(QObject):
                                  list(self.settings.code_folders), list(self.settings.name_folders), options)
 
     def _save_name_folders(self, folders: list) -> None:
-        self.settings.name_folders = list(folders)
-        self._persist()
-        self._scope_changed()
+        self._change_scope(name_folders=list(folders))
 
     def _ai_scope(self, path: str) -> bool:
         return scope.allows(path, self.settings.folders + self.settings.code_folders, self.settings.exclusions) or \
@@ -2739,8 +2745,9 @@ class App(QObject):
             return
         path = os.path.normpath(os.path.abspath(path))
         if os.path.normcase(path) not in {os.path.normcase(f) for f in self.settings.extra_files}:
-            self.settings.extra_files.append(path)
-            self._persist()
+            if not self._change_settings(extra_files=[*self.settings.extra_files, path]):
+                self.window.status.setText("설정을 저장하지 못해 내용 분석에 추가하지 않았습니다.")
+                return
             self.folders.set_extra_files(self.settings.extra_files)
         self._extra_changed()
         waiting = self.index_active
@@ -2779,8 +2786,8 @@ class App(QObject):
         self.indexing.extra_files = list(self.settings.extra_files)
 
     def _save_extra(self, files: list) -> None:
-        self.settings.extra_files = list(files)
-        self._persist()
+        if not self._change_settings(extra_files=list(files)):
+            return
         self._extra_changed()
         self.window.invalidate_results()
         self.window._send()
@@ -2858,15 +2865,31 @@ class App(QObject):
 
     # 설정 저장·적용
 
-    def _persist(self, settings: Settings | None = None) -> bool:
-        """설정 파일을 안전하게 바꿔 넣는다. 실패하면 기존 파일은 그대로이고, 화면에 알린다(범위 관리는 즉시 저장 방식)."""
+    def _change_settings(self, **values) -> bool:
+        """검색 범위와 이름 목록 방식을 바꾼다. 저장에 성공했을 때만 적용한다: 저장하지 못한 범위로 이름 목록을 맞추면 저장된 설정에는 있는
+        폴더의 이름이 지워진다. 실패하면 화면의 목록도 지금 설정으로 되돌린다."""
+        new = replace(self.settings, **values)
+        if self._persist(new, "바꾸려던 검색 범위는 적용하지 않았습니다. 잠시 뒤 다시 해 보세요."):
+            self.settings = new
+            return True
+        self.folders.show_scope(self.settings)
+        return False
+
+    def _change_scope(self, **values) -> bool:
+        changed = self._change_settings(**values)
+        if changed:
+            self._scope_changed()
+        return changed
+
+    def _persist(self, settings: Settings | None = None, lost: str = "이번 변경은 다시 시작하면 사라질 수 있습니다.") -> bool:
+        """설정 파일을 안전하게 바꿔 넣는다. 실패하면 기존 파일은 그대로이고, 화면에 알린다. lost: 실패했을 때 이번 변경이 어떻게 되는지."""
         try:
             self._save_settings(settings or self.settings)
             return True
         except OSError as error:
             log.exception("settings save failed")
-            message = (f"설정 파일을 저장하지 못했습니다({error.strerror or error}). 저장된 설정 파일은 그대로이며, "
-                       "이번 변경은 다시 시작하면 사라질 수 있습니다.")
+            message = (f"설정 파일을 저장하지 못했습니다({error.strerror or error}). 저장된 설정 파일은 그대로입니다. "
+                       f"{lost}")
             self.window.notice.setText(message)
             self.window.notice.show()
             self.folders.log.appendPlainText(message)
@@ -3058,8 +3081,8 @@ class App(QObject):
     def _save_name_method(self, method: str) -> None:
         if method == self.settings.name_method:
             return
-        self.settings.name_method = method
-        self._persist()
+        if not self._change_settings(name_method=method):
+            return
         # 사용자가 고른 순간: 빠른 NTFS면 등록이 필요한 볼륨에만 관리자 권한을 요청한다(이미 맞춘 볼륨은 변경 기록만 따라잡음)
         self._scan_names(prompt=method == "ntfs")
 
@@ -3091,14 +3114,10 @@ class App(QObject):
         self.refresh_stats()     # 계획을 커밋한 뒤라 남은 분석 수를 셀 수 있다
 
     def _save_folders(self, folders: list) -> None:
-        self.settings.folders = folders
-        self._persist()
-        self._scope_changed()
+        self._change_scope(folders=list(folders))
 
     def _save_exclusions(self, exclusions: list) -> None:
-        self.settings.exclusions = list(exclusions)
-        self._persist()
-        self._scope_changed()
+        self._change_scope(exclusions=list(exclusions))
 
     def _scope_changed(self) -> None:
         self.indexing.yield_transcripts()      # 받아쓰는 중이면 새 범위로 다시 시작한다(_speech_ended)
@@ -3121,9 +3140,7 @@ class App(QObject):
         return out
 
     def _save_code_folders(self, folders: list) -> None:
-        self.settings.code_folders = list(folders)
-        self._persist()
-        self._scope_changed()
+        self._change_scope(code_folders=list(folders))
 
     def _save_editor(self, editor: str) -> None:
         self.settings.code_editor = editor or ""
