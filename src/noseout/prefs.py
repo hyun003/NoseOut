@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
 import tempfile
@@ -17,6 +18,10 @@ from . import hotkey
 def atomic_write(path: Path, text: str) -> None:
     """같은 폴더의 임시 파일에 다 쓴 뒤 한 번에 바꿔 넣는다. 쓰는 도중 실패·전원 차단에도 이전 settings.json이 반쯤 덮이지
     않는다. 실패하면 임시 파일만 지우고 OSError를 그대로 올린다(호출하는 쪽이 이전 설정을 유지하고 안내한다)."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as error:      # 짝 없는 서로게이트: 호출하는 쪽은 OSError만 저장 실패로 다룬다
+        raise OSError(errno.EILSEQ, "저장할 수 없는 글자가 들어 있음") from error
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, temp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
     try:

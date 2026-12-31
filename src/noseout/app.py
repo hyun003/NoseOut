@@ -17,6 +17,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+from urllib.parse import unquote_to_bytes
 
 from PySide6.QtCore import QEvent, QLockFile, QObject, QRect, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (QAction, QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QImage, QKeySequence, QPainter,
@@ -209,6 +210,14 @@ def setup_candidates() -> list[tuple[str, str]]:
     return out
 
 
+def pick_folder(parent: QWidget, title: str) -> str:
+    """폴더 선택 창. Qt가 넘기는 문자열에는 짝 없는 서로게이트가 빠져 있어 없는 폴더나 이름이 비슷한 다른 폴더를 가리킨다. 그대로 든
+    주소에서 찾으면 원래 이름을 돌려주어 check_folder가 거절하게 한다."""
+    url = QFileDialog.getExistingDirectoryUrl(parent, title, supportedSchemes=["file"])
+    address = unquote_to_bytes(bytes(url.toEncoded())).decode("utf-8", "surrogatepass")
+    return url.toLocalFile() if scope.storable(address) else address.removeprefix("file:").lstrip("/")
+
+
 class SetupDialog(QDialog):
     """첫 실행: 검색할 폴더를 한 번에 고른다. 고르기 전에는 어떤 폴더의 내용도 읽지 않는다."""
 
@@ -252,7 +261,7 @@ class SetupDialog(QDialog):
         self.add_button.clicked.connect(lambda: self.add_folder())
 
     def add_folder(self, path: str | None = None) -> bool:
-        path = path or QFileDialog.getExistingDirectory(self, "검색할 폴더 고르기")
+        path = path or pick_folder(self, "검색할 폴더 고르기")
         if not path:
             return False
         problem = check_folder(os.path.normpath(path))
@@ -1706,7 +1715,7 @@ class FoldersDialog(QWidget):
 
     def add_name_folder(self, path: str | None = None) -> bool:
         """이름 검색 범위: 드라이브 루트·사용자 폴더 전체 허용(이름·경로만), 시스템 폴더·링크·정션은 거부."""
-        path = path or QFileDialog.getExistingDirectory(self, "이름으로 찾을 드라이브·폴더 고르기")
+        path = path or pick_folder(self, "이름으로 찾을 드라이브·폴더 고르기")
         if not path:
             return False
         path = os.path.normpath(path)
@@ -1791,7 +1800,7 @@ class FoldersDialog(QWidget):
 
     def add_code_folder(self, path: str | None = None) -> bool:
         """코드 폴더: 검색 폴더와 같은 검사(드라이브 전체·사용자 폴더 전체·시스템 폴더·링크·정션 거부)."""
-        path = path or QFileDialog.getExistingDirectory(self, "코드 폴더 고르기")
+        path = path or pick_folder(self, "코드 폴더 고르기")
         if not path:
             return False
         path = os.path.normpath(path)
@@ -1814,7 +1823,7 @@ class FoldersDialog(QWidget):
         return [self.excluded_list.item(i).text() for i in range(self.excluded_list.count())]
 
     def add_exclusion(self, path: str | None = None) -> bool:
-        path = path or QFileDialog.getExistingDirectory(self, "제외할 폴더 고르기")
+        path = path or pick_folder(self, "제외할 폴더 고르기")
         if not path:
             return False
         path = os.path.normpath(path)
@@ -1837,7 +1846,7 @@ class FoldersDialog(QWidget):
         self.exclusions_changed.emit(self.exclusions())
 
     def add_folder(self, path: str | None = None) -> bool:
-        path = path or QFileDialog.getExistingDirectory(self, "검색할 폴더 고르기")
+        path = path or pick_folder(self, "검색할 폴더 고르기")
         if not path:
             return False
         path = os.path.normpath(path)

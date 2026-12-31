@@ -71,7 +71,13 @@ def friendly(error: BaseException) -> str:
     return "예상하지 못한 오류가 났습니다. 자세한 내용은 설정 폴더의 app.log에 남겼습니다."
 
 
+BROKEN_NAME = ("폴더 이름이나 그 위 폴더 이름에 깨진 글자가 있어 고를 수 없습니다. 파일 탐색기에서 이름을 바꾼 뒤 다시 골라 "
+               "주세요. 다른 설정은 그대로입니다.")
+
+
 def folder_message(problem: str) -> str:
+    if "cannot store the name" in problem:
+        return BROKEN_NAME
     if "drive root" in problem:
         return "드라이브 전체는 고를 수 없습니다. 검색할 폴더를 골라 주세요."
     if "whole user folder" in problem:
@@ -103,12 +109,15 @@ def name_folder_message(problem: str) -> str:
 
 def check_name_folder(path: str) -> str | None:
     """이름 검색 범위로 고를 때의 검사: 드라이브 루트·사용자 폴더 전체 허용(이름·경로만), 시스템 폴더·링크는 거부."""
+    if not scope.storable(path):
+        return BROKEN_NAME
     problem = rules.name_root_problem(path)
     return name_folder_message(problem) if problem else None
 
 
 FILE_PROBLEMS = {
     "missing": "파일이 없습니다(옮겨졌거나 지워짐).",
+    "name": "파일이나 폴더 이름에 깨진 글자가 있어 분석할 수 없습니다. 파일 탐색기에서 이름을 바꾼 뒤 다시 해 보세요.",
     "long": "경로가 260자를 넘어 분석할 수 없습니다. 상위 폴더 이름을 줄이거나 짧은 곳으로 옮기세요.",
     "link": "링크·정션을 거친 파일은 분석하지 않습니다.",
     "folder": "폴더는 통째로 분석에 추가할 수 없습니다. 검색 폴더로 추가하세요.",
