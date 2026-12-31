@@ -221,6 +221,7 @@ class Indexer:
         self.versions = check_versions(store, CODE_COMPONENTS if code else COMPONENTS)
         store.ensure_path_index()
         self._start_error: Exception | None = None
+        self._should_stop: Callable[[], bool] = lambda: False   # 이번 sync의 중지. ffmpeg처럼 오래 걸리는 단계가 도중에도 본다
 
     @property
     def embedder(self) -> Embedder:
@@ -292,6 +293,7 @@ class Indexer:
                on_plan: Callable[[int, float], None] | None = None) -> SyncReport:
         report = SyncReport()
         report.skipped = found.skipped
+        self._should_stop = should_stop or (lambda: False)
         # Windows 경로는 대소문자를 가리지 않는다: 폴더 이름의 대소문자만 바뀐 경우도 같은 파일로 본다
         seen = {os.path.normcase(f.path) for f in found.files}
         for f in found.files:
@@ -336,7 +338,11 @@ class Indexer:
                 except OSError as error:
                     report.results[path] = f"retry later: {error}"
                     continue
-            report.results[path] = self._index(file_id, path, kind)
+            try:
+                report.results[path] = self._index(file_id, path, kind)
+            except extractors.Stopped:
+                report.stopped = True      # 읽다 만 파일은 되돌렸다: pending으로 남아 다음에 처음부터 읽는다
+                break
             self.store.commit()
             if progress:
                 progress(done, len(todo), path, report.results[path])
@@ -428,6 +434,8 @@ class Indexer:
             return "skipped"
         except Exception as error:  # noqa: BLE001
             self.store.db.rollback()
+            if isinstance(error, extractors.Stopped):
+                raise
             if error is self._start_error or isinstance(error, (requests.RequestException, sqlite3.Error)):
                 # 엔진·색인 DB의 장애는 파일 탓이 아니다: 되돌리고 sync를 멈춘다. 파일은 pending(긴 파일은 partial)으로
                 # 남아 다음에 이어진다. (RequestException은 OSError의 하위 클래스라 아래 OSError보다 먼저 가려야 한다)
@@ -553,7 +561,7 @@ class Indexer:
         """30초 창마다 벡터 하나. 검색 결과는 그 창의 시작 초를 가리킨다."""
         folder = Path(tempfile.mkdtemp(prefix="noseout-audio-", dir=self.store.path.parent))
         try:
-            pieces, duration = media.audio_windows(path, folder)
+            pieces, duration = media.audio_windows(path, folder, should_stop=self._should_stop)
             if not pieces:
                 self.store.finish(file_id, "skipped", "silent or shorter than 2 s")
                 return "skipped: silent or too short"
@@ -569,8 +577,8 @@ class Indexer:
         """장면마다 프레임 하나(70토큰)와 소리 30초 창들. 검색 결과는 그 장면·구간의 시작 초를 가리킨다."""
         folder = Path(tempfile.mkdtemp(prefix="noseout-video-", dir=self.store.path.parent))
         try:
-            frames, duration, has_audio = media.keyframes(path, folder)
-            sound = media.audio_windows(path, folder)[0] if has_audio else []
+            frames, duration, has_audio = media.keyframes(path, folder, should_stop=self._should_stop)
+            sound = media.audio_windows(path, folder, should_stop=self._should_stop)[0] if has_audio else []
             if not frames and not sound:
                 self.store.finish(file_id, "skipped", "no frames or sound")
                 return "skipped: no frames or sound"
