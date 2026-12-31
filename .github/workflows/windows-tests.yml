@@ -16,7 +16,7 @@ jobs:
   pytest:
     name: pytest (Windows, Python 3.14)
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       # 콘솔 출력에만 적용한다. PYTHONUTF8을 켜면 파일·하위 프로세스의 기본 인코딩까지 바뀌어 실제 Windows와 달라진다.
       PYTHONIOENCODING: utf-8
@@ -32,7 +32,7 @@ jobs:
       # OCR 테스트는 한국어 Windows를 전제로 한다. 러너에는 영어 OCR만 있어 Windows 기능으로 한국어 OCR을 더한다.
       - name: Add Korean OCR to Windows
         shell: powershell
-        timeout-minutes: 10
+        timeout-minutes: 25   # 보통 9분쯤 걸린다
         run: Add-WindowsCapability -Online -Name 'Language.OCR~~~ko-KR~0.0.1.0'
 
       - name: Install dependencies
