@@ -353,36 +353,41 @@ def write_wav(samples: np.ndarray, path: Path) -> None:
 
 
 def scan(path: str, start: float, length: float, step: float, side: int, keys_only: bool,
-         should_stop: Callable[[], bool] = _never) -> Iterator[tuple[float, np.ndarray]]:
-    """`start`초부터 `length`초 동안 `step`초마다의 장면을 (시각, 긴 변 `side`의 회색 그림)으로 준다. 디스크에 쓰지 않는다.
+         should_stop: Callable[[], bool] = _never) -> Iterator[tuple[float, np.ndarray, np.ndarray]]:
+    """`start`초부터 `length`초 동안 `step`초마다의 장면을 (시각, 긴 변이 `side`인 회색 그림, 가로세로를 4분의 1로 줄인 색 그림)으로 준다. 디스크에 쓰지 않는다.
 
     `keys_only`: 앞 장면을 풀지 않아도 되는 장면(키프레임)만 푼다. 훨씬 빠르지만 그 사이에만 나온 장면은 앞의 것으로 나온다."""
-    scale = (f"fps={1 / step}:start_time=0,scale={side}:{side}:force_original_aspect_ratio=decrease,format=gray")
+    size = f"scale={side}:{side}:force_original_aspect_ratio=decrease"
+    # 회색 그림 아래에 높이만 줄인 색 그림을 붙여 한 장으로 받는다
+    scale = (f"fps={1 / step}:start_time=0,split[a][b];[a]{size},format=gray,format=rgb24[gray];"
+             f"[b]{size},pad=iw:ceil(ih/4)*4,scale=iw:ih/4:flags=area,format=rgb24[color];[gray][color]vstack")
     data, received = bytearray(), 0
     # -noaccurate_seek: 첫 장면이 `start`보다 앞의 키프레임이 되게 한다. 없으면 다음 키프레임까지의 장면이 비어 시각이 밀린다.
     args = [_tool("ffmpeg"), "-v", "error", "-nostdin", "-threads", "1" if keys_only else "2",
             *(["-skip_frame", "nokey", "-noaccurate_seek"] if keys_only else []), "-ss", f"{start:.3f}", "-t", f"{length:.3f}",
-            "-i", path, "-an", "-vf", scale, "-fps_mode", "passthrough", "-f", "image2pipe", "-c:v", "pgm", "-"]
+            "-i", path, "-an", "-vf", scale, "-fps_mode", "passthrough", "-f", "image2pipe", "-c:v", "ppm", "-"]
     with _Tool(args, SCAN_STALL_SECONDS, should_stop, progress=lambda: received) as tool:
         number = 0
         while chunk := tool.process.stdout.read(1 << 18):
             received += len(chunk)
             data += chunk
-            while (picture := _pgm(data)) is not None:
-                yield start + number * step, picture
+            while (picture := _ppm(data)) is not None:
+                height = len(picture) * 4 // 5             # 전체 = 높이 + 높이/4(올림)
+                yield start + number * step, picture[:height, :, 0].copy(), np.asarray(Image.fromarray(picture[height:]).reduce((4, 1)))
                 number += 1
         tool.finish()
 
 
-def _pgm(data: bytearray) -> np.ndarray | None:
-    """맨 앞의 PGM 한 장을 떼어 준다. 아직 다 오지 않았으면 None."""
-    head = bytes(data[:40]).split(b"\n", 3)          # P5 / 너비 높이 / 255 / 픽셀
-    if len(head) < 4 or head[0] != b"P5":
+def _ppm(data: bytearray) -> np.ndarray | None:
+    """맨 앞의 PPM 한 장을 떼어 준다. 아직 다 오지 않았으면 None."""
+    head = bytes(data[:40]).split(b"\n", 3)          # P6 / 너비 높이 / 255 / 픽셀
+    if len(head) < 4 or head[0] != b"P6":
         return None
     width, height = map(int, head[1].split())
     begin = sum(len(line) + 1 for line in head[:3])
-    if len(data) < begin + width * height:
+    end = begin + width * height * 3
+    if len(data) < end:
         return None
-    picture = np.frombuffer(bytes(data[begin:begin + width * height]), np.uint8).reshape(height, width)
-    del data[:begin + width * height]
+    picture = np.frombuffer(bytes(memoryview(data)[begin:end]), np.uint8).reshape(height, width, 3)
+    del data[:end]
     return picture
