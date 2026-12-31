@@ -18,6 +18,7 @@ import numpy as np
 from . import code as code_files
 from . import search_text
 from .indexer import BIG_PDF_PAGES, DOC_STEP, PDF_STEP
+from .media import FRAME_INTERVAL, MAX_FRAMES
 from .store import DIM, IndexStore
 
 WORD_WEIGHT = 2.0
@@ -159,6 +160,15 @@ def join_moments(pieces: list[tuple[str, float, float]]) -> list[Moment]:
         last[kind] = Moment(start, max(start, end), kind)
         out.append(last[kind])
     return out
+
+
+def shown_at(moment: Moment, duration: float) -> float:
+    """미리보기가 이동할 시각. 색인의 장면은 `step`초 구간마다 한 장이고 그 그림은 구간의 가운데쯤에서 나온다(ffmpeg의 fps 필터가
+    가까운 장면으로 반올림한다): 구간의 시작으로 가면 찾은 장면 바로 앞이 보일 수 있다. 소리는 구간의 처음부터 듣는다."""
+    if moment.kind != "frame":
+        return moment.start
+    step = max(FRAME_INTERVAL, duration / MAX_FRAMES)
+    return moment.start + min(step, moment.end - moment.start) / 2
 
 
 class Searcher:
