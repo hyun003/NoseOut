@@ -6,9 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil
 import sqlite3
-import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,6 +18,7 @@ from . import code as code_files
 from . import crawler, extractors, media, ocr, prompts, reading, scope, search_text
 from .engine import Embedder, InputRejected, control
 from .store import IndexStore, signed64
+from .workdir import working_folder
 
 log = logging.getLogger("noseout")
 
@@ -489,13 +488,11 @@ class Indexer:
         self.embedder  # noqa: B018 - 지금 띄운다. 뜨지 못하면 _start_error로 남고 색인을 멈춘다
 
     def _check_engine(self, part: str) -> None:
-        folder = Path(tempfile.mkdtemp(prefix="noseout-check-", dir=self.store.path.parent))
-        try:
-            control(self.embedder, part, folder)
-        except InputRejected as error:
-            raise EngineUnstable(f"engine refuses an ordinary {part} input: {error}") from error
-        finally:
-            shutil.rmtree(folder, ignore_errors=True)
+        with working_folder("check", self.store.path.parent) as folder:
+            try:
+                control(self.embedder, part, folder)
+            except InputRejected as error:
+                raise EngineUnstable(f"engine refuses an ordinary {part} input: {error}") from error
 
     def _blame(self, file_id: int, step: tuple[int, int] | None, part: str, known_suspect: bool, reason: str) -> str:
         before = self.store.db.execute("SELECT state, detail, info, indexed_at FROM files WHERE id = ?",
@@ -626,9 +623,7 @@ class Indexer:
 
     def _pdf(self, file_id: int, path: str, step: tuple[int, int] | None) -> str:
         """BIG_PDF_PAGES쪽 이하 PDF는 한 번에, 더 긴 PDF는 처음 PDF_STEP쪽을 읽고 partial로 남긴다."""
-        # 이번에 새로 만든 고유 임시 폴더만 쓰고 지운다 (기존 폴더와 이름이 겹쳐 지우는 일이 없게)
-        render_to = Path(tempfile.mkdtemp(prefix="noseout-pdf-", dir=self.store.path.parent))
-        try:
+        with working_folder("pdf", self.store.path.parent) as render_to:
             start, stop = step or (0, PDF_STEP)
             pages, total, title = extractors.pdf_pages(path, render_to, start, stop, cancelled=self._cancelled)
             if step is None and PDF_STEP < total <= BIG_PDF_PAGES:   # 짧은 PDF: 나머지도 지금
@@ -664,8 +659,6 @@ class Indexer:
             return self._finish_step(file_id, info, read_to, end, f"pages {start + 1}-{read_to} of {total}",
                                      f"{len(pages)} pages, {len(image_pages)} as images"
                                      + (f", {read_by_ocr} read by OCR" if read_by_ocr else ""))
-        finally:
-            shutil.rmtree(render_to, ignore_errors=True)
 
     def _doc(self, file_id: int, path: str, step: tuple[int, int] | None) -> str:
         """문서는 처음 DOC_STEP 청크를 읽고, 더 길면 partial로 남긴다. 청크는 매번 같은 규칙으로 자르므로
@@ -692,8 +685,7 @@ class Indexer:
 
     def _audio(self, file_id: int, path: str) -> str:
         """30초 창마다 벡터 하나. 검색 결과는 그 창의 시작 초를 가리킨다."""
-        folder = Path(tempfile.mkdtemp(prefix="noseout-audio-", dir=self.store.path.parent))
-        try:
+        with working_folder("audio", self.store.path.parent) as folder:
             duration, has_audio, _ = media.probe(path, self._should_stop)
             count, end = self._sound(file_id, path, folder, duration) if has_audio else (0, 0.0)
             if not count:
@@ -702,13 +694,10 @@ class Indexer:
             duration = duration or end
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}"})
             return f"done: {count} windows, {int(duration)} s"
-        finally:
-            shutil.rmtree(folder, ignore_errors=True)
 
     def _video(self, file_id: int, path: str) -> str:
         """장면마다 프레임 하나(70토큰)와 소리 30초 창들. 검색 결과는 그 장면·구간의 시작 초를 가리킨다."""
-        folder = Path(tempfile.mkdtemp(prefix="noseout-video-", dir=self.store.path.parent))
-        try:
+        with working_folder("video", self.store.path.parent) as folder:
             frames, duration, has_audio = media.keyframes(path, folder, should_stop=self._should_stop)
             for frame in frames:
                 self.store.add_segment(file_id, "frame", "image", loc=frame.start, loc_end=frame.end,
@@ -720,8 +709,6 @@ class Indexer:
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}", "frames": str(len(frames)),
                                                      "sound_windows": str(sound)})
             return f"done: {len(frames)} frames, {sound} sound windows, {int(duration)} s"
-        finally:
-            shutil.rmtree(folder, ignore_errors=True)
 
     def _sound(self, file_id: int, path: str, folder: Path, duration: float) -> tuple[int, float]:
         """30초 창을 하나씩 만들어 벡터로 바꾸고 지운다. (창의 수, 마지막 창의 끝)"""

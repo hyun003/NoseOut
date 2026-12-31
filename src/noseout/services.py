@@ -27,6 +27,7 @@ from .indexer import CODE_COMPONENTS, EngineUnstable, IncompatibleIndex, Indexer
 from .reading import ReadingNote
 from .searcher import Searcher
 from .store import IndexStore
+from .workdir import sweep
 
 log = logging.getLogger("noseout")
 
@@ -734,6 +735,11 @@ class IndexService(QObject):
         if closer:
             closer()
         self._embedder = None
+
+    @Slot()
+    def tidy(self) -> None:
+        """앱을 시작할 때 한 번: 지난번에 앱이 갑자기 꺼져 색인 옆에 남은 임시 폴더를 지운다."""
+        sweep(self.db.parent)
 
     @Slot()
     def release_engine(self) -> None:

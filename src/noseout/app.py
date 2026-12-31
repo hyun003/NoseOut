@@ -2114,6 +2114,7 @@ class App(QObject):
     stats_request = Signal(object)               # 색인 현황 세기 (StatsService 스레드)
     name_scan_with = Signal(list, list, list, list, object)   # 이름 목록 맞추기 + 방식·UAC 허용·다시 등록
     name_poll = Signal()                         # USN 변경 기록 읽기 (ntfs.py)
+    tidy_index = Signal()                        # 앱이 갑자기 꺼져 남은 임시 폴더 지우기
     run_transcripts = Signal(list, list)         # 말한 내용 받아쓰기: 검색 폴더, 제외
 
     speech_missing = staticmethod(speech.missing)     # 받아쓰기에 없는 부품. 테스트가 바꾼다
@@ -2271,6 +2272,7 @@ class App(QObject):
         self.release_engine.connect(self.indexing.release_engine)
         # 말한 내용 받아쓰기: 색인 스레드가 비었을 때만 돈다
         self.run_transcripts.connect(self.indexing.transcribe)
+        self.tidy_index.connect(self.indexing.tidy)
         self.indexing.heard.connect(self._speech_progress)
         self.indexing.transcribed.connect(self._speech_ended)
         self.folders.pause_speech.connect(self._pause_speech)
@@ -2398,6 +2400,7 @@ class App(QObject):
             self._scan_names()
         self.search_thread.start()
         self.index_thread.start()
+        self.tidy_index.emit()   # 색인 작업보다 먼저 큐에 들어간다
         self.watch.start()
         self.watch.reconcile()   # 앱이 꺼져 있던 동안 놓친 변경 확인 (이미 색인한 폴더만)
         self._start_speech()
