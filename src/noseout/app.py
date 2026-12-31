@@ -43,6 +43,7 @@ KIND_LABELS = {"screenshot": "스크린샷", "image": "그림", "pdf": "PDF", "d
 NAME_PREVIEW = 8          # 내용 결과가 있을 때 이름 일치는 이만큼만 보이고 '더 보기'로 펼친다
 REFRESH_MS = 3000         # AI 색인 중 의미 검색 벡터를 다시 읽는 간격 (다시 읽기 시간은 docs/progress.md)
 SPEECH_REFRESH_MS = 20_000   # 받아쓰는 중 새 문장을 검색에 반영하는 간격
+SPEECH_WAIT_MS = 5000        # 앱을 켠 뒤 놓친 변경 확인을 기다렸다 받아쓰기를 시작하는 시간
 STATUS_LABELS = {"unavailable": "접근 불가", "unknown": "상태 미확인"}
 THEMES = {"system": "시스템 설정 따르기", "light": "밝게", "dark": "어둡게"}
 VIEWS = {"list": "목록", "grid": "그림 격자"}          # 검색 결과의 보기
@@ -2406,7 +2407,11 @@ class App(QObject):
         self.tidy_index.emit()   # 색인 작업보다 먼저 큐에 들어간다
         self.watch.start()
         self.watch.reconcile()   # 앱이 꺼져 있던 동안 놓친 변경 확인 (이미 색인한 폴더만)
-        self._start_speech()
+        if len(self.watch.batcher):
+            # 놓친 변경 확인이 곧 시작되고, 끝나면 받아쓰기를 부른다. 지금 시작하면 엔진을 켜자마자 물러났다가 다시 켠다.
+            QTimer.singleShot(SPEECH_WAIT_MS, self._start_speech)      # 그 확인이 시작되지 않았을 때를 위해
+        else:
+            self._start_speech()
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray.show()
             hint = f"{self.settings.hotkey} 또는 트레이 아이콘으로 검색 창을 엽니다." if self.hotkey.registered \

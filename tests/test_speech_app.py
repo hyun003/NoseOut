@@ -105,6 +105,15 @@ def _stats(application):
     return application.preferences.stats_labels["speech"].text()
 
 
+def test_engine_is_not_launched_twice_at_start(home):
+    """켜자마자 하는 '놓친 변경 확인'이 끝난 뒤에 시작한다. 먼저 시작하면 물러났다가 엔진을 다시 켠다."""
+    home.lab.record()
+    application = home.start(watch=True)
+    assert not application.speech_active
+    assert wait_for(lambda: home.done() == [(1,)] and not application.speech_active)
+    assert home.voices.launched == ["speech", "text"]
+
+
 def test_the_search_window_does_not_call_it_indexing(home):
     home.lab.record()
     home.voices.hold = threading.Event()
