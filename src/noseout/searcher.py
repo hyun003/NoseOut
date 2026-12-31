@@ -240,12 +240,13 @@ class Spoken:
             z[~self.voiced] = -np.inf
         share = np.zeros(len(self))
         said = [self._said(word, pattern) for word, pattern in zip(words, pats)]
-        if said:
+        if len(words) > 1:                        # 띄어쓰기는 받아쓰기가 정한다: "동성 결혼"과 "동성결혼"
+            joined = self._said("".join(words), f'"{"".join(words)}"*')
+            said = [rows | joined for rows in said]
+        if said:                                  # "커피주문"이라고 했어도 "커피 한 잔 주문"의 "한"과 "잔"은 따로 말해야 한다
             said += [self._said(word, None) for word in small]
         for rows in said:
             share[rows] += 1 / len(said)
-        if len(words) > 1:                        # 띄어쓰기는 받아쓰기가 정한다: "동성 결혼"과 "동성결혼"
-            share[self._said("".join(words), f'"{"".join(words)}"*')] = 1
         worded = share > 1 - 1e-6
         counts = (z >= SPEECH_GATE) | worded
         out: dict[int, _Heard] = {}
@@ -476,8 +477,11 @@ class Searcher:
             lowest = min((scored[f] for f, found in heard.items() if found.said), default=None)
             if lowest is not None:
                 limit_to = float(np.nextafter(lowest, -np.inf))
+                # 소리가 더 가깝더라도 맞는 장면이 하나라도 있으면 소리만 비슷한 것이 아니다
+                pictured = set() if z is None else {
+                    int(f) for f in self.row_file[(self.row_modality == "image") & (z >= z_gate)]}
                 for f in (heard.keys() | self.spoken.done) & scored.keys():
-                    if f in heard and heard[f].said:
+                    if f in pictured or f in heard and heard[f].said:
                         continue
                     own, spoken = written.get(f, float("-inf")), heard[f].score if f in heard else float("-inf")
                     # 아직 받아쓰는 중이면 나머지에서 말했을 수도 있고, 파일 이름이 맞은 녹음은 뜻만 비슷한 것이 아니다

@@ -280,9 +280,8 @@ class ResultList(QListWidget):
         item.setData(INDEX, index)
         item.setData(ROW, row)
         # 화면 읽기 프로그램에 읽어 줄 글
-        places = f"{len(row.moments)}곳" if row.moments else row.right
         item.setData(Qt.ItemDataRole.AccessibleTextRole,
-                     ", ".join(t for t in (row.title, row.badge, places, f"{row.at} {row.detail}".strip()) if t))
+                     ", ".join(t for t in (row.title, row.badge, row.right, f"{row.at} {row.detail}".strip()) if t))
         if tip:
             item.setToolTip(tip)
         if index == HEAD:

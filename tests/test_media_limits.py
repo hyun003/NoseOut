@@ -2,9 +2,11 @@
 
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -13,6 +15,7 @@ from noseout.indexer import Indexer
 from noseout.store import IndexStore
 from test_index_isolation import states
 from test_review_fixes import LONG, FakeEmbedder, folder_with
+from test_speech_helper import alive, gone
 
 HANG = "import time; time.sleep(60)"
 PROBED = "print('codec_type=audio'); print('codec_type=video'); print('duration=9')"
@@ -162,6 +165,29 @@ def test_stop_during_a_video_leaves_it_for_next_time(tools, tmp_path):
 
 
 # docx
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 작업 개체")
+def test_tool_ends_when_the_app_is_killed(tmp_path):
+    """앱이 정리할 틈 없이 죽어도, 오래 아무것도 쓰지 않는 ffmpeg가 남지 않는다."""
+    pid = tmp_path / "pid"
+    tool = f"import os, time; open({str(pid)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+    app = subprocess.Popen([sys.executable, "-c", textwrap.dedent(f"""
+        import sys, time
+        sys.path.insert(0, {str(Path(media.__file__).parents[1])!r})
+        from noseout import media
+        held = media._Tool([sys.executable, "-c", {tool!r}], 60, lambda: False)
+        time.sleep(60)
+    """)])
+    try:
+        until = time.monotonic() + 30
+        while not (pid.exists() and pid.read_text()) and time.monotonic() < until:
+            time.sleep(0.05)
+        assert alive(int(pid.read_text()))
+    finally:
+        app.kill()
+        app.wait()
+    assert gone(tmp_path)
 
 
 def packed(path, sizes: dict[str, int]):
