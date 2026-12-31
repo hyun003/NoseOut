@@ -95,6 +95,34 @@ def test_table_size_is_limited(tmp_path, monkeypatch):
     assert whole.startswith(cut) and len(cut) <= 300 + len("표 앞의 글\n") + 1
 
 
+def test_table_text_over_the_limit_is_never_built(tmp_path, monkeypatch):
+    """제한을 넘는 글은 만들었다가 자르지 않고 처음부터 만들지 않는다. 잘린 글은 다 읽은 글의 앞부분이다."""
+    import tracemalloc
+
+    import docx
+
+    path, columns, size = tmp_path / "표.docx", 20, 300_000
+    document = docx.Document()
+    table = document.add_table(2, columns)
+    table.cell(0, 0).merge(table.cell(0, columns - 1)).text = "가" * size
+    table.cell(1, 0).text = "끝"
+    document.save(path)
+    whole = extractors.read_text(str(path))
+    assert whole.count("가") == columns * size and "끝" in whole
+    for limit in (size + 1, 3 * size, columns * (size + 1) - 2, columns * (size + 1) - 1, columns * (size + 1) + 1):
+        monkeypatch.setattr(extractors, "MAX_TABLE_CHARS", limit)
+        cut = extractors.read_text(str(path))
+        assert whole.startswith(cut) and min(limit, len(whole)) - len(cut) in (0, 1)      # 줄바꿈 한 자리까지만 다르다
+    monkeypatch.setattr(extractors, "MAX_TABLE_CHARS", 2 * size)
+    tracemalloc.start()
+    try:
+        extractors.read_text(str(path))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 2 * columns * size          # 다 만들면 글자마다 2바이트에 이어 붙인 사본까지 든다
+
+
 def test_html_and_docx(test_data):
     page = extractors.read_text(str(test_data / "documents" / "kickoff_meeting.html"))
     assert "Project Aurora kickoff meeting" in page and "offline mode" in page

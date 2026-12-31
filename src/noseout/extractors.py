@@ -173,21 +173,22 @@ def _docx_text(path: str) -> str:
     parts = [p.text for p in document.paragraphs]
     left = MAX_TABLE_CHARS
     for table in document.tables:
-        for line in _table_lines(table):
-            parts.append(line[:left])
+        for line in _table_lines(table, lambda: left):
+            parts.append(line)
             left -= len(line) + 1
             if left <= 0:
                 return "\n".join(parts)
     return "\n".join(parts)
 
 
-def _table_lines(table) -> Iterator[str]:
-    """표의 줄마다 칸의 글을 탭으로 잇는다. 크기 제한 안에서는 python-docx의 `"\\t".join(cell.text for cell in row.cells)`과 같다: 가로로 합친
+def _table_lines(table, left: Callable[[], int]) -> Iterator[str]:
+    """표의 줄마다 칸의 글을 탭으로 잇는다. 줄 하나는 `left()`글자까지만 만든다(넘는 글은 만들지 않는다). 크기 제한 안에서는 python-docx의 `"\\t".join(cell.text for cell in row.cells)`과 같다: 가로로 합친
     칸은 열 수만큼, 세로로 합친 칸은 줄마다 되풀이한다."""
     from docx.table import _Cell
 
     above: dict[int, tuple[str, int]] = {}        # 윗줄에서 칸이 시작하는 열 → (글, 합친 열 수)
     for row in table._tbl.tr_lst:
+        room = left()
         now: dict[int, tuple[str, int]] = {}
         cells, size, column = [], 0, row.grid_before
         for tc in row.tc_lst:
@@ -199,11 +200,13 @@ def _table_lines(table) -> Iterator[str]:
                 text, span = _Cell(tc, table).text, min(tc.grid_span, MAX_TABLE_COLUMNS)
             now.setdefault(column, (text, span))
             column += tc.grid_span
-            if span > 0 and size <= MAX_TABLE_CHARS:
-                cells.append("\t".join([text] * span))
+            for _ in range(span):
+                if size >= room:
+                    break
+                cells.append(text[:room - size])
                 size += len(cells[-1]) + 1
         above = now
-        yield "\t".join(cells)
+        yield "\t".join(cells)[:room]
 
 
 # PDF
