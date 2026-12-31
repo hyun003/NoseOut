@@ -9,6 +9,7 @@ ffmpeg는 vendor/ffmpeg/*/bin(프로젝트 안), $NOSEOUT_FFMPEG, PATH 순으로
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import threading
@@ -23,6 +24,7 @@ import numpy as np
 from PIL import Image
 
 from . import programs
+from .engine import _ServerJob
 from .extractors import ExtractError, Stopped
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +38,9 @@ FRAME_INTERVAL = 3.0
 FRAME_PIXELS = 1024
 MAX_FRAMES = 1200
 HASH_BITS_SAME = 4
+log = logging.getLogger("noseout")
+_job: _ServerJob | None = None      # 이 앱이 띄운 ffmpeg·ffprobe를 묶는 Windows 작업 개체
+_job_lock = threading.Lock()
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # 시간 제한. 전체 시간으로 자르면 긴 정상 영상이 실패하므로 "새 결과가 나오지 않는 시간"으로 자른다: 길어도 나아가고 있으면 끝까지 읽는다.
 # - ffprobe는 파일 앞부분과 목차만 읽어 보통 1초 안에 끝난다. 2분은 잠든 디스크와 느린 네트워크 폴더까지 본 값이다.
@@ -75,6 +80,19 @@ def _tool(name: str) -> str:
     return path
 
 
+def _own_job() -> _ServerJob | None:
+    """앱이 비정상으로 끝나면 Windows가 ffmpeg·ffprobe도 끝내게 하는 작업 개체. 출력을 읽던 앱이 없어지면 ffmpeg는 다음 장면을 쓸 때 스스로
+    끝나지만, 오래 쓸 것이 없거나(긴 구간을 푸는 중) 파일로 쓰는 중이면 끝까지 남아 돌았다. 프로그램을 띄우기 전에 만들어 둔다."""
+    global _job
+    with _job_lock:
+        if _job is None and os.name == "nt":
+            try:
+                _job = _ServerJob()
+            except OSError:
+                log.warning("could not create a job for media tools", exc_info=True)
+        return _job
+
+
 class _Tool:
     """ffmpeg·ffprobe 하나. 지켜보는 스레드가 '중지'를 눌렀거나 `limit`초 동안 `progress()`가 그대로면 강제로 끝낸다(출력을 읽던 쪽은
     파일 끝을 만나 풀려난다). with를 벗어나면 어떤 경우에도 프로세스가 남지 않는다."""
@@ -85,8 +103,15 @@ class _Tool:
         self.limit, self.should_stop, self.progress = limit, should_stop, progress
         self.ended_by: str | None = None         # None | "stop" | "stall"
         self._done = threading.Event()
+        job = _own_job()
         self.process = subprocess.Popen(args, stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL,
                                         creationflags=_NO_WINDOW)
+        try:
+            if job is not None:
+                job.assign(self.process)
+        except OSError:           # 벌써 끝난 프로세스이거나 묶을 수 없는 환경: 하던 일은 그대로 한다
+            if self.process.poll() is None:
+                log.warning("could not tie a media tool to the app", exc_info=True)
         self._thread = threading.Thread(target=self._watch, daemon=True)
         self._thread.start()
 
