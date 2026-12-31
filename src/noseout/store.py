@@ -15,6 +15,8 @@ from . import search_text
 SCHEMA_VERSION = 1
 DIM = 768
 TOKENIZER = "porter unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
+# 경로 조회는 모두 COLLATE NOCASE다. files.path의 UNIQUE 인덱스는 대소문자를 구분해 이 조회에 쓰이지 못하고 전체를 훑는다.
+PATH_INDEX = "CREATE INDEX IF NOT EXISTS files_path_nocase ON files(path COLLATE NOCASE)"
 FTS_COLUMNS = f"name, body, original UNINDEXED, tokenize = \"{TOKENIZER}\""
 
 
@@ -62,6 +64,7 @@ class IndexStore:
             );
             CREATE INDEX files_inode ON files(device, inode);
             CREATE INDEX files_state ON files(state, kind);
+            {PATH_INDEX};
             CREATE TABLE segments(
                 id INTEGER PRIMARY KEY,
                 file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
@@ -76,6 +79,12 @@ class IndexStore:
             CREATE VIRTUAL TABLE fts USING fts5({FTS_COLUMNS});
             PRAGMA user_version = {SCHEMA_VERSION};
         """)
+        self.db.commit()
+
+    def ensure_path_index(self) -> None:
+        """이 인덱스가 생기기 전에 만든 색인에도 더한다(파일을 다시 읽지 않는다). 이미 있으면 아무것도 쓰지 않는다. 여는 것만으로
+        색인을 바꾸지 않도록 생성자가 아니라 쓰는 쪽(Indexer)이 버전을 확인한 뒤에 부른다."""
+        self.db.execute(PATH_INDEX)
         self.db.commit()
 
     # meta

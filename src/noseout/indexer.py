@@ -219,6 +219,7 @@ class Indexer:
         self._embedder = embedder
         self.code = code
         self.versions = check_versions(store, CODE_COMPONENTS if code else COMPONENTS)
+        store.ensure_path_index()
         self._start_error: Exception | None = None
 
     @property

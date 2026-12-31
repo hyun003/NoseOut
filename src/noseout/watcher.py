@@ -578,8 +578,10 @@ class WatchService(QObject):
                         continue
                     reader = self._readers[index] = sqlite3.connect(f"{index.resolve().as_uri()}?mode=ro", uri=True,
                                                                      timeout=0.5)
-                if reader.execute("SELECT 1 FROM files WHERE path = ? COLLATE NOCASE OR "
-                                  "(path >= ? COLLATE NOCASE AND path < ? COLLATE NOCASE) LIMIT 1",
+                # OR로 묶으면 SQLite가 인덱스 전체를 훑는다. 나누면 각각 찾아 들어가고, 앞에서 찾으면 뒤는 보지 않는다.
+                if reader.execute("SELECT 1 FROM files WHERE path = ? COLLATE NOCASE UNION ALL "
+                                  "SELECT 1 FROM files WHERE path >= ? COLLATE NOCASE AND path < ? COLLATE NOCASE "
+                                  "LIMIT 1",
                                   (path, prefix, prefix[:-1] + "]")).fetchone() is not None:
                     return True
             except sqlite3.Error:
