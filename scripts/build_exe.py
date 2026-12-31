@@ -195,6 +195,7 @@ def main() -> int:
         (bundle / "처음 실행.bat").write_bytes(first_run)
     (bundle / "사용법.txt").write_text(
         ("NoseOut.exe를 더블클릭하면 실행됩니다.\n" if not args.public_candidate else
+         "설치 파일로 설치했으면 1과 2는 끝났습니다. 시작 메뉴에서 NoseOut을 여세요.\n"
          "1. Microsoft Visual C++ 2015-2022 x64 런타임(14.44 이상)을 공식 페이지에서 설치하세요.\n"
          "   https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist\n"
          "2. NoseOut.exe(또는 처음 실행.bat)를 실행하세요. 필요한 앱 내부 준비는 자동으로 합니다.\n"

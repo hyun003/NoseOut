@@ -1,6 +1,7 @@
 # NoseOut 공개용 패키지와 배포 조건
 
-이 문서는 `--public-candidate`로 만든 패키지에 적용한다. 기존 개인용 `outputs/NoseOut`의 배포 허가 문서가 아니다.
+이 문서는 `--public-candidate`로 만든 패키지에 적용한다. 그 폴더를 담은 ZIP과 설치 파일(`scripts/build_installer.py`)에 똑같이 적용한다.
+설치 파일이 하는 일은 [설치 파일](https://github.com/hyun003/NoseOut/blob/main/docs/installer.md)에 적었다. 기존 개인용 `outputs/NoseOut`의 배포 허가 문서가 아니다.
 
 ## 구성과 첫 실행
 
@@ -17,7 +18,8 @@
   넣고, 다른 Addons 모듈이 섞이면 `scripts/build_exe.py`가 제작을 멈춘다. PyInstaller가 함께 끌어오는 가상 키보드(GPL 전용)와
   Qt Quick은 쓰지 않으므로 뺀다. 위의 FFmpeg 실행 파일을 받지
   않아도 재생은 된다. AV1은 그래픽 카드가 지원할 때만 그림이 나온다(이 FFmpeg에는 AV1 소프트웨어 디코더가 없다).
-- Microsoft VC++ 런타임 DLL은 동봉하지 않는다. 사용 순서는 **VC++ 설치 → `NoseOut.exe`(또는 `처음 실행.bat`)**이다.
+- Microsoft VC++ 런타임 DLL은 ZIP에도 설치 파일에도 동봉하지 않는다. 설치 파일은 런타임이 없을 때 Microsoft의 공식 주소에서 설치본을 받아
+  서명을 확인하고 실행한다. 아래의 1은 그때 끝난다. ZIP의 사용 순서는 **VC++ 설치 → `NoseOut.exe`(또는 `처음 실행.bat`)**이다.
   1. Microsoft 공식 Visual C++ 2015–2022 x64 런타임(14.44 이상)을 설치한다.
   2. `NoseOut.exe`를 실행한다. EXE는 NumPy를 불러오기 전에(`runtime_setup.py`) System32의 런타임 다섯 개와 버전을 확인하고,
      `runtime-setup.json`에 적힌 NumPy 별칭(`_internal/numpy.libs/msvcp140-*.dll`, 원본은 `msvcp140.dll`만)을 정식
@@ -53,6 +55,8 @@ Microsoft 공식 설치 안내: <https://learn.microsoft.com/cpp/windows/latest-
 - CUDA 런타임 13.4.49와 cuBLAS 13.7.0.27: NVIDIA CUDA 13.4.1 공식 재배포 패키지의 DLL과 해시가 일치한다.
   EULA 원문은 `licenses/NVIDIA-CUDA-13.4.1`에 있다. CUDA는 MIT/GPL로 재허가하지 않는다.
 - PyInstaller: 부트로더 예외를 포함하는 고지를 보존한다.
+- Inno Setup 7.1.1: 설치 파일과 제거 프로그램(`uninstall\unins000.exe`)이 이 도구의 실행 파일이다. 고치지 않고 쓰며 고지는
+  `licenses/InnoSetup-7.1.1/license.txt`에 있다. ZIP에는 들어 있지 않다.
 
 NVIDIA 구성요소는 NoseOut의 별도 llama.cpp 엔진이 NVIDIA GPU에서 추론하는 용도로 사용한다. NVIDIA 파일의
 독립 상품 재배포, 고지 제거, 라이선스에서 금지한 역공학·변형·재허가는 허용되지 않는다(법률상 강행 권리는 별도).
@@ -67,9 +71,10 @@ EmbeddingGemma 2 모델 카드는 배포·사용이 [Gemma Prohibited Use Policy
 
 사용자는 LGPL 라이브러리를 수정·교체하고 수정본을 디버깅하기 위해 필요한 역공학을 할 수 있다.
 NoseOut은 Qt 교체를 막는 서명·무결성 검사를 두지 않는다. 앱을 종료하고 `_internal/PySide6`, `_internal/shiboken6`의
-해당 DLL/PYD를 호환되는 x64·Qt 6.12 ABI 빌드로 교체할 수 있다. FFmpeg DLL도 같은 이름의 호환 빌드로 교체할 수 있다. 다른 ABI로 변경하면 공개된 앱 소스로 다시 패키징할 수 있다.
+해당 DLL/PYD를 호환되는 x64·Qt 6.12 ABI 빌드로 교체할 수 있다. 설치 파일로 설치해도 같은 파일이 설치 폴더(`%LOCALAPPDATA%\Programs\NoseOut`)에
+따로 놓이고 관리자 권한 없이 바꿀 수 있다. 덮어 설치하면 새 버전의 파일로 돌아가므로 교체본은 따로 보관한다. FFmpeg DLL도 같은 이름의 호환 빌드로 교체할 수 있다. 다른 ABI로 변경하면 공개된 앱 소스로 다시 패키징할 수 있다.
 
-실행 파일 ZIP과 **같은 공개 배포 위치에서** 같은 버전의 `NoseOut-<버전>-corresponding-sources.zip`도 제공해야 한다
+실행 파일 ZIP이나 설치 파일과 **같은 공개 배포 위치에서** 같은 버전의 `NoseOut-<버전>-corresponding-sources.zip`도 제공해야 한다
 (현재 묶음 이름은 `licenses/corresponding-sources.json`의 `archive`).
 그 묶음에는 사용한 Qt 6.12.0의 qtbase·qtsvg·qtimageformats·qttranslations·qtmultimedia 및 pyside-setup 공식 소스, FFmpeg 9.0.1
 공식 소스와 Qt가 그것을 빌드한 스크립트·옵션(`qt-ffmpeg-build`), certifi 소스·인증서,
@@ -77,7 +82,7 @@ NoseOut 소스·빌드 도구·고정 의존성 목록과 파일별 해시가 �
 Qt 공식 소스의 Windows 빌드 안내와 pyside-setup의 빌드 안내에 따라 MSVC 2022·CMake/Ninja로 호환 라이브러리를 만들 수 있다.
 Qt와 바인딩 소스의 내부 빌드 도구 및 제3자 원문은 원 소스 묶음에 보존되어 있다.
 
-실행 파일 ZIP만 올리고 대응 소스를 생략하거나 최신 홈페이지 링크로 대체하지 않는다. 릴리스를 다시 묶거나
+실행 파일 ZIP이나 설치 파일만 올리고 대응 소스를 생략하거나 최신 홈페이지 링크로 대체하지 않는다. 릴리스를 다시 묶거나
 구성요소 버전을 바꾸면 대응 소스·해시·고지를 함께 갱신한다. 개인 데이터·환경·기존 Git 백업은 배포하지 않는다.
 
 ## 배포 확인
@@ -86,7 +91,7 @@ Qt와 바인딩 소스의 내부 빌드 도구 및 제3자 원문은 원 소스 
 준비 도구와 파일 목록이 있어야 한다.
 HEIC/GPL 코덱·FFmpeg 실행 파일(`ffmpeg.exe`, `ffprobe.exe`)·받아쓰기 엔진과 모델(`vendor/transcribe`, `koasr-*.gguf`)·독립 Microsoft 런타임 DLL(`msvcp140*`·`vcruntime140*`·`concrt140*`·`vcomp140*`, 자동 준비로
 생긴 별칭 포함)이 들어 있으면 이 공개 구성과 다른 패키지다.
-`NoseOut.exe`를 한 번이라도 실행했거나 다운로드 도구로 파일을 추가한 폴더를 공개 ZIP 제작에 다시 사용하지 않는다.
+`NoseOut.exe`를 한 번이라도 실행했거나 다운로드 도구로 파일을 추가한 폴더를 공개 ZIP이나 설치 파일 제작에 다시 사용하지 않는다. `scripts/build_installer.py`는 그런 폴더를 거부한다.
 `licenses/Qt-6.12.0`은 `scripts/collect_qt_notices.py`로 공식 소스 묶음에서 고지 원문만 꺼낸 것이다(예제·도구·설정 제외).
 
 공개 전에 정할 것: FFmpeg의 LGPL 허가는 H.264, HEVC, AAC 같은 형식의 특허 사용권을 포함하지 않는다. 배포 지역과 방식에 맞는지
