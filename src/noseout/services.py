@@ -15,13 +15,16 @@ import logging
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 import requests
-from PySide6.QtCore import QObject, Signal, Slot
+from PIL import Image
+from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from PySide6.QtGui import QImage
 
 from . import code as code_files
-from . import engine, names, ntfs, prompts, rules, scope, speech, stats, transcripts
+from . import captures, engine, names, ntfs, ocr, prompts, rules, scope, speech, stats, transcripts
 from .crawler import root_problem
 from .indexer import CODE_COMPONENTS, EngineUnstable, IncompatibleIndex, Indexer, version_problem
 from .reading import ReadingNote
@@ -34,6 +37,7 @@ log = logging.getLogger("noseout")
 # 검색 엔진을 띄우는 횟수의 상한. 검색에 한 번 성공하면 다시 0부터 센다: 가끔 죽는 엔진은 계속 살리고, 뜨지 못하거나 뜨자마자
 # 죽기를 되풀이하는 엔진은 그만 띄운다. 띄우기에 실패했을 때만 다음 시도 전에 쉰다(GPU 메모리가 비기를 기다린다).
 MAX_LAUNCHES = 3
+CAPTURE_ENGINE_MS = 60_000     # 캡처를 찾은 뒤 그림 분석 엔진을 켜 두는 시간. 이어서 또 붙여 넣으면 바로 쓴다
 LAUNCH_WAIT = (2.0, 10.0)   # 첫 번째, 두 번째 실패 뒤에 쉬는 초
 
 
@@ -383,6 +387,172 @@ class SearchService(QObject):
         self._stop.set()
         if self.embedder:
             self.embedder.close()
+
+
+def _picture(image: QImage):
+    """붙여 넣은 그림을 Pillow로. 투명도를 살려 옮긴 뒤 흰 바탕에 놓는다."""
+    if image.isNull():
+        raise captures.Unreadable("그림을 읽지 못했습니다. 손상되었거나 지원하지 않는 그림입니다.")
+    image = image.convertToFormat(QImage.Format.Format_RGBA8888)
+    return captures.checked(captures.clean(Image.frombuffer(
+        "RGBA", (image.width(), image.height()), bytes(image.constBits()), "raw", "RGBA", image.bytesPerLine(), 1)))
+
+
+def _small(image) -> QImage:
+    """검색 창에 보일 작은 그림."""
+    image = image.copy()
+    image.thumbnail((192, 192))
+    data = image.tobytes()               # QImage는 이 메모리를 빌려 쓴다: 복사할 때까지 붙들어 둔다
+    return QImage(data, image.width, image.height, image.width * 3, QImage.Format.Format_RGB888).copy()
+
+
+class CaptureService(QObject):
+    """화면 캡처로 원본 찾기(captures.py). 몇 초 걸리는 일이라 글로 찾는 스레드와 따로 돈다.
+
+    그림 분석 엔진은 캡처를 찾을 때만 띄우고 CAPTURE_ENGINE_MS 동안 쓰지 않으면 끈다. 캡처의 그림과 글자는 메모리에만 두고
+    로그에 쓰지 않는다."""
+
+    picture = Signal(int, object)              # 요청 번호, 검색 창에 보일 작은 그림(QImage)
+    found = Signal(int, list, str, bool)       # 요청 번호, 지금까지의 결과(Hit), 지금 하는 일이나 끝난 뒤의 안내, 끝났는지
+    failed = Signal(int, str)
+
+    def __init__(self, db: Path, roots: list[str] | None = None, exclusions: list[str] | None = None,
+                 embedder_factory=None):
+        super().__init__()
+        self.db = Path(db)
+        self.roots, self.exclusions = roots, exclusions or []
+        self.extra_files: set[str] = set()
+        self.latest = 0                        # 화면의 마지막 요청 번호. 이보다 앞선 찾기는 도중에 그만둔다
+        self.busy = False
+        self._factory = embedder_factory or (lambda should_stop: engine.Embedder(should_stop=should_stop))
+        self._engine: engine.Embedder | None = None
+        self._worker = ThreadPoolExecutor(1)   # 엔진은 이 스레드에서만 켜고 쓴다: 켜지는 동안 캡처의 글자를 읽고 글자로 찾는다
+        self._stop = threading.Event()
+        self._idle: QTimer | None = None
+
+    @Slot(int, object, object)
+    def find(self, request: int, source: object, kinds: set[str] | None = None) -> None:
+        """`source`: 붙여 넣은 그림(QImage)이나 그림 파일의 경로."""
+        def over() -> bool:
+            return request < self.latest or self._stop.is_set()
+
+        if over():
+            return
+        self.busy = True
+        if self._idle is not None:
+            self._idle.stop()
+        try:
+            self._find(request, source, kinds, over)
+        except captures.Stopped:
+            pass
+        except captures.Unreadable as problem:
+            if not over():
+                self.failed.emit(request, str(problem))
+        except Exception as error:  # noqa: BLE001
+            log.error("capture search failed", exc_info=True)
+            if not over():
+                self.failed.emit(request, friendly(error))
+        finally:
+            self.busy = False
+            if self._engine is not None and not self._stop.is_set():
+                if self._idle is None:
+                    self._idle = QTimer(self)
+                    self._idle.setSingleShot(True)
+                    self._idle.setInterval(CAPTURE_ENGINE_MS)
+                    self._idle.timeout.connect(self._close_engine)
+                self._idle.start()
+
+    def _find(self, request: int, source: object, kinds: set[str] | None, over) -> None:
+        image = _picture(source) if isinstance(source, QImage) else captures.open_picture(source)
+        self.picture.emit(request, _small(image))
+        if not self.db.exists():
+            self.found.emit(request, [], "", True)
+            return
+        with IndexStore(self.db) as store:
+            if problem := version_problem(store):
+                raise captures.Unreadable(friendly(IncompatibleIndex(f"{problem}; index.sqlite")))
+            lacking = []
+            analysing = self._worker.submit(self._vector, image, over)
+
+            def vector():
+                """엔진이 없거나 켜지지 않으면 글자로만 찾는다."""
+                try:
+                    while not analysing.done():
+                        if over():
+                            raise captures.Stopped
+                        wait([analysing], 0.05)
+                    return analysing.result()
+                except captures.Stopped:
+                    raise
+                except FileNotFoundError:
+                    lacking.append("그림 분석 모델이 없어 캡처의 글자가 든 PDF와 스크린샷만 찾았습니다.")
+                except Exception:  # noqa: BLE001
+                    if over():
+                        raise captures.Stopped from None
+                    log.warning("capture: image engine failed", exc_info=True)
+                    lacking.append("그림 분석 엔진을 시작하지 못해 캡처의 글자가 든 PDF와 스크린샷만 찾았습니다.")
+                return None
+
+            def allowed(path: str) -> bool:
+                return self.roots is None or scope.allows(path, self.roots, self.exclusions) \
+                    or os.path.normcase(path) in self.extra_files
+
+            finder = captures.Finder(store, image, lambda: ocr.text_of_image(captures.png(image)), vector, allowed, kinds, over)
+            hits: list = []
+            for doing, hits in finder.find():
+                if over():
+                    raise captures.Stopped
+                if doing:
+                    self.found.emit(request, hits, doing, False)
+        if finder.skipped_videos:
+            lacking.append("FFmpeg가 없어 영상은 찾지 못했습니다.")
+        self.found.emit(request, hits, " ".join(lacking), True)
+
+    def _vector(self, image, over):
+        png = captures.png(image)
+        for last_try in (False, True):
+            if over():
+                raise captures.Stopped
+            if self._engine is None:
+                self._engine = self._factory(self._stop.is_set)
+            try:
+                return self._engine.embed_image(png, captures.BUDGET)
+            except requests.RequestException:
+                self._drop_engine()
+                png.seek(0)
+                if last_try or self._stop.is_set():
+                    raise
+
+    @Slot()
+    def _close_engine(self) -> None:
+        self._worker.submit(self._drop_engine)
+
+    def _drop_engine(self) -> None:
+        if self._engine is not None:
+            self._engine.close()
+            self._engine = None
+
+    @Slot(list, list)
+    def set_scope(self, roots: list, exclusions: list) -> None:
+        self.roots, self.exclusions = list(roots), list(exclusions)
+
+    @Slot(list)
+    def set_extra(self, files: list) -> None:
+        self.extra_files = {os.path.normcase(os.path.abspath(f)) for f in files}
+
+    @Slot()
+    def shutdown(self) -> None:
+        if self._idle is not None:
+            self._idle.stop()
+        self._worker.shutdown(wait=True, cancel_futures=True)
+        self._drop_engine()
+
+    def request_stop(self) -> None:
+        """화면 스레드에서: 진행 중인 찾기와 엔진 시작을 그만두게 한다."""
+        self._stop.set()
+        running = self._engine
+        if running is not None:
+            running.close()
 
 
 class NameService(QObject):

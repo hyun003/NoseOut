@@ -62,10 +62,10 @@ KIND_WORDS = {
 @dataclass
 class Moment:
     """영상·녹음에서 검색한 것이 나온 구간(초). frame은 장면이 이어진 동안이고, audio는 30초 창이라 그 안 어디쯤인지는 모른다.
-    speech는 받아쓴 문장 하나를 말한 동안이다."""
+    speech는 받아쓴 문장 하나를 말한 동안이다. capture는 캡처와 같은 장면이 이어진 동안이다."""
     start: float
     end: float
-    kind: str       # "frame" | "audio" | "speech"
+    kind: str       # "frame" | "audio" | "speech" | "capture"
     text: str = ""  # speech: 그 문장
 
 
@@ -87,6 +87,7 @@ class Hit:
     context: list[tuple[int, str]] | None = None     # 코드: 보여 줄 (줄 번호, 줄)
     moments: list[Moment] = field(default_factory=list)     # 영상·녹음: 기준을 넘은 모든 구간 (시각 순)
     body: str | None = None                          # 문서·코드: 찾은 묶음의 원문 (미리보기)
+    sure: bool = True                                # 캡처로 찾기: 거짓이면 비슷할 뿐 같은 장면인지 확실하지 않다
 
 
 # 한국어 검색어 끝의 조사. 문서 쪽은 접두어 검색("청구서*" → "청구서를")으로 맞추지만, 검색어에 조사가 붙으면
@@ -314,9 +315,22 @@ def with_speech(windows: list[tuple[str, float, float]], spoken: list[Moment]) -
     return sorted([*join_moments(left), *spoken], key=lambda m: (m.start, m.kind))
 
 
+def look_at(hit, duration: float) -> float:
+    """결과를 고르면 미리보기가 처음 보일 시각."""
+    moments = getattr(hit, "moments", None) or []
+    if hit.segment == "speech" and hit.loc is not None:
+        return float(hit.loc)              # 목록에 보인 그 문장부터
+    if hit.segment == "capture" and hit.loc is not None:       # 가장 똑같은 장면. 여러 번 나왔어도 그 구간으로 간다
+        inside = [moment for moment in moments if moment.start <= hit.loc <= moment.end]
+        return max(float(hit.loc), shown_at(inside[0], duration) if inside else 0.0)
+    return shown_at(moments[0], duration) if moments else 0.0
+
+
 def shown_at(moment: Moment, duration: float) -> float:
     """미리보기가 이동할 시각. 색인의 장면은 `step`초 구간마다 한 장이고 그 그림은 구간의 가운데쯤에서 나온다(ffmpeg의 fps 필터가
     가까운 장면으로 반올림한다): 구간의 시작으로 가면 찾은 장면 바로 앞이 보일 수 있다. 소리는 구간의 처음부터 듣는다."""
+    if moment.kind == "capture":          # 바뀐 시각을 1초쯤 어긋나게 알 수 있어 조금 안쪽으로 간다
+        return moment.start + min(1.0, (moment.end - moment.start) / 2)
     if moment.kind != "frame":
         return moment.start
     step = max(FRAME_INTERVAL, duration / MAX_FRAMES)

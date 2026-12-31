@@ -1,0 +1,658 @@
+"""화면 캡처로 원본 찾기: 견주기(matching), 후보와 확인(captures), 서비스와 검색 창."""
+
+import ctypes
+import logging
+import os
+import random
+import subprocess
+import threading
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont
+
+from noseout import captures, engine, matching, media
+from noseout.indexer import _write_versions
+from noseout.store import IndexStore
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("PySide6")
+from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl  # noqa: E402
+from PySide6.QtGui import QDropEvent, QGuiApplication, QImage  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+
+from noseout import app, ocr, services  # noqa: E402
+from noseout.searcher import Hit, Moment, look_at  # noqa: E402
+from test_settings import qt, wait_for  # noqa: E402,F401
+
+requires_ffmpeg = pytest.mark.skipif(not (media.find("ffmpeg") and media.find("ffprobe")), reason="ffmpeg not installed")
+WORDS = ("표본 평균 분산 검정 가설 구간 추정 자유도 표준 오차 정규 분포 유의 수준 집단 비교 회귀 계수 잔차 상관 결정 "
+         "sample mean variance test null interval degree error normal level group slope residual").split()
+
+
+def slide(number: int, size=(1280, 720)) -> Image.Image:
+    """틀은 같고 글은 다른 슬라이드."""
+    rng = random.Random(number)
+    image = Image.new("RGB", size, "white")
+    draw = ImageDraw.Draw(image)
+    font, small = ImageFont.load_default(40), ImageFont.load_default(28)
+    draw.rectangle((0, 0, size[0], 90), "#1F4E79")
+    draw.text((48, 20), f"{rng.choice(WORDS[21:])} {rng.choice(WORDS[21:])} {number}", "white", font)
+    for line in range(6):
+        draw.text((90, 130 + 84 * line), " ".join(rng.choice(WORDS[21:]) for _ in range(7)) + f" {rng.randint(100, 999)}", "#222222", small)
+    draw.rectangle((0, 684, size[0], 686), "#1F4E79")
+    return image
+
+
+def scene(number: int, size=(1200, 800)) -> Image.Image:
+    """사진처럼 매끄러운 무늬에 물체 몇 개."""
+    rng = np.random.default_rng(number)
+    image = Image.fromarray(rng.integers(0, 255, (9, 13, 3), np.uint8)).resize(size, Image.Resampling.BICUBIC)
+    draw = ImageDraw.Draw(image)
+    for _ in range(40):
+        x, y, r = rng.integers(0, size[0]), rng.integers(0, size[1]), rng.integers(8, 70)
+        draw.ellipse((x - r, y - r, x + r, y + r), tuple(int(c) for c in rng.integers(0, 255, 3)))
+    return image
+
+
+def in_window(image: Image.Image, dark: bool = False) -> Image.Image:
+    """재생 창을 통째로 찍은 것: 원본은 작게 들어 있고 둘레에 창과 막대가 있다."""
+    out = Image.new("RGB", (1000, 680), "#202020" if dark else "#F0F0F0")
+    out.paste(image.resize((880, 495)), (60, 70))
+    ImageDraw.Draw(out).rectangle((60, 600, 700, 606), "#FF3030")
+    return out
+
+
+def compare(capture: Image.Image, original: Image.Image) -> matching.Match:
+    return matching.Capture(capture).compare(matching.gray(original, matching.SIDE))[0]
+
+
+# 견주기
+
+
+@pytest.mark.parametrize("change", [
+    lambda image: image,
+    lambda image: image.resize((700, 394)),
+    lambda image: image.crop((80, 60, 1000, 640)),
+    lambda image: ImageEnhance.Brightness(image).enhance(.6),
+    in_window,
+    lambda image: in_window(image, dark=True)], ids=["그대로", "작게", "일부만", "어둡게", "창째로", "어두운 창째로"])
+def test_a_capture_matches_its_own_slide_and_not_another_with_the_same_layout(change):
+    capture = matching.Capture(change(slide(7)))
+    scores = {n: capture.compare(matching.gray(slide(n), matching.SIDE))[0].score for n in (6, 7, 8)}
+    assert scores[7] >= captures.SURE
+    assert max(scores[6], scores[8]) < captures.SHOWN
+
+
+def test_a_photo_matches_only_itself():
+    capture = scene(1).crop((200, 100, 1000, 700)).resize((560, 420))
+    assert compare(capture, scene(1)).score >= captures.SURE
+    assert compare(capture, scene(2)).score < captures.SHOWN
+
+
+@pytest.mark.parametrize("image", [Image.new("RGB", (900, 500), "white"), Image.new("RGB", (3000, 33), "black"),
+                                   Image.linear_gradient("L").convert("RGB")], ids=["빈 화면", "가는 띠", "번짐"])
+def test_pictures_without_any_pattern_match_nothing(image):
+    assert compare(image, slide(1)).score == 0
+    assert compare(slide(1), image).score == 0
+
+
+def test_only_real_changes_between_two_frames_count():
+    base = matching.gray(slide(3), matching.SIDE).astype(np.uint8)
+    noise = np.random.default_rng(0).integers(-3, 4, base.shape)
+    assert not matching.changed(base, np.clip(base + noise, 0, 255).astype(np.uint8))
+    one_line_more = slide(3)
+    ImageDraw.Draw(one_line_more).text((90, 640), "one more line", "#222222", ImageFont.load_default(28))
+    assert matching.changed(base, matching.gray(one_line_more, matching.SIDE).astype(np.uint8))
+
+
+def test_matrix_threads_are_given_back():
+    library = next((ctypes.CDLL(str(path)) for path in Path(np.__file__).parent.with_name("numpy.libs").glob("libscipy_openblas64_*.dll")), None)
+    if library is None:
+        pytest.skip("numpy without the bundled OpenBLAS")
+    count = library.scipy_openblas_get_num_threads64_
+    before = count()
+    with pytest.raises(KeyError), matching.one_thread():
+        assert count() == 1
+        raise KeyError
+    assert count() == before
+
+
+# 후보와 확인. 벡터는 진짜 모델 대신 그림마다 정해 둔 것을 쓴다
+
+
+def unit(seed: int) -> np.ndarray:
+    v = np.random.default_rng(seed).normal(size=engine.DIM).astype(np.float32)
+    return v / np.linalg.norm(v)
+
+
+class Shelf:
+    """원본 파일들과 그 색인."""
+
+    def __init__(self, folder: Path):
+        self.folder = folder / "files"
+        self.folder.mkdir()
+        self.db = folder / "index.sqlite"
+        self.store = IndexStore(self.db)
+        _write_versions(self.store)
+        self.films: dict[str, list[tuple[float, Image.Image]]] = {}
+
+    def add(self, name: str, kind: str, info: dict | None = None) -> int:
+        path = self.folder / name
+        status = path.stat()
+        file = self.store.upsert_file(str(path), kind, status.st_size, status.st_mtime, 1, 1)
+        self.store.finish(file, "done", info=info)
+        return file
+
+    def pdf(self, name: str, numbers: list[int], texts: dict[int, str] | None = None) -> None:
+        pages = [slide(n) for n in numbers]
+        pages[0].save(self.folder / name, "PDF", save_all=True, append_images=pages[1:])
+        file = self.add(name, "pdf", {"pages": len(pages)})
+        for at, n in enumerate(numbers, 1):
+            text = (texts or {}).get(n)
+            self.store.add_segment(file, "page_image", "image", at, vector=unit(n // 10), text=text, excerpt=text)
+        self.store.commit()
+
+    def photo(self, name: str, image: Image.Image, seed: int, kind: str = "image") -> None:
+        image.save(self.folder / name)
+        self.store.add_segment(self.add(name, kind), "image", "image", vector=unit(seed))
+        self.store.commit()
+
+    def film(self, name: str, shots: list[tuple[float, Image.Image]], duration: float, seed: int) -> None:
+        """`shots`: (시작 시각, 그림). 색인은 비슷한 장면을 합치므로 구간 하나뿐이다."""
+        (self.folder / name).write_bytes(b"film")
+        self.films[str(self.folder / name)] = [(at, matching.gray(image, matching.SIDE).astype(np.uint8)) for at, image in shots]
+        self.store.add_segment(self.add(name, "video", {"duration": duration}), "frame", "image", 0.0, vector=unit(seed), loc_end=duration)
+        self.store.commit()
+
+    def scan(self, path, start, length, step, side, keys_only, should_stop=lambda: False):
+        """media.scan 대신: 키프레임은 10초마다 있다."""
+        shots = self.films[path]
+        at = start
+        while at < start + length:
+            if should_stop():
+                raise captures.Stopped
+            seen = at // 10 * 10 if keys_only else at
+            yield at, next(picture for begin, picture in reversed(shots) if begin <= seen)
+            at += step
+
+    def find(self, capture: Image.Image, seed: int | None = 0, text: str = "", **options) -> captures.Finder:
+        finder = captures.Finder(self.store, capture, lambda: text, lambda: None if seed is None else unit(seed), **options)
+        self.steps = list(finder.find())
+        return finder
+
+
+@pytest.fixture
+def shelf(tmp_path, monkeypatch):
+    made = Shelf(tmp_path)
+    monkeypatch.setattr(media, "scan", made.scan)
+    monkeypatch.setattr(media, "find", lambda tool: tool)
+    yield made
+    made.store.close()
+
+
+def names(hits) -> list[str]:
+    return [Path(hit.path).name for hit in hits]
+
+
+def test_the_right_page_the_right_time_and_the_photo_come_first(shelf):
+    shelf.pdf("week3.pdf", [1, 2, 3, 4, 5])
+    shelf.pdf("week4.pdf", [6, 7, 8, 9])
+    shelf.photo("sea.png", scene(1), 5)
+    shelf.photo("hill.png", scene(2), 5)
+    shelf.film("week3.mp4", [(n * 20.0, slide(n + 1)) for n in range(5)], 100.0, 0)
+    before = list(shelf.store.db.execute("SELECT * FROM segments")), list(shelf.store.db.execute("SELECT * FROM files"))
+
+    pdf, film = sorted(shelf.find(in_window(slide(4))).ordered(), key=lambda hit: hit.kind)
+    assert (Path(pdf.path).name, pdf.segment, pdf.loc, pdf.sure) == ("week3.pdf", "page", 4.0, True)
+    assert (Path(film.path).name, film.segment, film.sure) == ("week3.mp4", "capture", True)
+    assert [(m.start, m.end) for m in film.moments] == [(60.0, 80.0)] and 60 <= film.loc < 80
+    assert 60 <= look_at(film, 100.0) < 80
+
+    photo, = shelf.find(scene(1).crop((100, 100, 900, 700)), 5).ordered()
+    assert (Path(photo.path).name, photo.segment, photo.loc) == ("sea.png", "image", None)
+    assert before == (list(shelf.store.db.execute("SELECT * FROM segments")), list(shelf.store.db.execute("SELECT * FROM files")))
+
+
+def test_nothing_is_shown_when_the_original_is_not_indexed(shelf):
+    shelf.pdf("week3.pdf", [1, 2, 3])
+    shelf.photo("sea.png", scene(1), 0)
+    shelf.film("week3.mp4", [(0.0, slide(1)), (20.0, slide(2))], 40.0, 0)
+    assert shelf.find(slide(50)).ordered() == []
+    assert shelf.find(scene(9)).ordered() == []
+
+
+def test_a_slide_shown_only_between_key_frames_is_found(shelf):
+    shelf.film("talk.mp4", [(0.0, slide(1)), (23.0, slide(2)), (28.0, slide(3))], 60.0, 0)
+    film, = shelf.find(slide(2)).ordered()
+    assert 23 <= film.loc < 28 and film.moments[0].start == pytest.approx(23, abs=1.01)
+
+
+def test_every_time_the_scene_appears_is_marked(shelf):
+    shelf.film("talk.mp4", [(0.0, slide(1)), (20.0, slide(2)), (40.0, slide(1)), (60.0, slide(3))], 80.0, 0)
+    film, = shelf.find(slide(1)).ordered()
+    assert [(m.start, m.end, m.kind) for m in film.moments] == [(0.0, 20.0, "capture"), (40.0, 60.0, "capture")]
+
+
+def test_words_in_the_capture_find_pages_without_the_image_engine(shelf):
+    shelf.pdf("week3.pdf", [1, 2, 3], {2: "residual variance of the sample mean"})
+    assert shelf.find(slide(2), None).ordered() == []
+    page, = shelf.find(slide(2), None, "residual vari-nce sample").ordered()
+    assert page.loc == 2.0
+
+
+def test_only_the_chosen_kinds_and_folders_are_read(shelf, monkeypatch):
+    shelf.pdf("week3.pdf", [1, 2])
+    shelf.film("week3.mp4", [(0.0, slide(1)), (20.0, slide(2))], 40.0, 0)
+    assert names(shelf.find(slide(2), kinds={"video"}).ordered()) == ["week3.mp4"]
+    assert names(shelf.find(slide(2), kinds={"pdf"}).ordered()) == ["week3.pdf"]
+    assert shelf.find(slide(2), allowed=lambda path: False).ordered() == []
+
+
+def test_without_ffmpeg_the_rest_is_still_found_and_said(shelf, monkeypatch):
+    shelf.pdf("week3.pdf", [1, 2])
+    shelf.film("week3.mp4", [(0.0, slide(1)), (20.0, slide(2))], 40.0, 0)
+    monkeypatch.setattr(media, "find", lambda tool: None)
+    finder = shelf.find(slide(2))
+    assert names(finder.ordered()) == ["week3.pdf"] and finder.skipped_videos
+
+
+def test_one_unreadable_original_does_not_stop_the_others(shelf):
+    for name in ("broken.pdf", "week3.pdf", "gone.pdf"):
+        shelf.pdf(name, [1, 2])
+    (shelf.folder / "broken.pdf").write_bytes(b"%PDF-1.7 broken")
+    (shelf.folder / "gone.pdf").unlink()
+    assert names(shelf.find(slide(2)).ordered()) == ["week3.pdf"]
+
+
+def test_the_search_can_be_stopped_at_any_step(shelf):
+    shelf.pdf("week3.pdf", [1, 2, 3])
+    shelf.film("week3.mp4", [(0.0, slide(1)), (20.0, slide(2))], 40.0, 0)
+    for calls in (0, 1, 3, 6, 9):
+        left = iter(range(calls))
+        with pytest.raises(captures.Stopped):
+            shelf.find(slide(2), should_stop=lambda: next(left, None) is None)
+
+
+@requires_ffmpeg
+def test_a_real_video_is_read_without_writing_anything(tmp_path):
+    folder = tmp_path / "shots"
+    folder.mkdir()
+    for n in range(6):
+        slide(n + 1).resize((640, 360)).save(folder / f"{n}.png")
+    film = tmp_path / "강의.mp4"
+    subprocess.run([media.find("ffmpeg"), "-v", "error", "-framerate", "1/4", "-i", str(folder / "%d.png"), "-c:v", "mpeg4", "-q:v", "3",
+                    "-r", "10", "-g", "100", str(film)], check=True)
+    before = sorted(tmp_path.rglob("*"))
+    every = list(media.scan(str(film), 0.0, 24.0, 1.0, 800, False))
+    assert [round(at) for at, _ in every] == list(range(24)) and every[0][1].shape == (450, 800)
+    part = list(media.scan(str(film), 9.0, 2.0, 1.0, 800, False))
+    assert part[0][0] == 9.0 and not matching.changed(part[0][1], every[9][1])
+    keys = list(media.scan(str(film), 0.0, 24.0, 2.0, 800, True))
+    assert keys and not matching.changed(keys[0][1], every[0][1])
+    assert sorted(tmp_path.rglob("*")) == before
+
+    store = IndexStore(tmp_path / "index.sqlite")
+    status = film.stat()
+    file = store.upsert_file(str(film), "video", status.st_size, status.st_mtime, 1, 1)
+    store.add_segment(file, "frame", "image", 0.0, vector=unit(0), loc_end=24.0)
+    store.finish(file, "done", info={"duration": 24.0})
+    store.commit()
+    finder = captures.Finder(store, in_window(slide(4)), lambda: "", lambda: unit(0))
+    for _ in finder.find():
+        pass
+    store.close()
+    hit, = finder.ordered()
+    assert 12 <= hit.loc < 16 and hit.sure
+
+
+# 붙여 넣은 그림 읽기
+
+
+def test_transparent_large_and_rotated_pictures_are_read(tmp_path):
+    clear = Image.new("RGBA", (300, 200), (0, 0, 0, 0))
+    ImageDraw.Draw(clear).rectangle((100, 50, 200, 150), (10, 20, 30, 255))
+    clear.save(tmp_path / "clear.png")
+    opened = captures.open_picture(str(tmp_path / "clear.png"))
+    assert opened.mode == "RGB" and opened.getpixel((5, 5)) == (255, 255, 255) and opened.getpixel((150, 100)) == (10, 20, 30)
+    Image.new("P", (9000, 5000), 0).save(tmp_path / "large.png")
+    assert max(captures.open_picture(str(tmp_path / "large.png")).size) == 3000
+
+
+def test_pictures_that_cannot_be_read_say_why(tmp_path, monkeypatch):
+    slide(1).save(tmp_path / "cut.png")
+    (tmp_path / "cut.png").write_bytes((tmp_path / "cut.png").read_bytes()[:4000])
+    (tmp_path / "text.png").write_text("not a picture", encoding="utf-8")
+    Image.new("RGB", (400, 9)).save(tmp_path / "thin.png")
+    for name, said in (("cut.png", "읽지 못했습니다"), ("text.png", "읽지 못했습니다"), ("thin.png", "너무 작아"), ("no.png", "열지 못했습니다")):
+        with pytest.raises(captures.Unreadable, match=said) as problem:
+            captures.open_picture(str(tmp_path / name))
+        assert str(tmp_path) not in str(problem.value)
+    slide(1).save(tmp_path / "huge.png")
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    with pytest.raises(captures.Unreadable, match="너무 커서"):
+        captures.open_picture(str(tmp_path / "huge.png"))
+
+
+# 클립보드
+
+
+def as_qimage(image: Image.Image) -> QImage:
+    image = image.convert("RGBA")
+    data = image.tobytes()               # QImage는 이 메모리를 빌려 쓴다: 복사할 때까지 붙들어 둔다
+    return QImage(data, image.width, image.height, QImage.Format.Format_RGBA8888).copy()
+
+
+def test_text_wins_over_a_picture_except_for_a_dragged_picture_address(qt, tmp_path):  # noqa: F811
+    drawn = as_qimage(slide(1))
+
+    def mime(text=None, image=False, urls=(), html=None) -> QMimeData:
+        out = QMimeData()
+        if text is not None:
+            out.setText(text)
+        if html:
+            out.setHtml(html)
+        if image:
+            out.setImageData(drawn)
+        if urls:
+            out.setUrls([QUrl(url) if "://" in url else QUrl.fromLocalFile(url) for url in urls])
+        return out
+
+    assert app.picture_in(mime("그냥 글자")) is None
+    assert isinstance(app.picture_in(mime(image=True)), QImage)
+    assert app.picture_in(mime("A1\tB1", image=True)) is None                       # 엑셀: 글자
+    assert isinstance(app.picture_in(mime(image=True, html="<img src='https://a.b/c.png'>")), QImage)      # 브라우저의 '이미지 복사'
+    address = "https://a.b/c.png"
+    assert isinstance(app.picture_in(mime(address, image=True, urls=[address])), QImage)                    # 브라우저에서 끌어 온 그림
+    assert app.picture_in(mime(address, urls=[address])) is None                    # 주소뿐: 내려받지 않는다
+    picture, note = str(tmp_path / "캡처.PNG"), str(tmp_path / "글.txt")
+    assert Path(app.picture_in(mime(urls=[note, picture]))) == Path(picture)
+    assert app.picture_in(mime(urls=[note])) is None
+    far = mime(urls=["file://server/share/a.png"])
+    assert app.picture_in(far) is None                                              # 웹 화면이 준 주소로 다른 컴퓨터에 접속하지 않는다
+    far.setData('application/x-qt-windows-mime;value="Shell IDList Array"', b"1")
+    assert app.picture_in(far) == "//server/share/a.png"                            # 탐색기에서 복사한 네트워크 폴더의 파일
+
+
+# 서비스
+
+
+class Eyes:
+    """그림 분석 엔진 대신."""
+
+    def __init__(self, seed: int = 0, gate: threading.Event | None = None):
+        self.seed, self.gate, self.closed, self.asked = seed, gate, 0, 0
+
+    def embed_image(self, source, budget):
+        self.asked += 1
+        assert not isinstance(source, (str, os.PathLike)) and budget == captures.BUDGET      # 디스크를 거치지 않는다
+        assert Image.open(source).mode == "RGB"
+        if self.gate is not None:
+            self.gate.wait(10)
+        return unit(self.seed)
+
+    def close(self):
+        self.closed += 1
+        if self.gate is not None:
+            self.gate.set()
+
+
+class Heard:
+    def __init__(self, service):
+        self.pictures, self.found, self.failed = [], [], []
+        service.picture.connect(lambda *a: self.pictures.append(a))
+        service.found.connect(lambda *a: self.found.append(a))
+        service.failed.connect(lambda *a: self.failed.append(a))
+
+
+@pytest.fixture
+def serve(shelf, monkeypatch, qt):  # noqa: F811
+    monkeypatch.setattr(ocr, "text_of_image", lambda source: "비밀 residual 글자")
+    made = []
+
+    def start(factory=None, **options):
+        service = services.CaptureService(shelf.db, embedder_factory=factory or (lambda stop: Eyes()), **options)
+        made.append(service)
+        return service, Heard(service)
+
+    yield start
+    for service in made:
+        service.shutdown()
+
+
+def test_the_service_finds_shows_and_keeps_the_engine_for_the_next_capture(shelf, serve):
+    shelf.pdf("week3.pdf", [1, 2, 3])
+    engines = []
+
+    def launch(stop):
+        engines.append(Eyes())
+        return engines[-1]
+
+    service, heard = serve(launch)
+    service.find(1, as_qimage(slide(2)), None)
+    service.find(2, as_qimage(slide(3)), None)
+    assert [number for number, _ in heard.pictures] == [1, 2] and max(heard.pictures[0][1].width(), heard.pictures[0][1].height()) == 192
+    done = [(number, names(hits), hits[0].loc, note) for number, hits, note, end in heard.found if end]
+    assert done == [(1, ["week3.pdf"], 2.0, ""), (2, ["week3.pdf"], 3.0, "")]
+    assert any(note.startswith("캡처의 글자") for _, _, note, end in heard.found if not end)
+    assert len(engines) == 1 and engines[0].asked == 2 and service._idle.isActive()
+    service._close_engine()
+    service._worker.submit(lambda: None).result()
+    assert engines[0].closed == 1 and service._engine is None
+
+
+def test_captures_leave_nothing_in_the_log_or_on_the_disk(shelf, serve, caplog, tmp_path):
+    shelf.pdf("week3.pdf", [1, 2, 3])
+    (shelf.folder / "week3.pdf").write_bytes(b"%PDF-1.7 broken")
+    slide(2).save(tmp_path / "내 화면.png")
+
+    def broken(stop):
+        raise RuntimeError("no engine")
+
+    with caplog.at_level(logging.DEBUG):
+        service, heard = serve(broken)
+        before = sorted(tmp_path.rglob("*"))
+        service.find(1, str(tmp_path / "내 화면.png"), None)
+        (tmp_path / "내 화면.png").write_bytes(b"x")
+        service.find(2, str(tmp_path / "내 화면.png"), None)
+    assert [p for p in sorted(tmp_path.rglob("*")) if p not in before and not p.name.startswith("index.sqlite-")] == []
+    assert caplog.text and not any(word in caplog.text for word in ("비밀", "residual", "내 화면"))
+    assert "읽지 못했습니다" in heard.failed[0][1]
+
+
+def test_missing_parts_are_said_and_words_still_find_pages(shelf, serve):
+    shelf.pdf("week3.pdf", [1, 2, 3], {2: "residual variance"})
+
+    def missing(stop):
+        raise FileNotFoundError(2, "engine file not found", "mmproj.gguf")
+
+    service, heard = serve(missing)
+    service.find(1, as_qimage(slide(2)), None)
+    number, hits, note, end = heard.found[-1]
+    assert end and names(hits) == ["week3.pdf"] and hits[0].loc == 2.0 and "그림 분석 모델이 없어" in note and not heard.failed
+
+
+def test_a_newer_request_ends_the_running_one(shelf, serve):
+    shelf.pdf("week3.pdf", [1, 2, 3])
+    gate = threading.Event()
+    service, heard = serve(lambda stop: Eyes(gate=gate))
+    threading.Timer(0.3, lambda: setattr(service, "latest", 2)).start()
+    service.find(1, as_qimage(slide(2)), None)            # 엔진이 대답하지 않는 동안 다른 것을 찾기 시작했다
+    assert not any(end for *_, end in heard.found) and not heard.failed
+    gate.set()
+    service.find(1, as_qimage(slide(2)), None)            # 큐에 남아 있던 옛 요청
+    assert not any(end for *_, end in heard.found)
+    service.find(2, as_qimage(slide(2)), None)
+    assert heard.found[-1][0] == 2 and heard.found[-1][3]
+
+
+def test_an_index_from_another_engine_is_left_alone(shelf, serve):
+    shelf.pdf("week3.pdf", [1])
+    shelf.store.db.execute("UPDATE meta SET value = 'other'")
+    shelf.store.commit()
+    service, heard = serve()
+    service.find(1, as_qimage(slide(1)), None)
+    assert "함께 쓸 수 없습니다" in heard.failed[0][1]
+
+
+# 검색 창
+
+
+@pytest.fixture
+def window(qt):  # noqa: F811
+    window = app.SearchWindow()
+    window.asked = []
+    window.capture_query.connect(lambda *a: window.asked.append(a))
+    window.texts = []
+    window.query.connect(lambda *a: window.texts.append(a))
+    window.engine_is_ready("준비됨")
+    window.setGeometry(20, 60, 560, 460)
+    window.show()
+    yield window
+    window.close()
+    window.shutdown()
+    QGuiApplication.clipboard().clear()
+
+
+def copy(image=None, text=None) -> None:
+    mime = QMimeData()
+    if image is not None:
+        mime.setImageData(as_qimage(image))
+    if text is not None:
+        mime.setText(text)
+    QGuiApplication.clipboard().setMimeData(mime)
+
+
+def film(loc=1930.0, sure=True, count=1) -> Hit:
+    return Hit(r"d\3주차.mp4", "video", .9, None, None, None, "capture", 0, loc, None, {"duration": 3000.0},
+               moments=[Moment(loc + 100 * n, loc + 100 * n + 20, "capture") for n in range(count)], sure=sure)
+
+
+def page(sure=True) -> Hit:
+    return Hit(r"d\3주차.pdf", "pdf", .9, None, None, None, "page", 0, 18.0, None, {}, sure=sure)
+
+
+def small() -> QImage:
+    return as_qimage(slide(1).resize((96, 54)))
+
+
+def test_pasting_a_picture_shows_it_and_typing_or_the_button_removes_it(window):
+    copy(slide(1))
+    window.box.setText("전에 찾던 것")
+    QTest.keyClick(window.box, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
+    assert window.box.text() == "" and len(window.asked) == 1 and window.asked[0][0] == window.request
+    below = window.status.mapTo(window, QPoint(0, 0)).y()
+    window.show_capture(window.request, small())
+    QTest.qWait(20)
+    assert window.status.mapTo(window, QPoint(0, 0)).y() - below <= 1       # 결과 자리가 밀리지 않는다 (화면 없는 Qt의 글꼴은 1픽셀 낮다)
+    assert window.chip.isVisible() and "찾" not in window.box.placeholderText()
+
+    told = []
+    window.superseded.connect(told.append)
+    window.box.insert("가")
+    assert window.capture is None and not window.chip.isVisible() and told and told[0] > window.asked[0][0]
+    window._send()
+    assert window.texts[-1][1] == window.box.text() and len(window.asked) == 1
+
+    for remove in (lambda: window.chip.click(), lambda: QTest.keyClick(window.box, Qt.Key.Key_Backspace)):
+        window.box.clear()
+        window.set_capture(as_qimage(slide(1)))
+        window.show_capture(window.request, small())
+        window.show_capture_results(window.request, [page()], "영상에서 시각을 찾는 중", False)
+        remove()
+        assert window.capture is None and not window.chip.isVisible() and window.hits == [] and window.box.placeholderText() == app.PLACEHOLDER
+
+
+def test_pasted_text_goes_into_the_box_as_before(window):
+    copy(slide(1), "표본 평균")
+    QTest.keyClick(window.box, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
+    assert window.box.text() == "표본 평균" and window.capture is None and window.asked == []
+    assert not any(action.text() == "캡처 붙여 넣기" for action in window.box.menu().actions())
+    copy(slide(1))
+    assert any(action.text() == "캡처 붙여 넣기" for action in window.box.menu().actions())
+
+
+def test_a_dropped_picture_file_is_searched(window, tmp_path):
+    slide(1).save(tmp_path / "a.png")
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(tmp_path / "a.png"))])
+    for target in (window, window.box):
+        target.dropEvent(QDropEvent(QPointF(QPoint(5, 5)), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
+                                    Qt.KeyboardModifier.NoModifier))
+    assert [Path(source).name for _, source in window.asked] == ["a.png", "a.png"]
+
+
+def test_results_arrive_in_steps_and_say_where(window):
+    window.set_capture(as_qimage(slide(1)))
+    window.show_capture(window.request, small())
+    window.show_capture_results(window.request, [page()], "영상에서 시각을 찾는 중", False)
+    assert window.status.text() == "영상에서 시각을 찾는 중… 지금까지 1개"
+    window.engine_is_ready("검색할 수 있는 파일 9개")          # 글 검색 엔진의 소식이 덮지 않는다
+    window.show_error(-1, "검색 엔진을 시작하지 못했습니다.")
+    assert window.status.text() == "영상에서 시각을 찾는 중… 지금까지 1개"
+    window.show_capture_results(window.request, [film(count=2), page()], "", True)
+    rows = [window.list.item(i).data(app.ROW) for i in range(window.list.count())]
+    assert [(row.title, row.right) for row in rows] == [("3주차.mp4", "32:10 외 1곳"), ("3주차.pdf", "18쪽")]
+    assert app.open_target(window.hits[0]) == (None, 1930.0) and app.open_target(window.hits[1]) == (18, None)
+    window.show_capture_results(window.request - 1, [], "", True)                  # 앞선 찾기의 늦은 대답
+    assert len(window.hits) == 2
+
+
+def test_alike_and_missing_results_are_said(window):
+    window.set_capture(as_qimage(slide(1)))
+    window.show_capture(window.request, small())
+    window.show_capture_results(window.request, [film(sure=False), page(sure=False)], "", True)
+    rows = [window.list.item(i).data(app.ROW) for i in range(window.list.count())]
+    assert [row.right for row in rows] == ["비슷한 장면 · 32:10", "비슷한 쪽 · 18쪽"]
+    assert window.status.text().startswith("비슷한 것 2개를 찾았습니다.")
+    window.show_capture_results(window.request, [], "FFmpeg가 없어 영상은 찾지 못했습니다.", True)
+    assert window.status.text() == "이 캡처와 같은 장면이나 쪽을 찾지 못했습니다. FFmpeg가 없어 영상은 찾지 못했습니다."
+
+
+def test_an_unreadable_picture_is_said_and_dropped(window):
+    window.set_capture(r"d\broken.png")
+    window.show_capture_error(window.request, "그림을 읽지 못했습니다.")
+    assert window.status.text() == "그림을 읽지 못했습니다." and window.capture is None and not window.chip.isVisible()
+
+
+def test_another_filter_searches_the_same_capture_again(window):
+    window.set_capture(as_qimage(slide(1)))
+    window.show_capture(window.request, small())
+    window.kind_filter.setCurrentIndex(window.kind_filter.findText("영상"))
+    assert len(window.asked) == 2 and window.asked[1][0] == window.request and window.capture is not None and window.chip.isVisible()
+
+
+def test_the_app_finds_a_capture_and_quits_while_searching(qt, shelf, tmp_path, monkeypatch):  # noqa: F811
+    import json
+
+    from noseout import prefs
+
+    shelf.pdf("week3.pdf", [1, 2, 3])
+    monkeypatch.setattr(services.SearchService, "start", lambda self: self.ready.emit("준비됨"))
+    monkeypatch.setattr(ocr, "text_of_image", lambda source: "")
+    (tmp_path / "settings.json").write_text(json.dumps({"folders": [str(shelf.folder)], "watch": False}), encoding="utf-8")
+    gate, engines = threading.Event(), []
+
+    def launch(stop):
+        engines.append(Eyes(gate=gate))
+        return engines[-1]
+
+    made = app.App(qt, tmp_path, register_hotkey=False, setup=False, startup=prefs.Startup(prefs.MemoryRun(), exe=""), capture_factory=launch)
+    try:
+        made.start()
+        made.window.set_capture(as_qimage(slide(2)))
+        assert wait_for(lambda: engines and engines[0].asked)
+        made.window.box.setText("다른 것")                    # 도중에 다른 검색: 화면은 멈추지 않고 옛 결과도 오지 않는다
+        assert made.captures.latest == made.window.request
+        gate.set()
+        made.window.box.clear()
+        made.window.set_capture(as_qimage(slide(2)))
+        assert wait_for(lambda: made.window.capture is not None and made.window.content_state == "done")
+        assert [(Path(hit.path).name, hit.loc) for hit in made.window.hits] == [("week3.pdf", 2.0)]
+        gate.clear()
+        made.window.set_capture(as_qimage(slide(3)))
+        assert wait_for(lambda: engines[0].asked >= 3)
+    finally:
+        made.quit()
+    assert engines[0].closed and not made.capture_thread.isRunning()
