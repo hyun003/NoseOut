@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from . import hotkey
@@ -30,6 +31,48 @@ def atomic_write(path: Path, text: str) -> None:
         except OSError:
             pass
         raise
+
+
+def read_settings(path: Path, tries: int = 3, wait: float = 0.2) -> str:
+    """백신·동기화 프로그램이 잠깐 잡고 있을 수 있어 열기는 몇 번 해 본다. 없는 파일은 기다리지 않는다."""
+    for left in reversed(range(tries)):
+        try:
+            return path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise
+        except OSError:
+            if not left:
+                raise
+            time.sleep(wait)
+    raise AssertionError("unreachable")
+
+
+def keep_copy(path: Path) -> Path:
+    """읽지 못한 설정 파일의 사본을 같은 폴더에 남긴다. 이미 있는 사본은 덮어쓰지 않고, 내용이 같은 사본이 있으면 그것을 쓴다."""
+    data = path.read_bytes()
+    for old in sorted(path.parent.glob(path.name + ".bad*")):
+        try:
+            if old.read_bytes() == data:
+                return old
+        except OSError:
+            continue
+    number = 1
+    while True:
+        kept = path.with_name(f"{path.name}.bad" + (f"-{number}" if number > 1 else ""))
+        try:
+            out = open(kept, "xb")
+        except FileExistsError:
+            number += 1
+            continue
+        try:
+            with out:
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())
+        except OSError:
+            kept.unlink(missing_ok=True)     # 다 쓰지 못한 사본(디스크 가득 참 등)
+            raise
+        return kept
 
 
 # 단축키
