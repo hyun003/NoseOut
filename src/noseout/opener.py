@@ -15,6 +15,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import programs
+
 ASSOCSTR_COMMAND = 1
 ASSOCSTR_EXECUTABLE = 2
 ASSOCSTR_FRIENDLYAPPNAME = 4
@@ -89,7 +91,7 @@ def open_result(path: str, page: int | None = None, seconds: float | None = None
     if not os.path.exists(path):
         raise FileNotFoundError(path)
     chosen = plan(path, page, seconds)
-    if chosen.argv and chosen.argv[0] and os.path.exists(chosen.argv[0]):
+    if chosen.argv and os.path.isabs(chosen.argv[0]) and os.path.exists(chosen.argv[0]):
         subprocess.Popen(chosen.argv, close_fds=True)
         return None
     os.startfile(path)  # noqa: S606 (사용자가 고른 결과를 기본 프로그램으로 연다)
@@ -119,14 +121,14 @@ def open_folder(path: str) -> None:
     """폴더 결과: 탐색기로 연다(폴더 이름이 .exe로 끝나도 실행하지 않게 explorer.exe에 넘긴다)."""
     if not os.path.isdir(path):
         raise FileNotFoundError(path)
-    subprocess.Popen(["explorer.exe", os.path.normpath(path)])
+    subprocess.Popen([programs.windows("explorer.exe"), os.path.normpath(path)])
 
 
 def reveal(path: str) -> None:
     """탐색기에서 파일 위치를 열고 그 파일을 선택한다."""
     if not os.path.exists(path):
         raise FileNotFoundError(path)
-    subprocess.Popen(["explorer.exe", f"/select,{os.path.normpath(path)}"])
+    subprocess.Popen([programs.windows("explorer.exe"), f"/select,{os.path.normpath(path)}"])
 
 
 # 코드 결과 열기 (6단계, 원본 Sources/DigUpApp/CodeEditors.swift를 Windows 편집기로 옮김)
@@ -186,9 +188,9 @@ def _app_path(exe: str) -> str:
         for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
             try:
                 with winreg.OpenKey(hive, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}") as key:
-                    value = winreg.QueryValueEx(key, "")[0]
-                    if value and os.path.exists(value.strip('"')):
-                        return value.strip('"')
+                    value = winreg.QueryValueEx(key, "")[0].strip('"')
+                    if os.path.isabs(value) and os.path.exists(value):
+                        return value
             except OSError:
                 continue
     except ImportError:
@@ -206,7 +208,7 @@ def editor_location(editor: Editor) -> str | None:
             return found
     for place in editor.places:
         path = os.path.expandvars(place)
-        if "%" not in path and os.path.exists(path):
+        if os.path.isabs(path) and os.path.exists(path):
             return path
     return None
 
@@ -222,7 +224,7 @@ def installed_editors() -> dict[str, str]:
 
 
 def notepad() -> str:
-    return os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "notepad.exe")
+    return programs.windows("System32", "notepad.exe")
 
 
 def plan_code(path: str, line: int | None, choice: str = "", installed: dict[str, str] | None = None) -> CodePlan:

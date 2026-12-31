@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "src"))
 import PySide6.QtCore  # noqa: E402,F401  (winrt보다 먼저)
 
 from noseout import code as code_files  # noqa: E402
-from noseout import engine, prompts  # noqa: E402
+from noseout import crawler, engine, prompts  # noqa: E402
 from noseout.indexer import Indexer  # noqa: E402
 from noseout.searcher import Searcher  # noqa: E402
 from noseout.store import IndexStore  # noqa: E402
@@ -163,7 +163,7 @@ def main() -> int:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
     # 실제 git 저장소 (제목 = 저장소 기준 경로, git 무시 규칙 경로도 함께 지난다)
-    subprocess.run(["git", "init", "-q"], cwd=repo / "shop", check=True)
+    subprocess.run([crawler.GIT, "init", "-q"], cwd=repo / "shop", check=True)
     rows = []
     with engine.Embedder() as embedder, IndexStore(WORK / "code.sqlite") as store:
         started = time.perf_counter()

@@ -342,7 +342,8 @@ def tts_wav(text: str, culture: str, out: Path) -> None:
     import subprocess
 
     env = {**os.environ, "TTS_CULTURE": culture, "TTS_OUT": str(out), "TTS_TEXT": text}
-    done = subprocess.run(["powershell", "-NoProfile", "-Command", drawings.TTS], env=env, capture_output=True, text=True)
+    done = subprocess.run([drawings.programs.powershell(), "-NoProfile", "-Command", drawings.TTS], env=env,
+                          capture_output=True, text=True)
     if done.returncode != 0 or not out.exists():
         raise RuntimeError(f"TTS failed ({culture}): {done.stderr.strip()[:200]}")
 

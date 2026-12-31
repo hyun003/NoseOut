@@ -14,13 +14,16 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import numpy as np  # noqa: E402
 
-from noseout import engine, prompts  # noqa: E402
+from noseout import engine, programs, prompts  # noqa: E402
 
 REF = ROOT / "tests" / "reference"
 
 
 def vram_mib(pid):
-    out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+    smi = programs.find("nvidia-smi")
+    if not smi:
+        return None
+    out = subprocess.run([smi, "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
                          capture_output=True, text=True).stdout.strip()
     return int(out.splitlines()[0]) if out else None
 

@@ -1,14 +1,16 @@
 """git·ffmpeg·ffprobe를 PATH의 절대 경로에서만 찾아 실행하는지."""
 
+import ast
 import os
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from noseout import crawler, engine, media, programs
+from noseout import crawler, engine, media, opener, programs
 
+ROOT = Path(__file__).resolve().parents[1]
 SUFFIX = ".exe" if os.name == "nt" else ""
 
 
@@ -65,3 +67,36 @@ def test_app_started_in_a_received_folder_runs_only_installed_programs(tmp_path)
 
 def test_engine_is_started_by_its_full_path():
     assert engine.ServerConfig().exe.is_absolute()
+
+
+def test_windows_programs_are_started_by_their_full_path(tmp_path, monkeypatch):
+    """탐색기·메모장은 이름이 아니라 Windows 폴더의 절대 경로로 실행한다. 현재 폴더에 무엇이 있든 같다."""
+    for name in ("explorer", "notepad"):
+        program(tmp_path, name)
+    monkeypatch.chdir(tmp_path)
+    started = []
+    monkeypatch.setattr(opener.subprocess, "Popen", lambda argv, **_: started.append(argv))
+    opener.open_folder(str(tmp_path))
+    opener.reveal(str(tmp_path / f"explorer{SUFFIX}"))
+    for exe in (started[0][0], started[1][0], programs.powershell(), programs.windows("System32", "notepad.exe")):
+        assert PureWindowsPath(exe).is_absolute()
+        assert not os.path.normcase(exe).startswith(os.path.normcase(str(tmp_path)))
+        if os.name == "nt":
+            assert os.path.isfile(exe)
+    assert started[0][0].lower().endswith("\\explorer.exe") and started[1][0] == started[0][0]
+
+
+def test_no_program_is_started_by_its_name_alone():
+    """src와 scripts의 실행 명령은 첫 항목이 이름만 적힌 문자열이면 안 된다."""
+    bare = []
+    for file in sorted([*(ROOT / "src").rglob("*.py"), *(ROOT / "scripts").glob("*.py")]):
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.args
+                    and node.func.attr in ("Popen", "run", "call", "check_call", "check_output", "system")):
+                continue
+            first = node.args[0]
+            if isinstance(first, (ast.List, ast.Tuple)) and first.elts:
+                first = first.elts[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str) and not PureWindowsPath(first.value).is_absolute():
+                bare.append(f"{file.name}:{node.lineno} {first.value}")
+    assert bare == []

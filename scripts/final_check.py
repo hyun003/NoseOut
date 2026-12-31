@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from PySide6.QtCore import QCoreApplication  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from noseout import app, engine, services  # noqa: E402
+from noseout import app, crawler, engine, services  # noqa: E402
 from noseout.results import ROW  # noqa: E402
 from noseout.store import IndexStore  # noqa: E402
 
@@ -77,7 +77,7 @@ def main() -> int:
         "def retry_with_backoff(operation, attempts=5):\n    for attempt in range(attempts):\n"
         "        try:\n            return operation()\n        except ConnectionError:\n            pass\n",
         encoding="utf-8")
-    subprocess.run(["git", "init", "-q"], cwd=code_root, check=True)
+    subprocess.run([crawler.GIT, "init", "-q"], cwd=code_root, check=True)
     qt = QApplication.instance() or QApplication([])
 
     # 1. 첫 실행: 색인 없음 안내

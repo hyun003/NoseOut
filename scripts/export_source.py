@@ -8,9 +8,14 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from noseout import programs  # noqa: E402
+
 ALLOWED_ROOTS = {"src", "tests", "scripts", "docs", "evals", "results", "licenses"}
 ALLOWED_FILES = {".gitignore", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md",
                  "pytest.ini", "requirements.txt", "requirements-build.txt"}
@@ -42,10 +47,13 @@ def main() -> int:
         raise SystemExit("같은 이름의 ZIP이 있습니다. 다른 출력 폴더를 지정하세요.")
     # 스냅샷은 커밋(HEAD)의 내용과 바이트 단위로 같아야 한다(core.autocrlf가 켜진 작업 트리는 줄바꿈이 다를 수 있음).
     # 그래서 작업 트리가 아니라 HEAD의 blob을 읽고, 커밋하지 않은 변경이 있으면 만들지 않는다.
-    if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT).strip():
+    git = programs.find("git")
+    if not git:
+        raise SystemExit("PATH에서 git을 찾지 못했습니다.")
+    if subprocess.check_output([git, "status", "--porcelain", "--untracked-files=all"], cwd=ROOT).strip():
         raise SystemExit("커밋하지 않은 변경이 있습니다. 커밋한 뒤 내보내세요.")
-    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT).decode().strip()
-    tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", head], cwd=ROOT).decode("utf-8").split("\0")
+    head = subprocess.check_output([git, "rev-parse", "HEAD"], cwd=ROOT).decode().strip()
+    tree = subprocess.check_output([git, "ls-tree", "-r", "-z", head], cwd=ROOT).decode("utf-8").split("\0")
     included: dict[str, bytes] = {}
     excluded: list[str] = []
     for entry in filter(None, tree):
@@ -58,7 +66,7 @@ def main() -> int:
             continue
         if kind != "blob" or mode not in ("100644", "100755"):
             raise SystemExit(f"일반 파일이 아닙니다: {name}")
-        data = subprocess.check_output(["git", "cat-file", "blob", blob], cwd=ROOT)
+        data = subprocess.check_output([git, "cat-file", "blob", blob], cwd=ROOT)
         if rel.suffix.lower() in BLOCKED_SUFFIXES or ".sqlite" in rel.name or len(data) > 20_000_000:
             raise SystemExit(f"공개 대상에 부적합한 파일을 발견했습니다: {name}")
         if rel.suffix.lower() == ".wav" and name != "tests/reference/speech.wav":
