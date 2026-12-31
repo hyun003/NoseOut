@@ -25,7 +25,7 @@ import numpy as np
 from . import transcribe_helper as helper
 from .engine import ROOT, _ServerJob
 from .extractors import Stopped
-from .media import SAMPLE_RATE
+from .media import SAMPLE_RATE, find
 
 log = logging.getLogger("noseout")
 
@@ -70,6 +70,8 @@ def missing() -> list[str]:
             out.append("받아쓰기 모델")
     except OSError:
         out.append("받아쓰기 모델")
+    if find("ffmpeg") is None or find("ffprobe") is None:
+        out.append("FFmpeg")
     return out
 
 

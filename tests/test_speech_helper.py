@@ -158,6 +158,7 @@ def parts(tmp_path, monkeypatch):
     (folder / "LICENSE").write_text("MIT")
     monkeypatch.setattr(speech, "ENGINE_FOLDER", folder)
     monkeypatch.setattr(speech, "MODEL_FILE", model)
+    monkeypatch.setattr(speech, "find", lambda tool: "C:/ffmpeg/" + tool)
     return folder, model
 
 
@@ -178,7 +179,7 @@ def test_only_the_expected_files_are_opened(parts):
 
 
 @windows_only
-def test_missing_parts_are_named(parts):
+def test_missing_parts_are_named(parts, monkeypatch):
     folder, model = parts
     assert speech.missing() == []
     model.write_bytes(b"half downloaded")
@@ -186,6 +187,8 @@ def test_missing_parts_are_named(parts):
     model.unlink()
     (folder / "a.dll").unlink()
     assert speech.missing() == ["받아쓰기 엔진", "받아쓰기 모델"]
+    monkeypatch.setattr(speech, "find", lambda tool: None)
+    assert speech.missing() == ["받아쓰기 엔진", "받아쓰기 모델", "FFmpeg"]
 
 
 def test_helper_refuses_other_arguments(tmp_path):

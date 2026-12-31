@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
 from . import code as code_files
-from . import hotkey, look, opener, paths, prefs, rules, runtime_setup, scope, stats
+from . import hotkey, look, opener, paths, prefs, rules, runtime_setup, scope, speech, stats
 from .loading import TOO_LONG, Job, Loader
 from .preview import Preview, duration_of, start_thread
 from .results import HEAD, INDEX, MORE, ROW, ResultList, Row, badge, find_words, marked
@@ -42,6 +42,7 @@ log = logging.getLogger("noseout")
 KIND_LABELS = {"screenshot": "스크린샷", "image": "그림", "pdf": "PDF", "doc": "문서", "audio": "음성", "video": "영상"}
 NAME_PREVIEW = 8          # 내용 결과가 있을 때 이름 일치는 이만큼만 보이고 '더 보기'로 펼친다
 REFRESH_MS = 3000         # AI 색인 중 의미 검색 벡터를 다시 읽는 간격 (다시 읽기 시간은 docs/progress.md)
+SPEECH_REFRESH_MS = 20_000   # 받아쓰는 중 새 문장을 검색에 반영하는 간격
 STATUS_LABELS = {"unavailable": "접근 불가", "unknown": "상태 미확인"}
 THEMES = {"system": "시스템 설정 따르기", "light": "밝게", "dark": "어둡게"}
 VIEWS = {"list": "목록", "grid": "그림 격자"}          # 검색 결과의 보기
@@ -86,6 +87,8 @@ class Settings:
     window_large: list[int] = field(default_factory=list)   # 미리보기를 연 검색 창
     # 이름 목록 방식 (2026-10-15, ntfs.py): auto(USN으로 따라잡기, UAC 없음) | ntfs(처음 등록을 MFT로, 사용자가 누를 때만 UAC) | walk
     name_method: str = "auto"
+    # 영상·녹음에서 말한 내용 받아쓰기 (2단계, transcripts.py). 부품이 없으면 켜져 있어도 아무 일도 하지 않는다
+    transcribe: bool = True
 
     @staticmethod
     def load(path: Path) -> "Settings":
@@ -114,7 +117,8 @@ class Settings:
                             result_view=data.get("result_view") if data.get("result_view") in VIEWS else "list",
                             window_small=_rect(data.get("window_small")),
                             window_large=_rect(data.get("window_large")),
-                            name_method=data.get("name_method") if data.get("name_method") in NAME_METHODS else "auto")
+                            name_method=data.get("name_method") if data.get("name_method") in NAME_METHODS else "auto",
+                            transcribe=data.get("transcribe", True) is not False)
         except FileNotFoundError:
             return Settings()
         except OSError as error:
@@ -1226,6 +1230,9 @@ class FoldersDialog(QWidget):
     name_rescan = Signal()
     name_method_changed = Signal(str)
     name_walk_check = Signal()
+    pause_speech = Signal()
+    resume_speech = Signal()
+    stop_speech = Signal()
 
     def __init__(self, folders: list[str], parent=None, exclusions: list[str] | None = None, watch: bool = True,
                  code_folders: list[str] | None = None, code_editor: str = "", name_folders: list[str] | None = None,
@@ -1279,6 +1286,8 @@ class FoldersDialog(QWidget):
         self.progress.setValue(0)
         self.state = QLabel("대기 중")
         self.state.setWordWrap(True)
+        self.indexing = False
+        self.speech = "idle"         # 받아쓰기: running | paused | idle (show_speech)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(500)
@@ -1598,7 +1607,31 @@ class FoldersDialog(QWidget):
             self.list.takeItem(self.list.row(item))
         self.changed.emit(self.folders())
 
+    # 받아쓰기도 같은 자리에서 보이고 같은 단추로 멈춘다. 색인이 시작되면 받아쓰기가 물러나므로 둘이 겹치지 않는다.
+
+    def show_speech(self, state: str, text: str, percent: int = 0) -> None:
+        """state: running | paused | idle. idle이면 단추를 돌려놓고, 받아쓰기 안내가 남아 있을 때만 text로 바꾼다."""
+        if self.indexing:
+            return
+        shown = self.speech != "idle"
+        self.speech = state
+        self.paused = state == "paused"
+        self.pause_button.setText("이어하기" if self.paused else "일시정지")
+        self.pause_button.setEnabled(state != "idle")
+        self.stop_button.setEnabled(state != "idle")
+        if state != "idle":
+            self.progress.setRange(0, 100)
+            self.progress.setValue(percent)
+            self.state.setText(text)
+        elif shown:
+            self.progress.setRange(0, 1)
+            self.progress.setValue(1)
+            self.state.setText(text)
+
     def _stop_clicked(self) -> None:
+        if self.speech != "idle":
+            self.stop_speech.emit()
+            return
         self.stop_requested = True
         self.pause_button.setEnabled(False)
         self.stop_button.setEnabled(False)
@@ -1606,6 +1639,9 @@ class FoldersDialog(QWidget):
         self.stop_indexing.emit()
 
     def _pause_clicked(self) -> None:
+        if self.speech != "idle":
+            (self.resume_speech if self.paused else self.pause_speech).emit()
+            return
         self.pause_button.setEnabled(False)
         if self.paused:
             self.resume_indexing.emit()
@@ -1625,7 +1661,9 @@ class FoldersDialog(QWidget):
         self.stop_requested = False
         self.paused = False
         self.auto = auto
-        self._before_auto = self.state.text()
+        self._before_auto = "대기 중" if self.speech != "idle" else self.state.text()
+        self.indexing, self.speech = True, "idle"
+        self.pause_button.setText("일시정지")
         if not auto:
             self.log.clear()
         self.progress.setRange(0, 0)       # 전체 수를 알기 전까지는 움직이는 막대
@@ -1694,20 +1732,22 @@ class FoldersDialog(QWidget):
         self.pause_button.setText("일시정지")
         self.pause_button.setEnabled(False)
         self.paused = False
+        self.indexing = False
         self.auto = False
 
 
 # 설정창 (2026-10-14): 일반·화면은 적용·확인·취소, 검색 범위는 위 FoldersDialog를 그대로(즉시 저장), 색인 현황은 읽기만
 
 
-GENERAL_DEFAULTS = {"hotkey": hotkey.DEFAULT, "launch_at_login": False, "start_in_tray": False}
+GENERAL_DEFAULTS = {"hotkey": hotkey.DEFAULT, "launch_at_login": False, "start_in_tray": False, "transcribe": True}
 DISPLAY_DEFAULTS = {"theme": "system", "result_view": "list", "reset_window": False}
 FIELD_LABELS = {"hotkey": "검색 창 단축키", "launch_at_login": "Windows 로그인 시 실행", "start_in_tray": "앱 시작 시",
+                "transcribe": "말한 내용 받아쓰기",
                 "theme": "테마", "result_view": "검색 결과 기본 보기", "reset_window": "검색창 크기·위치"}
 
 
 def field_text(key: str, value) -> str:
-    if key == "launch_at_login":
+    if key in ("launch_at_login", "transcribe"):
         return "켬" if value else "끔"
     if key == "start_in_tray":
         return "트레이에서 시작" if value else "검색 창 표시"
@@ -1769,6 +1809,12 @@ class SettingsDialog(QDialog):
         self.start_mode.addItem("검색 창 표시", False)
         self.start_mode.addItem("트레이에서 시작(창 숨김)", True)
         form.addRow("앱 시작 시", self.start_mode)
+        self.speech_box = QCheckBox("영상과 녹음에서 말한 내용을 받아써서 찾기")
+        form.addRow("받아쓰기", self.speech_box)
+        self.speech_note = QLabel()
+        self.speech_note.setWordWrap(True)
+        form.addRow("", self.speech_note)
+        self.speech_missing = speech.missing        # App이 자기 것으로 바꾼다
 
         # 화면
         display = QWidget()
@@ -1794,7 +1840,7 @@ class SettingsDialog(QDialog):
         self.stats_state = QLabel("확인 중…")
         self.stats_labels: dict[str, QLabel] = {}
         stats_form = QFormLayout()
-        for key, label in (("names", "이름 등록"), ("ai", "내용(AI) 분석"), ("code", "코드 색인"), ("updated", "마지막 갱신"),
+        for key, label in (("names", "이름 등록"), ("ai", "내용(AI) 분석"), ("speech", "말한 내용 받아쓰기"), ("code", "코드 색인"), ("updated", "마지막 갱신"),
                            ("storage", "색인 저장 공간")):
             value = QLabel("확인 중…")
             value.setWordWrap(True)
@@ -1843,7 +1889,7 @@ class SettingsDialog(QDialog):
 
         self.hotkey_default.clicked.connect(
             lambda: self.hotkey_edit.setKeySequence(QKeySequence(self._qt_sequence(hotkey.DEFAULT))))
-        for signal in (self.hotkey_edit.keySequenceChanged, self.launch_box.toggled, self.start_mode.currentIndexChanged,
+        for signal in (self.hotkey_edit.keySequenceChanged, self.launch_box.toggled, self.speech_box.toggled, self.start_mode.currentIndexChanged,
                        self.theme_box.currentIndexChanged, self.view_box.currentIndexChanged,
                        self.reset_window_box.toggled):
             signal.connect(self._edited)
@@ -1871,23 +1917,26 @@ class SettingsDialog(QDialog):
         self.hotkey_edit.setKeySequence(QKeySequence(self._qt_sequence(settings.hotkey)))
         self.launch_box.setChecked(settings.launch_at_login)
         self.start_mode.setCurrentIndex(1 if settings.start_in_tray else 0)
+        self.speech_box.setChecked(settings.transcribe)
         self.theme_box.setCurrentIndex(max(0, self.theme_box.findData(settings.theme)))
         self.view_box.setCurrentIndex(max(0, self.view_box.findData(settings.result_view)))
         self.reset_window_box.setChecked(False)
         self._loading = False
         self._show_startup_state(settings)
+        self._show_speech_state()
         self._edited()
 
     def values(self) -> dict:
         sequence = self.hotkey_edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
         return {"hotkey": prefs.hotkey_from_sequence(sequence), "launch_at_login": self.launch_box.isChecked(),
-                "start_in_tray": bool(self.start_mode.currentData()), "theme": self.theme_box.currentData(),
+                "start_in_tray": bool(self.start_mode.currentData()), "transcribe": self.speech_box.isChecked(),
+                "theme": self.theme_box.currentData(),
                 "result_view": self.view_box.currentData(), "reset_window": self.reset_window_box.isChecked()}
 
     def applied_values(self) -> dict:
         settings = self.current()
         return {"hotkey": prefs.normalize_hotkey(settings.hotkey), "launch_at_login": settings.launch_at_login,
-                "start_in_tray": settings.start_in_tray, "theme": settings.theme, "result_view": settings.result_view,
+                "start_in_tray": settings.start_in_tray, "transcribe": settings.transcribe, "theme": settings.theme, "result_view": settings.result_view,
                 "reset_window": False}
 
     def pending(self) -> bool:
@@ -1900,6 +1949,15 @@ class SettingsDialog(QDialog):
         self.hotkey_note.setText(problem or "Ctrl·Alt·Win 중 하나 이상과 글자·숫자·F1~F12·Space 등을 함께 누르세요. "
                                  "다른 프로그램이 쓰는 조합이면 적용할 때 알려 주고 기존 단축키를 유지합니다.")
         self.apply_button.setEnabled(self.pending())
+
+    def _show_speech_state(self) -> None:
+        missing = self.speech_missing()
+        note = ("모두 이 PC 안에서 합니다. 다른 분석이 끝난 뒤 천천히 받아쓰고, 자동으로 받아써서 틀린 곳이 있을 수 있습니다. "
+                "끄면 새로 받아쓰지 않으며, 이미 받아쓴 문장은 계속 찾을 수 있습니다.")
+        if missing:
+            note = (f"아직 없는 것이 있어 받아쓰지 않습니다: {', '.join(missing)}. 따로 받는 방법은 사용법에 있습니다. "
+                    "받은 뒤 NoseOut을 다시 시작하세요.")
+        self.speech_note.setText(note)
 
     def _show_startup_state(self, settings: Settings) -> None:
         state = self.startup.state()
@@ -1957,6 +2015,7 @@ class SettingsDialog(QDialog):
         self.hotkey_edit.setKeySequence(QKeySequence(self._qt_sequence(after["hotkey"])))
         self.launch_box.setChecked(after["launch_at_login"])
         self.start_mode.setCurrentIndex(1 if after["start_in_tray"] else 0)
+        self.speech_box.setChecked(after["transcribe"])
         self.theme_box.setCurrentIndex(self.theme_box.findData(after["theme"]))
         self.view_box.setCurrentIndex(self.view_box.findData(after["result_view"]))
         self.reset_window_box.setChecked(after["reset_window"])
@@ -2002,6 +2061,10 @@ class SettingsDialog(QDialog):
                     f"실패 {ai['failed']:,} · 건너뜀 {ai['skipped']:,}")
         self.stats_labels["ai"].setText(f"{text}\n상태: {jobs.get('ai', '대기')} · 검색 가능 {jobs.get('searchable', '확인 중')}"
                                         f" · 남은 분석 {jobs.get('remaining', '확인 중')}")
+        counts = ai.get("speech") or {"done": 0, "waiting": 0, "failed": 0}
+        text = f"완료 {counts['done']:,} · 대기 {counts['waiting']:,}" + (
+            f" · 받아쓰지 못함 {counts['failed']:,}" if counts["failed"] else "")
+        self.stats_labels["speech"].setText(f"{text}\n상태: {jobs.get('speech', '대기')}")
         if code.get("error"):
             self.stats_labels["code"].setText(f"읽지 못함: {code['error']}")
         else:
@@ -2051,10 +2114,13 @@ class App(QObject):
     stats_request = Signal(object)               # 색인 현황 세기 (StatsService 스레드)
     name_scan_with = Signal(list, list, list, list, object)   # 이름 목록 맞추기 + 방식·UAC 허용·다시 등록
     name_poll = Signal()                         # USN 변경 기록 읽기 (ntfs.py)
+    run_transcripts = Signal(list, list)         # 말한 내용 받아쓰기: 검색 폴더, 제외
+
+    speech_missing = staticmethod(speech.missing)     # 받아쓰기에 없는 부품. 테스트가 바꾼다
 
     def __init__(self, qt_app: QApplication, base: Path, search_config=None, index_factory=None,
                  register_hotkey: bool = True, setup: bool = True, hotkey_backend=None, startup=None,
-                 name_backend: dict | None = None):
+                 name_backend: dict | None = None, speech_factory=None):
         """hotkey_backend: (RegisterHotKey, UnregisterHotKey) 대체(테스트). startup: prefs.Startup(테스트는 MemoryRun)."""
         super().__init__()
         self.qt = qt_app
@@ -2088,6 +2154,8 @@ class App(QObject):
         self.preferences = SettingsDialog(self.folders, lambda: self.settings, self.apply_preferences, self.startup,
                                           self.window)
         self.preferences.base = base
+        self.preferences.speech_missing = lambda: self.speech_missing()
+        self.preferences.load(self.settings)
         self.preferences.refresh_requested = self.refresh_stats
         self.folders.name_folders_changed.connect(self._save_name_folders)
         self.folders.extra_changed.connect(self._save_extra)
@@ -2107,6 +2175,9 @@ class App(QObject):
         self.name_job = {"state": "idle", "added": 0}
         self.ai_job = {"state": "idle", "done": 0, "total": 0, "planned": False}
         self.last_stats: dict = {}
+        # 받아쓰기: idle(할 일 없음) | running | paused | stopped(다음 색인 시작·앱 시작까지) | failed(위와 같음)
+        self.speech_job = {"state": "idle", "progress": None, "error": ""}
+        self.speech_active = False             # 색인 스레드에서 받아쓰는 중이거나 큐에 넣었다
         self.folders.changed.connect(self._save_folders)
         self.folders.exclusions_changed.connect(self._save_exclusions)
         self.index_active = False
@@ -2179,7 +2250,7 @@ class App(QObject):
 
         # 색인 서비스 스레드
         self.index_thread = QThread()
-        self.indexing = IndexService(self.db, index_factory, code_db=self.code_db)
+        self.indexing = IndexService(self.db, index_factory, code_db=self.code_db, speech_factory=speech_factory)
         self.indexing.moveToThread(self.index_thread)
         self.run_index.connect(self.indexing.run)
         self.folders.start_indexing.connect(self.start_indexing)
@@ -2198,6 +2269,17 @@ class App(QObject):
         self.run_files.connect(self.indexing.run_files)
         self.indexing.extra_files = list(self.settings.extra_files)
         self.release_engine.connect(self.indexing.release_engine)
+        # 말한 내용 받아쓰기: 색인 스레드가 비었을 때만 돈다
+        self.run_transcripts.connect(self.indexing.transcribe)
+        self.indexing.heard.connect(self._speech_progress)
+        self.indexing.transcribed.connect(self._speech_ended)
+        self.folders.pause_speech.connect(self._pause_speech)
+        self.folders.resume_speech.connect(self._resume_speech)
+        self.folders.stop_speech.connect(self._stop_speech)
+        self._speech_refresh = QTimer(self)     # 받아쓴 문장을 검색에 반영하는 간격
+        self._speech_refresh.setSingleShot(True)
+        self._speech_refresh.setInterval(SPEECH_REFRESH_MS)
+        self._speech_refresh.timeout.connect(self.search_refresh)
 
         # 폴더 감시 (6단계): 이벤트를 화면 스레드에서 모아, 색인 스레드가 쉬고 있을 때 같은 큐로 넘긴다.
         # 설정 폴더(색인·로그·임시 파일)의 변경은 듣지 않는다: 자기 쓰기로 감시가 다시 돌지 않게.
@@ -2318,6 +2400,7 @@ class App(QObject):
         self.index_thread.start()
         self.watch.start()
         self.watch.reconcile()   # 앱이 꺼져 있던 동안 놓친 변경 확인 (이미 색인한 폴더만)
+        self._start_speech()
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray.show()
             hint = f"{self.settings.hotkey} 또는 트레이 아이콘으로 검색 창을 엽니다." if self.hotkey.registered \
@@ -2413,6 +2496,9 @@ class App(QObject):
         """색인 스레드에 작업을 넣기 전에 늘 함께 하는 일. 앞 작업의 중지가 남아 새 작업까지 멈추지 않게 prepare를 꼭 거친다."""
         self.index_active = True
         self.auto_job = auto
+        self.indexing.yield_transcripts()      # 받아쓰는 중이면 지금 조각까지만 하고 물러난다
+        if not auto and self.speech_job["state"] in ("stopped", "failed"):
+            self.speech_job = {"state": "idle", "progress": None, "error": ""}
         self.ai_job = {"state": "running", "done": 0, "total": 0, "planned": False}
         self._update_jobs()
         self.folders.indexing_started(auto=auto)
@@ -2429,6 +2515,7 @@ class App(QObject):
         self.window._send()
 
     def _extra_changed(self) -> None:
+        self.indexing.yield_transcripts()
         self.indexing.extra_files = list(self.settings.extra_files)
         self.search_extra.emit(list(self.settings.extra_files))
         self.watch.set_extra(self.settings.extra_files)
@@ -2579,7 +2666,10 @@ class App(QObject):
             rollback()
             return (f"설정 파일을 저장하지 못했습니다({error.strerror or error}). 이전 설정과 단축키·시작 항목을 그대로 "
                     "둡니다.")
+        speech_changed = new.transcribe != self.settings.transcribe
         self.settings = new
+        if speech_changed:
+            self._speech_toggled()
         apply_theme(self.qt, new.theme)
         self.window.set_view(new.result_view)
         if reset_window:
@@ -2588,6 +2678,14 @@ class App(QObject):
             self.window.notice.hide()
         log.info("settings applied: %s", ", ".join(sorted(values)))
         return None
+
+    def _speech_toggled(self) -> None:
+        self.speech_job = {"state": "idle", "progress": None, "error": ""}
+        if self.settings.transcribe:
+            self._start_speech()
+        else:
+            self.indexing.stop_transcripts()
+        self._show_speech()
 
     def _remember_window(self) -> None:
         self.settings.window_small = list(self.window.geometries.get("small") or [])
@@ -2655,7 +2753,8 @@ class App(QObject):
                 remaining = f"{counts['pending'] + counts['partial']:,}개"
                 if counts.get("unchecked_roots"):
                     remaining += f" + 분석 시작 전 폴더 {counts['unchecked_roots']}개"
-        return {"names": name_text, "ai": ai_text, "searchable": searchable, "remaining": remaining}
+        return {"names": name_text, "ai": ai_text, "searchable": searchable, "remaining": remaining,
+                "speech": self._speech_text()}
 
     def _update_jobs(self) -> None:
         if self.quitting:
@@ -2673,12 +2772,15 @@ class App(QObject):
             "names_busy": self.name_job["state"] in ("running", "checking")}
         busy = (self.window.index_info["names_busy"] or running or self.name_job["state"] not in ("idle", "done")
                 or self.ai_job["state"] not in ("idle", "done")
-                or bool(self.window.index_info["remaining"] or self.window.index_info["unchecked"]))
+                or bool(self.window.index_info["remaining"] or self.window.index_info["unchecked"])
+                or self.speech_job["state"] != "idle")
         show = bool(self.settings.folders or self.settings.extra_files or self.settings.name_folders
                     or self.settings.code_folders or self.last_stats.get("names", {}).get("exists")
                     or counts.get("exists"))
         self.window.set_jobs(f"이름 등록: {texts['names']} · 내용 분석: {texts['ai']} · 검색 가능 {texts['searchable']} · "
-                             f"남은 분석 {texts['remaining']}" if show else "", busy)
+                             f"남은 분석 {texts['remaining']}"
+                             + (f" · 말한 내용: {texts['speech']}" if self.speech_job["state"] != "idle" else "")
+                             if show else "", busy)
         if self.preferences.isVisible():
             self.preferences.show_stats(self.last_stats, texts)
 
@@ -2728,6 +2830,7 @@ class App(QObject):
         self._scope_changed()
 
     def _scope_changed(self) -> None:
+        self.indexing.yield_transcripts()      # 받아쓰는 중이면 새 범위로 다시 시작한다(_speech_ended)
         self.window.invalidate_results()  # 범위 밖 파일을 열거나 미리 보지 않게 즉시 비우고 옛 응답도 거부한다
         self.search_scope.emit(self.settings.folders, self.settings.exclusions)
         self.search_code_scope.emit(self.settings.code_folders)
@@ -2789,8 +2892,11 @@ class App(QObject):
         self.run_index.emit(list(folders))
 
     def _index_finished(self, summary: dict) -> None:
+        if summary.get("stopped") and not self.quitting:
+            self.speech_job = {"state": "stopped", "progress": None, "error": ""}     # 중지를 누르면 받아쓰기도 시작하지 않는다
         self._show_finished(summary)
         self._run_queued_files()
+        self._start_speech()
 
     def _show_finished(self, summary: dict) -> None:
         self.index_active = False
@@ -2830,6 +2936,90 @@ class App(QObject):
         if not self.quitting:
             self.tray.showMessage("색인하지 못했습니다", message, app_icon(), 6000)
         self._run_queued_files()
+        self._start_speech()
+
+    # 말한 내용 받아쓰기
+
+    def _start_speech(self) -> None:
+        """다른 분석이 모두 끝났을 때만 시작한다. 색인이 시작되면 물러나고(_begin_job) 끝난 뒤 다시 부른다."""
+        if self.index_active or self.speech_active or self.quitting or not self.settings.transcribe \
+                or self.speech_job["state"] in ("paused", "stopped", "failed") or self.speech_missing():
+            self._show_speech()
+            return
+        self.speech_active = True
+        self.indexing.prepare_transcripts()
+        self.indexing.extra_files = list(self.settings.extra_files)
+        self.run_transcripts.emit(list(self.settings.folders), list(self.settings.exclusions))
+
+    def _speech_progress(self, progress) -> None:
+        if self.quitting or not self.speech_active or self.speech_job["state"] not in ("idle", "running"):
+            return       # 멈추는 중에 온 마지막 진행
+        self.speech_job.update(state="running", progress=progress)
+        self._show_speech()
+        if not self._speech_refresh.isActive():
+            self._speech_refresh.start()
+
+    def _speech_ended(self, report, problem: str) -> None:
+        self.speech_active = False
+        if self.quitting:
+            return
+        if report is not None:       # 넣은 문장이 있을 수 있다
+            self._speech_refresh.stop()
+            self.search_refresh.emit()
+        if problem:
+            self.speech_job = {"state": "failed", "progress": None, "error": problem}
+        elif self.speech_job["state"] == "running":
+            self.speech_job = {"state": "idle", "progress": None, "error": ""}
+        self.refresh_stats()
+        self._show_speech()
+        if report is not None and report.stopped:
+            self._start_speech()     # 물러난 까닭이 그 사이 없어졌으면(껐다 켬, 이어하기) 바로 잇는다
+
+    def _pause_speech(self) -> None:
+        """지금 조각까지만 하고 엔진도 끈다. 이어하기를 누르면 그 자리부터 잇는다."""
+        if self.speech_job["state"] == "running":
+            self.speech_job["state"] = "paused"
+            self.indexing.yield_transcripts()
+            self._show_speech()
+
+    def _resume_speech(self) -> None:
+        if self.speech_job["state"] == "paused":
+            self.speech_job["state"] = "running"
+            self._start_speech()      # 멈추는 중이면 끝난 뒤 _speech_ended가 잇는다
+            self._show_speech()
+
+    def _stop_speech(self) -> None:
+        self.speech_job = {"state": "stopped", "progress": None, "error": ""}
+        self.indexing.stop_transcripts()
+        self._show_speech()
+
+    def _speech_text(self) -> str:
+        """작업 줄·색인 현황·검색 범위 탭에 같은 말로 보인다."""
+        job, progress = self.speech_job, self.speech_job["progress"]
+        if job["state"] == "failed":
+            return f"멈춤 ({job['error']})"
+        if job["state"] == "stopped":
+            return "중지됨 (다음 색인이나 앱 시작 때 이어서)"
+        if progress is not None:
+            part = f" {min(100, int(100 * progress.read_to / progress.duration))}%" if progress.duration else ""
+            where = f"{progress.file}/{progress.files} · {Path(progress.path).name}{part}"
+            return f"일시정지 ({where})" if job["state"] == "paused" else f"받아쓰는 중 {where}"
+        if not self.settings.transcribe:
+            return "꺼짐"
+        return "부품이 없어 받아쓰지 않음" if self.speech_missing() else "대기"
+
+    def _show_speech(self) -> None:
+        if self.quitting:
+            return
+        job, progress = self.speech_job, self.speech_job["progress"]
+        text = f"말한 내용: {self._speech_text()}"
+        percent = int(100 * progress.read_to / progress.duration) if progress and progress.duration else 0
+        if job["state"] in ("running", "paused"):
+            self.folders.show_speech(job["state"], text, min(percent, 100))
+        else:
+            self.folders.show_speech("idle", text if job["state"] in ("failed", "stopped") else "받아쓰기를 마쳤습니다."
+                                     if self.settings.transcribe else "대기 중")
+        self._update_jobs()
 
     def quit(self) -> None:
         """진행 중인 색인을 멈추고 엔진들을 끈 뒤 끝낸다."""
@@ -2847,10 +3037,12 @@ class App(QObject):
         self._stats_timer.stop()
         self.watch.shutdown()
         self._refresh_timer.stop()
+        self._speech_refresh.stop()
         self._names_timer.stop()
         self._poll_timer.stop()
         self.names.request_stop()      # 걷는 중이면 다음 폴더 앞에서 멈춘다 (커밋한 것은 남는다)
         self.indexing.request_stop()
+        self.indexing.stop_transcripts()
         self.search.request_stop()
         if self.indexing.running:
             # 지금 파일이 금방 끝나지 않으면 엔진을 끊어 되돌리고 끝낸다(파일마다 커밋하므로 이미 읽은 것은 남는다)

@@ -13,6 +13,7 @@ import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 FAILURE_LIMIT = 200
 
@@ -70,9 +71,21 @@ def _names(path: Path) -> dict:
     return {"exists": True, "files": files, "folders": folders, "checked_at": checked, "trouble": trouble}
 
 
+def _speech(db: sqlite3.Connection, roots: list[str], exclusions: list[str], extra: set[str]) -> dict:
+    """영상·녹음의 받아쓰기: 끝난 파일, 남은 파일, 받아쓰지 못한 파일."""
+    from . import transcripts
+
+    def allowed(path: str) -> bool:
+        key = os.path.normcase(path)
+        return key in extra or any(_under(r, key) for r in roots) and not any(_under(e, key) for e in exclusions)
+
+    found = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'transcripts'").fetchone()
+    return transcripts.counts(SimpleNamespace(db=db, has_transcripts=lambda: found is not None), allowed)
+
+
 def _ai(path: Path, roots: list[str], exclusions: list[str], extra: list[str], failures: bool) -> dict:
     out = {"exists": path.exists(), "done": 0, "partial": 0, "pending": 0, "failed": 0, "skipped": 0,
-           "last": None, "unchecked_roots": 0, "failures": []}
+           "last": None, "unchecked_roots": 0, "failures": [], "speech": {"done": 0, "waiting": 0, "failed": 0}}
     if not out["exists"]:
         out["unchecked_roots"] = len(roots)
         return out
@@ -86,6 +99,7 @@ def _ai(path: Path, roots: list[str], exclusions: list[str], extra: list[str], f
     with closing(_connect(path)) as db:
         try:
             rows = db.execute("SELECT path, state, detail, indexed_at FROM files").fetchall()
+            out["speech"] = _speech(db, root_keys, excluded_keys, extra_keys)
         except sqlite3.OperationalError as error:
             if "no such table" in str(error):
                 out["exists"] = False

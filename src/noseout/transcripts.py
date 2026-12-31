@@ -75,8 +75,8 @@ class Progress:
     duration: float
 
 
-def waiting(store: IndexStore, allowed: Callable[[str], bool] = lambda path: True) -> list[tuple[int, str]]:
-    """받아쓸 파일 (id, 경로). 하던 것 먼저, 그다음 최근·짧은 것부터."""
+def waiting(store, allowed: Callable[[str], bool] = lambda path: True) -> list[tuple[int, str]]:
+    """받아쓸 파일 (id, 경로). store는 IndexStore이거나, 읽기만 하는 연결을 담은 것(db, has_transcripts)이다. 하던 것 먼저, 그다음 최근·짧은 것부터."""
     marks = "NULL" if not store.has_transcripts() else \
         f"(SELECT t.state FROM {CURRENT_TRANSCRIPTS} WHERE t.file = files.id)"
     rows = [row for row in store.db.execute(
@@ -88,7 +88,7 @@ def waiting(store: IndexStore, allowed: Callable[[str], bool] = lambda path: Tru
     return [(row[0], row[1]) for row in rows]
 
 
-def counts(store: IndexStore, allowed: Callable[[str], bool] = lambda path: True) -> dict:
+def counts(store, allowed: Callable[[str], bool] = lambda path: True) -> dict:
     """설정의 색인 현황: 받아쓴 파일, 남은 파일, 받아쓰지 못한 파일."""
     out = {"done": 0, "waiting": len(waiting(store, allowed)), "failed": 0}
     if store.has_transcripts():
@@ -116,12 +116,11 @@ class Transcriber:
 
     def __init__(self, store: IndexStore, recognizer: Callable[[], object], embedder: Callable[[], object],
                  should_stop: Callable[[], bool] = lambda: False, should_yield: Callable[[], bool] = lambda: False,
-                 checkpoint: Callable[[], None] = lambda: None, progress: Callable[[Progress], None] = lambda p: None,
-                 allowed: Callable[[str], bool] = lambda path: True):
+                 progress: Callable[[Progress], None] = lambda p: None, allowed: Callable[[str], bool] = lambda path: True):
         self.store = store
         self._launch = {"speech": recognizer, "text": embedder}
         self._engines: dict[str, object] = {}
-        self._stop, self._yield, self._checkpoint = should_stop, should_yield, checkpoint
+        self._stop, self._yield = should_stop, should_yield
         self._progress, self._allowed = progress, allowed
         store.ensure_transcripts()
 
@@ -170,7 +169,6 @@ class Transcriber:
                 self.store.commit()
             self._progress(Progress(number, total, file.path, file.read_to, file.duration))
             for samples in self._chunks(file):
-                self._checkpoint()
                 if self._stop() or self._yield():
                     raise Stopped
                 if not self._unchanged(file):
