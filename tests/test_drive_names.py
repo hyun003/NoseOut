@@ -254,7 +254,12 @@ def _paths(db: Path) -> list[str]:
     import sqlite3
 
     with sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True) as con:
-        return [p for (p,) in con.execute("SELECT path FROM files")]
+        try:
+            return [p for (p,) in con.execute("SELECT path FROM files")]
+        except sqlite3.OperationalError as error:
+            if "no such table" not in str(error):
+                raise
+            return []      # 색인 스레드가 파일을 막 만들어 표가 아직 없다: 부르는 쪽이 기다리는 중이면 다시 본다
 
 
 # 감시: 이름 범위의 변경은 이름 목록에만, AI는 고른 폴더·고른 파일만. 드라이브 다시 걷기는 간격을 둔다
