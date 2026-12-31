@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from . import rules
@@ -20,6 +21,33 @@ def excluded(path: str | Path, folders: list[str | Path]) -> bool:
 
 def allows(path: str | Path, roots: list[str | Path], exclusions: list[str | Path]) -> bool:
     return excluded(path, roots) and not excluded(path, exclusions)
+
+
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def storable(name: str) -> bool:
+    """색인(SQLite, UTF-8)에 넣을 수 있는 이름인가. Windows는 짝 없는 서로게이트가 든 파일 이름을 허용한다(깨진 압축 해제 등)."""
+    return _LONE_SURROGATE.search(name) is None
+
+
+def printable(path: str) -> str:
+    """저장·표시할 수 있게 바꾼 경로(안내에만 쓴다: 이 경로로는 파일을 열 수 없다)."""
+    return _LONE_SURROGATE.sub("\ufffd", path)
+
+
+def long_path(path: str) -> str:
+    """260자 제한을 받지 않는 \\\\?\\ 경로. 파일 시스템을 부르기 직전에만 쓰고 저장·비교·표시에는 쓰지 않는다. 폴더는 248자부터
+    제한에 걸려 조금 일찍 붙인다. path는 정리된 절대 경로여야 한다(\\\\?\\ 뒤에서는 Windows가 . · .. · / 를 풀지 않는다)."""
+    if len(path) < 240 or path[1:3] != ":\\" and path[:2] != "\\\\" or path.startswith("\\\\?\\"):
+        return path
+    return "\\\\?\\UNC\\" + path[2:] if path[:2] == "\\\\" else "\\\\?\\" + path
+
+
+def too_long(path: str | Path) -> bool:
+    """있지만 경로가 길어 보통 방법으로는 열 수 없는가 (시스템의 긴 경로가 꺼져 있을 때)."""
+    path = os.path.abspath(path)
+    return long_path(path) != path and not os.path.lexists(path) and os.path.lexists(long_path(path))
 
 
 def readable_file(path: str | Path) -> bool:

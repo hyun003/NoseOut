@@ -60,10 +60,8 @@ def file_problem(path: str | Path) -> str | None:
     path = Path(os.path.abspath(path))
     try:
         st = os.lstat(path)
-    except FileNotFoundError:
-        return "missing"
     except OSError:
-        return "missing"
+        return "long" if scope.too_long(path) else "missing"
     if stat.S_ISDIR(st.st_mode):
         return "folder"
     if not scope.readable_file(path):
@@ -83,6 +81,9 @@ def file_problem(path: str | Path) -> str | None:
     if rules.is_placeholder(st):
         return "cloud"
     return None
+
+
+UNSTORABLE = "name cannot be stored"     # 짝 없는 서로게이트가 든 이름(scope.storable): 그 항목만 건너뛴다
 
 
 def crawl_files(paths: list[str | Path]) -> CrawlResult:
@@ -138,6 +139,9 @@ def _walk(folder: Path, root: Path, in_project: bool, result: CrawlResult, exclu
         result.unreadable.add(str(folder))
         return
     for entry in sorted(entries, key=lambda e: e.name):
+        if not scope.storable(entry.name):
+            result.skipped[scope.printable(entry.path)] = UNSTORABLE
+            continue
         if scope.excluded(entry.path, exclusions):
             result.skipped[entry.path] = "excluded by user"
             continue
@@ -304,6 +308,14 @@ def _in_project(folder: Path, roots: set[str]) -> bool:
 # git이 무시하는 파일 (코드 색인, 원본 GitRepos·GitFiles)
 
 GIT = shutil.which("git")
+# 받은 폴더의 저장소 설정(.git/config)이 프로그램을 실행하지 못하게 막는다. 명령줄 설정은 저장소 설정보다 우선한다.
+# 원본 DigUp(Crawler.swift의 GitFiles)에서 옮겼다(MIT, THIRD_PARTY_NOTICES.md). 다만 원본처럼 사용자·시스템 설정까지 빼지는
+# 않는다: 사용자의 전역 무시 규칙(core.excludesFile)과 safe.directory가 빠져 색인 대상이 달라지고, 그 설정은 받은 폴더가 아니라
+# 사용자가 직접 정한 것이다.
+GIT_SAFE = ("-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}")
+# 읽기만 하는 일이라 저장소가 정한 원격에 연결하지 않는다. 앞의 변수는 새 git만 알아서, 옛 git에서도 통하는 "허용하는 전송 방식
+# 없음"을 함께 둔다.
+GIT_OFFLINE = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
 
 
 def _repo_of(folder: Path, cache: dict[str, str | None]) -> str | None:
@@ -329,8 +341,8 @@ def git_ignored(repo: str, relative: list[str]) -> set[str] | None:
     paths = "\0".join(r.replace(os.sep, "/") for r in relative) + "\0"
     try:
         reply = subprocess.run(
-            [GIT, "-C", repo, "check-ignore", "-z", "--stdin"], input=paths.encode("utf-8"), capture_output=True,
-            timeout=60, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0",
+            [GIT, *GIT_SAFE, "-C", repo, "check-ignore", "-z", "--stdin"], input=paths.encode("utf-8"),
+            capture_output=True, timeout=60, env={**os.environ, **GIT_OFFLINE, "GIT_OPTIONAL_LOCKS": "0",
                              # 찾은 저장소 위로 올라가지 않게: .git이 깨진 폴더에서 바깥 저장소의 무시 규칙을 쓰면
                              # 엉뚱한 파일이 빠진다(2026-10-14, 평가 중 재현). 그때는 git이 답하지 못해 필터를 쓰지 않는다.
                              "GIT_CEILING_DIRECTORIES": str(Path(repo).parent)},

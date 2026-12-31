@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import re
+import zipfile
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import Callable
 
 from PIL import Image, ImageOps
 
@@ -29,10 +31,19 @@ RENDER_PIXELS = 1400      # 렌더링한 페이지의 긴 변
 # 텍스트 파일은 앞부분만 읽는다. MAX_CHUNKS × CHUNK_SIZE(900만 자)를 덮는 크기라 결과는 같고, 수 GB짜리 덤프가
 # 메모리를 다 쓰지 않는다.
 MAX_TEXT_BYTES = 32 * 1024 * 1024
+# docx는 압축을 풀어 통째로 메모리에 올린다(python-docx). 작은 파일이 수 GB로 풀리면 앱이 메모리를 다 쓰므로 풀기 전에 크기를 본다.
+# - 전체: Word가 여는 문서의 상한이 512MB다(Microsoft의 Word 사양). 정상 문서는 이를 넘지 않는다.
+# - 글(XML): 색인하는 양(900만 자)을 서식이 아주 잘게 나뉜 문서로 만들어도 99MB였고 읽을 때 메모리를 1.2GB 썼다(2026-12-31 측정).
+MAX_DOCX_BYTES = 512 * 1024 * 1024
+MAX_DOCX_XML_BYTES = 128 * 1024 * 1024
 
 
 class ExtractError(Exception):
     pass
+
+
+class Stopped(Exception):
+    """사용자가 멈춰서 읽다 만 파일. 실패가 아니다: 되돌리고 다음 색인에서 처음부터 다시 읽는다."""
 
 
 class LeftOut(ExtractError):
@@ -132,11 +143,27 @@ def _html_text(source: str) -> str:
     return " ".join(parser.parts)
 
 
+def _check_docx_size(path: str) -> None:
+    """머리에 적힌 크기를 믿어도 된다: zipfile은 거기 적힌 만큼만 풀고, 실제가 더 길면 CRC 오류를 낸다."""
+    with zipfile.ZipFile(path) as archive:
+        parts = archive.infolist()
+    total = sum(part.file_size for part in parts)
+    # 그림·글꼴·첨부 폴더가 아니면 XML로 해석된다고 본다
+    xml = sum(part.file_size for part in parts if part.filename.lower().endswith((".xml", ".rels"))
+              or not re.search(r"/(media|fonts|embeddings)/", part.filename))
+    for size, limit, what in ((total, MAX_DOCX_BYTES, "docx"), (xml, MAX_DOCX_XML_BYTES, "docx text")):
+        if size > limit:
+            raise ExtractError(f"{what} is too big when unpacked ({size >> 20} MB, limit {limit >> 20} MB)")
+
+
 def _docx_text(path: str) -> str:
     import docx  # python-docx
 
     try:
+        _check_docx_size(path)
         document = docx.Document(path)
+    except ExtractError:
+        raise
     except Exception as error:  # 암호가 걸렸거나 깨진 파일
         raise ExtractError(f"unreadable docx: {error}") from None
     parts = [p.text for p in document.paragraphs]
@@ -156,8 +183,10 @@ class Page:
     image_path: str | None   # 글자가 적어 렌더링했을 때
 
 
-def pdf_pages(path: str, render_to: Path, start: int = 0, stop: int = MAX_PAGES) -> tuple[list[Page], int, str | None]:
-    """페이지 `start`..`stop`(0부터, stop 미포함)의 (페이지들, 전체 페이지 수, 문서 제목). 긴 PDF는 나눠 읽는다."""
+def pdf_pages(path: str, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
+              cancelled: Callable[[], bool] = lambda: False) -> tuple[list[Page], int, str | None]:
+    """페이지 `start`..`stop`(0부터, stop 미포함)의 (페이지들, 전체 페이지 수, 문서 제목). 긴 PDF는 나눠 읽는다.
+    `cancelled`가 참이면 다음 쪽 앞에서 Stopped."""
     import pypdfium2 as pdfium
 
     try:
@@ -167,7 +196,11 @@ def pdf_pages(path: str, render_to: Path, start: int = 0, stop: int = MAX_PAGES)
     try:
         total = len(pdf)
         title = (pdf.get_metadata_dict().get("Title") or "").strip() or None
-        pages = [_read_page(pdf, index, render_to) for index in range(start, min(total, stop, MAX_PAGES))]
+        pages = []
+        for index in range(start, min(total, stop, MAX_PAGES)):
+            if cancelled():
+                raise Stopped
+            pages.append(_read_page(pdf, index, render_to))
         return pages, total, title
     except pdfium.PdfiumError as error:
         # 문서는 열렸지만 페이지가 깨진 경우: 이 파일만 실패로 두고 나머지 파일은 계속 (sync 전체를 멈추지 않게)

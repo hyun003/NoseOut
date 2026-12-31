@@ -234,6 +234,109 @@ def test_stopped_registration_is_not_complete(setup):
     assert len(walks) == 2 and index.volume_state(volume_root)["complete"]
 
 
+# 제외를 푼 폴더: USN에는 그 폴더의 기록이 없으므로 걸어서 되살린다
+
+
+@pytest.fixture
+def names_service(tmp_path):
+    from PySide6.QtWidgets import QApplication
+
+    from noseout import services
+
+    QApplication.instance() or QApplication([])
+    root = tmp_path / "scope"
+    for name in ("docs/report.txt", "private/diary.txt", "private/deep/old.txt"):
+        touch(root / name)
+    journal = FakeJournal()
+    journal.folder(10, root)
+    journal.folder(11, root / "docs")
+    volume_root = os.path.splitdrive(str(tmp_path))[0] + "\\"
+    made = []
+
+    def make():
+        """앱을 새로 켠 것처럼 같은 names.sqlite를 여는 서비스. scan(제외 목록)이 앱 시작·범위 변경 때의 맞추기다."""
+        while made:
+            made.pop().shutdown()
+        service = services.NameService(tmp_path / "names.sqlite", volume_factory=lambda r: FakeVolume(journal),
+                                       volume_of=lambda p: (volume_root, ""))
+        made.append(service)
+
+        def scan(exclusions):
+            service.scan_with([], [str(e) for e in exclusions], [], [str(root)], {"method": "auto"})
+            return listed(service.index, root)
+
+        return service, scan
+
+    yield root, journal, make
+    while made:
+        made.pop().shutdown()
+
+
+PRIVATE = ["private", "private\\deep", "private\\deep\\old.txt", "private\\diary.txt"]
+DOCS = ["docs", "docs\\report.txt"]
+
+
+def test_released_exclusion_returns_without_a_full_walk(names_service, monkeypatch):
+    root, journal, make = names_service
+    service, scan = make()
+    assert scan([]) == DOCS + PRIVATE
+    assert scan([root / "private"]) == DOCS
+    walked, real = [], os.scandir
+    monkeypatch.setattr(names.os, "scandir", lambda path: walked.append(os.path.relpath(path, root)) or real(path))
+    assert scan([]) == DOCS + PRIVATE
+    assert "docs" not in walked and "private\\deep" in walked          # 드라이브 전체가 아니라 푼 폴더만 걷는다
+    walked.clear()
+    assert scan([]) == DOCS + PRIVATE and walked == []                   # 한 번 되살린 뒤에는 다시 걷지 않는다
+
+
+def test_exclusion_released_while_the_app_was_off_or_interrupted_returns_later(names_service, monkeypatch):
+    root, journal, make = names_service
+    _, scan = make()
+    assert scan([root / "private"]) == DOCS                              # 처음부터 제외한 폴더
+    service, scan = make()
+    stop_at = iter([False] * 3 + [True] * 1000)
+    with monkeypatch.context() as patched:                               # 되살리는 도중 중지
+        reveal = names.NameIndex.reveal
+        patched.setattr(names.NameIndex, "reveal", lambda self, report, should_stop=None, progress=None:
+                        reveal(self, report, lambda: next(stop_at), progress))
+        assert "private\\deep\\old.txt" not in scan([])
+    _, scan = make()
+    assert scan([]) == DOCS + PRIVATE
+
+
+def test_released_exclusion_keeps_the_ones_still_excluded(names_service):
+    root, journal, make = names_service
+    _, scan = make()
+    both = [root / "private", root / "private" / "deep"]
+    assert scan(both) == DOCS
+    assert scan(both[1:]) == DOCS + ["private", "private\\diary.txt"]
+    assert scan(both[:1]) == DOCS                                        # 다시 제외
+    assert scan([]) == DOCS + PRIVATE
+    assert scan([str(root / "private").upper()]) == DOCS                 # 대소문자가 다르게 적힌 제외
+    assert scan([]) == DOCS + PRIVATE
+
+
+def test_real_usn_released_exclusion_returns(tmp_path):
+    from PySide6.QtWidgets import QApplication
+
+    from noseout import services
+
+    QApplication.instance() or QApplication([])
+    root = tmp_path / "real"
+    touch(root / "docs" / "report.txt")
+    touch(root / "private" / "deep" / "old.txt")
+    if real_volume(root) is None:
+        pytest.skip("이 볼륨은 일반 권한 USN을 쓸 수 없음")
+    service = services.NameService(tmp_path / "names.sqlite")
+    try:
+        for exclusions, count in (([str(root / "private")], 2), ([], 5)):
+            service.scan_with([], exclusions, [], [str(root)], {"method": "auto"})
+            assert len(listed(service.index, root)) == count
+        assert service.index.volume_states()[0]["complete"]
+    finally:
+        service.shutdown()
+
+
 # 실행 중 반영: 이동·삭제·제외·권한
 
 

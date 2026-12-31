@@ -23,7 +23,8 @@ from PySide6.QtCore import QObject, Signal, Slot
 from . import code as code_files
 from . import engine, names, ntfs, prompts, rules, scope, stats
 from .crawler import root_problem
-from .indexer import CODE_COMPONENTS, IncompatibleIndex, Indexer, version_problem
+from .indexer import CODE_COMPONENTS, EngineUnstable, IncompatibleIndex, Indexer, version_problem
+from .reading import ReadingNote
 from .searcher import Searcher
 from .store import IndexStore
 
@@ -51,6 +52,9 @@ def friendly(error: BaseException) -> str:
         return "검색 엔진 파일(llama.cpp 또는 모델)을 찾지 못했습니다. vendor\\llama와 models 폴더를 확인하세요."
     if isinstance(error, EngineGaveUp):
         return "검색 엔진이 되풀이해서 멈춰 더 시작하지 않습니다. GPU 메모리나 엔진 파일을 확인한 뒤 NoseOut을 다시 시작하세요."
+    if isinstance(error, EngineUnstable):
+        return ("분석 엔진이 여러 파일에서 연달아 멈춰 분석을 중지했습니다. 파일은 실패로 적지 않았습니다. GPU 메모리나 엔진 파일을 "
+                "확인한 뒤 '색인 시작'을 다시 누르세요.")
     if isinstance(error, engine.InputRejected):
         return "검색 엔진이 이 검색어를 처리하지 못했습니다. 다른 검색어로 찾아 보세요."
     if isinstance(error, (TimeoutError, RuntimeError)) and "llama-server" in str(error):
@@ -99,7 +103,9 @@ def check_name_folder(path: str) -> str | None:
 
 
 FILE_PROBLEMS = {
-    "missing": "파일이 없습니다(옮겨졌거나 지워짐).", "link": "링크·정션을 거친 파일은 분석하지 않습니다.",
+    "missing": "파일이 없습니다(옮겨졌거나 지워짐).",
+    "long": "경로가 260자를 넘어 분석할 수 없습니다. 상위 폴더 이름을 줄이거나 짧은 곳으로 옮기세요.",
+    "link": "링크·정션을 거친 파일은 분석하지 않습니다.",
     "folder": "폴더는 통째로 분석에 추가할 수 없습니다. 검색 폴더로 추가하세요.",
     "hidden": "숨김 파일은 분석하지 않습니다.", "secret": "키·비밀번호 파일은 분석하지 않습니다.",
     "unsupported": "이 종류는 내용 분석을 지원하지 않습니다(문서·PDF·그림·음성·영상만).",
@@ -522,6 +528,8 @@ class NameService(QObject):
                 if not any(os.path.normcase(r) in live for r in state["roots"]) or \
                         not any(scope.contains(state["root"], r) for r in index.roots):
                     index.forget_volume(state["root"])   # 이제 그 볼륨에 고른 범위가 없다
+            if not report.stopped:
+                index.reveal(report, self._should_stop, self._progress)
             statuses = engine.statuses
         report.trouble = index.db.execute("SELECT COUNT(*) FROM trouble").fetchone()[0]
         report.seconds = time.perf_counter() - started
@@ -645,9 +653,15 @@ class IndexService(QObject):
         self._pause = False
         self._control = threading.Condition()
         self.exclusions: list[str] = []
+        self._abort = threading.Event()     # 앱을 끄는 중: 지금 파일도 끝내지 않는다
+        self.note = ReadingNote()           # 지금 읽는 파일 (앱이 읽다가 죽으면 다음 색인이 그 파일을 건너뛴다)
+
+    def _indexer(self, store: IndexStore, code: bool = False) -> Indexer:
+        return Indexer(store, self._engine, code=code, release=self._close_engine, note=self.note,
+                       cancelled=self._abort.is_set)
 
     def request_stop(self) -> None:
-        """화면 스레드에서 부른다: 지금 파일이 끝나면 멈춘다."""
+        """화면 스레드에서 부른다: 지금 파일이 끝나면 멈춘다. ffmpeg가 도는 중이면 바로 끊고 그 파일은 다음에 다시 읽는다."""
         self._stop.set()
         with self._control:
             self._control.notify_all()
@@ -655,6 +669,7 @@ class IndexService(QObject):
     def prepare(self) -> None:
         """큐에 넣기 전에 초기화한다: 시작 직후 누른 중지가 run에서 지워지면 안 된다."""
         self._stop.clear()
+        self._abort.clear()
         with self._control:
             self._pause = False
 
@@ -679,6 +694,7 @@ class IndexService(QObject):
 
     def abort_engine(self) -> None:
         """앱을 끌 때 오래 걸리면: 엔진을 끊어 지금 파일을 되돌리고(rollback) 빨리 끝나게 한다."""
+        self._abort.set()
         self.request_stop()
         closer = getattr(self._embedder, "close", None)
         if closer:
@@ -746,7 +762,7 @@ class IndexService(QObject):
                 if code:
                     self.status.emit("코드 파일 목록을 살피는 중…")
                 with IndexStore(db) as store:
-                    indexer = Indexer(store, self._engine, code=code)
+                    indexer = self._indexer(store, code)
                     if indexer.versions.requeued:
                         self.status.emit(f"설정이 바뀐 파일 {indexer.versions.requeued}개를 다시 읽습니다.")
                     report = indexer.sync(roots, progress=lambda *a: self.progress.emit(*a),
@@ -777,7 +793,7 @@ class IndexService(QObject):
 
     def _files(self, paths: list, summary: dict) -> None:
         with IndexStore(self.db) as store:
-            indexer = Indexer(store, self._engine)
+            indexer = self._indexer(store)
             self._add_report(summary, indexer.sync_files(paths, progress=lambda *a: self.progress.emit(*a),
                                                          should_stop=self._stop.is_set, checkpoint=self._checkpoint,
                                                          on_plan=self._plan))
@@ -808,7 +824,7 @@ class IndexService(QObject):
         summary["unavailable"] += [r for r in roots if r not in usable]
         mine = [t for t in targets if scope.allows(t, usable, self.exclusions)]   # 이 색인의 폴더 안 변경만
         with IndexStore(db) as store:
-            indexer = Indexer(store, self._engine, code=code)
+            indexer = self._indexer(store, code)
             options = dict(progress=lambda *a: self.progress.emit(*a), should_stop=self._stop.is_set,
                            checkpoint=self._checkpoint, exclusions=list(self.exclusions))
             for folder in rescans:

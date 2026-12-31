@@ -82,6 +82,9 @@ def outer_roots(roots: list[str | Path]) -> list[str]:
     return out
 
 
+UNSTORABLE = "name cannot be stored"     # 짝 없는 서로게이트가 든 이름(scope.storable): 그 항목만 빼고 trouble로 센다
+
+
 @dataclass
 class NameHit:
     """이름 일치 결과. 결과 화면이 AI 결과(searcher.Hit)와 같은 열을 쓰도록 같은 이름의 속성을 둔다."""
@@ -258,6 +261,8 @@ class NameIndex:
                         params + outer)
         for excluded in self.exclusions:
             self._delete_under(excluded, include_self=True)
+        # 제외해서 목록에 없는 폴더를 적어 둔다. 제외를 풀면 USN에는 그 폴더의 기록이 없으므로 이 목록을 보고 걷는다(reveal).
+        self._set_gaps(self._gaps() + self.exclusions)
         known = [r for (r,) in self.db.execute("SELECT path FROM roots")]
         for root in known:
             if not any(os.path.normcase(root) == os.path.normcase(o) for o in outer):
@@ -291,6 +296,53 @@ class NameIndex:
     def allowed(self, path: str) -> bool:
         return scope.allows(path, self.roots, self.exclusions)
 
+    # 제외해서 비어 있는 폴더 (USN으로 맞추는 볼륨은 바뀐 것만 읽어, 제외를 푼 폴더가 스스로 돌아오지 않는다)
+
+    def _gaps(self) -> list[str]:
+        return json.loads(self._meta("gaps") or "[]")
+
+    def _set_gaps(self, folders: list[str]) -> None:
+        kept = {os.path.normcase(f): f for f in folders if any(scope.contains(r, f) for r in self.roots)}
+        self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('gaps', ?)",
+                        (json.dumps(sorted(kept.values())),))
+
+    def _filled(self, folder: str) -> None:
+        """folder 아래를 끝까지 맞췄다. 지금도 제외인 폴더는 계속 비어 있다."""
+        self._set_gaps([g for g in self._gaps()
+                        if not scope.contains(folder, g) or scope.excluded(g, self.exclusions)])
+
+    def reveal(self, report: ScanReport, should_stop: Callable[[], bool] | None = None,
+               progress: Callable[[int, str], None] | None = None) -> None:
+        """제외를 푼 폴더만 걸어 되살린다. 다 걸은 폴더만 목록에서 지우므로, 도중에 멈추거나 앱이 꺼져도 다음에 이어서 한다."""
+        opened = [g for g in self._gaps() if self.allowed(g)]
+        for folder in outer_roots(opened):
+            if should_stop and should_stop():
+                report.stopped = True
+                break
+            root = self._owner(folder)
+            if root is None or not self._root_usable(root, report):
+                continue
+            whole = os.path.normcase(folder) == os.path.normcase(root)
+            parent = root if whole or os.path.normcase(os.path.dirname(folder)) == os.path.normcase(root) \
+                else os.path.dirname(folder)
+            # 제외 목록에 적힌 대소문자가 실제와 다를 수 있다: 등록된 경로를 쓴다(다르면 형제 파일까지 새 이름으로 다시 넣는다)
+            known = self.db.execute("SELECT path FROM entries WHERE path = ?", (parent,)).fetchone()
+            parent = known[0] if known else parent
+            verdict = self._ancestors_ok(root, parent)
+            if verdict == "unreadable":
+                self._trouble(folder, "could not check the folder")
+                continue
+            if verdict == "ok":
+                self._sync(parent, root, recursive=whole, report=report, recurse_into={os.path.normcase(folder)},
+                           should_stop=should_stop, progress=progress)
+            if report.stopped:
+                break
+            if self.db.execute("SELECT 1 FROM trouble WHERE path = ?", (parent,)).fetchone():
+                continue     # 목록을 읽지 못했다: 다음에 다시 해 본다
+            self._filled(folder)
+        self._commit(force=True)
+        report.trouble = self.db.execute("SELECT COUNT(*) FROM trouble").fetchone()[0]
+
     # 쓰기
 
     def scan(self, roots: list[str | Path], exclusions: list[str | Path],
@@ -323,6 +375,7 @@ class NameIndex:
                 break
             walked.append(root)
             self._set_root(root, "ok")
+            self._filled(root)
         self._commit(force=True)
         report.trouble = self.db.execute("SELECT COUNT(*) FROM trouble").fetchone()[0]
         report.seconds = time.perf_counter() - started
@@ -361,7 +414,7 @@ class NameIndex:
                 continue
             parents[os.path.normcase(parent)] = parent
             try:
-                st = os.lstat(target)
+                st = os.lstat(scope.long_path(target))
                 if stat.S_ISDIR(st.st_mode) and not rules.is_link(st):
                     recurse.add(os.path.normcase(target))
             except OSError:
@@ -406,7 +459,8 @@ class NameIndex:
             if self._root_usable(root, report) and row is not None and row[0] != "ok":
                 self._sync(root, root, recursive=True, report=report)
                 self._set_root(root, "ok")
-        for folder in sorted({os.path.normcase(f): f for f in folders}.values(), key=len):
+        # 이름을 저장할 수 없는 폴더 안의 변경은 넘긴다. 여기서 실패하면 같은 변경을 끝없이 다시 읽는다.
+        for folder in sorted({os.path.normcase(f): f for f in folders if scope.storable(f)}.values(), key=len):
             root = self._owner(folder)
             if root is None:
                 continue
@@ -462,7 +516,7 @@ class NameIndex:
             if security_id and security_id in verdicts:
                 return verdicts[security_id]
             try:
-                with os.scandir(path):
+                with os.scandir(scope.long_path(path)):
                     ok = True
             except OSError:
                 ok = False
@@ -500,6 +554,10 @@ class NameIndex:
                     memo[f] = ("root", path) if key in targets else ("anc", path) if key in ancestors else ("out", None)
                     continue
                 if not self._eligible(path, name, fake_stat(attrs, True)):
+                    memo[f] = ("out", None)
+                    continue
+                if not scope.storable(name):
+                    self._trouble(path, UNSTORABLE)
                     memo[f] = ("out", None)
                     continue
                 memo[f] = ("in", path) if can_list(path, security_id) else ("locked", path)
@@ -557,7 +615,10 @@ class NameIndex:
                     continue
                 path = os.path.join(ppath, name)
                 if self._eligible(path, name, fake_stat(attrs, False)):
-                    write(path, ppath, name, False)
+                    if scope.storable(name):
+                        write(path, ppath, name, False)
+                    else:
+                        self._trouble(path, UNSTORABLE)
         if report.stopped:
             self._commit(force=True)       # 넣은 것은 남기되(검색됨) 지우기는 하지 않는다: 완료로 보지 않는다
             return
@@ -567,6 +628,7 @@ class NameIndex:
             removed += self.db.execute("""DELETE FROM entries WHERE path >= ? AND path < ?
                                           AND path NOT IN (SELECT path FROM mft_seen)""", (low, high)).rowcount
             self._set_root(root, "ok")
+            self._filled(root)
         after = sum(self.db.execute("SELECT COUNT(*) FROM entries WHERE path >= ? AND path < ?",
                                     _prefix_range(r)).fetchone()[0] for r in usable)
         self.db.execute("DELETE FROM mft_seen")
@@ -648,7 +710,7 @@ class NameIndex:
         try:
             for part in relative:
                 current = os.path.join(current, part)
-                st = os.lstat(current)
+                st = os.lstat(scope.long_path(current))
                 if not self._eligible(current, part, st):
                     return "blocked"
         except FileNotFoundError:
@@ -664,7 +726,7 @@ class NameIndex:
         if stat.S_ISDIR(st.st_mode):
             if rules.folder_skip_reason(Path(path)):
                 return False
-            if self.code_roots and self._code_only(path) and rules.code_skip_reason(Path(path)):
+            if self.code_roots and self._code_only(path) and rules.code_skip_reason(Path(scope.long_path(path))):
                 return False     # 코드 폴더: 남의 코드·빌드 산출물·서브모듈 (코드 색인과 같은 폴더 제외)
             if name.casefold() in rules.DRIVE_SYSTEM_FOLDER_NAMES and                     os.path.normcase(os.path.dirname(path)) in self._drive_roots:
                 return False     # 드라이브 최상위의 Windows 관리 폴더(Recovery, PerfLogs, Windows.old 등)
@@ -684,18 +746,23 @@ class NameIndex:
                 report.stopped = True
                 return
             current, deep = stack.pop()
-            listing, unstatable = {}, set()
+            listing, unstatable, unstorable = {}, set(), []
             try:
-                with os.scandir(current) as it:
+                with os.scandir(scope.long_path(current)) as it:
                     for entry in it:
+                        path = os.path.join(current, entry.name)     # entry.path에는 \\?\ 가 붙어 있을 수 있다
                         try:
                             st = entry.stat(follow_symlinks=False)
                         except OSError:
-                            unstatable.add(os.path.normcase(entry.path))
-                            self._trouble(entry.path, "could not read its details")
+                            unstatable.add(os.path.normcase(path))
+                            self._trouble(path, "could not read its details")
                             continue
-                        if self._eligible(entry.path, entry.name, st):
-                            listing[os.path.normcase(entry.path)] = (entry.path, entry.name, st)
+                        if not self._eligible(path, entry.name, st):
+                            continue
+                        if not scope.storable(entry.name):
+                            unstorable.append(path)
+                        else:
+                            listing[os.path.normcase(path)] = (path, entry.name, st)
             except FileNotFoundError:
                 if os.path.normcase(current) != os.path.normcase(root):
                     report.removed += self._remove(current)
@@ -705,6 +772,12 @@ class NameIndex:
                 self._trouble(current, f"unreadable: {error.strerror or error}")
                 continue
             self.db.execute("DELETE FROM trouble WHERE path = ?", (current,))
+            for (path,) in self.db.execute("SELECT path FROM trouble WHERE reason = ? AND path >= ? AND path < ?",
+                                           (UNSTORABLE, *_prefix_range(current))).fetchall():
+                if os.path.normcase(os.path.dirname(path)) == os.path.normcase(current):
+                    self.db.execute("DELETE FROM trouble WHERE path = ?", (path,))     # 이름을 고쳤거나 지웠을 수 있다
+            for path in unstorable:
+                self._trouble(path, UNSTORABLE)
             report.folders += 1
             dir_fold = self._dir_fold(current, root)
             known = {os.path.normcase(path): (id_, path, is_dir, size, mtime) for id_, path, is_dir, size, mtime in
@@ -763,7 +836,8 @@ class NameIndex:
         return count
 
     def _trouble(self, path: str, reason: str) -> None:
-        self.db.execute("INSERT OR IGNORE INTO trouble(path, reason, since) VALUES(?, ?, ?)", (path, reason, time.time()))
+        self.db.execute("INSERT OR IGNORE INTO trouble(path, reason, since) VALUES(?, ?, ?)",
+                        (scope.printable(path), reason, time.time()))
 
     def _commit(self, force: bool = False) -> None:
         now = time.perf_counter()

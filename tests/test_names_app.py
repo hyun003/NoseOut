@@ -368,3 +368,60 @@ def test_adding_a_code_folder_registers_its_safe_names(named_app, tmp_path):
     assert ask(application, "package") == ["package.json"]
     assert ask(application, "pad", 1) == [] and ask(application, "env", 1) == []
     assert not (base / "code.sqlite").exists()       # 코드 색인(내용 분석)은 '색인 시작'으로만
+
+
+# '내용 분석'과 '중지'
+
+
+def chosen_file(tmp_path, name: str) -> Path:
+    path = tmp_path / "inbox" / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"{name} lighthouse notes", encoding="utf-8")
+    return path
+
+
+def states(base: Path) -> dict[str, str]:
+    if not (base / "index.sqlite").exists():
+        return {}
+    with IndexStore(base / "index.sqlite") as store:
+        return {Path(p).name: s for p, s in store.db.execute("SELECT path, state FROM files")}
+
+
+def test_analyze_works_after_stop(named_app, tmp_path, test_data):
+    """중지한 뒤 고른 파일도 읽는다: 앞 작업의 중지가 남아 새 작업이 바로 끝나면 안 된다."""
+    gate = threading.Event()
+    root = small_folder(tmp_path, test_data)
+    application, base = named_app(folders=[str(root)], factory=lambda: GatedEmbedder(gate))
+    application.start_indexing([str(root)])
+    assert wait_for(lambda: application.indexing.running and application.ai_job["planned"], 15)
+    application.folders._stop_clicked()
+    first = chosen_file(tmp_path, "during.md")
+    application.analyze_file(str(first))                       # 중지가 아직 끝나지 않았다
+    assert application.indexing._stop.is_set()                 # 하던 작업의 중지를 풀지 않는다
+    told = application.window.status.text()
+    gate.set()
+    assert wait_for(lambda: states(base).get("during.md") == "done" and not application.index_active, 20)
+    assert "색인이 끝나면" in told
+    assert set(states(base).values()) != {"done"}              # 중지한 작업은 끝까지 가지 않았다
+    second = chosen_file(tmp_path, "after.md")
+    application.folders._stop_clicked()                        # 아무것도 돌지 않을 때 남은 중지
+    application.analyze_file(str(second))
+    assert application.index_active and application.ai_job["state"] == "running"
+    assert wait_for(lambda: states(base).get("after.md") == "done" and not application.index_active, 20)
+    assert application.ai_job["state"] == "done"
+
+
+def test_stop_also_drops_waiting_files_and_they_are_read_by_the_next_index(named_app, tmp_path, test_data):
+    gate = threading.Event()
+    application, base = named_app(folders=[], factory=lambda: GatedEmbedder(gate))
+    for name in ("one.md", "two.md", "three.md"):
+        application.analyze_file(str(chosen_file(tmp_path, name)))
+    assert wait_for(lambda: application.indexing.running, 15)
+    application.folders._stop_clicked()
+    gate.set()
+    assert wait_for(lambda: not application.index_active, 20)
+    wait_for(lambda: False, 0.5)
+    assert not application.index_active and "three.md" not in states(base)
+    application.start_indexing([])
+    assert wait_for(lambda: not application.index_active, 20)
+    assert states(base) == {"one.md": "done", "two.md": "done", "three.md": "done"}

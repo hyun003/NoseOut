@@ -59,6 +59,10 @@ def home() -> Path:
     return paths.home()
 
 
+class SettingsUnreadable(Exception):
+    """settings.json이 있는데 읽지 못했다. 기본값으로 덮어쓰면 사용자의 폴더·제외 목록을 잃는다."""
+
+
 @dataclass
 class Settings:
     folders: list[str] = field(default_factory=list)
@@ -84,16 +88,25 @@ class Settings:
 
     @staticmethod
     def load(path: Path) -> "Settings":
+        """읽지 못하면 기본값. 앱은 이유를 알아야 하므로 read를 쓴다."""
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            return Settings(folders=[str(f) for f in data.get("folders", [])],
+            return Settings.read(path)
+        except SettingsUnreadable:
+            return Settings()
+
+    @staticmethod
+    def read(path: Path) -> "Settings":
+        """파일이 없으면 기본값(첫 실행). 있는데 열지 못하거나 내용이 깨졌으면 SettingsUnreadable."""
+        try:
+            data = json.loads(prefs.read_settings(path))
+            return Settings(folders=_texts(data, "folders"),
                             hotkey=str(data.get("hotkey", hotkey.DEFAULT)),
-                            exclusions=[str(f) for f in data.get("exclusions", [])],
+                            exclusions=_texts(data, "exclusions"),
                             watch=data.get("watch", True) is not False,
-                            code_folders=[str(f) for f in data.get("code_folders", [])],
+                            code_folders=_texts(data, "code_folders"),
                             code_editor=str(data.get("code_editor", "")),
-                            name_folders=[str(f) for f in data.get("name_folders", [])],
-                            extra_files=[str(f) for f in data.get("extra_files", [])],
+                            name_folders=_texts(data, "name_folders"),
+                            extra_files=_texts(data, "extra_files"),
                             launch_at_login=data.get("launch_at_login") is True,
                             start_in_tray=data.get("start_in_tray") is True,
                             theme=data.get("theme") if data.get("theme") in THEMES else "system",
@@ -101,12 +114,26 @@ class Settings:
                             window_small=_rect(data.get("window_small")),
                             window_large=_rect(data.get("window_large")),
                             name_method=data.get("name_method") if data.get("name_method") in NAME_METHODS else "auto")
-        except (OSError, ValueError, AttributeError, TypeError):
+        except FileNotFoundError:
             return Settings()
+        except OSError as error:
+            raise SettingsUnreadable(f"파일을 열 수 없음: {error.strerror or error}") from error
+        except (ValueError, AttributeError, TypeError) as error:
+            raise SettingsUnreadable("내용이 깨짐") from error
 
     def save(self, path: Path) -> None:
         """임시 파일에 쓴 뒤 바꿔 넣는다(prefs.atomic_write). 실패하면 OSError, 기존 settings.json은 그대로."""
         prefs.atomic_write(path, json.dumps(asdict(self), ensure_ascii=False, indent=2))
+
+
+TOO_LONG = "경로가 260자를 넘어 여기서 열 수 없습니다. 탐색기에서 상위 폴더부터 찾아 들어가세요."
+
+
+def _texts(data: dict, key: str) -> list[str]:
+    value = data.get(key, [])
+    if not isinstance(value, list):      # 문자열이면 글자 하나하나가 폴더가 된다
+        raise TypeError(f"{key} is not a list")
+    return [str(item) for item in value]
 
 
 def _rect(value) -> list[int]:
@@ -826,7 +853,8 @@ class SearchWindow(QWidget):
             note = opener.open_result(hit.path, page, seconds)
             self.status.setText(note or f"열었습니다: {Path(hit.path).name}")
         except FileNotFoundError:
-            self.status.setText("파일이 더 이상 없습니다(옮겨졌거나 지워짐). 다시 색인하면 목록에서 빠집니다.")
+            self.status.setText(TOO_LONG if scope.too_long(hit.path) else
+                                "파일이 더 이상 없습니다(옮겨졌거나 지워짐). 다시 색인하면 목록에서 빠집니다.")
         except OSError as error:
             log.exception("open failed")
             self.status.setText(f"파일을 열지 못했습니다: {error.strerror or '알 수 없는 오류'}")
@@ -838,7 +866,7 @@ class SearchWindow(QWidget):
         try:
             opener.reveal(hit.path)
         except FileNotFoundError:
-            self.status.setText("파일이 더 이상 없습니다(옮겨졌거나 지워짐).")
+            self.status.setText(TOO_LONG if scope.too_long(hit.path) else "파일이 더 이상 없습니다(옮겨졌거나 지워짐).")
         except OSError:
             log.exception("reveal failed")
             self.status.setText("탐색기를 열지 못했습니다. 다시 시도하세요.")
@@ -1737,7 +1765,15 @@ class App(QObject):
         self.qt = qt_app
         self.base = base
         self.settings_path = base / "settings.json"
-        self.settings = Settings.load(self.settings_path)
+        self.settings_lost = False     # settings.json을 읽지 못했고 그 뒤로 사용자가 설정을 저장한 적이 없다
+        self.unread_settings = ""      # 읽지 못한 settings.json의 사본을 아직 남기지 못했다: 덮어쓰기 전에 남긴다
+        settings_notice = ""
+        try:
+            self.settings = Settings.read(self.settings_path)
+        except SettingsUnreadable as problem:
+            log.error("settings unreadable: %s", problem, exc_info=True)
+            self.settings, self.unread_settings, self.settings_lost = Settings(), str(problem), True
+            settings_notice = self._settings_notice()
         self.db = base / "index.sqlite"
         self.code_db = base / "code.sqlite"   # 코드 색인: 일반 색인과 같은 설정 폴더의 별도 파일
         self.startup = startup if startup is not None else prefs.Startup()
@@ -1779,6 +1815,7 @@ class App(QObject):
         self.folders.changed.connect(self._save_folders)
         self.folders.exclusions_changed.connect(self._save_exclusions)
         self.index_active = False
+        self._queued_files: list[str] = []     # 도는 작업이 끝나기를 기다리는 '내용 분석' 파일
         self.name_method_state: dict = {}
 
         # 검색 서비스 스레드
@@ -1882,6 +1919,7 @@ class App(QObject):
         self.watch.engine_idle.connect(self.release_engine)
         self.folders.watch_toggled.connect(self._toggle_watch)
         self.folders.stop_indexing.connect(self.watch.hold)
+        self.folders.stop_indexing.connect(self._drop_queued_files)
 
         # 색인 현황: 다른 스레드에서 읽기만 한다. 세는 중에 다시 요청되면 끝난 뒤 한 번 더 센다.
         self.stats_thread = QThread()
@@ -1930,8 +1968,39 @@ class App(QObject):
         self.hotkey_live = register_hotkey or hotkey_backend is not None
         if self.hotkey_live and not self.hotkey.register():
             self._hotkey_notice()
+        if settings_notice:
+            shown = [self.window.notice.text()] if self.hotkey_live and not self.hotkey.registered else []
+            self.window.notice.setText("\n".join([settings_notice, *shown]))
+            self.window.notice.show()
+            self.folders.log.appendPlainText(settings_notice)
         self.quitting = False
         self.qt.aboutToQuit.connect(self.quit)
+
+    def _settings_notice(self) -> str:
+        """읽지 못한 설정 파일의 사본을 남기고 안내를 만든다. 지금 열 수 없는 파일은 저장할 때 다시 해 본다(_save_settings)."""
+        reason = self.unread_settings
+        head = f"설정 파일을 읽지 못해 기본 설정으로 시작했습니다({reason})."
+        try:
+            kept = self._keep_unread_settings()
+        except OSError as error:
+            log.warning("unreadable settings could not be copied: %s", error)
+            return (f"{head} 원래 파일은 그대로 두었습니다. 다른 프로그램이 쓰는 중일 수 있으니 NoseOut을 끄고 다시 켜 보세요. "
+                    "지금 설정을 바꾸면 원래 파일의 사본을 남긴 뒤 저장합니다.")
+        return (f"{head} 원래 파일은 설정 폴더에 {kept.name} 파일로 보관했습니다. 색인은 그대로 있으니 검색 폴더와 제외 폴더를 "
+                "다시 고르면 이어서 쓸 수 있습니다.")
+
+    def _keep_unread_settings(self) -> Path:
+        kept = prefs.keep_copy(self.settings_path)
+        log.info("unreadable settings kept as %s", kept.name)
+        self.unread_settings = ""
+        return kept
+
+    def _save_settings(self, settings: Settings) -> None:
+        """settings.json을 쓰는 곳은 여기뿐이다. 읽지 못한 원본은 사본을 남긴 뒤에만 덮어쓴다(남기지 못하면 OSError)."""
+        if self.unread_settings and self.settings_path.exists():
+            self._keep_unread_settings()
+        settings.save(self.settings_path)
+        self.settings_lost = False
 
     def _hotkey_notice(self) -> None:
         self.window.notice.setText(f"{self.hotkey.error} 트레이 아이콘을 눌러 검색 창을 열 수 있습니다. "
@@ -1951,7 +2020,8 @@ class App(QObject):
         self.name_search_thread.start()
         self._poll_timer.start()
         # 이름 목록: 저장된 목록으로 바로 찾을 수 있고, 꺼져 있던 동안의 변경은 뒤에서 맞춘다(처음이면 등록)
-        self._scan_names()
+        if not self.settings_lost:       # 설정을 읽지 못해 범위가 빈 것이면 맞추지 않는다: 등록해 둔 이름이 모두 지워진다
+            self._scan_names()
         self.search_thread.start()
         self.index_thread.start()
         self.watch.start()
@@ -2027,12 +2097,37 @@ class App(QObject):
             self._persist()
             self.folders.set_extra_files(self.settings.extra_files)
         self._extra_changed()
-        self.run_files.emit([path])
-        if self.ai_job["state"] != "running":
-            self.ai_job = {"state": "running", "done": 0, "total": 0, "planned": False}
-            self._update_jobs()
-        self.window.status.setText(f"내용 분석에 추가했습니다: {Path(path).name} — 분석이 끝나면 내용 결과에 나옵니다.")
+        waiting = self.index_active
+        self._queued_files.append(path)
+        self._run_queued_files()
+        when = "지금 하는 색인이 끝나면 분석합니다." if waiting else "분석이 끝나면 내용 결과에 나옵니다."
+        self.window.status.setText(f"내용 분석에 추가했습니다: {Path(path).name} — {when}")
         self.window._show_detail(self.window.current_hit())
+
+    def _run_queued_files(self) -> None:
+        """'내용 분석'으로 고른 파일의 작업을 시작한다. 다른 색인이 도는 중이면(중지를 누르고 아직 끝나지 않은 때도) 그 작업이 끝난
+        뒤에 시작한다: 도는 작업의 중지를 여기서 풀면 안 되고, 풀지 않고 넣으면 이 작업까지 중지된다."""
+        if self.index_active or self.quitting or not self._queued_files:
+            return
+        files, self._queued_files = self._queued_files, []
+        self._begin_job()
+        self.run_files.emit(files)
+
+    def _drop_queued_files(self) -> None:
+        """중지: 기다리던 '내용 분석'도 함께 멈춘다. 고른 파일 목록에는 남아 있어 다음 '색인 시작'이 읽는다."""
+        self._queued_files.clear()
+
+    def _begin_job(self, auto: bool = False) -> None:
+        """색인 스레드에 작업을 넣기 전에 늘 함께 하는 일. 앞 작업의 중지가 남아 새 작업까지 멈추지 않게 prepare를 꼭 거친다."""
+        self.index_active = True
+        self.auto_job = auto
+        self.ai_job = {"state": "running", "done": 0, "total": 0, "planned": False}
+        self._update_jobs()
+        self.folders.indexing_started(auto=auto)
+        self.indexing.prepare()
+        self.indexing.exclusions = list(self.settings.exclusions)
+        self.indexing.code_roots = list(self.settings.code_folders)
+        self.indexing.extra_files = list(self.settings.extra_files)
 
     def _save_extra(self, files: list) -> None:
         self.settings.extra_files = list(files)
@@ -2120,7 +2215,7 @@ class App(QObject):
     def _persist(self, settings: Settings | None = None) -> bool:
         """설정 파일을 안전하게 바꿔 넣는다. 실패하면 기존 파일은 그대로이고, 화면에 알린다(범위 관리는 즉시 저장 방식)."""
         try:
-            (settings or self.settings).save(self.settings_path)
+            self._save_settings(settings or self.settings)
             return True
         except OSError as error:
             log.exception("settings save failed")
@@ -2190,7 +2285,7 @@ class App(QObject):
                     self.startup.backend.set(prefs.ENTRY, before)
             undo.append(restore_startup)
         try:
-            new.save(self.settings_path)
+            self._save_settings(new)
         except OSError as error:
             log.exception("settings apply failed")
             rollback()
@@ -2216,9 +2311,10 @@ class App(QObject):
         if self.window.isVisible():
             self.window._remember_geometry()
         self._remember_window()
-        if (self.settings.window_small, self.settings.window_large) != before:
+        # 읽지 못한 설정 파일은 창 위치 때문에 덮어쓰지 않는다: 다시 켜면 읽힐 수 있고, 아니면 다시 알려야 한다
+        if (self.settings.window_small, self.settings.window_large) != before and not self.settings_lost:
             try:
-                self.settings.save(self.settings_path)
+                self._save_settings(self.settings)
             except OSError:
                 log.exception("window position save failed")   # 창 위치만: 다음 저장 때 다시 쓴다
 
@@ -2387,14 +2483,7 @@ class App(QObject):
             for folder in rescans:
                 self.watch.batcher.rescan(folder)
             return
-        self.index_active = True
-        self.auto_job = True
-        self.ai_job = {"state": "running", "done": 0, "total": 0, "planned": False}
-        self._update_jobs()
-        self.folders.indexing_started(auto=True)
-        self.indexing.prepare()
-        self.indexing.exclusions = list(self.settings.exclusions)
-        self.indexing.code_roots = list(self.settings.code_folders)
+        self._begin_job(auto=True)
         self.run_changes.emit(list(self.settings.folders), list(targets), list(rescans))
 
     def start_indexing(self, folders: list) -> None:
@@ -2403,20 +2492,16 @@ class App(QObject):
             return
         if self.index_active:
             return
-        self.folders.indexing_started()
-        self.index_active = True
-        self.auto_job = False
-        self.ai_job = {"state": "running", "done": 0, "total": 0, "planned": False}
-        self._update_jobs()
+        self._begin_job()
         self.watch.manual_started()
         self._scan_names()   # 이름 목록도 다시 맞춘다
-        self.indexing.prepare()
-        self.indexing.exclusions = list(self.settings.exclusions)
-        self.indexing.code_roots = list(self.settings.code_folders)
-        self.indexing.extra_files = list(self.settings.extra_files)
         self.run_index.emit(list(folders))
 
     def _index_finished(self, summary: dict) -> None:
+        self._show_finished(summary)
+        self._run_queued_files()
+
+    def _show_finished(self, summary: dict) -> None:
         self.index_active = False
         self.ai_job = dict(self.ai_job, state="stopped" if summary.get("stopped") else "done")
         self._update_jobs()
@@ -2453,11 +2538,13 @@ class App(QObject):
             self.watch.hold()
         if not self.quitting:
             self.tray.showMessage("색인하지 못했습니다", message, app_icon(), 6000)
+        self._run_queued_files()
 
     def quit(self) -> None:
         """진행 중인 색인을 멈추고 엔진들을 끈 뒤 끝낸다."""
         if self.quitting:
             return
+        self.indexing.note.hold()    # 여기서부터 프로세스가 끊겨도(Windows 종료 포함) 읽던 파일 탓이 아니다
         self._save_window()          # 창이 이미 숨겨져 있어도 마지막 크기·위치를 남긴다
         self.quitting = True
         self.hotkey.unregister()
@@ -2484,7 +2571,8 @@ class App(QObject):
             if self.indexing.running:
                 self.indexing.abort_engine()
         self.index_thread.quit()
-        self.index_thread.wait(30000)
+        if not self.index_thread.wait(30000):
+            self.indexing.note.unfinished()    # 엔진·ffmpeg를 끊고도 그 파일에서 돌아오지 않는다: 다음에는 건너뛴다
         from PySide6.QtCore import QMetaObject
 
         if self.search_thread.isRunning():

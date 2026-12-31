@@ -119,7 +119,8 @@ def parse_records(buffer: bytes, offset: int = 8) -> list[Record]:
         else:
             pos += length
             continue
-        name = buffer[pos + name_off:pos + name_off + name_len].decode("utf-16-le", "replace") if name_len else ""
+        # 짝 없는 서로게이트도 그대로 둔다: 다른 글자로 바꾸면 없는 파일이 이름 목록에 들어간다(names.import_mft가 거른다)
+        name = buffer[pos + name_off:pos + name_off + (name_len & ~1)].decode("utf-16-le", "surrogatepass")
         out.append(Record(frn, parent, usn, reason, attrs, name, sec))
         pos += length
     return out
@@ -128,7 +129,7 @@ def parse_records(buffer: bytes, offset: int = 8) -> list[Record]:
 def pack_record(frn: int, parent: int, name: str = "", attrs: int = 0, reason: int = 0, usn: int = 0,
                 security_id: int = 0) -> bytes:
     """USN_RECORD_V2 한 개(시험용 합성 레코드, 가짜 도우미)."""
-    raw = name.encode("utf-16-le")
+    raw = name.encode("utf-16-le", "surrogatepass")
     length = (60 + len(raw) + 7) // 8 * 8
     head = struct.pack("<IHHQQqqIIIIHH", length, 2, 0, frn, parent, usn, 0, reason, 0, security_id, attrs, len(raw), 60)
     return (head + raw).ljust(length, b"\0")
@@ -265,7 +266,7 @@ class Volume:
 
     def frn_of(self, path: str) -> int | None:
         """경로의 참조 번호(접근 권한 0으로 열어 파일 정보만). 목록을 볼 수 없는 범위 안 폴더도 대개 열린다."""
-        handle = self.k.CreateFileW(path, 0, SHARE_ALL, None, 3, BACKUP_SEMANTICS, None)
+        handle = self.k.CreateFileW(scope.long_path(path), 0, SHARE_ALL, None, 3, BACKUP_SEMANTICS, None)
         if handle == INVALID_HANDLE:
             return None
         try:
