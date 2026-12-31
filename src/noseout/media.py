@@ -10,7 +10,6 @@ ffmpeg는 vendor/ffmpeg/*/bin(프로젝트 안), $NOSEOUT_FFMPEG, PATH 순으로
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import threading
 import time
@@ -23,6 +22,7 @@ from typing import Callable
 import numpy as np
 from PIL import Image
 
+from . import programs
 from .extractors import ExtractError, Stopped
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,7 +63,7 @@ def find(tool: str) -> str | None:
         candidate = folder / f"{tool}.exe"
         if candidate.exists():
             return str(candidate)
-    return shutil.which(tool)
+    return programs.find(tool)
 
 
 def _tool(name: str) -> str:

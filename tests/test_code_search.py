@@ -16,6 +16,7 @@ from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
 
 from noseout import app, code, crawler, opener, rules, searcher as searcher_module, services  # noqa: E402
 from noseout.indexer import COMPONENTS, Indexer  # noqa: E402
+from noseout.results import ROW  # noqa: E402
 from noseout.searcher import Searcher  # noqa: E402
 from noseout.store import IndexStore  # noqa: E402
 from test_review_fixes import FakeEmbedder  # noqa: E402
@@ -361,12 +362,18 @@ def test_window_opens_code_hits_at_the_line(qt, monkeypatch):
     window.engine_is_ready("준비됨")
     window.code_editor = "notepad++"
     hit = FakeHit(r"C:\code\net.py", "code", "lines", 1.0, "def retry_with_backoff(...)")
-    hit.focus, hit.context = 6, [(5, ""), (6, "def retry_with_backoff(operation):")]
+    hit.loc, hit.focus = 5.0, 6
+    hit.context = [(5, ""), (6, "def retry_with_backoff(operation):")]
+    hit.body = "\ndef retry_with_backoff(operation):\n    pass"
     window.box.setText("code: retry")
     window.show_results(window.request, "code: retry_with_backoff", [hit])
     assert window.status.text() == "코드 결과 1개"
-    assert window.items[0].text(1) == "코드 · Python" and window.items[0].text(2) == "6번째 줄"
-    assert ">    6  def retry_with_backoff" in window.detail.text() and window.detail.font().family() == "Consolas"
+    row = window.items[0].data(ROW)
+    assert (row.badge, row.right, row.detail) == ("PY", "6번째 줄", "def retry_with_backoff(operation):")
+    assert "코드 · Python" in window.items[0].toolTip()
+    window.move_selection(1)                                 # 고르면 미리보기에 그 부분이 고정폭으로
+    assert ">    6  def retry_with_backoff" in window.preview.code.toPlainText()
+    assert window.preview.code.font().family() == "Consolas" and window.preview.path.toPlainText() == hit.path
     calls = []
     monkeypatch.setattr(app.opener, "open_code", lambda *a: calls.append(a))
     monkeypatch.setattr(app.opener, "open_result", lambda *a: pytest.fail("코드는 연결 프로그램으로 열지 않는다"))

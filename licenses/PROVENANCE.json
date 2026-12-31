@@ -60,6 +60,16 @@
       "file": "EmbeddingGemma-2/GGUF-src_sha.txt",
       "url": "https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/raw/bfcd298762cc34d0357ece5ebdd31791a3a374d8/.src_sha",
       "sha256": "b5c8528f025644e89d7dd701d228947be11bde5a313d8dd84ed124643683caa0"
+    },
+    {
+      "file": "FFmpeg-9.0.1/LICENSE.md",
+      "url": "https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.gz",
+      "sha256": "2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af"
+    },
+    {
+      "file": "FFmpeg-9.0.1/COPYING.LGPLv2.1",
+      "url": "https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.gz",
+      "sha256": "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30"
     }
   ],
   "cuda_provenance": "results/cuda-license-provenance-20261015.json",

@@ -50,6 +50,8 @@ def main() -> int:
     components = json.loads((ROOT / "licenses" / "corresponding-sources.json").read_text(encoding="utf-8"))["components"]
     written = 0
     for component in components:
+        if not component["file"].endswith("-everywhere-src-6.12.0.tar.xz"):
+            continue                                  # FFmpeg 원 소스와 Qt의 FFmpeg 빌드 스크립트: 고지는 licenses/FFmpeg-9.0.1
         archive = args.sources / component["file"]
         if hashlib.sha256(archive.read_bytes()).hexdigest() != component["sha256"]:
             raise SystemExit(f"원 소스 해시가 다릅니다: {archive.name}")

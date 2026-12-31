@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 from conftest import requires_engine  # noqa: E402
 from noseout import app as app_module, hotkey, opener, services  # noqa: E402
 from noseout.indexer import IncompatibleIndex  # noqa: E402
+from noseout.results import ROW  # noqa: E402
 from test_review_fixes import FakeEmbedder  # noqa: E402
 
 
@@ -188,6 +189,10 @@ def test_friendly_messages_hide_internals():
 # 검색 창
 
 
+def press(widget, key, modifiers=Qt.KeyboardModifier.NoModifier) -> None:
+    QApplication.sendEvent(widget, QKeyEvent(QKeyEvent.Type.KeyPress, key, modifiers))
+
+
 def test_search_window_shows_results_and_ignores_stale_ones(qt):
     window = app_module.SearchWindow()
     sent = []
@@ -200,16 +205,19 @@ def test_search_window_shows_results_and_ignores_stale_ones(qt):
             FakeHit(r"C:\d\계약.pdf", "pdf", "page", 2.0, "반려동물 조항"),
             FakeHit(r"C:\d\talk.m4a", "audio", "audio", 25.0)]
     window.show_results(request - 1, "옛 검색", [hits[1]])         # 늦게 온 옛 결과는 무시
-    assert window.table.topLevelItemCount() == 0
+    assert window.list.count() == 0
     window.show_results(request, "해변 사진", hits)
-    # 결과 줄은 그룹("내용 · 3개") 아래에 있다. 이름 일치가 없으면 내용 그룹 하나뿐이다
-    assert [window.table.topLevelItem(i).text(0) for i in range(window.table.topLevelItemCount())] == ["내용 · 3개"]
-    rows = [[window.items[i].text(c) for c in range(4)] for i in range(3)]
-    assert rows == [["beach.heic", "그림", "", r"C:\d\사진"], ["계약.pdf", "PDF", "2쪽", r"C:\d"],
-                    ["talk.m4a", "음성", "0:25", r"C:\d"]]
-    assert window.detail.text() == "바다 노을" and window.status.text() == "결과 3개"
-    QApplication.sendEvent(window.box, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Down, Qt.KeyboardModifier.NoModifier))
-    assert window.current_hit() is hits[1] and window.detail.text() == "반려동물 조항"
+    # 이름 일치가 없으면 묶음 제목 없이 결과 줄만 있다
+    assert window.list.count() == 3
+    rows = [window.items[i].data(ROW) for i in range(3)]
+    assert [(r.title, r.badge, r.right, r.detail) for r in rows] == [
+        ("beach.heic", "HEIC", "", "바다 노을"), ("계약.pdf", "PDF", "2쪽", "반려동물 조항"),
+        ("talk.m4a", "M4A", "0:25", str(Path(hits[2].path).parent))]
+    assert rows[0].marks == [(3, 2)] and window.status.text() == "결과 3개" and window.count.text() == "파일 3개"
+    press(window.box, Qt.Key.Key_Down)                           # 첫 ↓는 Enter로 열릴 줄(첫 결과)을 고른다
+    assert window.current_hit() is hits[0]
+    press(window.box, Qt.Key.Key_Down)
+    assert window.current_hit() is hits[1]
     window.show_results(request, "해변 사진", [])
     assert window.status.text() == "일치하는 파일 없음" and not window.open_button.isEnabled()
 
@@ -234,9 +242,9 @@ def test_clearing_query_rejects_inflight_results(qt):
     window.box.clear()
     window._send()
     window.show_results(request, "사진", [FakeHit("old.jpg", "image", "image", None)])
-    assert not window.hits and window.table.topLevelItemCount() == 0
+    assert not window.hits and window.list.count() == 0
     window.show_name_results(request, "사진", [FakeHit("old.jpg", "image", "image", None)])
-    assert not window.hits and window.table.topLevelItemCount() == 0
+    assert not window.hits and window.list.count() == 0
 
 
 def test_search_bad_index_closes_its_engine(qt, tmp_path, monkeypatch):

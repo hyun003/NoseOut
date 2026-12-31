@@ -25,6 +25,7 @@ from PySide6.QtCore import QCoreApplication  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from noseout import app, engine, services  # noqa: E402
+from noseout.results import ROW  # noqa: E402
 from noseout.store import IndexStore  # noqa: E402
 
 WORK = ROOT / ".tmp" / "final-check"
@@ -110,8 +111,8 @@ def main() -> int:
     hits = search(a, "치과 예약 음성 메모")
     check("한국어 음성 검색(같은 언어): 음성메모 상위", "음성메모_0917.m4a" in hits[:3], str(hits[:3]))
     hits = search(a, "code: retry_with_backoff")
-    check("코드 검색: 정의 줄", bool(hits) and hits[0] == "net.py" and a.window.items[0].text(2) == "1번째 줄",
-          f"{hits[:1]} {a.window.items[0].text(2) if hits else ''}")
+    check("코드 검색: 정의 줄", bool(hits) and hits[0] == "net.py" and a.window.items[0].data(ROW).right == "1번째 줄",
+          f"{hits[:1]} {a.window.items[0].data(ROW).right if hits else ''}")
 
     # 4. 제외 → 숨김, 제외 해제 → 복원 (재색인 없이)
     check("하위 폴더 제외", a.folders.add_exclusion(str(data / "pictures")))

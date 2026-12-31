@@ -1,0 +1,307 @@
+"""검색 창의 결과 목록과 그림 격자. 한 줄에 작은 그림, 이름, 위치를 두고 영상·녹음은 나온 순간을 시간 막대로 보여 준다."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from PySide6.QtCore import QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPixmap
+from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QStyledItemDelegate
+
+from . import look
+from .searcher import Moment
+
+INDEX = Qt.ItemDataRole.UserRole           # 결과 번호(0부터), '더 보기' -1, 묶음 제목 -2
+ROW = Qt.ItemDataRole.UserRole + 1         # Row
+MORE, HEAD = -1, -2
+
+
+@dataclass
+class Row:
+    """목록 한 줄에 보일 것. 묶음 제목과 '더 보기'는 title만 쓴다."""
+    title: str
+    badge: str = ""                                # 그림이 없을 때 작은 칸에 쓰는 글자 (M4A, PDF, 폴더)
+    right: str = ""                                # 위치: 3곳, 7쪽, 6번째 줄, 접근 불가
+    detail: str = ""                               # 둘째 줄: 찾은 문장이나 폴더
+    detail_is_path: bool = False
+    marks: list[tuple[int, int]] | None = None     # detail에서 일치한 글자 (시작, 길이)
+    moments: list[Moment] | None = None            # 있으면 둘째 줄 대신 시간 막대
+    duration: float = 0.0
+    thumb: QPixmap | None = None
+
+
+def clock(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds >= 3600:
+        return f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def find_words(text: str, words: list[str]) -> list[tuple[int, int]]:
+    """text에서 검색어 단어가 있는 자리 (시작, 길이), 겹치지 않게. 영문은 단어의 앞부분만 맞춘다("art"가 "start"에 걸리지 않게).
+    한글은 조사와 붙어 쓰므로 어디든 맞춘다."""
+    parts = [(r"(?<![^\W_])" if word.isascii() and word[0].isalnum() else "") + re.escape(word)
+             for word in sorted(set(words), key=len, reverse=True) if word]
+    return [(m.start(), m.end() - m.start()) for m in re.finditer("|".join(parts), text, re.IGNORECASE)] if parts else []
+
+
+def marked(excerpt: str) -> tuple[str, list[tuple[int, int]]]:
+    """FTS 발췌("초원의 «얼룩말» 무리")를 글과 표시할 자리로 나눈다."""
+    text, marks = "", []
+    for part in re.split("(«[^»]*»)", re.sub(r"\s+", " ", excerpt).strip()):
+        if part.startswith("«") and part.endswith("»"):
+            marks.append((len(text), len(part) - 2))
+            part = part[1:-1]
+        text += part
+    return text.replace("«", "").replace("»", ""), marks
+
+
+def paint_strip(painter: QPainter, rect: QRect, moments: list[Moment], duration: float, colors: look.Look,
+                chosen: bool = False) -> None:
+    """시간 막대: 나온 구간을 실제 길이로 칠하고, 짧은 구간도 보이게 최소 폭을 둔다."""
+    painter.fillRect(rect, QColor(colors.chosen_strip if chosen else colors.strip))
+    if colors.strip_edge:
+        painter.setPen(QColor(colors.chosen_ink if chosen else colors.strip_edge))
+        painter.drawRect(rect.adjusted(0, 0, -1, -1))
+    for start, end in spans(moments, duration, rect.width()):
+        painter.fillRect(QRect(rect.x() + start, rect.y(), end - start, rect.height()), QColor(colors.found))
+
+
+def spans(moments: list[Moment], duration: float, width: int) -> list[tuple[int, int]]:
+    """막대 안에서 각 구간의 (왼쪽, 오른쪽) px. 표시가 막대 밖으로 나가지 않는다."""
+    length = max(duration, max((m.end for m in moments), default=0.0), 0.001)
+    out = []
+    for moment in moments:
+        left = min(round(moment.start / length * width), max(0, width - look.MARK))
+        out.append((left, min(width, max(left + look.MARK, round(moment.end / length * width)))))
+    return out
+
+
+def cover(pixmap: QPixmap, size: QSize, ratio: float) -> QPixmap:
+    """칸을 채우게 줄이고 넘치는 쪽을 자른다."""
+    want = QSize(round(size.width() * ratio), round(size.height() * ratio))
+    scaled = pixmap.scaled(want, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+    out = scaled.copy((scaled.width() - want.width()) // 2, (scaled.height() - want.height()) // 2, want.width(), want.height())
+    out.setDevicePixelRatio(ratio)
+    return out
+
+
+def bring_in(text: str, marks: list[tuple[int, int]], metrics: QFontMetrics, width: int) -> tuple[str, list[tuple[int, int]]]:
+    """첫 일치가 width 밖이면 그 앞을 줄인다: 좁은 줄에서도 찾은 단어가 보인다."""
+    start, size = marks[0]
+    room = width - metrics.horizontalAdvance("…")
+    if metrics.horizontalAdvance(text[: start + size]) <= room:
+        return text, marks
+    for before in (12, 6, 3, 0):
+        cut = max(0, start - before)
+        if metrics.horizontalAdvance("…" + text[cut: start + size]) <= room:
+            break
+    return "…" + text[cut:], [(at - cut + 1, length) for at, length in marks]
+
+
+def _marked_line(painter: QPainter, rect: QRect, row: Row, color: str, colors: look.Look, chosen: bool) -> None:
+    found_ground, found_ink = colors.found, colors.found_ink
+    if chosen and found_ground == colors.chosen:       # 고대비: 고른 줄의 배경과 같은 색이라 뒤집는다
+        found_ground, found_ink = colors.chosen_ink, colors.chosen
+    metrics = QFontMetrics(painter.font())
+    if row.detail_is_path or not row.marks:
+        painter.setPen(QColor(color))
+        mode = Qt.TextElideMode.ElideMiddle if row.detail_is_path else Qt.TextElideMode.ElideRight
+        painter.drawText(rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                         metrics.elidedText(row.detail, mode, rect.width()))
+        return
+    painter.save()
+    painter.setClipRect(rect)
+    width = rect.width() - 4 * len(row.marks)
+    text, marks = bring_in(row.detail, row.marks, metrics, width)
+    shown = metrics.elidedText(text, Qt.TextElideMode.ElideRight, width)
+    x, at = rect.x(), 0
+    for start, size in [*marks, (len(shown), 0)]:
+        start, end = min(start, len(shown)), min(start + size, len(shown))
+        for piece, found in ((shown[at:start], False), (shown[start:end], True)):
+            if not piece:
+                continue
+            width = metrics.horizontalAdvance(piece)
+            found = found and piece != "…"           # 단어는 잘리고 줄임표만 남았다
+            if found:
+                painter.fillRect(QRect(x, rect.center().y() - metrics.height() // 2, width + 4, metrics.height() + 1),
+                                 QColor(found_ground))
+                x += 2
+            painter.setPen(QColor(found_ink if found else color))
+            painter.drawText(x, rect.center().y() + (metrics.ascent() - metrics.descent()) // 2 + 1, piece)
+            x += width + (2 if found else 0)
+        at = max(at, end)
+    painter.restore()
+
+
+class _Delegate(QStyledItemDelegate):
+    """고른 줄은 배경으로, 고르기 전에 Enter로 열릴 줄은 왼쪽의 짧은 선으로 보인다."""
+
+    def __init__(self, view: "ResultList"):
+        super().__init__(view)
+        self.view = view
+
+    def _box(self, painter: QPainter, rect: QRect, row: Row, colors: look.Look, chosen: bool) -> None:
+        if row.thumb is not None:
+            ratio = painter.device().devicePixelRatioF()
+            painter.drawPixmap(rect.topLeft(), cover(row.thumb, rect.size(), ratio))
+            return
+        painter.setPen(QColor(colors.chosen_line if chosen else colors.line))
+        painter.drawRect(rect.adjusted(0, 0, -1, -1))
+        painter.setPen(QColor(colors.chosen_ink if chosen else colors.sub))
+        painter.setFont(look.font(look.SMALL))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, row.badge)
+
+
+class _ListDelegate(_Delegate):
+    def sizeHint(self, _option, index):  # noqa: N802
+        return QSize(100, look.ROW if index.data(INDEX) >= 0 else look.HEAD)
+
+    def paint(self, painter, option, index):
+        row, number, colors = index.data(ROW), index.data(INDEX), self.view.colors
+        if row is None:
+            return
+        rect = option.rect
+        current = index.row() == self.view.currentRow()
+        chosen = current and self.view.touched and number != HEAD
+        painter.save()
+        ink = colors.chosen_ink if chosen else colors.ink
+        sub = colors.chosen_ink if chosen else colors.sub
+        if chosen:
+            painter.fillRect(rect, QColor(colors.chosen))
+        elif current and number != HEAD:
+            painter.fillRect(QRect(rect.x(), rect.y() + 10, 2, rect.height() - 21), QColor(colors.ink))
+        if not chosen:
+            painter.fillRect(QRect(rect.x(), rect.bottom(), rect.width(), 1), QColor(colors.line))
+        inside = rect.adjusted(look.PAD, 0, -look.PAD, -1)
+        if number < 0:
+            painter.setFont(look.font(look.SMALL))
+            painter.setPen(QColor(ink if number == MORE else sub))
+            painter.drawText(inside, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, row.title)
+            painter.restore()
+            return
+        width, height = look.THUMB
+        self._box(painter, QRect(inside.x(), inside.y() + (inside.height() - height) // 2, width, height), row, colors, chosen)
+        text = inside.adjusted(width + look.GAP, 9, 0, -9)
+        top = QRect(text.x(), text.y(), text.width(), text.height() // 2)
+        painter.setFont(look.font())
+        metrics = QFontMetrics(look.font())
+        place = row.right
+        if metrics.horizontalAdvance(place) > top.width() * 0.4:      # 좁으면 위치만: 파일 이름이 먼저다
+            place = place.rsplit(" · ", 1)[-1]
+        right = min(metrics.horizontalAdvance(place) + 1, top.width() // 2) if place else 0
+        if right:
+            painter.setPen(QColor(sub))
+            painter.drawText(top, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                             metrics.elidedText(place, Qt.TextElideMode.ElideRight, right))
+        bold = look.font(bold=True)
+        painter.setFont(bold)
+        painter.setPen(QColor(ink))
+        painter.drawText(top, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, QFontMetrics(bold).elidedText(
+            row.title, Qt.TextElideMode.ElideMiddle, top.width() - (right + 10 if right else 0)))
+        bottom = QRect(text.x(), top.bottom() + 1, text.width(), text.height() - top.height())
+        painter.setFont(look.font())
+        if row.moments:
+            paint_strip(painter, QRect(bottom.x(), bottom.y() + (bottom.height() - look.STRIP) // 2 + 1, bottom.width(), look.STRIP),
+                        row.moments, row.duration, colors, chosen)
+        else:
+            _marked_line(painter, bottom, row, sub, colors, chosen)
+        painter.restore()
+
+
+class _TileDelegate(_Delegate):
+    def sizeHint(self, _option, _index):  # noqa: N802
+        return QSize(*look.TILE)
+
+    def paint(self, painter, option, index):
+        row, colors = index.data(ROW), self.view.colors
+        if row is None:
+            return
+        chosen = index.row() == self.view.currentRow() and self.view.touched
+        painter.save()
+        cell = option.rect.adjusted(4, 4, -4, -4)
+        if chosen:
+            painter.fillRect(cell, QColor(colors.chosen))
+        elif index.row() == self.view.currentRow():
+            painter.fillRect(QRect(cell.x(), cell.y() + 8, 2, look.TILE_PICTURE[1]), QColor(colors.ink))
+        width, height = look.TILE_PICTURE
+        picture = QRect(cell.x() + (cell.width() - width) // 2, cell.y() + 8, width, height)
+        self._box(painter, picture, row, colors, chosen)
+        if row.moments:
+            paint_strip(painter, QRect(picture.x(), picture.bottom() - look.STRIP // 2 + 1, width, look.STRIP // 2),
+                        row.moments, row.duration, colors, chosen)
+        name, line = look.font(bold=True), look.font(look.SMALL)
+        first = QRect(picture.x(), picture.bottom() + 5, width, 18)
+        painter.setFont(name)
+        painter.setPen(QColor(colors.chosen_ink if chosen else colors.ink))
+        painter.drawText(first, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                         QFontMetrics(name).elidedText(row.title, Qt.TextElideMode.ElideMiddle, width))
+        painter.setFont(line)
+        painter.setPen(QColor(colors.chosen_ink if chosen else colors.sub))
+        painter.drawText(first.translated(0, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                         QFontMetrics(line).elidedText(row.right or row.badge, Qt.TextElideMode.ElideRight, width))
+        painter.restore()
+
+
+class ResultList(QListWidget):
+    """touched: 사용자가 이 결과에서 줄을 고른 적이 있다. 검색 결과가 저절로 뜬 것만으로는 고른 것이 아니다."""
+
+    picked = Signal()         # 사용자가 눌렀거나 키로 옮겼다
+    stepped = Signal(int)     # 목록에서 ↑↓: 검색 칸의 ↑↓와 같은 길로 보낸다
+
+    def __init__(self, tiles: bool = False):
+        super().__init__()
+        self.colors = look.LIGHT
+        self.touched = False
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setMouseTracking(False)
+        if tiles:
+            self.setViewMode(QListWidget.ViewMode.IconMode)
+            self.setResizeMode(QListWidget.ResizeMode.Adjust)
+            self.setMovement(QListWidget.Movement.Static)
+            self.setGridSize(QSize(*look.TILE))
+        self.setItemDelegate(_TileDelegate(self) if tiles else _ListDelegate(self))
+        self.itemClicked.connect(lambda item: item.data(INDEX) != HEAD and self.picked.emit())
+
+    def add(self, row: Row, index: int, tip: str = "") -> QListWidgetItem:
+        item = QListWidgetItem()
+        item.setData(INDEX, index)
+        item.setData(ROW, row)
+        # 화면 읽기 프로그램에 읽어 줄 글
+        places = f"{len(row.moments)}곳" if row.moments else row.right
+        item.setData(Qt.ItemDataRole.AccessibleTextRole, ", ".join(t for t in (row.title, row.badge, places, row.detail) if t))
+        if tip:
+            item.setToolTip(tip)
+        if index == HEAD:
+            item.setFlags(Qt.ItemFlag.NoItemFlags)      # 고를 수 없는 줄
+        self.addItem(item)
+        return item
+
+    def paint_with(self, colors: look.Look, touched: bool) -> None:
+        self.colors, self.touched = colors, touched
+        self.viewport().update()
+
+    def keyPressEvent(self, event):  # noqa: N802
+        key = event.key()
+        if self.viewMode() == QListWidget.ViewMode.ListMode and key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            self.stepped.emit(1 if key == Qt.Key.Key_Down else -1)
+            return
+        moves = key in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Home,
+                        Qt.Key.Key_End, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown)
+        before = self.currentRow()
+        super().keyPressEvent(event)
+        if moves and self.currentRow() != before:
+            self.picked.emit()
+
+
+def badge(path: str, kind: str) -> str:
+    if kind == "folder":
+        return "폴더"
+    ext = Path(path).suffix.lstrip(".").upper()
+    return ext if 0 < len(ext) <= 5 else "파일"
+
+

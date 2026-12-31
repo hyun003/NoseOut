@@ -99,14 +99,14 @@ def test_old_settings_load_with_safe_defaults(tmp_path):
                                 "code_folders": [], "code_editor": ""}), encoding="utf-8")
     settings = app.Settings.load(path)
     assert settings.folders == ["D:\\docs"] and settings.hotkey == "Ctrl+Alt+K" and settings.watch is False
-    assert (settings.launch_at_login, settings.start_in_tray, settings.theme, settings.large_view) == \
-        (False, False, "system", "grid")
+    assert (settings.launch_at_login, settings.start_in_tray, settings.theme, settings.result_view) == \
+        (False, False, "system", "list")
     assert settings.window_small == [] and settings.name_folders == [] and settings.extra_files == []
     # 이상한 값은 기본값으로 (켜짐으로 잘못 읽지 않는다)
-    path.write_text(json.dumps({"launch_at_login": "yes", "theme": "neon", "large_view": 3,
+    path.write_text(json.dumps({"launch_at_login": "yes", "theme": "neon", "result_view": 3,
                                 "window_small": [1, 2, -5, 4], "window_large": [1, 2, 3]}), encoding="utf-8")
     settings = app.Settings.load(path)
-    assert (settings.launch_at_login, settings.theme, settings.large_view) == (False, "system", "grid")
+    assert (settings.launch_at_login, settings.theme, settings.result_view) == (False, "system", "list")
     assert settings.window_small == [] and settings.window_large == []
 
 
@@ -216,24 +216,20 @@ def test_apply_saves_and_changes_hotkey_startup_theme_view(make_app, monkeypatch
     dialog.hotkey_edit.setKeySequence(QKeySequence("Ctrl+Alt+K"))
     dialog.launch_box.setChecked(True)
     dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("dark"))
-    dialog.view_box.setCurrentIndex(dialog.view_box.findData("list"))
+    dialog.view_box.setCurrentIndex(dialog.view_box.findData("grid"))
     dialog.start_mode.setCurrentIndex(1)
     assert dialog.apply_button.isEnabled()
     assert dialog.apply_now()
     data = saved(base)
-    assert (data["hotkey"], data["launch_at_login"], data["theme"], data["large_view"], data["start_in_tray"]) == \
-        ("Ctrl+Alt+K", True, "dark", "list", True)
+    assert (data["hotkey"], data["launch_at_login"], data["theme"], data["result_view"], data["start_in_tray"]) == \
+        ("Ctrl+Alt+K", True, "dark", "grid", True)
     assert data["folders"] == ["D:\\docs"] and data["exclusions"] == ["D:\\docs\\tmp"]   # 범위는 그대로
     assert application.keys.combos() == {hotkey.parse("Ctrl+Alt+K")}
     assert run.values == {"NoseOut": f'"{EXE}" --startup'}
-    assert themes[-1] == "dark" and application.window.large_view == "list"
-    application.window.set_expanded(True)
-    assert application.window.views.currentWidget() is application.window.table   # 큰 검색창 기본 보기: 목록
-    application.window.set_expanded(False)
-    assert application.window.views.currentWidget() is application.window.table   # 작은 검색창은 늘 목록
+    assert themes[-1] == "dark" and application.window.views.currentWidget() is application.window.grid
     # 다시 시작하면 그대로 복원된다
     again = app.Settings.load(base / "settings.json")
-    assert (again.hotkey, again.launch_at_login, again.theme, again.large_view) == ("Ctrl+Alt+K", True, "dark", "list")
+    assert (again.hotkey, again.launch_at_login, again.theme, again.result_view) == ("Ctrl+Alt+K", True, "dark", "grid")
 
 
 def test_cancel_discards_only_unapplied_changes(make_app):
@@ -242,11 +238,11 @@ def test_cancel_discards_only_unapplied_changes(make_app):
     dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("light"))
     assert dialog.apply_now()                                           # 적용한 것
     dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("dark"))
-    dialog.view_box.setCurrentIndex(dialog.view_box.findData("list"))   # 적용하지 않은 것
+    dialog.view_box.setCurrentIndex(dialog.view_box.findData("grid"))   # 적용하지 않은 것
     dialog.reject()
     assert application.settings.theme == "light" and saved(base)["theme"] == "light"   # 적용한 것은 남는다
-    assert saved(base)["large_view"] == "grid"
-    assert dialog.values()["theme"] == "light" and dialog.values()["large_view"] == "grid"   # 입력도 적용 값으로
+    assert saved(base)["result_view"] == "list"
+    assert dialog.values()["theme"] == "light" and dialog.values()["result_view"] == "list"   # 입력도 적용 값으로
 
 
 def test_hotkey_conflict_keeps_the_old_hotkey_and_settings(make_app):
@@ -284,7 +280,7 @@ def test_save_failure_rolls_back_hotkey_and_startup(make_app, monkeypatch):
 
     monkeypatch.setattr(os, "replace", broken)
     error = application.apply_preferences({"hotkey": "Ctrl+Alt+J", "launch_at_login": True, "start_in_tray": False,
-                                           "theme": "dark", "large_view": "grid"})
+                                           "theme": "dark", "result_view": "list"})
     assert error and "저장하지 못했습니다" in error
     assert (base / "settings.json").read_bytes() == before
     assert application.settings.hotkey == "Ctrl+Shift+Space" and application.settings.launch_at_login is False
@@ -297,7 +293,7 @@ def test_startup_failure_rolls_back_hotkey(make_app):
     application, base = make_app(app.Settings(), run=run)
     application.hotkey.register()
     error = application.apply_preferences({"hotkey": "Ctrl+Alt+J", "launch_at_login": True, "start_in_tray": False,
-                                           "theme": "system", "large_view": "grid"})
+                                           "theme": "system", "result_view": "list"})
     assert error and "시작 항목" in error
     assert application.keys.combos() == {hotkey.parse("Ctrl+Shift+Space")}
     assert saved(base)["hotkey"] == "Ctrl+Shift+Space" and saved(base)["launch_at_login"] is False
@@ -317,7 +313,7 @@ def test_turning_off_removes_only_our_entry_and_source_run_cannot_turn_on(make_a
 
 def test_restore_defaults_shows_changes_and_leaves_scope(make_app, tmp_path):
     settings = app.Settings(["D:\\docs"], hotkey="Ctrl+Alt+K", exclusions=["D:\\docs\\tmp"], name_folders=["D:\\"],
-                            extra_files=["D:\\x\\a.txt"], theme="dark", large_view="list", start_in_tray=True,
+                            extra_files=["D:\\x\\a.txt"], theme="dark", result_view="grid", start_in_tray=True,
                             window_small=[10, 40, 700, 500])
     application, base = make_app(settings)
     dialog = application.preferences
@@ -327,15 +323,15 @@ def test_restore_defaults_shows_changes_and_leaves_scope(make_app, tmp_path):
     assert dialog.restore_defaults()
     text = shown[-1]
     for line in ("검색 창 단축키: Ctrl+Alt+K → Ctrl+Shift+Space", "테마: 어둡게 → 시스템 설정 따르기",
-                 "큰 검색창 기본 보기: 파일 목록 → 그림 격자", "앱 시작 시: 트레이에서 시작 → 검색 창 표시",
+                 "검색 결과 기본 보기: 그림 격자 → 목록", "앱 시작 시: 트레이에서 시작 → 검색 창 표시",
                  "검색창 크기·위치: 저장한 크기·위치 유지 → 기본 크기·화면 가운데로 초기화"):
         assert line in text
     assert "검색 범위·제외 규칙·개별 분석 파일·색인은 바꾸지 않습니다" in text
     assert saved(base)["theme"] == "dark"                               # 적용 전에는 아무것도 바뀌지 않는다
     assert dialog.apply_now()
     data = saved(base)
-    assert (data["hotkey"], data["theme"], data["large_view"], data["start_in_tray"], data["window_small"]) == \
-        ("Ctrl+Shift+Space", "system", "grid", False, [])
+    assert (data["hotkey"], data["theme"], data["result_view"], data["start_in_tray"], data["window_small"]) == \
+        ("Ctrl+Shift+Space", "system", "list", False, [])
     assert (data["folders"], data["exclusions"], data["name_folders"], data["extra_files"]) == \
         (["D:\\docs"], ["D:\\docs\\tmp"], ["D:\\"], ["D:\\x\\a.txt"])
     dialog.confirm = lambda title, text: pytest.fail("이미 기본값이면 묻지 않는다")
@@ -375,14 +371,12 @@ def test_window_size_and_position_restore(make_app, qt):
     window.show()
     window.setGeometry(10, 60, 790, 480)
     assert wait_for(lambda: window.geometries["small"] == [10, 60, 790, 480])
-    window.set_expanded(True)
+    window.open_preview()
     window.setGeometry(5, 50, 795, 500)
     assert wait_for(lambda: window.geometries["large"] == [5, 50, 795, 500])
-    window.set_expanded(False)
-    assert wait_for(lambda: window.geometry().width() == 790)           # 작은 검색창의 크기로 돌아온다
-    window.hide()
+    window.hide()                                                      # 미리보기를 연 채 닫아도 두 크기를 따로 저장한다
     data = saved(base)
-    assert data["window_small"] == [10, 60, 790, 480] and data["window_large"] == [5, 50, 795, 500]
+    assert data["window_small"] == [5, 50, 790, 480] and data["window_large"] == [5, 50, 795, 500]
     application.quit()
     # 다시 시작: 모니터 구성이 바뀌어 저장 위치가 화면 밖이어도 보이는 곳에 둔다
     settings = app.Settings.load(base / "settings.json")
