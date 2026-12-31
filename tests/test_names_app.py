@@ -12,15 +12,14 @@ from pathlib import Path  # noqa: E402
 
 import pytest  # noqa: E402
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtGui import QKeyEvent  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from noseout import app, opener, services  # noqa: E402
 from noseout.indexer import Indexer  # noqa: E402
 from noseout.names import NameHit  # noqa: E402
+from noseout.results import HEAD, INDEX, ROW  # noqa: E402
 from noseout.store import IndexStore  # noqa: E402
 from test_review_fixes import FakeEmbedder  # noqa: E402
-from test_ui import FakeHit, qt, small_folder, wait_for  # noqa: E402,F401
+from test_ui import FakeHit, press, qt, small_folder, wait_for  # noqa: E402,F401
 from test_watch import FakeWatcher, service  # noqa: E402
 
 
@@ -29,11 +28,12 @@ def name_hit(path: str, kind: str = "doc", tier: int = 2, status=None, is_dir=Fa
 
 
 def rows(window) -> list[list[str]]:
-    return [[item.text(c) for c in range(5)] for item in window.items]
+    return [[r.title, r.badge, r.right, r.detail] for r in (item.data(ROW) for item in window.items)]
 
 
 def groups(window) -> list[str]:
-    return [window.table.topLevelItem(i).text(0) for i in range(window.table.topLevelItemCount())]
+    items = [window.list.item(i) for i in range(window.list.count())]
+    return [item.data(ROW).title for item in items if item.data(INDEX) == HEAD]
 
 
 # 결과 화면: 두 그룹, 중복, AI 순서·위치 유지
@@ -53,18 +53,18 @@ def test_two_groups_keep_ai_order_and_locations_and_merge_duplicates(qt):
     window.show_name_results(request, "계약", names_found)          # 이름 결과가 먼저 온다
     assert groups(window) == ["이름 일치 · 3개", "내용 · 찾는 중…"]
     assert "이름 일치 3개" in window.status.text() and "찾는 중" in window.status.text()
-    QApplication.sendEvent(window.box, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Down,
-                                                Qt.KeyboardModifier.NoModifier))
+    press(window.box, Qt.Key.Key_Down)
+    press(window.box, Qt.Key.Key_Down)
     assert Path(window.current_hit().path).name == "계약서_사본.zip"
     window.show_results(request, "계약", content)
     # 같은 파일(계약.pdf)은 이름 칸에서 빠지고 내용 칸에 '이름·내용'. 내용 칸의 순서·위치는 AI 결과 그대로
     assert groups(window) == ["이름 일치 · 2개", "내용 · 3개"]
     assert rows(window) == [
-        ["계약서_사본.zip", "파일 · ZIP", "", r"C:\d", "이름"],
-        ["계약", "폴더", "", r"C:\d", "이름"],
-        ["계약.pdf", "PDF", "7쪽", r"C:\d", "이름·내용"],
-        ["talk.m4a", "음성", "1:35", r"C:\d", "내용"],
-        ["notes.md", "문서", "3번째 부분", r"C:\d", "내용"]]
+        ["계약서_사본.zip", "ZIP", "", r"C:\d"],
+        ["계약", "폴더", "", r"C:\d"],
+        ["계약.pdf", "PDF", "이름·내용 · 7쪽", "반려동물 조항"],
+        ["talk.m4a", "M4A", "1:35", r"C:\d"],
+        ["notes.md", "MD", "3번째 부분", r"C:\d"]]
     assert window.hits[2:] == content
     assert Path(window.current_hit().path).name == "계약서_사본.zip"     # 고르던 줄을 유지
     assert window.status.text() == "이름 일치 2개 · 내용 결과 3개"
@@ -84,10 +84,9 @@ def test_many_name_hits_are_folded_until_asked(qt):
     assert len(window.items) == 12                                  # 내용 결과가 없으면 다 보인다
     window.show_results(request, "report", [FakeHit(r"C:\d\annual.pdf", "pdf", "page", 2.0)])
     assert len(window.items) == app.NAME_PREVIEW + 1 and groups(window)[0] == "이름 일치 · 12개"
-    for _ in range(app.NAME_PREVIEW):                               # ↓로 '더 보기' 줄까지 간다
-        QApplication.sendEvent(window.box, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Down,
-                                                    Qt.KeyboardModifier.NoModifier))
-    assert "더 보기" in window.table.currentItem().text(0)
+    for _ in range(app.NAME_PREVIEW + 1):                           # ↓로 '더 보기' 줄까지 간다
+        press(window.box, Qt.Key.Key_Down)
+    assert "더 보기" in window.list.currentItem().data(ROW).title
     window.open_selected()
     assert len(window.items) == 13 and window.hits[-1].path == r"C:\d\annual.pdf"
     window.close()
@@ -128,11 +127,11 @@ def test_executables_folders_and_unreachable_hits_are_not_run(qt, monkeypatch, t
             name_hit(r"C:\d\memo.txt", "doc")]
     window.show_name_results(window.request, "x", hits)
     for i in range(len(hits)):
-        window.table.setCurrentItem(window.items[i])
+        window.list.setCurrentItem(window.items[i])
         window.open_selected()
     assert calls == [("reveal", r"C:\d\setup.exe"), ("reveal", r"C:\d\run.bat"), ("reveal", r"C:\d\tool.py"),
                      ("reveal", r"C:\d\바로 가기.lnk"), ("folder", r"C:\d\사진"), ("open", r"C:\d\memo.txt")]
-    assert window.items[5].text(2) == "접근 불가"
+    assert window.items[5].data(ROW).right == "접근 불가"
     assert opener.is_executable("a.MSI") and opener.is_executable("b.ps1") and not opener.is_executable("c.pdf")
     window.close()
 
@@ -298,7 +297,7 @@ def test_restart_uses_the_saved_list_and_marks_a_missing_folder(named_app, tmp_p
     application, _ = named_app(folders=[str(root)])
     assert ask(application, "tokyo") == ["tokyo_trip.md"]     # 지우지 않는다
     assert wait_for(lambda: ask(application, "tokyo", 1) and application.window.items
-                    and application.window.items[0].text(2) == "접근 불가", 10)
+                    and application.window.items[0].data(ROW).right == "접근 불가", 10)
     os.rename(moved, root)
 
 
@@ -347,7 +346,6 @@ def test_rerendering_never_touches_deleted_rows(qt, monkeypatch):
     window._send()
     hits = [name_hit(rf"C:\d\a{i}.txt") for i in range(5)]
     for view in (1, 0):
-        window.set_expanded(True)
         window.view_mode.setCurrentIndex(view)
         for i in range(4):
             window.show_name_results(window.request, "a", hits[i:])

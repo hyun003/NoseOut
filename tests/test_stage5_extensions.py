@@ -12,16 +12,15 @@ from pathlib import Path  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 from PySide6.QtCore import QObject, Qt, QThread, Signal  # noqa: E402
-from PySide6.QtGui import QKeyEvent  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from noseout import app, crawler, scope, services  # noqa: E402
 from noseout.indexer import Indexer  # noqa: E402
+from noseout.results import ROW  # noqa: E402
 from noseout.searcher import Searcher  # noqa: E402
 from noseout.store import IndexStore  # noqa: E402
 from test_long_files import long_text  # noqa: E402
 from test_review_fixes import FakeEmbedder  # noqa: E402
-from test_ui import FakeHit, qt, small_folder, wait_for  # noqa: E402,F401
+from test_ui import FakeHit, press, qt, small_folder, wait_for  # noqa: E402,F401
 
 
 def test_grid_reuses_selection_opening_and_filter(qt, test_data, monkeypatch):
@@ -29,29 +28,31 @@ def test_grid_reuses_selection_opening_and_filter(qt, test_data, monkeypatch):
     window.engine_is_ready("준비됨")
     hits = [FakeHit(str(test_data / "pictures" / "stop_sign.jpg"), "image", "image", None),
             FakeHit("report.pdf", "pdf", "page", 7.0)]
+    window.show()
     window.show_results(window.request, "그림", hits)
-    window.set_expanded(True)
+    assert window.views.currentWidget() is window.list
+    window.view_mode.setCurrentIndex(window.view_mode.findData("grid"))
     assert window.views.currentWidget() is window.grid and window.grid.count() == 2
-    icon_before = window.grid.item(0).icon().cacheKey()
-    assert wait_for(lambda: not window._thumbnail_rows, 2)
-    assert window.grid.item(0).icon().cacheKey() != icon_before
+    assert wait_for(lambda: window.grid.item(0).data(ROW).thumb is not None, 10)      # 보이는 그림만 다른 스레드에서 읽는다
+    assert window.grid.item(1).data(ROW).thumb is None
     opened = []
     monkeypatch.setattr(app.opener, "open_result", lambda *a: opened.append(a))
-    QApplication.sendEvent(window.box, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Down,
-                                                Qt.KeyboardModifier.NoModifier))
+    press(window.box, Qt.Key.Key_Down)
+    press(window.box, Qt.Key.Key_Down)
     assert window.current_hit() is hits[1]
     window.open_selected()
     assert opened == [("report.pdf", 7, None)]
-    window.view_mode.setCurrentIndex(1)
-    assert window.views.currentWidget() is window.table and window.current_hit() is hits[1]
+    window.view_mode.setCurrentIndex(window.view_mode.findData("list"))
+    assert window.views.currentWidget() is window.list and window.current_hit() is hits[1]
     old_request = window.request
     window.kind_filter.setCurrentIndex(1)
     assert window.kind_filter.currentData() == {"image", "screenshot"} and window.request > old_request
     window.show_results(old_request, "옛 검색", hits)
     assert not window.hits
-    window.set_expanded(False)
-    assert window.views.currentWidget() is window.table and window.kind_filter.currentData() is None
+    window.close_preview()                                   # 작아져도 고른 종류와 보기는 그대로다
+    assert window.views.currentWidget() is window.list and window.kind_filter.currentData() == {"image", "screenshot"}
     window.close()
+    window.shutdown()
 
 
 def test_settings_exclusions_and_folder_dialog(qt, tmp_path, test_data, monkeypatch):
@@ -156,7 +157,6 @@ def test_app_scope_change_clears_old_results_and_passes_filter(qt, tmp_path, tes
         window = application.window
         window.engine_is_ready("준비됨")
         window.box.setText("token")
-        window.set_expanded(True)
         window.kind_filter.setCurrentIndex(1)
         assert sent[-1][2] == {"image", "screenshot"}
         request = window.request

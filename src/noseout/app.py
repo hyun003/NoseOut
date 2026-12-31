@@ -17,17 +17,21 @@ import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from PySide6.QtCore import QLockFile, QObject, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtGui import (QAction, QColor, QFont, QGuiApplication, QIcon, QImageReader, QKeySequence, QPainter, QPixmap,
+from PySide6.QtCore import QEvent, QLockFile, QObject, QRect, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import (QAction, QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence, QPainter, QPixmap,
                            QShortcut)
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
-                               QHBoxLayout, QHeaderView, QKeySequenceEdit, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget, QStyle,
-                               QSystemTrayIcon, QTreeWidget, QTabWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
+                               QKeySequenceEdit, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
+                               QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget, QSystemTrayIcon, QTabWidget,
+                               QVBoxLayout, QWidget)
 
 from . import code as code_files
-from . import hotkey, opener, paths, prefs, rules, runtime_setup, scope, stats
+from . import hotkey, look, opener, paths, prefs, rules, runtime_setup, scope, stats
+from .loading import TOO_LONG, Job
+from .preview import Preview, duration_of, start_loader
+from .results import HEAD, INDEX, MORE, ROW, ResultList, Row, badge, find_words, marked
+from .searcher import shown_at, terms
 from .services import (IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
                        check_folder, check_name_folder)
 from .watcher import WatchService
@@ -39,17 +43,13 @@ NAME_PREVIEW = 8          # 내용 결과가 있을 때 이름 일치는 이만�
 REFRESH_MS = 3000         # AI 색인 중 의미 검색 벡터를 다시 읽는 간격 (다시 읽기 시간은 docs/progress.md)
 STATUS_LABELS = {"unavailable": "접근 불가", "unknown": "상태 미확인"}
 THEMES = {"system": "시스템 설정 따르기", "light": "밝게", "dark": "어둡게"}
-VIEWS = {"grid": "그림 격자", "list": "파일 목록"}     # 큰 검색창의 기본 보기 (작은 검색창은 늘 목록)
-SMALL_SIZE, LARGE_SIZE = (820, 540), (1180, 760)
+VIEWS = {"list": "목록", "grid": "그림 격자"}          # 검색 결과의 보기
+SMALL_SIZE, LARGE_SIZE = (560, 460), (960, 640)      # 검색 창의 기본 크기: 처음, 미리보기를 열었을 때
+OLD_SIZES = ([820, 540], [1180, 760])                # 창이 둘이던 때의 기본 크기: 사용자가 정한 크기가 아니다
 STATS_MS = 3000           # 분석·등록 중 색인 현황을 다시 세는 간격
 POLL_MS = 1000            # USN 변경 기록을 읽는 간격 (이름 목록, ntfs.py)
 NAME_METHODS = {"auto": "자동 (변경 기록 사용, 권한 요청 없음)", "ntfs": "빠른 NTFS (처음 등록에 관리자 권한)",
                 "walk": "폴더 순회 (기존 방식)"}
-
-
-def code_font() -> QFont:
-    """코드 문맥은 고정폭으로 (QApplication이 생긴 뒤에 만든다)."""
-    return QFont("Consolas", 10)
 
 
 # 설정
@@ -76,13 +76,13 @@ class Settings:
     # 이름 결과에서 '내용 분석'으로 하나씩 고른 파일 (그 파일만 AI가 읽는다. 부모 폴더는 승인하지 않는다)
     extra_files: list[str] = field(default_factory=list)
     # 설정창 일반·화면 (2026-10-14). 기존 settings.json에 없으면 아래 기본값: 로그인 시 실행은 꺼짐, 시작하면 검색 창 표시,
-    # 시스템 테마, 큰 검색창은 그림 격자(이전 동작), 창 위치는 저장값 없음.
+    # 시스템 테마, 결과는 목록, 창 위치는 저장값 없음.
     launch_at_login: bool = False
     start_in_tray: bool = False
     theme: str = "system"
-    large_view: str = "grid"
-    window_small: list[int] = field(default_factory=list)   # x, y, 너비, 높이 (작은 검색창)
-    window_large: list[int] = field(default_factory=list)   # 큰 검색창
+    result_view: str = "list"
+    window_small: list[int] = field(default_factory=list)   # x, y, 너비, 높이 (미리보기를 닫은 검색 창)
+    window_large: list[int] = field(default_factory=list)   # 미리보기를 연 검색 창
     # 이름 목록 방식 (2026-10-15, ntfs.py): auto(USN으로 따라잡기, UAC 없음) | ntfs(처음 등록을 MFT로, 사용자가 누를 때만 UAC) | walk
     name_method: str = "auto"
 
@@ -110,7 +110,7 @@ class Settings:
                             launch_at_login=data.get("launch_at_login") is True,
                             start_in_tray=data.get("start_in_tray") is True,
                             theme=data.get("theme") if data.get("theme") in THEMES else "system",
-                            large_view=data.get("large_view") if data.get("large_view") in VIEWS else "grid",
+                            result_view=data.get("result_view") if data.get("result_view") in VIEWS else "list",
                             window_small=_rect(data.get("window_small")),
                             window_large=_rect(data.get("window_large")),
                             name_method=data.get("name_method") if data.get("name_method") in NAME_METHODS else "auto")
@@ -124,9 +124,6 @@ class Settings:
     def save(self, path: Path) -> None:
         """임시 파일에 쓴 뒤 바꿔 넣는다(prefs.atomic_write). 실패하면 OSError, 기존 settings.json은 그대로."""
         prefs.atomic_write(path, json.dumps(asdict(self), ensure_ascii=False, indent=2))
-
-
-TOO_LONG = "경로가 260자를 넘어 여기서 열 수 없습니다. 탐색기에서 상위 폴더부터 찾아 들어가세요."
 
 
 def _texts(data: dict, key: str) -> list[str]:
@@ -364,6 +361,28 @@ def content_note(info: dict) -> str:
     return f"분석을 마친 {searchable:,}개에서 찾았습니다."
 
 
+def thumb_key(hit, grid: bool = True) -> tuple[str, float] | None:
+    """작은 그림의 열쇠 (경로, 초). 그림과 영상만 있다. 영상은 처음 나온 순간의 장면. 이름으로만 찾은 그림은 내용을 분석하지
+    않은 파일일 수 있어, 사용자가 격자 보기를 골랐을 때만 연다."""
+    if getattr(hit, "source", "") == "name" and not grid:
+        return None
+    if hit.kind in ("image", "screenshot"):
+        return hit.path, 0.0
+    if hit.kind == "video" and getattr(hit, "moments", None):
+        return hit.path, shown_at(hit.moments[0], duration_of(hit))
+    return None
+
+
+def square_corners(window: QWidget) -> None:
+    """Windows 11이 창 모서리를 둥글게 깎지 않게 한다(DWMWA_WINDOW_CORNER_PREFERENCE = DONOTROUND). 다른 Windows에서는 하는 일이 없다."""
+    if sys.platform != "win32" or QGuiApplication.platformName() != "windows":
+        return
+    import ctypes
+
+    value = ctypes.c_int(1)
+    ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(int(window.winId())), 33, ctypes.byref(value), ctypes.sizeof(value))
+
+
 # EXE·창·트레이가 같은 벡터 원본을 사용한다.
 
 
@@ -380,19 +399,132 @@ def app_icon() -> QIcon:
 # 검색 창
 
 
+class StatusLine(QLabel):
+    """안내 문구. 결과 수처럼 오른쪽 위에 이미 보이는 말은 줄을 차지하지 않는다(quiet)."""
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        super().setText(text)
+        self.setVisible(bool(text))
+
+    def quiet(self, text: str) -> None:
+        super().setText(text)
+        self.hide()
+
+
+class FootButton(QPushButton):
+    """아래 줄의 글자 단추: 단축키는 진하게, 하는 일은 보조 글자로."""
+
+    def __init__(self, key: str, text: str):
+        super().__init__(f"{key}  {text}" if key else text)
+        self.key, self.word, self.colors = key, text, look.LIGHT
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAccessibleName(text)
+
+    def _parts(self) -> list[tuple[str, QFont]]:
+        return [(part, look.font(look.SMALL, bold)) for part, bold in ((self.key, True), (self.word, False)) if part]
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        parts = self._parts()
+        width = sum(QFontMetrics(font).horizontalAdvance(text) for text, font in parts) + 5 * (len(parts) - 1)
+        return QSize(width + 9 + (10 if self.menu() else 0), 22)
+
+    minimumSizeHint = sizeHint
+
+    def paintEvent(self, _event):  # noqa: N802
+        painter = QPainter(self)
+        ink, sub = QColor(self.colors.ink), QColor(self.colors.sub)
+        if not self.isEnabled():
+            sub.setAlpha(110)
+            ink = sub
+        if self.hasFocus():
+            painter.setPen(ink)
+            painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        x = 4
+        for text, font in self._parts():
+            painter.setFont(font)
+            painter.setPen(ink if text is self.key or self.underMouse() else sub)
+            painter.drawText(QRect(x, 0, self.width(), self.height()), Qt.AlignmentFlag.AlignVCenter, text)
+            x += QFontMetrics(font).horizontalAdvance(text) + 5
+        if self.menu():
+            paint_arrow(painter, x - 1, self.height() // 2, sub)
+
+
+def paint_arrow(painter: QPainter, x: int, middle: int, color: QColor) -> None:
+    """누르면 목록이 열린다는 표시 (폭 8)."""
+    painter.setPen(color)
+    for i in range(4):
+        painter.drawPoint(x + i, middle - 1 + i)
+        painter.drawPoint(x + 6 - i, middle - 1 + i)
+
+
+class Choice(QComboBox):
+    """안내 줄의 글자뿐인 고르기 칸."""
+
+    def __init__(self, name: str):
+        super().__init__()
+        self.colors = look.LIGHT
+        self.setAccessibleName(name)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.currentIndexChanged.connect(self.updateGeometry)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(QFontMetrics(look.font(look.SMALL)).horizontalAdvance(self.currentText()) + 24, 22)
+
+    minimumSizeHint = sizeHint
+
+    def paintEvent(self, _event):  # noqa: N802
+        painter = QPainter(self)
+        ink = QColor(self.colors.ink if self.underMouse() or self.hasFocus() else self.colors.sub)
+        if self.hasFocus():
+            painter.setPen(ink)
+            painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        painter.setFont(look.font(look.SMALL))
+        painter.setPen(ink)
+        painter.drawText(self.rect().adjusted(5, 0, -16, 0), Qt.AlignmentFlag.AlignVCenter, self.currentText())
+        paint_arrow(painter, self.width() - 13, self.height() // 2, ink)
+
+
+def search_words(text: str) -> list[str]:
+    """미리보기와 목록에서 노란색으로 표시할 단어: 검색이 실제로 찾는 단어와 같다."""
+    code = code_files.query_text(text)
+    if code is None:
+        return terms(text)
+    return [code.strip().removesuffix("()")] if code_files.identifier(code) else terms(code)
+
+
+def result_row(hit, both: bool, words: list[str]) -> Row:
+    """결과를 목록 한 줄로. 영상·녹음은 나온 순간을 막대로, 나머지는 찾은 문장이나 폴더를 둘째 줄에 둔다."""
+    path = Path(hit.path)
+    moments = getattr(hit, "moments", None) or None
+    where = f"{len(moments)}곳" if moments else place(hit)
+    detail, marks = "", None
+    context = getattr(hit, "context", None)
+    if context:
+        focus = code_line(hit)
+        detail = next((line.strip() for number, line in context if number == focus), context[0][1].strip())
+    elif hit.excerpt:
+        detail, marks = marked(hit.excerpt)
+    return Row(path.name or hit.path, badge(hit.path, "folder" if getattr(hit, "is_dir", False) else hit.kind),
+               " · ".join(t for t in ("이름·내용" if both else "", where) if t), detail or str(path.parent), not detail,
+               marks or find_words(detail, words), moments, duration_of(hit))
+
+
 class SearchWindow(QWidget):
+    """창 하나. 작게 시작하고, 사용자가 결과를 고르면 오른쪽에 미리보기를 붙여 넓어진다(expanded)."""
+
     query = Signal(int, str)          # 검색 서비스로 (AI 내용 검색)
     name_query = Signal(int, str)     # 이름 검색 서비스로 (엔진과 무관하게 늘 보낸다)
     analyze = Signal(str)             # 이름 결과의 '내용 분석' (그 파일만)
     open_folders = Signal()
     open_settings = Signal()
     hidden = Signal()                 # 창 크기·위치를 저장할 때
+    _thumb_jobs = Signal(object)
 
     def __init__(self):
         super().__init__()
         self.setWindowTitle("NoseOut 검색")
         self.setWindowIcon(app_icon())
-        self.resize(820, 540)
+        self.resize(*SMALL_SIZE)
         self.request = 0
         self.shown_request = 0
         self.engine_ready = False
@@ -403,110 +535,128 @@ class SearchWindow(QWidget):
         self.content_state = "idle"      # idle | waiting | done | error
         self.content_error = ""
         self.names_expanded = False
-        self.items: list[QTreeWidgetItem] = []   # self.hits와 같은 순서의 결과 줄 (그룹 머리 줄 제외)
-        self.nav: list[QTreeWidgetItem] = []     # ↑↓로 움직이는 줄: 결과 줄과 '더 보기' 줄
+        self.items: list = []            # self.hits와 같은 순서의 목록 줄 (그룹 머리 줄 제외)
+        self.nav: list = []              # ↑↓로 움직이는 줄: 결과 줄과 '더 보기' 줄
         self.text = ""
-        self.expanded = False
-        self._thumbnail_rows: list[int] = []
-        self.code_editor = ""          # 코드 결과를 열 편집기 (설정)
-        self.index_info: dict = {}     # 색인·작업 상태 (결과 없음 안내, App._update_jobs)
-        self.large_view = "grid"       # 큰 검색창을 열 때의 기본 보기 (설정 > 화면)
+        self.words: list[str] = []       # 노란색으로 표시할 단어
+        self.expanded = False            # 미리보기가 열려 있다
+        self.touched = False             # 사용자가 이 검색의 결과를 고른 적이 있다
+        self.picked: str | None = None   # 사용자가 고른 결과의 경로 (다시 그려도 유지)
+        self._wide_from: tuple | None = None     # 넓히기 전 자리와 넓힌 자리: 옮기지 않았으면 닫을 때 제자리로
+        self._placing = False            # 창 크기를 코드가 바꾸는 중
+        self.code_editor = ""            # 코드 결과를 열 편집기 (설정)
+        self.index_info: dict = {}       # 색인·작업 상태 (결과 없음 안내, App._update_jobs)
         self.geometries: dict[str, list[int]] = {"small": [], "large": []}   # 창을 닫을 때 저장, 다음 실행 때 복원
+        self._thumbs: dict[tuple, QPixmap | None] = {}      # 읽은 작은 그림 (None: 읽지 못했거나 읽는 중)
+        self._thumb_loader = None
+        self._thumb_number = 0
 
+        # 위: 검색 칸과 파일 수
         self.box = QLineEdit()
-        self.box.setPlaceholderText("찾고 싶은 것을 설명해 보세요  (예: 해변의 강아지 사진, INV-4821, code: 재시도 대기)")
+        self.box.setObjectName("query")
+        self.box.setPlaceholderText("찾고 싶은 것을 설명해 보세요")
+        self.box.setToolTip("예: 해변의 강아지 사진, INV-4821, code: 재시도 대기")
+        self.box.setAccessibleName("검색어")
         self.box.setClearButtonEnabled(True)
-        self.box.setMinimumHeight(36)
-        font = self.box.font()
-        font.setPointSize(12)
-        self.box.setFont(font)
-        self.status = QLabel("검색 엔진을 준비하는 중…")
-        self.status.setWordWrap(True)
+        self.count = QLabel()
+        self.count.setObjectName("sub")
+        top = QWidget()
+        top.setObjectName("top")
+        top_layout = QHBoxLayout(top)
+        top_layout.setContentsMargins(look.PAD, 13, look.PAD, 13)
+        top_layout.setSpacing(look.GAP)
+        top_layout.addWidget(self.box, 1)
+        top_layout.addWidget(self.count)
         self.notice = QLabel()
+        self.notice.setObjectName("notice")
         self.notice.setWordWrap(True)
+        self.notice.setContentsMargins(look.PAD, 8, look.PAD, 8)
         self.notice.hide()
-        # 이름 등록과 내용(AI) 분석의 진행·일시정지·완료를 따로 보여 준다
-        self.jobs = QLabel()
-        self.jobs.setWordWrap(True)
-        self.jobs.setEnabled(False)    # 흐린 글자(밝게·어둡게 모두)
-        self.jobs.hide()
 
-        self.table = QTreeWidget()
-        self.table.setHeaderLabels(["이름", "종류", "위치", "폴더", "일치"])
-        self.table.setRootIsDecorated(False)
-        self.table.setUniformRowHeights(True)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        header = self.table.header()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column in (1, 2):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
-        header.resizeSection(3, 260)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        self.grid = QListWidget()
-        self.grid.setViewMode(QListWidget.ViewMode.IconMode)
-        self.grid.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self.grid.setMovement(QListWidget.Movement.Static)
-        self.grid.setIconSize(QSize(160, 120))
-        self.grid.setGridSize(QSize(210, 170))
-        self.grid.setWordWrap(True)
-        self.grid.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.views = QStackedWidget()
-        self.views.addWidget(self.table)
-        self.views.addWidget(self.grid)
-        self.kind_filter = QComboBox()
+        # 안내 문구, 종류 필터, 보기
+        self.status = StatusLine()
+        self.status.setObjectName("sub")
+        self.status.setWordWrap(True)
+        self.status.setText("검색 엔진을 준비하는 중…")
+        self.kind_filter = Choice("파일 종류")
         self.kind_filter.addItem("모든 파일", None)
         self.kind_filter.addItem("그림·스크린샷", {"image", "screenshot"})
         for kind, label in KIND_LABELS.items():
             self.kind_filter.addItem(label, {kind})
-        self.view_mode = QComboBox()
-        self.view_mode.addItems(["그림 격자", "파일 목록"])
-        self.large_controls = QWidget()
-        controls = QHBoxLayout(self.large_controls)
-        controls.setContentsMargins(0, 0, 0, 0)
-        controls.addWidget(QLabel("파일 종류"))
-        controls.addWidget(self.kind_filter)
-        controls.addStretch(1)
-        controls.addWidget(QLabel("보기"))
-        controls.addWidget(self.view_mode)
-        self.large_controls.hide()
-        self.detail = QLabel()
-        self.detail.setWordWrap(True)
-        self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.detail.setMinimumHeight(40)
+        self.view_mode = Choice("보기")
+        for key, label in VIEWS.items():
+            self.view_mode.addItem(label, key)
+        tools = QWidget()
+        tools.setObjectName("tools")
+        tools_layout = QHBoxLayout(tools)
+        tools_layout.setContentsMargins(look.PAD, 5, look.PAD - 4, 5)
+        tools_layout.setSpacing(4)
+        tools_layout.addWidget(self.status, 1)
+        tools_layout.addStretch(0)
+        tools_layout.addWidget(self.kind_filter, 0, Qt.AlignmentFlag.AlignTop)
+        tools_layout.addWidget(self.view_mode, 0, Qt.AlignmentFlag.AlignTop)
 
-        self.open_button = QPushButton("열기  (Enter)")
-        self.reveal_button = QPushButton("폴더에서 보기  (Ctrl+Enter)")
-        self.folders_button = QPushButton("검색 폴더…")
-        self.settings_button = QPushButton("설정…")
-        self.menu_button = QPushButton("메뉴")
-        self.analyze_button = QPushButton("내용 분석")
+        # 가운데: 결과(목록이나 격자)와 미리보기
+        self.list = ResultList()
+        self.list.setAccessibleName("검색 결과")
+        self.grid = ResultList(tiles=True)
+        self.grid.setAccessibleName("검색 결과")
+        self.views = QStackedWidget()
+        self.views.addWidget(self.list)
+        self.views.addWidget(self.grid)
+        self.preview = Preview()
+        self.preview.hide()
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        body.addWidget(self.views, 2)
+        body.addWidget(self.preview, 3)
+
+        # 이름 등록과 내용(AI) 분석의 진행·일시정지·완료를 따로 보여 준다
+        self.jobs = QLabel()
+        self.jobs.setObjectName("jobs")
+        self.jobs.setWordWrap(True)
+        self.jobs.setContentsMargins(look.PAD, 6, look.PAD, 6)
+        self.jobs.hide()
+
+        # 아래: 할 수 있는 일
+        self.open_button = FootButton("Enter", "열기")
+        self.reveal_button = FootButton("Ctrl+Enter", "폴더에서 보기")
+        self.analyze_button = FootButton("", "내용 분석")
         self.analyze_button.setToolTip("분석 범위 밖의 이 파일만 내용 분석에 추가합니다(폴더 전체는 추가하지 않음).")
-        self.analyze_button.setEnabled(False)
         self.analyzable = lambda hit: False      # 앱이 정한다: 분석 범위 밖이고 분석할 수 있는 이름 결과인가
-        self.large_button = QPushButton("큰 검색창")
-        for button in (self.open_button, self.reveal_button):
-            button.setEnabled(False)
-        buttons = QHBoxLayout()
-        buttons.addWidget(self.open_button)
-        buttons.addWidget(self.reveal_button)
-        buttons.addWidget(self.analyze_button)
-        buttons.addStretch(1)
-        buttons.addWidget(self.large_button)
-        # 작은 검색창(820px)에 버튼이 넘치지 않게 '검색 폴더…'는 메뉴로 옮겼다(설정 > 검색 범위와 같은 화면)
-        self.folders_button.hide()
-        buttons.addWidget(self.settings_button)
-        buttons.addWidget(self.menu_button)
+        self.settings_button = FootButton("", "설정…")
+        self.menu_button = FootButton("", "메뉴")
+        self.close_button = FootButton("Esc", "미리보기 닫기")
+        self.close_button.hide()
+        foot = QWidget()
+        foot.setObjectName("foot")
+        foot_layout = QHBoxLayout(foot)
+        foot_layout.setContentsMargins(look.PAD - 4, 5, look.PAD - 4, 5)
+        foot_layout.setSpacing(8)
+        for button in (self.open_button, self.reveal_button, self.analyze_button):
+            foot_layout.addWidget(button)
+        foot_layout.addStretch(1)
+        for button in (self.settings_button, self.menu_button, self.close_button):
+            foot_layout.addWidget(button)
+        self.foot_buttons = (self.open_button, self.reveal_button, self.analyze_button, self.settings_button,
+                             self.menu_button, self.close_button)
 
-        layout = QVBoxLayout(self)
-        layout.addWidget(self.box)
-        layout.addWidget(self.status)
-        layout.addWidget(self.jobs)
+        # 색은 page 안에만 건다: 설정 창은 이 창을 부모로 두지만 page 밖이라 바뀌지 않는다
+        self.page = QWidget()
+        self.page.setObjectName("page")
+        layout = QVBoxLayout(self.page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(top)
         layout.addWidget(self.notice)
-        layout.addWidget(self.large_controls)
-        layout.addWidget(self.views, 1)
-        layout.addWidget(self.detail)
-        layout.addLayout(buttons)
+        layout.addWidget(tools)
+        layout.addLayout(body, 1)
+        layout.addWidget(self.jobs)
+        layout.addWidget(foot)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.page)
+        self._set_buttons(None)
 
         self.debounce = QTimer(self)
         self.debounce.setSingleShot(True)
@@ -514,25 +664,54 @@ class SearchWindow(QWidget):
         self.debounce.timeout.connect(self._send)
         self.box.textChanged.connect(lambda _: self.debounce.start())
         self.box.returnPressed.connect(self.open_selected)
-        self.table.itemActivated.connect(lambda *_: self.open_selected())
-        self.table.currentItemChanged.connect(self._selected)
+        for view in (self.list, self.grid):
+            view.itemActivated.connect(lambda *_: self.open_selected())
+            view.picked.connect(self.pick)
+            view.stepped.connect(self.move_selection)
+            view.verticalScrollBar().valueChanged.connect(lambda _: self._thumb_timer.start())
+        self.list.currentRowChanged.connect(self._list_selected)
         self.grid.currentRowChanged.connect(self._grid_selected)
-        self.grid.itemActivated.connect(lambda *_: self.open_selected())
-        self.large_button.clicked.connect(lambda: self.set_expanded(not self.expanded))
         self.view_mode.currentIndexChanged.connect(self._view_changed)
         self.kind_filter.currentIndexChanged.connect(self._filter_changed)
+        self.preview.open_requested.connect(self.open_selected)
         self.open_button.clicked.connect(self.open_selected)
         self.analyze_button.clicked.connect(self._analyze_clicked)
         self.reveal_button.clicked.connect(self.reveal_selected)
-        self.folders_button.clicked.connect(self.open_folders)
         self.settings_button.clicked.connect(self.open_settings)
-        QShortcut(QKeySequence("Ctrl+Return"), self, self.reveal_selected)
-        QShortcut(QKeySequence("Ctrl+Enter"), self, self.reveal_selected)
-        QShortcut(QKeySequence("Escape"), self, self.hide)
+        self.close_button.clicked.connect(self.close_preview)
+        for keys, action in (("Ctrl+Return", self.reveal_selected), ("Ctrl+Enter", self.reveal_selected),
+                             ("Escape", self.escape), ("Ctrl+P", self.preview.media.toggle),
+                             ("Alt+Right", lambda: self.preview.media.step(1)),
+                             ("Alt+Left", lambda: self.preview.media.step(-1))):
+            QShortcut(QKeySequence(keys), self, action)
         self.box.installEventFilter(self)
-        self.thumbnails = QTimer(self)
-        self.thumbnails.setInterval(0)
-        self.thumbnails.timeout.connect(self._load_thumbnail)
+        self._thumb_timer = QTimer(self)
+        self._thumb_timer.setSingleShot(True)
+        self._thumb_timer.setInterval(60)
+        self._thumb_timer.timeout.connect(self._ask_thumbs)
+        # PySide가 먼저 지우지 않게 붙들어 둔다 (look.high_contrast)
+        self._hints = QGuiApplication.styleHints()
+        self._accessibility = self._hints.accessibility()
+        self._hints.colorSchemeChanged.connect(self.restyle)
+        self._accessibility.contrastPreferenceChanged.connect(self.restyle)
+        self.restyle()
+
+    # 모양
+
+    def restyle(self, *_args) -> None:
+        """밝게·어둡게·고대비가 바뀔 때."""
+        self.colors = look.current()
+        self.page.setFont(look.font())
+        self.page.setStyleSheet(look.sheet(self.colors))
+        for widget in (*self.foot_buttons, self.kind_filter, self.view_mode):
+            widget.colors = self.colors
+            widget.update()
+        self.preview.paint_with(self.colors)
+        self._repaint_rows()
+
+    def _repaint_rows(self) -> None:
+        for view in (self.list, self.grid):
+            view.paint_with(self.colors, self.touched)
 
     # 검색
 
@@ -541,6 +720,8 @@ class SearchWindow(QWidget):
         self.request += 1
         self.names_expanded = False
         self.name_hits, self.content_hits, self.content_error = [], [], ""
+        if text != self.text:            # 새 검색: 고른 것이 없는 상태로 돌아간다. 같은 검색을 다시 보내면 고른 줄을 지킨다
+            self.touched, self.picked = False, None
         if not text:
             self.content_state = "idle"
             self.show_results(self.request, "", [])
@@ -589,68 +770,49 @@ class SearchWindow(QWidget):
 
     def _render(self, text: str) -> None:
         selected = self.current_hit()
-        keep = os.path.normcase(selected.path) if selected is not None else None
+        keep = self.picked or (os.path.normcase(selected.path) if selected is not None else None)
         names_shown, content, both, hidden = merge(self.name_hits, self.content_hits, self.names_expanded)
         self.hits = names_shown + content
-        self.thumbnails.stop()
-        self._thumbnail_rows.clear()
+        self.words = search_words(text)
+        scrolled = [view.verticalScrollBar().value() for view in (self.list, self.grid)]
+        self._drop_thumb_jobs()
         # 줄 목록을 먼저 비운다: 격자를 지우는 동안 격자가 옛 줄 번호로 선택 신호를 보내면 이미 지운 목록 줄을 고르려 했다
         self.items, self.nav = [], []
         self.grid.clear()
-        self.table.clear()
+        self.list.clear()
         code = code_files.query_text(text)
 
-        def group(title: str) -> QTreeWidgetItem:
-            head = QTreeWidgetItem([title])
-            head.setFlags(Qt.ItemFlag.ItemIsEnabled)     # 고를 수 없는 머리 줄
-            font = head.font(0)
-            font.setBold(True)
-            head.setFont(0, font)
-            self.table.addTopLevelItem(head)
-            head.setFirstColumnSpanned(True)
-            head.setExpanded(True)
-            return head
-
-        def add(parent: QTreeWidgetItem, hit, match: str) -> None:
-            path = Path(hit.path)
-            item = QTreeWidgetItem([path.name, kind_label(hit), place(hit), str(path.parent), match])
-            item.setToolTip(0, str(path))
-            item.setToolTip(3, str(path.parent))
-            item.setData(0, Qt.ItemDataRole.UserRole, len(self.items))
-            parent.addChild(item)
+        def add(hit) -> None:
+            row = result_row(hit, os.path.normcase(hit.path) in both, self.words)
+            row.thumb = self._thumbs.get(thumb_key(hit))
+            tip = f"{hit.path}\n{kind_label(hit)}" + (f", {place(hit)}" if place(hit) else "")
+            item = self.list.add(row, len(self.items), tip)
             self.items.append(item)
             self.nav.append(item)
-            icon = QStyle.StandardPixmap.SP_DirIcon if getattr(hit, "is_dir", False) else QStyle.StandardPixmap.SP_FileIcon
-            tile = QListWidgetItem(self.style().standardIcon(icon), f"{path.name}\n{kind_label(hit)}  {place(hit)}")
-            tile.setToolTip(str(path))
-            self.grid.addItem(tile)
-            if hit.kind in ("image", "screenshot"):
-                self._thumbnail_rows.append(self.grid.count() - 1)
+            self.grid.add(row, len(self.items) - 1, tip)
 
         if names_shown:
-            head = group(f"이름 일치 · {len(names_shown) + hidden}개")
+            self.list.add(Row(f"이름 일치 · {len(names_shown) + hidden}개"), HEAD)
             for hit in names_shown:
-                add(head, hit, "이름")
+                add(hit)
             if hidden:
-                more = QTreeWidgetItem([f"이름 일치 {hidden}개 더 보기 (Enter)"])
-                more.setData(0, Qt.ItemDataRole.UserRole, -1)
-                head.addChild(more)
-                more.setFirstColumnSpanned(True)
-                self.nav.append(more)
+                self.nav.append(self.list.add(Row(f"이름 일치 {hidden}개 더 보기 (Enter)"), MORE))
         waiting = {"waiting": "찾는 중…" if self.engine_ready else "검색 엔진 준비 중",
                    "error": "사용할 수 없음"}.get(self.content_state)
-        if content or (names_shown and waiting):
+        if names_shown and (content or waiting):       # 내용 결과뿐이면 제목 줄 없이 바로 보인다
             label = "코드" if code is not None else "내용"
-            head = group(f"{label} · {len(content)}개" if content else f"{label} · {waiting}")
-            for hit in content:
-                add(head, hit, "이름·내용" if os.path.normcase(hit.path) in both else "내용")
+            self.list.add(Row(f"{label} · {len(content)}개" if content else f"{label} · {waiting}"), HEAD)
+        for hit in content:
+            add(hit)
 
         name_count = len(names_shown) + hidden
+        total = name_count + len(content)
+        self.count.setText(f"파일 {total:,}개" if total else "")
         if content and code is not None:
-            self.status.setText(f"코드 결과 {len(content)}개")
+            self.status.quiet(f"코드 결과 {len(content)}개")
         elif content:
-            self.status.setText(f"이름 일치 {name_count}개 · 내용 결과 {len(content)}개" if name_count
-                                else f"결과 {len(content)}개")
+            self.status.quiet(f"이름 일치 {name_count}개 · 내용 결과 {len(content)}개" if name_count
+                              else f"결과 {len(content)}개")
         elif code == "":
             self.status.setText("'code:' 뒤에 찾을 코드를 이름이나 설명으로 쓰세요. (예: code: retry with backoff)")
         elif code is not None:
@@ -664,17 +826,23 @@ class SearchWindow(QWidget):
             self.status.setText(f"이름 일치 {name_count}개 · {tail}")
         elif self.content_state == "done" or not text:
             self.status.setText(self.empty_text() if text else "")
+        # 이름 결과를 보다가 내용 결과가 도착해도 고른 줄을 유지한다
+        found = next((i for i, h in enumerate(self.hits) if os.path.normcase(h.path) == keep), -1)
+        if self.touched and found < 0 and self.picked is not None and self.content_state != "waiting":
+            self.touched, self.picked = False, None      # 고른 파일이 결과에서 빠졌다
         if self.hits:
-            # 이름 결과를 보다가 내용 결과가 도착해도 고른 줄을 유지한다
-            target = next((i for i, h in enumerate(self.hits) if os.path.normcase(h.path) == keep), 0)
-            self.table.setCurrentItem(self.items[target])
-            self.grid.setCurrentRow(target)
-        else:
-            self._show_detail(None)
-        for button in (self.open_button, self.reveal_button):
-            button.setEnabled(bool(self.hits))
-        if self.views.currentWidget() is self.grid and self._thumbnail_rows:
-            self.thumbnails.start()
+            self._select(max(found, 0))
+        self._repaint_rows()
+        self._set_buttons(self.current_hit())
+        for view, value in zip((self.list, self.grid), scrolled):
+            if found >= 0:
+                view.verticalScrollBar().setValue(value)
+        if self.expanded:
+            if self.picked is None:
+                self.preview.clear()
+            elif found >= 0:
+                self.preview.show_hit(self.hits[found], self._preview_words(self.hits[found]))
+        self._thumb_timer.start()
 
     def empty_text(self) -> str:
         note = content_note(self.index_info) if self.engine_ready else ""
@@ -686,37 +854,126 @@ class SearchWindow(QWidget):
         self.jobs.setText(text)
         self.jobs.setVisible(bool(text))
 
-    def set_expanded(self, expanded: bool) -> None:
-        entering = expanded and not self.expanded
-        self.expanded = expanded
-        self.large_controls.setVisible(expanded)
-        self.large_button.setText("작은 검색창" if expanded else "큰 검색창")
-        self.apply_geometry()
-        if not expanded:
-            self.kind_filter.setCurrentIndex(0)
-        if entering:
-            self.view_mode.setCurrentIndex(0 if self.large_view == "grid" else 1)
-        self._view_changed()
+    # 고르기와 미리보기
 
-    # 창 크기·위치: 작은·큰 검색창을 따로 저장한다. 모니터 구성이 바뀌어 저장한 자리가 화면 밖이면 보이는 곳으로 옮긴다.
+    def pick(self) -> None:
+        """사용자가 지금 줄을 골랐다: 미리보기를 연다. 검색 결과가 저절로 뜬 것만으로는 부르지 않는다."""
+        if self.list.currentItem() is not None and self.views.currentWidget() is self.list \
+                and self.list.currentItem().data(INDEX) == MORE:
+            self.touched, self.picked = True, None
+            self._repaint_rows()
+            if self.expanded:
+                self.preview.clear()
+            return
+        hit = self.current_hit()
+        if hit is None:
+            return
+        self.touched, self.picked = True, os.path.normcase(hit.path)
+        self._repaint_rows()
+        self.open_preview()
+        self.preview.show_hit(hit, self._preview_words(hit))
+
+    def _preview_words(self, hit) -> list[str]:
+        """검색어 단어에, 발췌에서 표시된 글자를 더한다: 어미가 달라도("running"과 "run") 실제로 맞은 단어가 표시된다."""
+        text, marks = marked(hit.excerpt or "")
+        return list(dict.fromkeys([*self.words, *(text[start:start + size] for start, size in marks)]))
+
+    def move_selection(self, step: int) -> None:
+        """↑↓. 아직 고르지 않았으면 Enter로 열릴 줄(첫 결과)부터 고른다."""
+        if not self.nav:
+            return
+        if self.views.currentWidget() is self.grid:
+            row = self.grid.currentRow() + (step if self.touched else 0)
+            self._select(max(0, min(len(self.hits) - 1, row)))
+        else:
+            # 목록: 결과 줄과 '더 보기' 줄 사이를 움직인다(그룹 머리 줄은 건너뛴다)
+            current = self.list.currentItem()
+            at = next((i for i, item in enumerate(self.nav) if item is current), 0) + (step if self.touched else 0)
+            at = max(0, min(len(self.nav) - 1, at))
+            self.list.setCurrentItem(self.nav[at])
+            if at == 0:
+                self.list.scrollToTop()          # 첫 줄 위의 묶음 제목까지 보이게
+        self.pick()
+
+    def _select(self, row: int) -> None:
+        self.list.setCurrentItem(self.items[row])
+        self.grid.setCurrentRow(row)
+
+    def open_preview(self) -> None:
+        if self.expanded:
+            return
+        self._remember_geometry()
+        self.expanded = True
+        if self.windowState() == Qt.WindowState.WindowNoState:
+            home = self.geometry()
+            small = [home.x(), home.y(), home.width(), home.height()]
+            wide, tall = (self.geometries["large"] or [0, 0, *LARGE_SIZE])[2:]
+            rect = prefs.fit_rect([small[0], small[1], max(wide, small[2] + look.PREVIEW_LEAST), max(tall, small[3])],
+                                  screen_rects(), LARGE_SIZE)
+            self._place(rect)
+            self._wide_from = (small, rect[:2])
+        self.preview.show()
+        self.close_button.show()
+
+    def close_preview(self) -> None:
+        """미리보기를 닫고 다시 작게. 검색어, 고른 줄, 목록 위치는 그대로다."""
+        if not self.expanded:
+            return
+        if self.preview.isAncestorOf(QApplication.focusWidget() or self):
+            self.box.setFocus()
+        self._remember_geometry()
+        self.preview.clear()
+        self.preview.hide()
+        self.close_button.hide()
+        for widget in (self.close_button.parentWidget(), self.page, self):
+            widget.layout().invalidate()       # 미리보기가 있을 때의 최소 크기를 버려야 원래 크기까지 작아진다
+            widget.layout().activate()
+        self.expanded = False
+        if self.windowState() == Qt.WindowState.WindowNoState and self._wide_from is not None:
+            small, placed = self._wide_from
+            if (self.x_y()) != tuple(placed):       # 넓은 동안 옮겼으면 옮긴 자리에서 작아진다
+                small = [*self.x_y(), *small[2:]]
+            small = list(prefs.fit_rect(small, screen_rects(), SMALL_SIZE))
+            self._place(small)
+            self.geometries["small"] = small
+        self._wide_from = None
+
+    def escape(self) -> None:
+        self.close_preview() if self.expanded else self.hide()
+
+    # 창 크기·위치: 작을 때와 넓을 때를 따로 저장한다. 모니터 구성이 바뀌어 저장한 자리가 화면 밖이면 보이는 곳으로 옮긴다.
+
+    def x_y(self) -> tuple[int, int]:
+        return self.geometry().x(), self.geometry().y()
+
+    def _place(self, rect) -> None:
+        self._placing = True
+        try:
+            self.setGeometry(*rect)
+        finally:
+            self._placing = False
 
     def apply_geometry(self) -> None:
-        mode = "large" if self.expanded else "small"
-        default = LARGE_SIZE if self.expanded else SMALL_SIZE
-        saved = self.geometries.get(mode)
+        """시작할 때: 저장한 작은 창의 자리. 사용자가 바꾸지 않은 옛 기본 크기는 새 기본 크기로."""
+        for name, new in (("small", SMALL_SIZE), ("large", LARGE_SIZE)):
+            rect = self.geometries.get(name)
+            if rect and rect[2:] in OLD_SIZES:
+                self.geometries[name] = [*rect[:2], *new]
+        saved = self.geometries.get("small")
         if saved:
-            self.setGeometry(*prefs.fit_rect(saved, screen_rects(), default))
+            self._place(prefs.fit_rect(saved, screen_rects(), SMALL_SIZE))
         else:
-            self.resize(*default)
+            self.resize(*SMALL_SIZE)
 
     def reset_geometry(self) -> None:
         """설정 > 화면의 기본값: 저장한 크기·위치를 지우고 기본 크기로 화면 가운데에 둔다."""
+        self.close_preview()
         self.geometries = {"small": [], "large": []}
-        self.setGeometry(*prefs.fit_rect([], screen_rects(), LARGE_SIZE if self.expanded else SMALL_SIZE))
+        self._place(prefs.fit_rect([], screen_rects(), SMALL_SIZE))
 
     def _remember_geometry(self, hiding: bool = False) -> None:
         # 숨기는 중(hideEvent)에는 isVisible이 이미 거짓이다: 옮기지 않고 닫아도 지금 자리를 남긴다
-        if (hiding or self.isVisible()) and self.windowState() == Qt.WindowState.WindowNoState:
+        if (hiding or self.isVisible()) and not self._placing and self.windowState() == Qt.WindowState.WindowNoState:
             g = self.geometry()
             self.geometries["large" if self.expanded else "small"] = [g.x(), g.y(), g.width(), g.height()]
 
@@ -727,24 +984,26 @@ class SearchWindow(QWidget):
     def resizeEvent(self, event):  # noqa: N802
         super().resizeEvent(event)
         self._remember_geometry()
+        self._thumb_timer.start()
+
+    def showEvent(self, event):  # noqa: N802
+        super().showEvent(event)
+        square_corners(self)
 
     def hideEvent(self, event):  # noqa: N802
         if not event.spontaneous():     # 최소화(시스템이 숨김)는 크기·위치를 바꾸지 않는다
             self._remember_geometry(hiding=True)
+            self.close_preview()        # 재생을 멈추고 파일을 놓는다. 다음에는 작게 열린다
+            self._drop_thumb_jobs()
         super().hideEvent(event)
         self.hidden.emit()
 
     def _view_changed(self, *_args) -> None:
-        row = self.grid.currentRow() if self.views.currentWidget() is self.grid else self._row(self.table.currentItem())
-        use_grid = self.expanded and self.view_mode.currentIndex() == 0
-        self.views.setCurrentWidget(self.grid if use_grid else self.table)
+        row = self.grid.currentRow() if self.views.currentWidget() is self.grid else self._row(self.list.currentItem())
+        self.views.setCurrentWidget(self.grid if self.view_mode.currentData() == "grid" else self.list)
         if 0 <= row < len(self.hits):
-            self.grid.setCurrentRow(row)
-            self.table.setCurrentItem(self.items[row])
-        if use_grid and self._thumbnail_rows:
-            self.thumbnails.start()
-        else:
-            self.thumbnails.stop()
+            self._select(row)
+        self._thumb_timer.start()
 
     def _filter_changed(self, *_args) -> None:
         self.invalidate_results()
@@ -753,24 +1012,51 @@ class SearchWindow(QWidget):
     def invalidate_results(self) -> None:
         self.request += 1
         self.name_hits, self.content_state = [], "idle"
+        self.touched, self.picked = False, None
         self.show_results(self.request, "", [])
 
-    def _load_thumbnail(self) -> None:
-        if not self._thumbnail_rows:
-            self.thumbnails.stop()
+    # 작은 그림: 보이는 줄만 다른 스레드에서 읽는다
+
+    def _drop_thumb_jobs(self) -> None:
+        """읽는 중이거나 기다리는 것을 버린다. 읽지 못한 표시로 남기지 않아 다음에 보일 때 다시 읽는다."""
+        self._thumb_number += 1
+        self._thumb_timer.stop()
+        if self._thumb_loader is not None:
+            self._thumb_loader.latest = self._thumb_number
+        self._thumbs_asked: set = set()
+
+    def _ask_thumbs(self) -> None:
+        view = self.views.currentWidget()
+        if not self.isVisible() or not self.hits:
             return
-        row = self._thumbnail_rows.pop(0)
-        hit = self.hits[row]
-        if not scope.readable_file(hit.path):
-            return
-        reader = QImageReader(hit.path)
-        reader.setAutoTransform(True)
-        size = reader.size()
-        if size.isValid():
-            reader.setScaledSize(size.scaled(QSize(160, 120), Qt.AspectRatioMode.KeepAspectRatio))
-        image = reader.read()
-        if not image.isNull():
-            self.grid.item(row).setIcon(QIcon(QPixmap.fromImage(image)))
+        shown = view.viewport().rect()
+        rows = [(i, self.hits[i]) for i in range(len(self.hits))
+                if (self.items[i] if view is self.list else self.grid.item(i)) is not None
+                and shown.intersects(view.visualItemRect(self.items[i] if view is self.list else self.grid.item(i)))]
+        for _, hit in rows:
+            key = thumb_key(hit, view is self.grid)
+            if key is None or key in self._thumbs or key in self._thumbs_asked:
+                continue
+            if self._thumb_loader is None:
+                self._thumb_thread, self._thumb_loader = start_loader(self)
+                self._thumb_loader.latest = self._thumb_number
+                self._thumb_jobs.connect(self._thumb_loader.load)
+                self._thumb_loader.ready.connect(self._thumb_ready)
+            self._thumbs_asked.add(key)
+            self._thumb_jobs.emit(Job(self._thumb_number, "still" if hit.kind == "video" else "picture", hit.path,
+                                      QSize(*look.TILE_PICTURE) * 2, second=key[1], key=key))
+
+    def _thumb_ready(self, answer) -> None:
+        if len(self._thumbs) > 400:
+            self._thumbs.clear()
+        pixmap = QPixmap.fromImage(answer.image) if answer.image is not None else None
+        self._thumbs[answer.job.key] = pixmap
+        for i, hit in enumerate(self.hits):
+            if pixmap is not None and thumb_key(hit) == answer.job.key:
+                for item in (self.items[i], self.grid.item(i)):
+                    row = item.data(ROW)
+                    row.thumb = pixmap
+                    item.setData(ROW, row)
 
     def show_error(self, request: int, message: str) -> None:
         """내용 검색의 문제(엔진 시작 실패 -1, 버전이 다른 색인 등). 이름 결과는 그대로 둔다."""
@@ -784,44 +1070,52 @@ class SearchWindow(QWidget):
 
     @staticmethod
     def _row(item) -> int:
-        value = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+        value = item.data(INDEX) if item is not None else None
         return value if isinstance(value, int) else -1
 
-    def _selected(self, current, _previous) -> None:
-        row = self._row(current)
+    def _list_selected(self, _row: int) -> None:
+        row = self._row(self.list.currentItem())
         if row >= 0:
             self.grid.setCurrentRow(row)
-        self._show_detail(self.current_hit())
+        self._set_buttons(self.current_hit())
 
     def _grid_selected(self, row: int) -> None:
         if 0 <= row < len(self.items):      # 다시 그리는 중(줄 목록이 아직 비어 있음)에는 건너뛴다
-            self.table.setCurrentItem(self.items[row])
-        self._show_detail(self.current_hit())
+            self.list.setCurrentItem(self.items[row])
+        self._set_buttons(self.current_hit())
 
     def _analyze_clicked(self) -> None:
         hit = self.current_hit()
         if hit is not None and self.analyzable(hit):
             self.analyze.emit(hit.path)
 
-    def _show_detail(self, hit) -> None:
-        self.analyze_button.setEnabled(hit is not None and bool(self.analyzable(hit)))
-        code = hit is not None and getattr(hit, "context", None)
-        self.detail.setFont(code_font() if code else self.font())
-        self.detail.setText(excerpt_text(hit) if hit else "")
+    def _set_buttons(self, hit) -> None:
+        for button in (self.open_button, self.reveal_button):
+            button.setEnabled(hit is not None)
+        can = hit is not None and bool(self.analyzable(hit))
+        self.analyze_button.setEnabled(can)
+        self.analyze_button.setVisible(can)
 
     def current_hit(self):
-        if self.views.currentWidget() is self.grid:
-            row = self.grid.currentRow()
-            return self.hits[row] if 0 <= row < len(self.hits) else None
-        index = self._row(self.table.currentItem())
+        index = self.grid.currentRow() if self.views.currentWidget() is self.grid else self._row(self.list.currentItem())
         return self.hits[index] if 0 <= index < len(self.hits) else None
+
+    def set_view(self, view: str) -> None:
+        self.view_mode.setCurrentIndex(max(0, self.view_mode.findData(view)))
+
+    def shutdown(self) -> None:
+        """앱을 끝낼 때: 미리보기와 작은 그림을 읽던 스레드를 끝낸다."""
+        self.preview.shutdown()
+        self._drop_thumb_jobs()
+        if self._thumb_loader is not None:
+            self._thumb_thread.quit()
+            self._thumb_thread.wait(5000)
 
     # 결과 열기
 
     def open_selected(self) -> None:
-        current = self.table.currentItem()
-        if self.views.currentWidget() is self.table and current is not None and current.parent() is not None \
-                and self._row(current) == -1:
+        if self.views.currentWidget() is self.list and self.list.currentItem() is not None \
+                and self._row(self.list.currentItem()) == MORE:
             self.names_expanded = True       # '이름 일치 더 보기' 줄
             self._render(self.text)
             return
@@ -874,21 +1168,10 @@ class SearchWindow(QWidget):
     # 키보드: 검색 칸에서 ↑↓로 결과를 고른다 (원본 패널과 같음)
 
     def eventFilter(self, watched, event):  # noqa: N802
-        from PySide6.QtCore import QEvent
-
-        if watched is self.box and event.type() == QEvent.Type.KeyPress and self.hits:
-            if event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up):
-                step = 1 if event.key() == Qt.Key.Key_Down else -1
-                if self.views.currentWidget() is self.grid:
-                    row = max(0, min(len(self.hits) - 1, self.grid.currentRow() + step))
-                    self.table.setCurrentItem(self.items[row])
-                    self.grid.setCurrentRow(row)
-                    return True
-                # 목록: 결과 줄과 '더 보기' 줄 사이를 움직인다(그룹 머리 줄은 건너뛴다)
-                current = self.table.currentItem()
-                at = self.nav.index(current) if current in self.nav else -1
-                self.table.setCurrentItem(self.nav[max(0, min(len(self.nav) - 1, at + step))])
-                return True
+        if watched is self.box and event.type() == QEvent.Type.KeyPress and self.hits \
+                and event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up) and not event.modifiers() & Qt.KeyboardModifier.AltModifier:
+            self.move_selection(1 if event.key() == Qt.Key.Key_Down else -1)
+            return True
         return super().eventFilter(watched, event)
 
     def summon(self) -> None:
@@ -1406,9 +1689,9 @@ class FoldersDialog(QWidget):
 
 
 GENERAL_DEFAULTS = {"hotkey": hotkey.DEFAULT, "launch_at_login": False, "start_in_tray": False}
-DISPLAY_DEFAULTS = {"theme": "system", "large_view": "grid", "reset_window": False}
+DISPLAY_DEFAULTS = {"theme": "system", "result_view": "list", "reset_window": False}
 FIELD_LABELS = {"hotkey": "검색 창 단축키", "launch_at_login": "Windows 로그인 시 실행", "start_in_tray": "앱 시작 시",
-                "theme": "테마", "large_view": "큰 검색창 기본 보기", "reset_window": "검색창 크기·위치"}
+                "theme": "테마", "result_view": "검색 결과 기본 보기", "reset_window": "검색창 크기·위치"}
 
 
 def field_text(key: str, value) -> str:
@@ -1418,7 +1701,7 @@ def field_text(key: str, value) -> str:
         return "트레이에서 시작" if value else "검색 창 표시"
     if key == "theme":
         return THEMES.get(value, value)
-    if key == "large_view":
+    if key == "result_view":
         return VIEWS.get(value, value)
     if key == "reset_window":
         return "기본 크기·화면 가운데로 초기화" if value else "저장한 크기·위치 유지"
@@ -1485,11 +1768,11 @@ class SettingsDialog(QDialog):
         self.view_box = QComboBox()
         for key, label in VIEWS.items():
             self.view_box.addItem(label, key)
-        display_form.addRow("큰 검색창 기본 보기", self.view_box)
+        display_form.addRow("검색 결과 기본 보기", self.view_box)
         self.reset_window_box = QCheckBox("적용할 때 검색창 크기·위치를 기본으로 초기화")
         display_form.addRow("검색창 크기·위치", self.reset_window_box)
-        window_note = QLabel("작은·큰 검색창의 크기와 위치는 창을 닫을 때 저장되고 다음 실행 때 복원됩니다. 모니터 구성이 바뀌어 "
-                             "저장한 자리가 화면 밖이면 보이는 곳으로 옮깁니다. 작은 검색창은 늘 파일 목록입니다.")
+        window_note = QLabel("검색 창의 크기와 위치는 미리보기를 닫았을 때와 열었을 때를 따로 저장하고 다음 실행 때 복원합니다. "
+                             "모니터 구성이 바뀌어 저장한 자리가 화면 밖이면 보이는 곳으로 옮깁니다.")
         window_note.setWordWrap(True)
         display_form.addRow("", window_note)
 
@@ -1577,7 +1860,7 @@ class SettingsDialog(QDialog):
         self.launch_box.setChecked(settings.launch_at_login)
         self.start_mode.setCurrentIndex(1 if settings.start_in_tray else 0)
         self.theme_box.setCurrentIndex(max(0, self.theme_box.findData(settings.theme)))
-        self.view_box.setCurrentIndex(max(0, self.view_box.findData(settings.large_view)))
+        self.view_box.setCurrentIndex(max(0, self.view_box.findData(settings.result_view)))
         self.reset_window_box.setChecked(False)
         self._loading = False
         self._show_startup_state(settings)
@@ -1587,12 +1870,12 @@ class SettingsDialog(QDialog):
         sequence = self.hotkey_edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
         return {"hotkey": prefs.hotkey_from_sequence(sequence), "launch_at_login": self.launch_box.isChecked(),
                 "start_in_tray": bool(self.start_mode.currentData()), "theme": self.theme_box.currentData(),
-                "large_view": self.view_box.currentData(), "reset_window": self.reset_window_box.isChecked()}
+                "result_view": self.view_box.currentData(), "reset_window": self.reset_window_box.isChecked()}
 
     def applied_values(self) -> dict:
         settings = self.current()
         return {"hotkey": prefs.normalize_hotkey(settings.hotkey), "launch_at_login": settings.launch_at_login,
-                "start_in_tray": settings.start_in_tray, "theme": settings.theme, "large_view": settings.large_view,
+                "start_in_tray": settings.start_in_tray, "theme": settings.theme, "result_view": settings.result_view,
                 "reset_window": False}
 
     def pending(self) -> bool:
@@ -1663,7 +1946,7 @@ class SettingsDialog(QDialog):
         self.launch_box.setChecked(after["launch_at_login"])
         self.start_mode.setCurrentIndex(1 if after["start_in_tray"] else 0)
         self.theme_box.setCurrentIndex(self.theme_box.findData(after["theme"]))
-        self.view_box.setCurrentIndex(self.view_box.findData(after["large_view"]))
+        self.view_box.setCurrentIndex(self.view_box.findData(after["result_view"]))
         self.reset_window_box.setChecked(after["reset_window"])
         return True
 
@@ -1780,7 +2063,7 @@ class App(QObject):
         apply_theme(self.qt, self.settings.theme)
 
         self.window = SearchWindow()
-        self.window.large_view = self.settings.large_view
+        self.window.set_view(self.settings.result_view)
         self.window.geometries = {"small": list(self.settings.window_small), "large": list(self.settings.window_large)}
         self.window.apply_geometry()
         self.window.hidden.connect(self._save_window)
@@ -1941,15 +2224,12 @@ class App(QObject):
         self.action_open = QAction("검색 창 열기", menu)
         self.action_folders = QAction("검색 폴더…", menu)
         self.action_settings = QAction("설정…", menu)
-        self.action_large = QAction("큰 검색창 열기", menu)
         self.action_quit = QAction("종료", menu)
         self.action_open.triggered.connect(self.window.summon)
         self.action_folders.triggered.connect(self.show_folders)
         self.action_settings.triggered.connect(self.show_settings)
-        self.action_large.triggered.connect(self.show_large)
         self.action_quit.triggered.connect(self.quit)
         menu.addAction(self.action_open)
-        menu.addAction(self.action_large)
         menu.addAction(self.action_folders)
         menu.addAction(self.action_settings)
         menu.addSeparator()
@@ -2102,7 +2382,7 @@ class App(QObject):
         self._run_queued_files()
         when = "지금 하는 색인이 끝나면 분석합니다." if waiting else "분석이 끝나면 내용 결과에 나옵니다."
         self.window.status.setText(f"내용 분석에 추가했습니다: {Path(path).name} — {when}")
-        self.window._show_detail(self.window.current_hit())
+        self.window._set_buttons(self.window.current_hit())
 
     def _run_queued_files(self) -> None:
         """'내용 분석'으로 고른 파일의 작업을 시작한다. 다른 색인이 도는 중이면(중지를 누르고 아직 끝나지 않은 때도) 그 작업이 끝난
@@ -2188,10 +2468,6 @@ class App(QObject):
             self._refresh_timer.setInterval(max(REFRESH_MS, int(self.search.refresh_ms[-1] * 10)))
         if not self.window.box.text().strip():
             self.window.status.setText(f"색인 중 · {message}")
-
-    def show_large(self) -> None:
-        self.window.set_expanded(True)
-        self.window.summon()
 
     def _tray_activated(self, reason) -> None:
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
@@ -2293,7 +2569,7 @@ class App(QObject):
                     "둡니다.")
         self.settings = new
         apply_theme(self.qt, new.theme)
-        self.window.large_view = new.large_view
+        self.window.set_view(new.result_view)
         if reset_window:
             self.window.reset_geometry()
         if self.hotkey.registered:
@@ -2551,6 +2827,7 @@ class App(QObject):
         self.qt.removeNativeEventFilter(self.hotkey)
         self.tray.hide()
         self.window.hide()
+        self.window.shutdown()
         self.preferences.hide()
         self._stats_timer.stop()
         self.watch.shutdown()

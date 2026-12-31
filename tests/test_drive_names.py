@@ -237,7 +237,7 @@ def test_analyze_button_adds_only_the_file_and_analyses_it(named_app, tmp_path, 
     window = application.window
     hits = {Path(h.path).name: h for h in window.name_hits}
     assert window.analyzable(hits["harbour_report.md"]) and not window.analyzable(hits["harbour_tool.exe"])
-    window.table.setCurrentItem(window.items[[Path(h.path).name for h in window.hits].index("harbour_report.md")])
+    window.list.setCurrentItem(window.items[[Path(h.path).name for h in window.hits].index("harbour_report.md")])
     assert window.analyze_button.isEnabled()
     window.analyze_button.click()
     settings = app.Settings.load(base / "settings.json")
