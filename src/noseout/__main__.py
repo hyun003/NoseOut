@@ -90,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         strong = strong_count(hits)
         for rank, h in enumerate(hits, 1):
             where = f" p.{int(h.loc)}" if h.loc and h.segment in ("page", "page_image") else ""
-            if h.loc is not None and h.segment in ("audio", "frame"):
+            if h.loc is not None and h.segment in ("audio", "frame", "speech"):
                 where = f" @{int(h.loc) // 60}:{int(h.loc) % 60:02d}"
             fold = "" if rank <= strong else "  (weaker)"
             print(f"{rank:2}. {h.score:5.2f} [{h.kind}{where}] {h.path}{fold}")

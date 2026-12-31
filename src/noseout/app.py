@@ -289,7 +289,7 @@ def location(hit) -> str:
         return f"{int(hit.loc)}번째 셀"
     if hit.segment in ("page", "page_image"):
         return f"{int(hit.loc)}쪽"
-    if hit.segment in ("audio", "frame"):
+    if hit.segment in ("audio", "frame", "speech"):
         seconds = int(hit.loc)
         return f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}" if seconds >= 3600 \
             else f"{seconds // 60}:{seconds % 60:02d}"
@@ -302,7 +302,7 @@ def open_target(hit) -> tuple[int | None, float | None]:
     """(쪽, 초): opener.open_result에 넘길 값."""
     if hit.loc is not None and hit.segment in ("page", "page_image"):
         return int(hit.loc), None
-    if hit.loc is not None and hit.segment in ("audio", "frame"):
+    if hit.loc is not None and hit.segment in ("audio", "frame", "speech"):
         return None, float(hit.loc)
     return None, None
 
@@ -504,7 +504,8 @@ def search_words(text: str) -> list[str]:
 
 
 def result_row(hit, both: bool, words: list[str]) -> Row:
-    """결과를 목록 한 줄로. 영상·녹음은 나온 순간을 막대로, 나머지는 찾은 문장이나 폴더를 둘째 줄에 둔다."""
+    """결과를 목록 한 줄로. 영상·녹음은 나온 순간을 막대로, 나머지는 찾은 문장이나 폴더를 둘째 줄에 둔다. 말한 내용으로 찾은
+    영상·녹음은 그 문장도 시각과 함께 보인다."""
     path = Path(hit.path)
     moments = getattr(hit, "moments", None) or None
     where = f"{len(moments)}곳" if moments else place(hit)
@@ -517,7 +518,8 @@ def result_row(hit, both: bool, words: list[str]) -> Row:
         detail, marks = marked(hit.excerpt)
     return Row(path.name or hit.path, badge(hit.path, "folder" if getattr(hit, "is_dir", False) else hit.kind),
                " · ".join(t for t in ("이름·내용" if both else "", where) if t), detail or str(path.parent), not detail,
-               marks or find_words(detail, words), moments, duration_of(hit))
+               marks or find_words(detail, words), moments, duration_of(hit),
+               at=location(hit) if hit.segment == "speech" and detail else "")
 
 
 class SearchWindow(QWidget):
@@ -2143,6 +2145,7 @@ class App(QObject):
 
         self.window = SearchWindow()
         self.window.set_view(self.settings.result_view)
+        self.window.preview.index = self.db
         self.window.geometries = {"small": list(self.settings.window_small), "large": list(self.settings.window_large)}
         self.window.apply_geometry()
         self.window.hidden.connect(self._save_window)

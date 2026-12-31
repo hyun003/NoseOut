@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from typing import Callable
@@ -313,6 +314,29 @@ class Transcriber:
             vectors = self._engine("text").embed_texts([prompts.document(text) for text in BACKGROUND])
             self.store.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
                                   (BACKGROUND_KEY, np.mean(vectors, axis=0).astype("<f4").tobytes().hex()))
+
+
+def read(index, path: str) -> tuple[list[tuple[float, float, str]], float | None]:
+    """미리보기가 보일 (문장들, 아직 받아쓰는 중이면 어디까지 했는지). 색인을 읽기만 하고, 열 수 없으면 빈 목록이다."""
+    from . import stats
+
+    if index is None or not stats._wal_ready(index):
+        return [], None
+    try:
+        db = stats._connect(index)
+    except sqlite3.Error:
+        return [], None
+    try:
+        row = db.execute(f"""SELECT t.file, t.state, t.read_to FROM {CURRENT_TRANSCRIPTS}
+                             WHERE f.path = ? COLLATE NOCASE""", (path,)).fetchone()
+        if row is None:
+            return [], None
+        lines = db.execute("SELECT start, stop, text FROM lines WHERE file = ? ORDER BY start, id", (row[0],)).fetchall()
+        return lines, row[2] if row[1] == "partial" else None
+    except sqlite3.Error:                    # 받아쓴 적이 없는 색인에는 표가 없다
+        return [], None
+    finally:
+        db.close()
 
 
 def background(store: IndexStore) -> np.ndarray | None:
