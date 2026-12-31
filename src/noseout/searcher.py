@@ -11,7 +11,7 @@ CODE_WORD_WEIGHT, 결과마다 열 줄(focus)과 코드 문맥을 정한다. 일
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -50,6 +50,14 @@ KIND_WORDS = {
 
 
 @dataclass
+class Moment:
+    """영상·녹음에서 검색한 것이 나온 구간(초). frame은 장면이 이어진 동안이고, audio는 30초 창이라 그 안 어디쯤인지는 모른다."""
+    start: float
+    end: float
+    kind: str       # "frame" | "audio"
+
+
+@dataclass
 class Hit:
     path: str
     kind: str
@@ -65,6 +73,8 @@ class Hit:
     loc_end: float | None = None
     focus: int | None = None                         # 코드: 열 줄 (정의 줄이나 검색어가 든 첫 줄)
     context: list[tuple[int, str]] | None = None     # 코드: 보여 줄 (줄 번호, 줄)
+    moments: list[Moment] = field(default_factory=list)     # 영상·녹음: 기준을 넘은 모든 구간 (시각 순)
+    body: str | None = None                          # 문서·코드: 찾은 묶음의 원문 (미리보기)
 
 
 # 한국어 검색어 끝의 조사. 문서 쪽은 접두어 검색("청구서*" → "청구서를")으로 맞추지만, 검색어에 조사가 붙으면
@@ -136,6 +146,21 @@ def meaning(scores: np.ndarray, modality: np.ndarray, sets_scale: np.ndarray | N
     return (centered - centered[scale].mean()) / deviation
 
 
+def join_moments(pieces: list[tuple[str, float, float]]) -> list[Moment]:
+    """(구간 종류, 시작, 끝) 조각들을 종류마다 이어진 것끼리 합쳐 시각 순으로. 장면의 끝은 다음 장면의 시작이고 소리 창은 5초씩
+    겹치므로, 시작이 앞 구간의 끝을 넘지 않으면 이어진 것이다. 장면과 소리는 정확한 정도가 달라 서로 합치지 않는다."""
+    out: list[Moment] = []
+    last: dict[str, Moment] = {}
+    for kind, start, end in sorted(pieces, key=lambda p: (p[1], p[0])):
+        before = last.get(kind)
+        if before is not None and start <= before.end + 0.05:
+            before.end = max(before.end, end)
+            continue
+        last[kind] = Moment(start, max(start, end), kind)
+        out.append(last[kind])
+    return out
+
+
 class Searcher:
     def __init__(self, store: IndexStore, code: bool = False):
         self.store = store
@@ -197,6 +222,7 @@ class Searcher:
             # 결과 상한 뒤에 제외하면 남아야 할 후보도 사라진다. 점수·setsScale은 전체 행 기준을 유지한다.
             self.store.db.create_function("noseout_allowed", 1, lambda file: file in allowed_files)
 
+        z = None
         best: dict[int, tuple[float, float, int]] = {}   # file → (z, cosine, row)
         if query_vector is not None and len(self.row_file):
             scores = self._scores(np.asarray(query_vector, np.float32))
@@ -281,14 +307,30 @@ class Searcher:
             snippet = kw[2] if kw and kw[1] == segment_id and kw[2] and "«" in kw[2] else None
             hit = Hit(path, kind, score, semantic[0] if semantic else None, semantic[1] if semantic else None,
                       kw[0] if kw else None, seg_kind, segment_id, loc, snippet or stored,
-                      json.loads(info) if info else {})
+                      json.loads(info) if info else {}, loc_end)
+            if kind in ("audio", "video") and z is not None:
+                hit.moments = self._moments(f, z, z_gate)
+            if seg_kind in ("chunk", "lines", "cells"):
+                hit.body = self.segment_text(segment_id)
             if self.code:
-                hit.loc_end, hit.focus = loc_end, focus
-                body = self.segment_text(segment_id)
-                if body is not None and loc is not None:
-                    hit.context = code_files.context(body, int(loc), focus)
+                hit.focus = focus
+                if hit.body is not None and loc is not None:
+                    hit.context = code_files.context(hit.body, int(loc), focus)
             hits.append(hit)
         return hits
+
+    def _moments(self, file: int, z: np.ndarray, gate: float) -> list[Moment]:
+        """이 파일에서 기준을 넘은 장면·소리 조각을 모두 구간으로. 점수와 순위에는 쓰지 않는다. 그 사이 다시 색인된 조각은 뺀다
+        (_still_there와 같은 이유로 벡터까지 비교한다)."""
+        rows = {int(self.row_segment[row]): row for row in np.flatnonzero((self.row_file == file) & (z >= gate))}
+        if not rows:
+            return []
+        found = self.store.db.execute(
+            f"""SELECT id, kind, loc, loc_end, vec FROM segments
+                WHERE file = ? AND kind IN ('audio', 'frame') AND id IN ({','.join('?' * len(rows))})""",
+            (file, *rows)).fetchall()
+        return join_moments([(kind, loc, loc if end is None else end) for segment, kind, loc, end, vec in found
+                             if loc is not None and vec == self.matrix[rows[segment]].tobytes()])
 
     def segment_text(self, segment_id: int) -> str | None:
         """구간의 원문(정규화로 바뀐 경우 원래 글자). 코드 문맥 보기용."""
