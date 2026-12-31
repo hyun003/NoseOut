@@ -29,7 +29,7 @@ def build(path) -> IndexStore:
     for number in range(60):
         kind = ("video", "audio", "image", "pdf", "doc")[number % 5]
         folder = "회의" if number % 7 == 0 else "etc"
-        file = store.upsert_file(rf"C:\data\{folder}\clip_{number:02d}.{kind}", kind, 1, 1.0, number + 1, 1)
+        file = store.upsert_file(f"data/{folder}/clip_{number:02d}.{kind}", kind, 1, 1.0, number + 1, 1)
         for piece in range({"video": 40, "audio": 12, "image": 1, "pdf": 6, "doc": 4}[kind]):
             seed += 1
             vec = near(targets[int(rng.integers(1, 4))], seed, closeness())
