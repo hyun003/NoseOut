@@ -4,7 +4,7 @@
 - FLEURS ko_kr test (CC BY 4.0): 사람이 읽은 백과사전 문장 270개를 이어 한 시간이 넘는 녹음 하나
 - HiKE (Apache-2.0): 사람이 말한 한국어·영어 섞인 문장. 개발·연구·업무·병원 네 녹음
 - 말이 없는 소리: 무음, 잡음, 미국 해병대 군악대의 행진곡(퍼블릭 도메인)
-소리의 정답 질문은 evals/transcripts.json에 있다. 아직 이 스크립트에는 질문으로 찾은 비율을 재는 부분이 없다.
+소리의 정답 질문은 evals/transcripts.json에 있다. 받아쓴 결과를 보기 전에 정했고, 그 뒤 고치지 않았다.
 문장을 읽은 녹음을 이어 붙인 것이라 실제 강의보다 또렷하고 말이 겹치지 않는다. 앞 15분에 울림과 잡음을 섞은 녹음으로 어려운 경우를 따로 본다.
 
 받을 것 (받은폴더 아래 이 이름으로 둔다). numpy, soundfile, pyarrow가 필요하다.
@@ -15,6 +15,8 @@
     python scripts/eval_transcripts.py sounds --sources 받은폴더 --sounds 폴더
     python scripts/eval_transcripts.py transcribe --engine transcribe|whisper|llama --program 경로 --model 경로 --sounds 폴더 --out 결과.json
     python scripts/eval_transcripts.py score --sounds 폴더 결과.json ...
+    python scripts/eval_transcripts.py find --sounds 폴더 --work 폴더 [--documents evals/test_data.json] 결과.json ...
+find는 제품의 색인·검색 코드와 엔진을 그대로 쓴다: 받아쓴 문장이 없는 색인(30초 소리 창만)과 있는 색인에서 같은 질문을 찾는다.
 """
 
 from __future__ import annotations
@@ -391,6 +393,130 @@ def compare(args) -> None:
     print(json.dumps(rows, ensure_ascii=False, indent=1))
 
 
+# 질문으로 찾기: 제품의 색인과 검색기 그대로
+
+
+def search_index(folders: list[Path], work: Path, embedder) -> Path:
+    """받아쓴 문장이 없는 색인. 지금 제품이 녹음을 찾는 방식(30초 소리 창)의 기준이다. 한 번 만든 것은 다시 쓴다."""
+    from noseout.indexer import Indexer
+    from noseout.store import IndexStore
+    path = work / "sound-only.sqlite"
+    with IndexStore(path) as store:
+        Indexer(store, embedder).sync(folders)
+    return path
+
+
+def add_transcript(path: Path, run: dict, embedder) -> int:
+    """받아쓴 결과를 제품과 같은 방법으로 거르고 넣는다. 넣은 문장 수."""
+    from noseout import prompts, speech, transcripts
+    from noseout.store import IndexStore
+    count = 0
+    with IndexStore(path) as store:
+        store.ensure_transcripts()
+        texts = [prompts.document(text) for text in transcripts.BACKGROUND]
+        store.set_meta(transcripts.BACKGROUND_KEY, np.mean(embedder.embed_texts(texts), axis=0).astype("<f4").tobytes().hex())
+        for file, name in store.db.execute("SELECT id, path FROM files WHERE kind IN ('audio', 'video')").fetchall():
+            found = run["files"].get(Path(name).stem)
+            if found is None:
+                continue
+            store.begin_transcript(file, run["name"], 0)
+            lines = speech.trusted([speech.Line(line["start"], line["end"], line["text"]) for line in found["lines"]])
+            spoken = [line for line in lines if transcripts.Transcriber._has_meaning(line.text)]
+            vectors = []
+            for start in range(0, len(spoken), 64):
+                vectors += list(embedder.embed_texts([prompts.document(line.text) for line in spoken[start:start + 64]]))
+            by_line = {id(line): vector for line, vector in zip(spoken, vectors)}
+            for line in lines:
+                store.add_line(file, line.start, line.end, line.text, by_line.get(id(line)))
+            store.set_transcript(file, "done", 0)
+            count += len(lines)
+        store.commit()
+    return count
+
+
+def place(hits: list, name: str, start: float, end: float) -> dict:
+    """질문 하나의 결과: 그 녹음의 순위, 처음 가리킨 곳에 정말 그 말이 있는지, 보여 준 순간들 가운데에라도 있는지."""
+    def holds(a, b):
+        return a is not None and a < end + 1 and (b or a) > start - 1
+    for rank, hit in enumerate(hits, 1):
+        if Path(hit.path).stem == name:
+            return {"rank": rank, "place": holds(hit.loc, hit.loc_end), "any": any(holds(m.start, m.end) for m in hit.moments),
+                    "moments": len(hit.moments), "seconds": round((hit.loc_end or hit.loc or 0) - (hit.loc or 0), 1)}
+    return {"rank": None, "place": False, "any": False, "moments": 0, "seconds": None}
+
+
+def find(args) -> None:
+    sys.path.insert(0, str(ROOT / "src"))
+    import shutil
+    from noseout import engine, prompts, searcher
+    from noseout.store import IndexStore
+    truth = json.loads((args.sounds / "truth.json").read_text(encoding="utf-8"))
+    said = {line["id"]: (name, line["start"], line["end"]) for name in truth if name != HARD for line in truth[name]}
+    questions = json.loads((ROOT / "evals" / "transcripts.json").read_text(encoding="utf-8"))["queries"]
+    args.work.mkdir(parents=True, exist_ok=True)
+    folder = args.work / "녹음"      # 강연_울림은 강연_상식과 같은 말이라 함께 두면 정답이 둘이 된다
+    folder.mkdir(exist_ok=True)
+    for name in truth:
+        if name != HARD and not (folder / f"{name}.wav").exists():
+            os.link(args.sounds / f"{name}.wav", folder / f"{name}.wav")
+    documents = []                   # (문서 폴더, 질문)
+    for item in args.documents:
+        evals = json.loads(item.read_text(encoding="utf-8"))
+        documents.append((ROOT / evals["base"], evals["queries"]))
+    report = {"questions": len(questions), "runs": []}
+    with engine.Embedder() as embedder:
+        plain_index = search_index([folder, *(base for base, _ in documents)], args.work, embedder)
+        vectors = {(n, kind): embedder.embed_texts([prompts.query(q[kind])])[0] for n, q in enumerate(questions)
+                   for kind in ("word", "meaning")}
+        other = [(q["q"], embedder.embed_texts([prompts.query(q["q"])])[0]) for _, queries in documents for q in queries]
+
+        def measure(path: Path, names: set[str] | None) -> tuple[dict, list]:
+            with IndexStore(path) as store:
+                finder = searcher.Searcher(store)
+                rows = {}
+                for kind in ("word", "meaning"):
+                    rows[kind] = [{"target": q["target"], **place(finder.search(q[kind], vectors[n, kind], limit=10), *said[q["target"]])}
+                                  for n, q in enumerate(questions) if names is None or said[q["target"]][0] in names]
+                return rows, [[(Path(h.path).name, h.kind) for h in finder.search(q, vector, limit=5)] for q, vector in other]
+
+        def summary(rows: dict) -> dict:
+            out = {}
+            for kind, row in rows.items():
+                found = [r for r in row if r["rank"] == 1]
+                out[kind] = {"questions": len(row), "file_first": len(found), "place_first": sum(r["place"] for r in found),
+                             "place_shown": sum(r["any"] for r in found),
+                             "moments_median": float(np.median([r["moments"] for r in found])) if found else 0}
+            return out
+
+        runs = [json.loads(path.read_text(encoding="utf-8")) for path in args.results]
+        names = {name for name in truth if truth[name] and all(name in run["files"] for run in runs)} if runs else None
+        rows, before = measure(plain_index, names)
+        report["recordings"] = sorted(names) if names else "all"
+        report["runs"].append({"name": "sound windows only", **summary(rows), "rows": rows if args.rows else None})
+        for run in runs:
+            index = args.work / "with-speech.sqlite"
+            shutil.copy2(plain_index, index)
+            lines = add_transcript(index, run, embedder)
+            for gate in args.gate or [searcher.SPEECH_GATE]:
+                searcher.SPEECH_GATE = gate
+                rows, after = measure(index, names)
+                media = lambda top: sum(kind in ("audio", "video") for _, kind in top)      # noqa: E731
+                report["runs"].append({
+                    "name": run["name"], "gate": gate, "lines": lines, **summary(rows), "documents": {
+                        "questions": len(other), "first_changed": sum(a[:1] != b[:1] for a, b in zip(before, after)),
+                        "pushed_out_of_five": sum(bool({x for x in a if x[1] not in ("audio", "video")} - set(b))
+                                                  for a, b in zip(before, after)),
+                        "recordings_in_five": [sum(map(media, before)), sum(map(media, after))]},
+                    "rows": rows if args.rows else None})
+    for run in report["runs"]:
+        if run["rows"] is None:
+            del run["rows"]
+    text = json.dumps(report, ensure_ascii=False, indent=1)
+    if args.out:
+        args.out.write_text(text + "\n", encoding="utf-8")
+    print(text)
+
+
 def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -415,8 +541,17 @@ def main() -> None:
     one = commands.add_parser("score")
     one.add_argument("--sounds", type=Path, required=True)
     one.add_argument("results", type=Path, nargs="+")
+    one = commands.add_parser("find")
+    one.add_argument("--sounds", type=Path, required=True)
+    one.add_argument("--work", type=Path, required=True, help="시험용 색인을 둘 폴더")
+    one.add_argument("--documents", type=Path, nargs="*", default=[ROOT / "evals" / "test_data.json"],
+                     help="함께 색인할 문서와 그 질문 (녹음이 문서 검색에 끼어드는지 본다)")
+    one.add_argument("--gate", type=float, nargs="*", help="searcher.SPEECH_GATE 대신 볼 값들")
+    one.add_argument("--rows", action="store_true", help="질문마다의 결과도")
+    one.add_argument("--out", type=Path)
+    one.add_argument("results", type=Path, nargs="*")
     args = parser.parse_args()
-    {"sounds": make_sounds, "transcribe": transcribe, "score": compare}[args.command](args)
+    {"find": find, "sounds": make_sounds, "transcribe": transcribe, "score": compare}[args.command](args)
 
 
 if __name__ == "__main__":
