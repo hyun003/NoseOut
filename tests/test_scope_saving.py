@@ -11,7 +11,7 @@ from pathlib import Path  # noqa: E402
 
 import pytest  # noqa: E402
 
-from noseout import app, names, prefs, services  # noqa: E402
+from noseout import app, names, ntfs, prefs, services  # noqa: E402
 from test_ntfs import FakeHelper, FakeJournal, FakeVolume  # noqa: E402
 from test_review_fixes import FakeEmbedder  # noqa: E402
 from test_ui import qt, wait_for  # noqa: E402,F401
@@ -39,7 +39,7 @@ class Lab:
     def __init__(self, qt_app, tmp_path: Path, method: str):
         self.base, self.settings_path = tmp_path / "home", tmp_path / "home" / "settings.json"
         self.dirs = {}
-        journal = FakeJournal()
+        journal = self.journal = FakeJournal()
         for number, name in enumerate(("docs", "docs/kept", "docs/hidden", "code", "drive", "fresh")):
             folder = tmp_path / name
             folder.mkdir()
@@ -55,7 +55,7 @@ class Lab:
         volume = os.path.splitdrive(str(tmp_path))[0] + "\\"
         self.qt = qt_app
         self.backend = {"volume_factory": lambda r: FakeVolume(journal), "volume_of": lambda p: (volume, ""),
-                        "helper": FakeHelper()}
+                        "helper": FakeHelper(error=ntfs.HelperDenied("거절"))}      # 관리자 권한을 거절한 PC: 폴더 순회로 등록
         self.app = None
 
     def start(self) -> None:
@@ -107,7 +107,7 @@ CHANGES = {
     "remove-file": (lambda f, lab: remove(f.extra_list, f.remove_extra), "extra_files"),
     "add-file": (lambda f, lab: lab.app.analyze_file(lab.more), "extra_files"),
     "method": (lambda f, lab: f.method_box.setCurrentIndex(f.method_box.findData(
-        "walk" if lab.saved.name_method == "auto" else "auto")), "name_method"),
+        "auto" if lab.saved.name_method == "walk" else "walk")), "name_method"),
 }
 
 
@@ -120,7 +120,7 @@ def lab(qt, tmp_path, monkeypatch, request):  # noqa: F811
     lab.close()
 
 
-@pytest.mark.parametrize("lab", ["walk", "auto"], indirect=True)
+@pytest.mark.parametrize("lab", ["walk", "auto", "ntfs"], indirect=True)
 @pytest.mark.parametrize("change", CHANGES)
 def test_an_unsaved_change_leaves_the_scope_and_the_names(lab, change):
     act, field = CHANGES[change]
@@ -145,7 +145,7 @@ def test_an_unsaved_change_leaves_the_scope_and_the_names(lab, change):
     assert lab.shown()[field] == getattr(now, field)
 
 
-@pytest.mark.parametrize("lab", ["walk", "auto"], indirect=True)
+@pytest.mark.parametrize("lab", ["walk", "auto", "ntfs"], indirect=True)
 @pytest.mark.parametrize("change", ["add-folder", "add-code", "add-name", "add-file", "method", "rescan", "check", "index"])
 def test_a_change_while_the_settings_cannot_be_read_keeps_the_names(lab, change):
     """앱을 켤 때부터 설정 파일이 잠겨 있으면 화면의 범위가 비어 있다. 여기에 폴더를 추가해도 등록해 둔 이름은 남는다."""
@@ -204,3 +204,37 @@ def test_first_setup_that_cannot_be_saved_is_not_applied(qt, tmp_path, monkeypat
         assert started == ["names", [str(folder)]] and application.folders.folders() == [str(folder)]
     finally:
         application.quit()
+
+
+@pytest.mark.parametrize("lab, change", [
+    *((method, change) for method in ("walk", "auto", "ntfs")
+      for change in ("add-folder", "add-code", "add-name", "add-file", "theme", "watch", "rescan")),
+    ("auto", "method"), ("ntfs", "method")], indirect=["lab"])
+def test_a_change_after_the_lock_is_gone_adds_to_the_saved_settings(lab, change):
+    """켤 때 잠겨 있던 설정 파일이 그 사이 풀렸으면, 빈 범위가 아니라 저장된 설정에 이번 변경을 더한다."""
+    lab.start()
+    assert wait_for(lambda: lab.names() == REGISTERED)
+    lab.close()
+    with locked(lab.settings_path):
+        lab.start()
+        assert lab.app.settings_lost
+    if change == "theme":
+        assert lab.app.apply_preferences({**lab.app.preferences.values(), "theme": "dark"}) is None
+    elif change == "watch":
+        lab.app.folders.watch_box.setChecked(not lab.app.folders.watch_box.isChecked())
+    else:
+        CHANGES[change][0](lab.app.folders, lab) if change in CHANGES else lab.app.folders.name_rescan_button.click()
+    now, field = app.Settings.read(lab.settings_path), CHANGES[change][1] if change in CHANGES else change
+    for name in (*LISTS, "name_method", "watch", "hotkey", "theme"):
+        old, new = getattr(lab.saved, name), getattr(now, name)
+        if name == field:
+            assert new != old and (not isinstance(old, list) or new[:len(old)] == old)
+        else:
+            assert new == old, name
+    assert not lab.app.settings_lost
+    assert lab.shown() == {name: getattr(now, name) for name in (*LISTS, "name_method")}
+    lab.app._scan_names()
+    fresh = {"fresh.txt"} if change in ("add-folder", "add-code", "add-name") else set()
+    assert wait_for(lambda: lab.names() == REGISTERED | fresh)
+    wait_for(lambda: False, 0.3)
+    assert lab.names() == REGISTERED | fresh

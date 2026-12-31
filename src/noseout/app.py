@@ -1757,15 +1757,19 @@ class FoldersDialog(QWidget):
         self.walk_check_button.clicked.connect(self.name_walk_check)
 
     def show_scope(self, settings: Settings) -> None:
-        """목록을 지금 설정과 같게 한다(저장하지 못한 변경을 되돌릴 때). 신호는 보내지 않는다."""
+        """목록과 고른 값을 지금 설정과 같게 한다(저장하지 못한 변경을 되돌릴 때 등). 신호는 보내지 않는다."""
         for widget, paths in ((self.list, settings.folders), (self.code_list, settings.code_folders),
                               (self.excluded_list, settings.exclusions), (self.name_list, settings.name_folders),
                               (self.extra_list, settings.extra_files)):
             widget.clear()
             widget.addItems(paths)
-        self.method_box.blockSignals(True)
+        for box in (self.method_box, self.editor_box, self.watch_box):
+            box.blockSignals(True)
         self.method_box.setCurrentIndex(max(0, self.method_box.findData(settings.name_method)))
-        self.method_box.blockSignals(False)
+        self.editor_box.setCurrentIndex(max(0, self.editor_box.findData(settings.code_editor)))
+        self.watch_box.setChecked(settings.watch)
+        for box in (self.method_box, self.editor_box, self.watch_box):
+            box.blockSignals(False)
 
     def name_folders(self) -> list[str]:
         return [self.name_list.item(i).text() for i in range(self.name_list.count())]
@@ -1795,10 +1799,6 @@ class FoldersDialog(QWidget):
 
     def extra_files(self) -> list[str]:
         return [self.extra_list.item(i).text() for i in range(self.extra_list.count())]
-
-    def set_extra_files(self, files: list[str]) -> None:
-        self.extra_list.clear()
-        self.extra_list.addItems(files)
 
     def remove_extra(self) -> None:
         for item in self.extra_list.selectedItems():
@@ -2699,9 +2699,39 @@ class App(QObject):
         except OSError as error:
             log.warning("unreadable settings could not be copied: %s", error)
             return (f"{head} 원래 파일은 그대로 두었습니다. 다른 프로그램이 쓰는 중일 수 있으니 NoseOut을 끄고 다시 켜 보세요. "
-                    "지금 설정을 바꾸면 원래 파일의 사본을 남긴 뒤 저장합니다.")
+                    "그 사이 파일이 열리면, 설정을 바꿀 때 원래 설정을 되살리고 이번 변경을 더해 저장합니다.")
         return (f"{head} 원래 파일은 설정 폴더에 {kept.name} 파일로 보관했습니다. 색인은 그대로 있으니 검색 폴더와 제외 폴더를 "
                 "다시 고르면 이어서 쓸 수 있습니다.")
+
+    def _regain_settings(self) -> bool:
+        """켤 때 열지 못한 설정 파일이 이제 읽히면 그것을 지금 설정으로 삼는다. 그러지 않고 저장하면 빈 기본값이 저장해 둔 폴더를
+        덮고 이름 목록도 지운다. 내용이 깨진 파일은 읽히지 않으므로 사본을 남기고 새로 저장하는 방식 그대로다."""
+        if not self.settings_lost or not self.settings_path.exists():
+            return False
+        try:
+            saved = Settings.read(self.settings_path)
+        except SettingsUnreadable:
+            return False
+        log.info("settings became readable")
+        before, self.settings = self.settings, saved
+        self.settings_lost, self.unread_settings = False, ""
+        self.window.notice.hide()
+        self.window.code_editor = saved.code_editor
+        self.window.set_view(saved.result_view)
+        apply_theme(self.qt, saved.theme)
+        self.folders.show_scope(saved)
+        self.preferences.load(saved)
+        if self.hotkey_live and not self.hotkey.change(saved.hotkey):
+            self._hotkey_notice()
+        elif not self.hotkey_live:
+            self.hotkey.text = saved.hotkey
+        self._extra_changed()
+        self._scope_changed()
+        if saved.watch != before.watch:
+            self.watch.set_enabled(saved.watch)
+        if saved.transcribe != before.transcribe:
+            self._speech_toggled()
+        return True
 
     def _keep_unread_settings(self) -> Path:
         kept = prefs.keep_copy(self.settings_path)
@@ -2734,7 +2764,8 @@ class App(QObject):
         self.name_search_thread.start()
         self._poll_timer.start()
         # 이름 목록: 저장된 목록으로 바로 찾을 수 있고, 꺼져 있던 동안의 변경은 뒤에서 맞춘다(처음이면 등록)
-        self._scan_names()
+        if not self.settings_lost:       # 설정을 읽지 못해 범위가 빈 것이면 맞추지 않는다: 등록해 둔 이름이 모두 지워진다
+            self._scan_names()
         self.search_thread.start()
         self.capture_thread.start()
         self.index_thread.start()
@@ -2763,7 +2794,6 @@ class App(QObject):
         folders = self.setup.chosen()
         names = {"name_folders": [self.setup.drive]} if self.setup.drive_box.isChecked() else {}
         saved = self._change_scope(folders=folders, **names)
-        self.folders.show_scope(self.settings)
         if saved and folders and self.setup.start_box.isChecked():
             self.start_indexing(folders)
 
@@ -2785,7 +2815,7 @@ class App(QObject):
         """prompt: 이번 등록에 관리자 권한(UAC)을 요청해도 되는가. 사용자가 '빠른 NTFS'를 고르거나 '다시 등록'을 눌렀을 때만 참이다
         (앱 시작·자동 실행·범위 변경 때는 요청하지 않는다). method: 이번만 다른 방식(폴더 순회로 전체 확인).
         설정을 읽지 못해 범위가 빈 동안에는 맞추지 않는다: 맞추면 등록해 둔 이름이 모두 지워진다."""
-        if self.settings_lost:
+        if self.settings_lost and not self._regain_settings():
             self.folders.name_state.setText("이름 목록: 설정을 읽지 못해 맞추지 않았습니다(등록해 둔 이름은 그대로). 검색 폴더를 다시 고르면 맞춥니다.")
             return
         self.name_job = {"state": "checking", "added": 0}
@@ -2818,7 +2848,6 @@ class App(QObject):
             if not self._change_settings(extra_files=[*self.settings.extra_files, path]):
                 self.window.status.setText("설정을 저장하지 못해 내용 분석에 추가하지 않았습니다.")
                 return
-            self.folders.set_extra_files(self.settings.extra_files)
         self._extra_changed()
         waiting = self.index_active
         self._queued_files.append(path)
@@ -2938,12 +2967,18 @@ class App(QObject):
     def _change_settings(self, **values) -> bool:
         """검색 범위와 이름 목록 방식을 바꾼다. 저장에 성공했을 때만 적용한다: 저장하지 못한 범위로 이름 목록을 맞추면 저장된 설정에는 있는
         폴더의 이름이 지워진다. 실패하면 화면의 목록도 지금 설정으로 되돌린다."""
+        before = self.settings
+        if self._regain_settings():      # 화면의 목록은 빈 설정에서 출발했다: 거기에 더한 것만 저장된 목록에 더한다
+            for name, value in values.items():
+                if isinstance(value, list):
+                    saved = getattr(self.settings, name)
+                    known = {os.path.normcase(p) for p in saved + getattr(before, name)}
+                    values[name] = saved + [p for p in value if os.path.normcase(p) not in known]
         new = replace(self.settings, **values)
         if self._persist(new, "바꾸려던 검색 범위는 적용하지 않았습니다. 잠시 뒤 다시 해 보세요."):
             self.settings = new
-            return True
         self.folders.show_scope(self.settings)
-        return False
+        return new is self.settings
 
     def _change_scope(self, **values) -> bool:
         changed = self._change_settings(**values)
@@ -2970,6 +3005,9 @@ class App(QObject):
         이미 바꾼 외부 상태를 되돌리고 이전 설정을 그대로 둔다(저장된 설정과 실제 상태가 어긋나지 않게). 오류 문구를 돌려준다."""
         values = dict(values)
         reset_window = values.pop("reset_window", False)
+        before = self.settings
+        if self._regain_settings():      # 사용자가 기본값에서 바꾼 것만
+            values = {k: v for k, v in values.items() if v != getattr(before, k)}
         self._remember_window()
         new = replace(self.settings, **values)
         new.hotkey = prefs.normalize_hotkey(new.hotkey)
@@ -3213,12 +3251,16 @@ class App(QObject):
         self._change_scope(code_folders=list(folders))
 
     def _save_editor(self, editor: str) -> None:
+        self._regain_settings()
         self.settings.code_editor = editor or ""
+        self.folders.show_scope(self.settings)
         self.window.code_editor = self.settings.code_editor
         self._persist()
 
     def _toggle_watch(self, enabled: bool) -> None:
+        self._regain_settings()
         self.settings.watch = enabled
+        self.folders.show_scope(self.settings)
         self._persist()
         self.watch.set_enabled(enabled)
 
