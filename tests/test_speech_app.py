@@ -105,6 +105,19 @@ def _stats(application):
     return application.preferences.stats_labels["speech"].text()
 
 
+def test_the_search_window_does_not_call_it_indexing(home):
+    home.lab.record()
+    home.voices.hold = threading.Event()
+    application = home.start()
+    assert wait_for(lambda: application.speech_active and not application.index_active)
+    application._search_refreshed("검색할 수 있는 파일 1개")
+    assert application.window.status.text() == "검색할 수 있는 파일 1개"
+    application.index_active = True
+    application._search_refreshed("검색할 수 있는 파일 1개")
+    assert application.window.status.text() == "색인 중 · 검색할 수 있는 파일 1개"
+    application.index_active = False
+
+
 def test_other_work_goes_first_and_the_recording_continues_where_it_was(home):
     home.lab.record()
     home.voices.hold = threading.Event()

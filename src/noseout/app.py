@@ -2572,7 +2572,7 @@ class App(QObject):
         if self.search.refresh_ms:
             self._refresh_timer.setInterval(max(REFRESH_MS, int(self.search.refresh_ms[-1] * 10)))
         if not self.window.box.text().strip():
-            self.window.status.setText(f"색인 중 · {message}")
+            self.window.status.setText(f"색인 중 · {message}" if self.index_active else message)
 
     def _tray_activated(self, reason) -> None:
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):

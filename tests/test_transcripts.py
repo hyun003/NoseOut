@@ -1,9 +1,7 @@
 """받아쓴 문장을 색인에 넣고 찾기 (엔진·ffmpeg 없이, 만든 소리와 가짜 엔진으로)."""
 
 import logging
-import os
 import sqlite3
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -11,12 +9,11 @@ import requests
 
 from noseout import media, prompts, speech, transcripts
 from noseout.engine import InputRejected
-from noseout.extractors import ExtractError
 from noseout.searcher import Moment, Searcher
-from noseout.store import DIM, IndexStore
+from noseout.store import DIM
 from noseout.transcripts import EngineTrouble, Transcriber
 from ranking_data import QUERIES, build, near, vector
-from speech_lab import TOPIC, Lab, Voices, lab, meaning_of, said  # noqa: F401
+from speech_lab import TOPIC, Voices, lab, said  # noqa: F401
 
 RATE = media.SAMPLE_RATE
 
