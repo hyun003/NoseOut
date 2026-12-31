@@ -10,6 +10,9 @@
   단기 일일 릴리스 대신 2년 보관 정책의 2026-09-30 월말 LGPL 릴리스를 고정한다. 상류 보관 종료 전에 URL·해시를 갱신해야 한다.
   인터넷에서 받은 ZIP의 스크립트는 실행 정책에 막힐 수 있다. 그때는 그 폴더에서
   `powershell -ExecutionPolicy Bypass -File ".\FFmpeg 다운로드.ps1"`로 그 한 번만 실행한다(시스템 정책은 바꾸지 않음).
+- 받아쓰기 엔진(transcribe.cpp 0.6.0)과 모델(koasr-nano-450m Q8_0)도 동봉하지 않는다. 말한 내용을 찾으려면 FFmpeg를 받은 뒤
+  `받아쓰기 다운로드.ps1`을 직접 실행한다(선택). `transcribe-download.json`에 고정한 배포처에서 받아 압축 파일과 파일마다의 해시를
+  확인하고, Vulkan용 DLL은 쓰지 않으므로 풀지 않는다. 앱은 받아쓰기를 시작할 때마다 같은 해시를 다시 확인하고 다르면 열지 않는다.
 - 검색 창의 미리보기 재생에는 Qt가 만든 FFmpeg 9.0.1 DLL(LGPL-2.1 이상)을 쓴다. PySide6-Addons 가운데 QtMultimedia만
   넣고, 다른 Addons 모듈이 섞이면 `scripts/build_exe.py`가 제작을 멈춘다. PyInstaller가 함께 끌어오는 가상 키보드(GPL 전용)와
   Qt Quick은 쓰지 않으므로 뺀다. 위의 FFmpeg 실행 파일을 받지
@@ -81,7 +84,7 @@ Qt와 바인딩 소스의 내부 빌드 도구 및 제3자 원문은 원 소스 
 
 공개용 폴더에는 `LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses`, `배포조건.md`, `runtime-setup.json`, `처음 실행.bat`,
 준비 도구와 파일 목록이 있어야 한다.
-HEIC/GPL 코덱·FFmpeg 실행 파일(`ffmpeg.exe`, `ffprobe.exe`)·독립 Microsoft 런타임 DLL(`msvcp140*`·`vcruntime140*`·`concrt140*`·`vcomp140*`, 자동 준비로
+HEIC/GPL 코덱·FFmpeg 실행 파일(`ffmpeg.exe`, `ffprobe.exe`)·받아쓰기 엔진과 모델(`vendor/transcribe`, `koasr-*.gguf`)·독립 Microsoft 런타임 DLL(`msvcp140*`·`vcruntime140*`·`concrt140*`·`vcomp140*`, 자동 준비로
 생긴 별칭 포함)이 들어 있으면 이 공개 구성과 다른 패키지다.
 `NoseOut.exe`를 한 번이라도 실행했거나 다운로드 도구로 파일을 추가한 폴더를 공개 ZIP 제작에 다시 사용하지 않는다.
 `licenses/Qt-6.12.0`은 `scripts/collect_qt_notices.py`로 공식 소스 묶음에서 고지 원문만 꺼낸 것이다(예제·도구·설정 제외).

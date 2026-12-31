@@ -35,6 +35,8 @@ NoseOut 자체 코드의 MIT 허가는 외부 라이브러리·모델·코덱의
 | EmbeddingGemma 2 | Apache-2.0. 사용한 모델·GGUF 리비전의 LICENSE/NOTICE 확인 | https://ai.google.dev/gemma/docs/embeddinggemma/model_card_2 / https://huggingface.co/ggml-org/embeddinggemma-2-GGUF |
 | FFmpeg 실행 파일 (분석용, 별도로 받음) | 사용 빌드 기준 LGPLv3. 빌드 옵션·별도 코덱·소스 제공 조건 확인 | https://www.ffmpeg.org/legal.html |
 | FFmpeg 9.0.1 DLL (미리보기 재생용, PySide6-Addons에 포함) | LGPL-2.1 이상. Qt가 GPL·비공개 옵션과 패치 없이 빌드 | https://doc.qt.io/qt-6/qtmultimedia-attribution-ffmpeg.html |
+| transcribe.cpp 0.6.0 (받아쓰기 엔진, 별도로 받음) | MIT. 함께 든 ggml·miniz·Silero VAD도 MIT | https://github.com/handy-computer/transcribe.cpp |
+| koasr-nano-450m v5.1.3 Q8_0 (받아쓰기 모델, 별도로 받음) | Apache-2.0 | https://huggingface.co/minpeter/koasr-nano-450m-gguf |
 | NVIDIA CUDA DLL | 해당 CUDA 버전의 재배포 목록과 라이선스 | https://docs.nvidia.com/cuda/eula/index.html |
 | PyInstaller | GPL 및 부트로더 예외. PyInstaller 사용만으로 앱 전체가 GPL이 되는 것은 아님 | https://pyinstaller.org/en/stable/license.html |
 
@@ -48,6 +50,13 @@ DLL에 적힌 라이선스는 "LGPL version 2.1 or later"이고 빌드 옵션에
 
 FFmpeg의 저작권 허가는 H.264, HEVC, AAC 같은 형식의 특허 사용권을 주지 않습니다. 실행 파일을 공개하거나 판매하기 전에
 배포 지역과 방식에 맞는지 따로 확인해야 합니다.
+
+## 말한 내용 받아쓰기 (transcribe.cpp와 koasr-nano)
+
+엔진과 모델은 이 저장소와 공개용 패키지에 없습니다. `scripts/download_transcribe.ps1`(공개용 패키지의 `받아쓰기 다운로드.ps1`)을
+실행한 사람이 각 배포처에서 직접 받습니다. 주소, 해시, 라이선스는 `licenses/transcribe-download.json`에 있고, 받은 엔진 폴더의
+`licenses`에 고지 원문이 함께 풀립니다. 모델 배포 페이지는 가중치를 Apache-2.0으로 표시하고 학습 자료의 출처를 따로 적어 두었습니다.
+그 자료들의 원래 조건을 하나하나 확인하지는 않았습니다.
 
 ## 상표와 모델 사용 정책
 
