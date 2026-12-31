@@ -38,11 +38,11 @@ def atomic_write(path: Path, text: str) -> None:
         raise
 
 
-def read_settings(path: Path, tries: int = 3, wait: float = 0.2) -> str:
+def read_settings(path: Path, tries: int = 3, wait: float = 0.2) -> bytes:
     """백신·동기화 프로그램이 잠깐 잡고 있을 수 있어 열기는 몇 번 해 본다. 없는 파일은 기다리지 않는다."""
     for left in reversed(range(tries)):
         try:
-            return path.read_text(encoding="utf-8")
+            return path.read_bytes()
         except FileNotFoundError:
             raise
         except OSError:
@@ -52,9 +52,8 @@ def read_settings(path: Path, tries: int = 3, wait: float = 0.2) -> str:
     raise AssertionError("unreachable")
 
 
-def keep_copy(path: Path) -> Path:
-    """읽지 못한 설정 파일의 사본을 같은 폴더에 남긴다. 이미 있는 사본은 덮어쓰지 않고, 내용이 같은 사본이 있으면 그것을 쓴다."""
-    data = path.read_bytes()
+def keep_copy(path: Path, data: bytes) -> Path:
+    """깨진 설정 파일에서 읽은 내용을 같은 폴더에 남긴다. 이미 있는 사본은 덮어쓰지 않고, 내용이 같은 사본이 있으면 그것을 쓴다."""
     for old in sorted(path.parent.glob(path.name + ".bad*")):
         try:
             if old.read_bytes() == data:

@@ -10,6 +10,7 @@ Ctrl+P 재생·멈춤, Alt+←→ 이전·다음 순간.
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -65,7 +66,12 @@ def home() -> Path:
 
 
 class SettingsUnreadable(Exception):
-    """settings.json이 있는데 읽지 못했다. 기본값으로 덮어쓰면 사용자의 폴더·제외 목록을 잃는다."""
+    """settings.json이 있는데 읽지 못했다. 기본값으로 덮어쓰면 사용자의 폴더·제외 목록을 잃는다.
+    `data`: 열어 보니 깨져 있던 내용. None이면 열지도 못했다(다른 프로그램이 쓰는 중 등): 그 안의 설정은 멀쩡할 수 있다."""
+
+    def __init__(self, reason: str, data: bytes | None = None):
+        super().__init__(reason)
+        self.data = data
 
 
 @dataclass
@@ -105,7 +111,17 @@ class Settings:
     def read(path: Path) -> "Settings":
         """파일이 없으면 기본값(첫 실행). 있는데 열지 못하거나 내용이 깨졌으면 SettingsUnreadable."""
         try:
-            data = json.loads(prefs.read_settings(path))
+            raw = prefs.read_settings(path)
+        except FileNotFoundError:
+            return Settings()
+        except OSError as error:
+            raise SettingsUnreadable(f"파일을 열 수 없음: {error.strerror or error}") from error
+        return Settings.parse(raw)
+
+    @staticmethod
+    def parse(raw: bytes) -> "Settings":
+        try:
+            data = json.loads(raw.decode("utf-8"))
             return Settings(folders=_texts(data, "folders"),
                             hotkey=str(data.get("hotkey", hotkey.DEFAULT)),
                             exclusions=_texts(data, "exclusions"),
@@ -122,12 +138,8 @@ class Settings:
                             window_large=_rect(data.get("window_large")),
                             name_method=data.get("name_method") if data.get("name_method") in NAME_METHODS else "auto",
                             transcribe=data.get("transcribe", True) is not False)
-        except FileNotFoundError:
-            return Settings()
-        except OSError as error:
-            raise SettingsUnreadable(f"파일을 열 수 없음: {error.strerror or error}") from error
         except (ValueError, AttributeError, TypeError) as error:
-            raise SettingsUnreadable("내용이 깨짐") from error
+            raise SettingsUnreadable("내용이 깨짐", raw) from error
 
     def save(self, path: Path) -> None:
         """임시 파일에 쓴 뒤 바꿔 넣는다(prefs.atomic_write). 실패하면 OSError, 기존 settings.json은 그대로."""
@@ -2450,15 +2462,15 @@ class App(QObject):
         self.qt = qt_app
         self.base = base
         self.settings_path = base / "settings.json"
-        self.settings_lost = False     # settings.json을 읽지 못했고 그 뒤로 사용자가 설정을 저장한 적이 없다
-        self.unread_settings = ""      # 읽지 못한 settings.json의 사본을 아직 남기지 못했다: 덮어쓰기 전에 남긴다
+        # settings.json을 읽지 못했고 그 뒤로 사용자가 설정을 저장한 적이 없다: "locked"(열지 못함) | "damaged"(내용이 깨짐)
+        self.settings_lost = ""
         settings_notice = ""
         try:
             self.settings = Settings.read(self.settings_path)
         except SettingsUnreadable as problem:
             log.error("settings unreadable: %s", problem, exc_info=True)
-            self.settings, self.unread_settings, self.settings_lost = Settings(), str(problem), True
-            settings_notice = self._settings_notice()
+            self.settings = Settings()
+            settings_notice = self._settings_notice(problem)
         self.db = base / "index.sqlite"
         self.code_db = base / "code.sqlite"   # 코드 색인: 일반 색인과 같은 설정 폴더의 별도 파일
         self.startup = startup if startup is not None else prefs.Startup()
@@ -2690,31 +2702,35 @@ class App(QObject):
         self.quitting = False
         self.qt.aboutToQuit.connect(self.quit)
 
-    def _settings_notice(self) -> str:
-        """읽지 못한 설정 파일의 사본을 남기고 안내를 만든다. 지금 열 수 없는 파일은 저장할 때 다시 해 본다(_save_settings)."""
-        reason = self.unread_settings
-        head = f"설정 파일을 읽지 못해 기본 설정으로 시작했습니다({reason})."
-        try:
-            kept = self._keep_unread_settings()
-        except OSError as error:
-            log.warning("unreadable settings could not be copied: %s", error)
+    def _settings_notice(self, problem: SettingsUnreadable) -> str:
+        """켤 때 읽지 못한 설정 파일을 알리는 글. 깨진 내용은 바로 사본을 남긴다."""
+        head = f"설정 파일을 읽지 못해 기본 설정으로 시작했습니다({problem})."
+        self.settings_lost = "locked" if problem.data is None else "damaged"
+        if problem.data is None:
             return (f"{head} 원래 파일은 그대로 두었습니다. 다른 프로그램이 쓰는 중일 수 있으니 NoseOut을 끄고 다시 켜 보세요. "
                     "그 사이 파일이 열리면, 설정을 바꿀 때 원래 설정을 되살리고 이번 변경을 더해 저장합니다.")
+        try:
+            kept = prefs.keep_copy(self.settings_path, problem.data)
+        except OSError as error:
+            log.warning("damaged settings could not be copied: %s", error)
+            return (f"{head} 원래 파일은 그대로 두었습니다. 사본을 남길 수 없어({error.strerror or error}) 그때까지는 설정을 바꿔도 "
+                    "저장하지 않습니다.")
+        log.info("damaged settings kept as %s", kept.name)
         return (f"{head} 원래 파일은 설정 폴더에 {kept.name} 파일로 보관했습니다. 색인은 그대로 있으니 검색 폴더와 제외 폴더를 "
                 "다시 고르면 이어서 쓸 수 있습니다.")
 
     def _regain_settings(self) -> bool:
-        """켤 때 열지 못한 설정 파일이 이제 읽히면 그것을 지금 설정으로 삼는다. 그러지 않고 저장하면 빈 기본값이 저장해 둔 폴더를
-        덮고 이름 목록도 지운다. 내용이 깨진 파일은 읽히지 않으므로 사본을 남기고 새로 저장하는 방식 그대로다."""
+        """켤 때 읽지 못한 설정 파일이 이제 읽히면 그것을 지금 설정으로 삼는다."""
         if not self.settings_lost or not self.settings_path.exists():
             return False
         try:
             saved = Settings.read(self.settings_path)
-        except SettingsUnreadable:
+        except SettingsUnreadable as problem:
+            self.settings_lost = "locked" if problem.data is None else "damaged"
             return False
         log.info("settings became readable")
         before, self.settings = self.settings, saved
-        self.settings_lost, self.unread_settings = False, ""
+        self.settings_lost = ""
         self.window.notice.hide()
         self.window.code_editor = saved.code_editor
         self.window.set_view(saved.result_view)
@@ -2733,18 +2749,25 @@ class App(QObject):
             self._speech_toggled()
         return True
 
-    def _keep_unread_settings(self) -> Path:
-        kept = prefs.keep_copy(self.settings_path)
-        log.info("unreadable settings kept as %s", kept.name)
-        self.unread_settings = ""
-        return kept
-
     def _save_settings(self, settings: Settings) -> None:
-        """settings.json을 쓰는 곳은 여기뿐이다. 읽지 못한 원본은 사본을 남긴 뒤에만 덮어쓴다(남기지 못하면 OSError)."""
-        if self.unread_settings and self.settings_path.exists():
-            self._keep_unread_settings()
+        """settings.json을 쓰는 곳은 여기뿐이다. 저장된 설정을 읽지 못한 채로는 덮어쓰지 않는다(OSError)."""
+        if self.settings_lost and self.settings_path.exists():
+            self._give_up_damaged()
         settings.save(self.settings_path)
-        self.settings_lost = False
+        self.settings_lost = ""
+
+    def _give_up_damaged(self) -> None:
+        """덮어써도 되는지 쓰기 직전에 다시 본다. 되살리려고 읽은 뒤에 잠금이 풀렸을 수 있으므로 앞의 판정을 믿지 않는다. 지금 읽은 내용이 깨져
+        있고, 바로 그 내용의 사본을 남겼고, 그 사이 바뀌지 않았을 때만 돌아온다."""
+        raw = prefs.read_settings(self.settings_path, tries=1)
+        try:
+            Settings.parse(raw)
+        except SettingsUnreadable:
+            kept = prefs.keep_copy(self.settings_path, raw)
+            log.info("damaged settings kept as %s", kept.name)
+            if prefs.read_settings(self.settings_path, tries=1) == raw:
+                return
+        raise OSError(errno.EBUSY, "설정 파일이 방금 바뀌어 덮어쓰지 않음")
 
     def _hotkey_notice(self) -> None:
         self.window.notice.setText(f"{self.hotkey.error} 트레이 아이콘을 눌러 검색 창을 열 수 있습니다. "
@@ -2815,9 +2838,11 @@ class App(QObject):
         """prompt: 이번 등록에 관리자 권한(UAC)을 요청해도 되는가. 사용자가 '빠른 NTFS'를 고르거나 '다시 등록'을 눌렀을 때만 참이다
         (앱 시작·자동 실행·범위 변경 때는 요청하지 않는다). method: 이번만 다른 방식(폴더 순회로 전체 확인).
         설정을 읽지 못해 범위가 빈 동안에는 맞추지 않는다: 맞추면 등록해 둔 이름이 모두 지워진다."""
-        if self.settings_lost and not self._regain_settings():
-            self.folders.name_state.setText("이름 목록: 설정을 읽지 못해 맞추지 않았습니다(등록해 둔 이름은 그대로). 검색 폴더를 다시 고르면 맞춥니다.")
-            return
+        if self.settings_lost:
+            if not self._regain_settings():
+                how = "검색 폴더를 다시 고르면 맞춥니다." if self.settings_lost == "damaged" else "설정 파일이 열린 뒤 다시 누르세요."
+                self.folders.name_state.setText(f"이름 목록: 설정을 읽지 못해 맞추지 않았습니다(등록해 둔 이름은 그대로). {how}")
+                return
         self.name_job = {"state": "checking", "added": 0}
         self._update_jobs()
         options = {"method": method or self.settings.name_method, "prompt": prompt, "force": force}
