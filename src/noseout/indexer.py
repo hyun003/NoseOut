@@ -17,8 +17,8 @@ from typing import Callable
 import requests
 
 from . import code as code_files
-from . import crawler, extractors, media, ocr, prompts, scope, search_text
-from .engine import Embedder, InputRejected
+from . import crawler, extractors, media, ocr, prompts, reading, scope, search_text
+from .engine import Embedder, InputRejected, control
 from .store import IndexStore, signed64
 
 log = logging.getLogger("noseout")
@@ -33,6 +33,8 @@ TEXT_BATCH = 16
 BIG_PDF_PAGES = 50
 PDF_STEP = 30
 DOC_STEP = 40
+# 이번 색인에서 엔진이 한 번도 성공하지 못한 종류(글·그림·소리)의 파일이 이만큼 연달아 엔진을 멈추면 파일이 아니라 엔진을 의심한다.
+ENGINE_DOUBT = 3
 # 색인 버전 (U2, docs/progress.md). 4단계까지는 설정 문자열 하나(meta vector_source)를 통째로 비교했는데, 그러면
 # 문서·이미지 벡터가 그대로인데도 음성·영상 설정이 더해졌다는 이유로 색인을 거부했고(4단계), 반대로 HTML 추출이
 # 바뀌어 벡터 입력이 달라졌는데도 알아채지 못했다(3단계). 그래서 둘로 나눈다:
@@ -109,6 +111,10 @@ def priority(kind: str, size: int, mtime: float, now: float) -> float:
 
 class IncompatibleIndex(RuntimeError):
     """다른 벡터로 만든 색인. 색인 파일은 바꾸지 않았다."""
+
+
+class EngineUnstable(RuntimeError):
+    """엔진이 파일과 무관하게 되풀이해서 멈춘다. 파일들은 실패로 적지 않았다."""
 
 
 @dataclass
@@ -213,10 +219,21 @@ def _plain(text: str, limit: int = 300) -> str:
 
 
 class Indexer:
-    def __init__(self, store: IndexStore, embedder: Embedder | Callable[[], Embedder], code: bool = False):
-        """`code`: 코드 색인(code.sqlite)을 맞춘다. 코드 파일만 걷고(crawler code=True) 줄 묶음으로 읽는다."""
+    def __init__(self, store: IndexStore, embedder: Embedder | Callable[[], Embedder], code: bool = False,
+                 release: Callable[[], None] | None = None, note: reading.ReadingNote | None = None,
+                 cancelled: Callable[[], bool] | None = None):
+        """`code`: 코드 색인(code.sqlite)을 맞춘다. 코드 파일만 걷고(crawler code=True) 줄 묶음으로 읽는다.
+        `embedder`가 엔진을 띄우는 함수면 엔진이 죽었을 때 다시 띄운다. `release`: 그 함수가 엔진을 기억해 두는 경우 놓게 한다.
+        `cancelled`: 앱을 끄는 중이라 지금 파일도 끝내지 않는다('중지'는 지금 파일을 끝낸다)."""
         self.store = store
         self._embedder = embedder
+        self._launch = embedder if callable(embedder) and not isinstance(embedder, Embedder) else None
+        self._release = release
+        self._note = note or reading.ReadingNote()
+        self._cancelled = cancelled or (lambda: False)
+        self._part = "text"                   # 엔진에 마지막으로 보낸 것의 종류: text | image | audio
+        self._proven: set[str] = set()        # 이번 색인에서 진짜 파일로 성공한 종류
+        self._blamed: dict[str, list] = {}    # 종류 → 아직 성공한 적이 없는데 엔진을 멈춘 파일들 (되돌릴 수 있게 이전 상태와)
         self.code = code
         self.versions = check_versions(store, CODE_COMPONENTS if code else COMPONENTS)
         store.ensure_path_index()
@@ -316,12 +333,18 @@ class Indexer:
                 self.store.remove_file(file_id)
                 report.removed += 1
         self.store.commit()
+        self._take_note(report)
         # 이번에 고른 폴더에서 찾은 파일만 읽는다 (다른 폴더의 대기 파일은 그 폴더를 sync할 때)
         todo = [row for row in self.store.pending() if os.path.normcase(row[1]) in seen]
-        sizes = dict((id_, (size, mtime)) for id_, size, mtime in
-                     self.store.db.execute("SELECT id, size, mtime FROM files WHERE state = 'pending'"))
+        sizes, suspects = {}, set()
+        for id_, size, mtime, suspect in self.store.db.execute(
+                "SELECT id, size, mtime, json_extract(info, '$.suspect') FROM files WHERE state = 'pending'"):
+            sizes[id_] = (size, mtime)
+            if suspect:
+                suspects.add(id_)
         now = time.time()
-        todo.sort(key=lambda row: (priority(row[2], *sizes.get(row[0], (0, now)), now), row[1]))
+        # 지난번에 읽다가 엔진이나 앱이 멈춘 파일은 맨 뒤로: 다시 멈추더라도 나머지는 이미 읽었다
+        todo.sort(key=lambda row: (row[0] in suspects, priority(row[2], *sizes.get(row[0], (0, now)), now), row[1]))
         report.planned = len(todo)
         report.estimated = sum(estimated_seconds(kind, sizes.get(id_, (0, 0))[0]) for id_, _, kind in todo)
         if on_plan:
@@ -363,6 +386,7 @@ class Indexer:
         다음에 그 자리부터 이어진다. `scope`: normcase한 경로들, 이 밖의 파일은 건드리지 않는다."""
         results = {}
         long_files = [row for row in self.store.partial() if scope is None or os.path.normcase(row[1]) in scope]
+        long_files.sort(key=lambda row: "suspect" in self.store.info(row[0]))
         for done, (file_id, path, kind) in enumerate(long_files, 1):
             while True:
                 if checkpoint:
@@ -382,7 +406,10 @@ class Indexer:
                 else:
                     read_to, read_end = int(info["read_to"]), int(info["read_end"])
                     step = (read_to, min(read_to + self._step(kind), read_end))
-                result = self._index(file_id, path, kind, step=step)
+                try:
+                    result = self._index(file_id, path, kind, step=step)
+                except extractors.Stopped:
+                    return results
                 self.store.commit()
                 results[path] = result
                 if progress:
@@ -412,7 +439,113 @@ class Indexer:
         return PDF_STEP if kind == "pdf" else DOC_STEP
 
     def _index(self, file_id: int, path: str, kind: str, step: tuple[int, int] | None = None) -> str:
-        """한 파일(긴 파일은 한 단계). 실패하면 이번에 넣은 구간을 되돌린다(검색에 반쪽짜리 파일이 남지 않게)."""
+        """한 파일(긴 파일은 한 단계)을 읽는다. 읽는 동안 쪽지를 남기고, 엔진이 죽으면 파일 탓인지 가린다."""
+        size, mtime = self.store.db.execute("SELECT size, mtime FROM files WHERE id = ?", (file_id,)).fetchone()
+        self._note.begin(self.store.path, path, size, mtime)
+        try:
+            try:
+                return self._read(file_id, path, kind, step)
+            except requests.RequestException as error:
+                return self._engine_lost(error, file_id, path, kind, step)
+        finally:
+            self._note.end()
+
+    def _engine_lost(self, error: Exception, file_id: int, path: str, kind: str, step: tuple[int, int] | None) -> str:
+        """파일을 읽다가 엔진이 죽었거나 답하지 않는다. 엔진을 새로 띄워 같은 종류의 평범한 입력을 보내 본다.
+        - 평범한 입력도 안 되면 엔진 고장이다: 그 오류를 내고 색인을 멈춘다. 파일은 pending으로 남는다.
+        - 평범한 입력은 되면 그 파일을 한 번 더 읽는다. 이번에 되면 잠깐의 장애였다(그래픽 드라이버 재설정 등).
+        - 또 죽고 새 엔진은 여전히 평범한 입력을 처리하면 그 파일 탓이다: 실패로 적고 다음 파일로 간다."""
+        if error is self._start_error or self._launch is None or self._should_stop():
+            raise error
+        info = self.store.info(file_id)
+        known_suspect = "suspect" in info
+        self._set_info(file_id, {**info, "suspect": "engine"})     # 여기서 색인이 멈추더라도 다음에는 이 파일을 맨 뒤에 읽는다
+        for last_try in (False, True):
+            part = self._part
+            log.warning("engine lost while reading a %s file; launching it again", kind, exc_info=error)
+            self._restart_engine()
+            if self._should_stop():
+                raise error
+            self._check_engine(part)
+            if last_try:
+                break
+            try:
+                return self._read(file_id, path, kind, step)
+            except requests.RequestException as again:
+                if again is self._start_error or self._should_stop():
+                    raise
+                error = again
+        timed_out = isinstance(error, requests.Timeout)
+        return self._blame(file_id, step, part, known_suspect,
+                           "the engine did not answer in time, twice" if timed_out
+                           else "the engine stopped while reading this file, twice")
+
+    def _restart_engine(self) -> None:
+        if self._release:
+            self._release()
+        elif hasattr(self._embedder, "close"):
+            self._embedder.close()
+        self._embedder = self._launch
+        self.embedder  # noqa: B018 - 지금 띄운다. 뜨지 못하면 _start_error로 남고 색인을 멈춘다
+
+    def _check_engine(self, part: str) -> None:
+        folder = Path(tempfile.mkdtemp(prefix="noseout-check-", dir=self.store.path.parent))
+        try:
+            control(self.embedder, part, folder)
+        except InputRejected as error:
+            raise EngineUnstable(f"engine refuses an ordinary {part} input: {error}") from error
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def _blame(self, file_id: int, step: tuple[int, int] | None, part: str, known_suspect: bool, reason: str) -> str:
+        before = self.store.db.execute("SELECT state, detail, info, indexed_at FROM files WHERE id = ?",
+                                       (file_id,)).fetchone()
+        result = self._give_up(file_id, step, reason)
+        self.store.commit()
+        if part in self._proven or known_suspect:
+            return result
+        # 이번 색인에서 이 종류로 성공한 파일이 아직 없다. 이런 파일이 이어지면 "평범한 입력만 되고 진짜 파일은 다 죽는" 엔진일 수
+        # 있으므로, 실패로 적은 것을 되돌리고 멈춘다. 되돌린 파일은 의심 표시가 있어 다음에는 나머지를 먼저 읽고, 그때도 엔진을
+        # 멈추면 실패로 적는다: 같은 파일들이 색인을 되풀이해서 막지 않는다.
+        blamed = self._blamed.setdefault(part, [])
+        blamed.append((*before, file_id))
+        if len(blamed) < ENGINE_DOUBT:
+            return result
+        self.store.db.executemany("UPDATE files SET state=?, detail=?, info=?, indexed_at=? WHERE id=?", blamed)
+        self.store.commit()
+        raise EngineUnstable(f"the engine stopped on {len(blamed)} files in a row; none of them was marked as failed")
+
+    def _ask(self, part: str, send: Callable[[Embedder], object]):
+        self._part = part
+        answer = send(self.embedder)
+        self._proven.add(part)
+        self._blamed.pop(part, None)
+        return answer
+
+    def _set_info(self, file_id: int, info: dict) -> None:
+        self.store.db.execute("UPDATE files SET info = ? WHERE id = ?", (json.dumps(info, ensure_ascii=False), file_id))
+        self.store.commit()
+
+    def _take_note(self, report: SyncReport) -> None:
+        """앞 실행이 파일을 읽다가 통째로 죽었으면 그 파일을 실패로 적는다. 그 뒤 파일이 바뀌었으면 다시 읽어 본다. Windows가 다시
+        켜졌으면(정전·강제 재시작) 파일 탓이 아닐 수 있어 한 번은 맨 뒤에서 다시 읽는다."""
+        note = reading.take(self.store.path)
+        row = note and self.store.db.execute(
+            "SELECT id, state, size, mtime FROM files WHERE path = ?", (note["path"],)).fetchone()
+        if not row or row[1] not in ("pending", "partial") or (row[2], row[3]) != (note["size"], note["mtime"]):
+            return
+        file_id, state = row[:2]
+        info = self.store.info(file_id)
+        log.warning("the app ended while reading a file (restarted since: %s)", note["restarted"])
+        if note["restarted"] and "suspect" not in info:
+            self._set_info(file_id, {**info, "suspect": "app"})
+            return
+        step = (int(info["read_to"]), int(info["read_end"])) if state == "partial" else None
+        report.results[note["path"]] = self._give_up(file_id, step, "the app closed while reading this file")
+        self.store.commit()
+
+    def _read(self, file_id: int, path: str, kind: str, step: tuple[int, int] | None) -> str:
+        """실제로 읽는다. 실패하면 이번에 넣은 구간을 되돌린다(검색에 반쪽짜리 파일이 남지 않게)."""
         try:
             if step is None:
                 # 버전이 바뀌어 다시 읽는 파일은 이전 구간을 아직 갖고 있다(check_versions가 남겨 둠). 같은 트랜잭션에서
@@ -459,8 +592,8 @@ class Indexer:
         if step is not None:
             # 긴 파일의 뒷부분이 깨졌다: 앞에서 읽은 부분은 검색되게 두고 끝낸다 (원본 stopReading)
             info = self.store.info(file_id)
-            info.pop("read_to", None)
-            info.pop("read_end", None)
+            for key in ("read_to", "read_end", "suspect"):
+                info.pop(key, None)
             self.store.finish(file_id, "done", f"read to {step[0]}, not after: {reason}", info)
             return f"done: stopped at {step[0]}: {reason}"
         if self._has_content(file_id):
@@ -475,7 +608,7 @@ class Indexer:
     def _image(self, file_id: int, path: str, kind: str) -> str:
         info = extractors.image_info(path)
         budget = SCREENSHOT_BUDGET if kind == "screenshot" else PHOTO_BUDGET
-        vector = self.embedder.embed_image(path, budget)
+        vector = self._ask("image", lambda e: e.embed_image(path, budget))
         self.store.add_segment(file_id, "image", "image", vector=vector)
         details = {"width": str(info.width), "height": str(info.height)}
         if info.taken:
@@ -497,9 +630,9 @@ class Indexer:
         render_to = Path(tempfile.mkdtemp(prefix="noseout-pdf-", dir=self.store.path.parent))
         try:
             start, stop = step or (0, PDF_STEP)
-            pages, total, title = extractors.pdf_pages(path, render_to, start, stop)
+            pages, total, title = extractors.pdf_pages(path, render_to, start, stop, cancelled=self._cancelled)
             if step is None and PDF_STEP < total <= BIG_PDF_PAGES:   # 짧은 PDF: 나머지도 지금
-                pages += extractors.pdf_pages(path, render_to, PDF_STEP, total)[0]
+                pages += extractors.pdf_pages(path, render_to, PDF_STEP, total, cancelled=self._cancelled)[0]
             if not pages and step is None:
                 self.store.finish(file_id, "skipped", "no pages")
                 return "skipped: no pages"
@@ -516,7 +649,7 @@ class Indexer:
             image_pages = [p for p in pages if p.image_path is not None]
             read_by_ocr = 0
             for page in image_pages:
-                vector = self.embedder.embed_image(page.image_path, PAGE_BUDGET)
+                vector = self._ask("image", lambda e: e.embed_image(page.image_path, PAGE_BUDGET))
                 # 스캔이나 그림이 대부분인 페이지: 글자는 OCR로 읽어 키워드 검색에만 (원본 macOS와 같음)
                 words = page.text
                 if not words:
@@ -567,7 +700,7 @@ class Indexer:
                 return "skipped: silent or too short"
             for piece in pieces:
                 self.store.add_segment(file_id, "audio", "audio", loc=piece.start, loc_end=piece.end,
-                                       vector=self.embedder.embed_audio(piece.path))
+                                       vector=self._ask("audio", lambda e: e.embed_audio(piece.path)))
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}"})
             return f"done: {len(pieces)} windows, {int(duration)} s"
         finally:
@@ -584,10 +717,10 @@ class Indexer:
                 return "skipped: no frames or sound"
             for frame in frames:
                 self.store.add_segment(file_id, "frame", "image", loc=frame.start, loc_end=frame.end,
-                                       vector=self.embedder.embed_image(frame.path, FRAME_BUDGET))
+                                       vector=self._ask("image", lambda e: e.embed_image(frame.path, FRAME_BUDGET)))
             for piece in sound:
                 self.store.add_segment(file_id, "audio", "audio", loc=piece.start, loc_end=piece.end,
-                                       vector=self.embedder.embed_audio(piece.path))
+                                       vector=self._ask("audio", lambda e: e.embed_audio(piece.path)))
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}", "frames": str(len(frames)),
                                                      "sound_windows": str(len(sound))})
             return f"done: {len(frames)} frames, {len(sound)} sound windows, {int(duration)} s"
@@ -620,6 +753,7 @@ class Indexer:
                 + (f", {keyword_only} keywords only" if keyword_only else ""))
 
     def _finish_step(self, file_id: int, info: dict, read_to: int, end: int, span: str, summary: str) -> str:
+        info.pop("suspect", None)
         if read_to < end:
             info.update(read_to=str(read_to), read_end=str(end))
             self.store.finish(file_id, "partial", f"read to {read_to} of {end}", info)
@@ -632,5 +766,5 @@ class Indexer:
     def _embed_texts(self, texts: list[str]) -> list:
         out = []
         for start in range(0, len(texts), TEXT_BATCH):
-            out.extend(self.embedder.embed_texts(texts[start:start + TEXT_BATCH]))
+            out.extend(self._ask("text", lambda e: e.embed_texts(texts[start:start + TEXT_BATCH])))
         return out

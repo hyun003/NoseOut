@@ -276,6 +276,28 @@ def _probe_audio() -> bytes:
     return out.getvalue()
 
 
+def control(embedder, part: str, folder: Path) -> None:
+    """엔진이 이 종류의 평범한 입력을 처리하는지 실제 파일만 한 크기로 확인한다(안 되면 embed_*의 오류가 그대로 난다). 작은 입력은
+    메모리가 모자란 엔진도 통과할 수 있어 `_probe_*`를 쓰지 않는다. `folder`: 그림·소리를 잠깐 둘 임시 폴더."""
+    if part == "image":
+        from PIL import Image
+
+        noise = Image.effect_noise((960, 672), 60).convert("RGB")      # 48px 칸 20×14 = 280토큰(스크린샷·PDF 쪽과 같음)
+        noise.save(folder / "control.png")
+        embedder.embed_image(str(folder / "control.png"), 280)
+    elif part == "audio":
+        rate = 16_000
+        sound = np.random.default_rng(0).normal(0, 3000, rate * AUDIO_SECONDS)
+        with wave.open(str(folder / "control.wav"), "wb") as target:
+            target.setnchannels(1)
+            target.setsampwidth(2)
+            target.setframerate(rate)
+            target.writeframes(sound.astype("<i2").tobytes())
+        embedder.embed_audio(str(folder / "control.wav"))
+    else:
+        embedder.embed_texts(["The quarterly report lists every pump and valve checked on site. " * 28] * 4)
+
+
 def _first_seconds(path: str, seconds: int) -> bytes:
     """WAV의 앞 `seconds`초. WAV가 아닌 형식은 지금은 그대로 보낸다(30초 자르기는 이후 ffmpeg 단계에서)."""
     data = Path(path).read_bytes()

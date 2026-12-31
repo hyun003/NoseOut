@@ -2458,6 +2458,7 @@ class App(QObject):
         """진행 중인 색인을 멈추고 엔진들을 끈 뒤 끝낸다."""
         if self.quitting:
             return
+        self.indexing.note.hold()    # 여기서부터 프로세스가 끊겨도(Windows 종료 포함) 읽던 파일 탓이 아니다
         self._save_window()          # 창이 이미 숨겨져 있어도 마지막 크기·위치를 남긴다
         self.quitting = True
         self.hotkey.unregister()
@@ -2484,7 +2485,8 @@ class App(QObject):
             if self.indexing.running:
                 self.indexing.abort_engine()
         self.index_thread.quit()
-        self.index_thread.wait(30000)
+        if not self.index_thread.wait(30000):
+            self.indexing.note.unfinished()    # 엔진·ffmpeg를 끊고도 그 파일에서 돌아오지 않는다: 다음에는 건너뛴다
         from PySide6.QtCore import QMetaObject
 
         if self.search_thread.isRunning():
