@@ -1779,6 +1779,7 @@ class App(QObject):
         self.folders.changed.connect(self._save_folders)
         self.folders.exclusions_changed.connect(self._save_exclusions)
         self.index_active = False
+        self._queued_files: list[str] = []     # 도는 작업이 끝나기를 기다리는 '내용 분석' 파일
         self.name_method_state: dict = {}
 
         # 검색 서비스 스레드
@@ -1882,6 +1883,7 @@ class App(QObject):
         self.watch.engine_idle.connect(self.release_engine)
         self.folders.watch_toggled.connect(self._toggle_watch)
         self.folders.stop_indexing.connect(self.watch.hold)
+        self.folders.stop_indexing.connect(self._drop_queued_files)
 
         # 색인 현황: 다른 스레드에서 읽기만 한다. 세는 중에 다시 요청되면 끝난 뒤 한 번 더 센다.
         self.stats_thread = QThread()
@@ -2027,12 +2029,37 @@ class App(QObject):
             self._persist()
             self.folders.set_extra_files(self.settings.extra_files)
         self._extra_changed()
-        self.run_files.emit([path])
-        if self.ai_job["state"] != "running":
-            self.ai_job = {"state": "running", "done": 0, "total": 0, "planned": False}
-            self._update_jobs()
-        self.window.status.setText(f"내용 분석에 추가했습니다: {Path(path).name} — 분석이 끝나면 내용 결과에 나옵니다.")
+        waiting = self.index_active
+        self._queued_files.append(path)
+        self._run_queued_files()
+        when = "지금 하는 색인이 끝나면 분석합니다." if waiting else "분석이 끝나면 내용 결과에 나옵니다."
+        self.window.status.setText(f"내용 분석에 추가했습니다: {Path(path).name} — {when}")
         self.window._show_detail(self.window.current_hit())
+
+    def _run_queued_files(self) -> None:
+        """'내용 분석'으로 고른 파일의 작업을 시작한다. 다른 색인이 도는 중이면(중지를 누르고 아직 끝나지 않은 때도) 그 작업이 끝난
+        뒤에 시작한다: 도는 작업의 중지를 여기서 풀면 안 되고, 풀지 않고 넣으면 이 작업까지 중지된다."""
+        if self.index_active or self.quitting or not self._queued_files:
+            return
+        files, self._queued_files = self._queued_files, []
+        self._begin_job()
+        self.run_files.emit(files)
+
+    def _drop_queued_files(self) -> None:
+        """중지: 기다리던 '내용 분석'도 함께 멈춘다. 고른 파일 목록에는 남아 있어 다음 '색인 시작'이 읽는다."""
+        self._queued_files.clear()
+
+    def _begin_job(self, auto: bool = False) -> None:
+        """색인 스레드에 작업을 넣기 전에 늘 함께 하는 일. 앞 작업의 중지가 남아 새 작업까지 멈추지 않게 prepare를 꼭 거친다."""
+        self.index_active = True
+        self.auto_job = auto
+        self.ai_job = {"state": "running", "done": 0, "total": 0, "planned": False}
+        self._update_jobs()
+        self.folders.indexing_started(auto=auto)
+        self.indexing.prepare()
+        self.indexing.exclusions = list(self.settings.exclusions)
+        self.indexing.code_roots = list(self.settings.code_folders)
+        self.indexing.extra_files = list(self.settings.extra_files)
 
     def _save_extra(self, files: list) -> None:
         self.settings.extra_files = list(files)
@@ -2387,14 +2414,7 @@ class App(QObject):
             for folder in rescans:
                 self.watch.batcher.rescan(folder)
             return
-        self.index_active = True
-        self.auto_job = True
-        self.ai_job = {"state": "running", "done": 0, "total": 0, "planned": False}
-        self._update_jobs()
-        self.folders.indexing_started(auto=True)
-        self.indexing.prepare()
-        self.indexing.exclusions = list(self.settings.exclusions)
-        self.indexing.code_roots = list(self.settings.code_folders)
+        self._begin_job(auto=True)
         self.run_changes.emit(list(self.settings.folders), list(targets), list(rescans))
 
     def start_indexing(self, folders: list) -> None:
@@ -2403,20 +2423,16 @@ class App(QObject):
             return
         if self.index_active:
             return
-        self.folders.indexing_started()
-        self.index_active = True
-        self.auto_job = False
-        self.ai_job = {"state": "running", "done": 0, "total": 0, "planned": False}
-        self._update_jobs()
+        self._begin_job()
         self.watch.manual_started()
         self._scan_names()   # 이름 목록도 다시 맞춘다
-        self.indexing.prepare()
-        self.indexing.exclusions = list(self.settings.exclusions)
-        self.indexing.code_roots = list(self.settings.code_folders)
-        self.indexing.extra_files = list(self.settings.extra_files)
         self.run_index.emit(list(folders))
 
     def _index_finished(self, summary: dict) -> None:
+        self._show_finished(summary)
+        self._run_queued_files()
+
+    def _show_finished(self, summary: dict) -> None:
         self.index_active = False
         self.ai_job = dict(self.ai_job, state="stopped" if summary.get("stopped") else "done")
         self._update_jobs()
@@ -2453,6 +2469,7 @@ class App(QObject):
             self.watch.hold()
         if not self.quitting:
             self.tray.showMessage("색인하지 못했습니다", message, app_icon(), 6000)
+        self._run_queued_files()
 
     def quit(self) -> None:
         """진행 중인 색인을 멈추고 엔진들을 끈 뒤 끝낸다."""
