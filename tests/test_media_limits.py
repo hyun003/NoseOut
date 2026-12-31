@@ -57,10 +57,22 @@ def test_hung_sound_and_frames_end(tools, tmp_path, monkeypatch):
     monkeypatch.setattr(media, "SLOWEST_DECODING", 0.0)
     tools["ffmpeg"] = SOUND + "; sys.stdout.flush(); " + HANG         # 조금 내보내다 멈춘다
     with pytest.raises(extractors.ExtractError, match="ffmpeg made no progress"):
-        media.audio_windows("x.mp4", tmp_path)
+        list(media.audio_windows("x.mp4", tmp_path, 9.0))
     tools["ffmpeg"] = jpegs(2, 0, HANG)
     with pytest.raises(extractors.ExtractError, match="ffmpeg made no progress"):
         media.keyframes("x.mp4", tmp_path)
+
+
+def test_waiting_for_the_reader_is_not_a_hang(tools, tmp_path, monkeypatch):
+    """길이를 모르는 파일은 이어서 푼다. 받은 쪽이 오래 걸려 ffmpeg가 기다리는 것은 멈춘 것이 아니다."""
+    monkeypatch.setattr(media, "STALL_SECONDS", 0.6)
+    monkeypatch.setattr(media, "SECTION", 1.0)
+    tools["ffmpeg"] = "import sys; sys.stdout.buffer.write(bytes(32000 * 8))"
+    seconds = 0
+    for section in media.sound("x.mp4", 0.0):
+        time.sleep(0.3)
+        seconds += len(section) / media.SAMPLE_RATE
+    assert seconds == 8
 
 
 def test_slow_but_advancing_video_is_read_to_the_end(tools, tmp_path, monkeypatch):
@@ -98,7 +110,7 @@ def test_stop_ends_the_tool_at_once(tools, tmp_path, which):
     started = time.monotonic()
     with pytest.raises(extractors.Stopped):
         {"probe": lambda: media.probe("x.mp4", stop.is_set),
-         "sound": lambda: media.audio_windows("x.mp4", tmp_path, should_stop=stop.is_set),
+         "sound": lambda: list(media.audio_windows("x.mp4", tmp_path, 9.0, should_stop=stop.is_set)),
          "frames": lambda: media.keyframes("x.mp4", tmp_path, should_stop=stop.is_set)}[which]()
     assert time.monotonic() - started < 10
 

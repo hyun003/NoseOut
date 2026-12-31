@@ -17,7 +17,7 @@ import uuid
 import wave
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 import numpy as np
 from PIL import Image
@@ -31,6 +31,7 @@ AUDIO_WINDOW = 30.0
 AUDIO_HOP = 25.0
 MIN_TAIL = 2.0
 SILENCE_RMS = 0.003
+SECTION = 600.0            # 긴 소리를 한 번에 푸는 길이(초)
 FRAME_INTERVAL = 3.0
 FRAME_PIXELS = 1024
 MAX_FRAMES = 1200
@@ -156,45 +157,107 @@ def probe(path: str, should_stop: Callable[[], bool] = _never) -> tuple[float, b
     return (duration if np.isfinite(duration) and duration > 0 else 0.0), audio, video and not attached
 
 
-def audio_windows(path: str, folder: Path, window: float = AUDIO_WINDOW, hop: float = AUDIO_HOP,
-                  should_stop: Callable[[], bool] = _never) -> tuple[list[Piece], float]:
-    """(WAV 조각들, 길이 초). 소리가 없으면 빈 목록."""
-    duration, has_audio, _ = probe(path, should_stop)
-    if not has_audio:
-        return [], duration
-    window_n, hop_n = int(window * SAMPLE_RATE), int(hop * SAMPLE_RATE)
-    pieces: list[Piece] = []
-    buffer = np.zeros(0, np.int16)
-    offset = 0
-    leftover = b""
+def sound(path: str, duration: float, start: float = 0.0,
+          should_stop: Callable[[], bool] = _never) -> Iterator[np.ndarray]:
+    """`start`초부터 끝까지의 소리(16 kHz 모노 int16)를 SECTION초씩 준다. `duration`은 probe가 알려 준 길이(모르면 0).
 
-    def emit(samples: np.ndarray) -> None:
-        if rms(samples) <= SILENCE_RMS:
+    받은 쪽이 한 덩어리를 처리하는 동안 ffmpeg는 이미 끝나 있다: 한 시간짜리 녹음을 몇 분 동안 받아쓰는 사이에도 그 파일을 옮기거나
+    지울 수 있고, 메모리에는 한 덩어리(약 19 MB)만 있다. 덩어리마다 그 자리로 옮겨 가 푼다. MP3·M4A·OGG·WMA 등 18가지로 재어 보니
+    옮겨 간 자리는 처음부터 푼 것과 0.1초 안에서 같았다(2027-01-01)."""
+    if duration <= 0:
+        yield from _stream(path, start, should_stop)      # 길이를 모르는 파일은 끝도 모른다: 한 번에 이어서 푼다
+        return
+    full = int(SECTION * SAMPLE_RATE)
+    at, empty = start, 0
+    head = _decode(path, 0.0, 10.0, should_stop) if start > 0 else None
+    while True:
+        samples = _decode(path, at, SECTION, should_stop)
+        if head is None:
+            head = samples[:10 * SAMPLE_RATE]
+        elif rms(head) > SILENCE_RMS and np.array_equal(samples[:len(head)], head):
+            # 옮겨 가지 못해 처음부터 다시 나왔다(목차가 깨진 파일): 이어서 풀며 앞부분을 버린다
+            yield from _stream(path, at, should_stop)
             return
-        out = folder / f"{uuid.uuid4().hex}.wav"
-        write_wav(samples, out)
-        pieces.append(Piece(str(out), offset / SAMPLE_RATE, (offset + len(samples)) / SAMPLE_RATE))
+        if len(samples) < full:
+            empty = 0 if len(samples) else empty + 1
+            if at + SECTION >= duration or empty == 2:
+                if len(samples):
+                    yield samples
+                return
+            samples = np.concatenate([samples, np.zeros(full - len(samples), np.int16)])     # 소리가 비어 있는 자리
+        yield samples
+        at += SECTION
 
-    received = 0
-    with _Tool([_tool("ffmpeg"), "-v", "error", "-nostdin", "-i", path, "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE),
-                "-f", "s16le", "-"], STALL_SECONDS, should_stop, progress=lambda: received) as tool:
+
+def _pcm(path: str, seek: list[str], length: list[str]) -> list[str]:
+    return [_tool("ffmpeg"), "-v", "error", "-nostdin", *seek, "-i", path, "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE),
+            *length, "-f", "s16le", "-"]
+
+
+def _decode(path: str, at: float, seconds: float, should_stop: Callable[[], bool]) -> np.ndarray:
+    data = bytearray()
+    with _Tool(_pcm(path, ["-ss", f"{at:.3f}"] if at > 0 else [], ["-t", f"{seconds:.3f}"]), STALL_SECONDS, should_stop,
+               progress=lambda: len(data)) as tool:
         while chunk := tool.process.stdout.read(1 << 16):
-            received += len(chunk)
-            data = leftover + chunk
-            usable = len(data) // 2 * 2
-            leftover = data[usable:]
-            buffer = np.concatenate([buffer, np.frombuffer(data[:usable], "<i2")])
-            while len(buffer) >= window_n:
-                emit(buffer[:window_n])
-                buffer = buffer[hop_n:]
-                offset += hop_n
+            data += chunk
         code = tool.finish()
     if code != 0:
         raise ExtractError(f"ffmpeg failed ({code}) on audio")
+    return np.frombuffer(bytes(data[: len(data) // 2 * 2]), "<i2")
+
+
+def _stream(path: str, start: float, should_stop: Callable[[], bool]) -> Iterator[np.ndarray]:
+    size, skip = int(SECTION * SAMPLE_RATE) * 2, int(start * SAMPLE_RATE) * 2
+    data, received, reading = bytearray(), 0, True
+    # 받은 쪽이 앞 덩어리를 처리하는 동안은 ffmpeg가 기다리는 것이지 멈춘 것이 아니다
+    with _Tool(_pcm(path, [], []), STALL_SECONDS, should_stop,
+               progress=lambda: received if reading else time.monotonic()) as tool:
+        while chunk := tool.process.stdout.read(1 << 16):
+            received += len(chunk)
+            data += chunk
+            if skip:
+                dropped = min(skip, len(data))
+                del data[:dropped]
+                skip -= dropped
+            while len(data) >= size:
+                reading = False
+                yield np.frombuffer(bytes(data[:size]), "<i2")
+                reading = True
+                del data[:size]
+        code = tool.finish()
+    if code != 0:
+        raise ExtractError(f"ffmpeg failed ({code}) on audio")
+    if len(data) >= 2:
+        yield np.frombuffer(bytes(data[: len(data) // 2 * 2]), "<i2")
+
+
+def audio_windows(path: str, folder: Path, duration: float, window: float = AUDIO_WINDOW, hop: float = AUDIO_HOP,
+                  should_stop: Callable[[], bool] = _never) -> Iterator[Piece]:
+    """소리가 있는 창을 WAV로 하나씩 준다. 다음 창을 달라고 하면 앞 창의 WAV는 지운다: 긴 녹음의 소리를 한꺼번에 디스크에 쓰지 않는다
+    (한 시간이면 약 140 MB였다)."""
+    window_n, hop_n = int(window * SAMPLE_RATE), int(hop * SAMPLE_RATE)
+    buffer = np.zeros(0, np.int16)
+    offset = 0
+
+    def pieces(samples: np.ndarray) -> Iterator[Piece]:
+        if rms(samples) <= SILENCE_RMS:
+            return
+        out = folder / f"{uuid.uuid4().hex}.wav"
+        try:
+            write_wav(samples, out)
+            yield Piece(str(out), offset / SAMPLE_RATE, (offset + len(samples)) / SAMPLE_RATE)
+        finally:
+            out.unlink(missing_ok=True)
+
+    for section in sound(path, duration, should_stop=should_stop):
+        buffer = np.concatenate([buffer, section])
+        while len(buffer) >= window_n:
+            yield from pieces(buffer[:window_n])
+            buffer = buffer[hop_n:]
+            offset += hop_n
     covered = 0 if offset == 0 else window_n - hop_n   # 앞 창과 겹치는 부분
     if len(buffer) - covered >= int(MIN_TAIL * SAMPLE_RATE):
-        emit(buffer)
-    return pieces, duration or (offset + len(buffer)) / SAMPLE_RATE
+        yield from pieces(buffer)
 
 
 def keyframes(path: str, folder: Path, interval: float = FRAME_INTERVAL,

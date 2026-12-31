@@ -694,15 +694,14 @@ class Indexer:
         """30초 창마다 벡터 하나. 검색 결과는 그 창의 시작 초를 가리킨다."""
         folder = Path(tempfile.mkdtemp(prefix="noseout-audio-", dir=self.store.path.parent))
         try:
-            pieces, duration = media.audio_windows(path, folder, should_stop=self._should_stop)
-            if not pieces:
+            duration, has_audio, _ = media.probe(path, self._should_stop)
+            count, end = self._sound(file_id, path, folder, duration) if has_audio else (0, 0.0)
+            if not count:
                 self.store.finish(file_id, "skipped", "silent or shorter than 2 s")
                 return "skipped: silent or too short"
-            for piece in pieces:
-                self.store.add_segment(file_id, "audio", "audio", loc=piece.start, loc_end=piece.end,
-                                       vector=self._ask("audio", lambda e: e.embed_audio(piece.path)))
+            duration = duration or end
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}"})
-            return f"done: {len(pieces)} windows, {int(duration)} s"
+            return f"done: {count} windows, {int(duration)} s"
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
@@ -711,21 +710,27 @@ class Indexer:
         folder = Path(tempfile.mkdtemp(prefix="noseout-video-", dir=self.store.path.parent))
         try:
             frames, duration, has_audio = media.keyframes(path, folder, should_stop=self._should_stop)
-            sound = media.audio_windows(path, folder, should_stop=self._should_stop)[0] if has_audio else []
-            if not frames and not sound:
-                self.store.finish(file_id, "skipped", "no frames or sound")
-                return "skipped: no frames or sound"
             for frame in frames:
                 self.store.add_segment(file_id, "frame", "image", loc=frame.start, loc_end=frame.end,
                                        vector=self._ask("image", lambda e: e.embed_image(frame.path, FRAME_BUDGET)))
-            for piece in sound:
-                self.store.add_segment(file_id, "audio", "audio", loc=piece.start, loc_end=piece.end,
-                                       vector=self._ask("audio", lambda e: e.embed_audio(piece.path)))
+            sound = self._sound(file_id, path, folder, duration)[0] if has_audio else 0
+            if not frames and not sound:
+                self.store.finish(file_id, "skipped", "no frames or sound")
+                return "skipped: no frames or sound"
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}", "frames": str(len(frames)),
-                                                     "sound_windows": str(len(sound))})
-            return f"done: {len(frames)} frames, {len(sound)} sound windows, {int(duration)} s"
+                                                     "sound_windows": str(sound)})
+            return f"done: {len(frames)} frames, {sound} sound windows, {int(duration)} s"
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+
+    def _sound(self, file_id: int, path: str, folder: Path, duration: float) -> tuple[int, float]:
+        """30초 창을 하나씩 만들어 벡터로 바꾸고 지운다. (창의 수, 마지막 창의 끝)"""
+        count, end = 0, 0.0
+        for piece in media.audio_windows(path, folder, duration, should_stop=self._should_stop):
+            self.store.add_segment(file_id, "audio", "audio", loc=piece.start, loc_end=piece.end,
+                                   vector=self._ask("audio", lambda e: e.embed_audio(piece.path)))
+            count, end = count + 1, piece.end
+        return count, end
 
     def _code(self, file_id: int, path: str) -> str:
         """코드 파일의 줄 묶음(노트북은 셀 묶음)마다 벡터 하나. 제목은 저장소 기준 경로 (원본 Indexer.code).
