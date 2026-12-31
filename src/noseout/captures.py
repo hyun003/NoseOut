@@ -30,7 +30,7 @@ log = logging.getLogger("noseout")
 
 BUDGET = 140              # 캡처의 그림 토큰
 SHOWN = 0.50              # 이 이상 같아야 결과로 보인다
-SURE = 0.80               # 이보다 낮으면 '비슷한 장면'이라고 알린다
+SURE = matching.SURE      # 이보다 낮거나 색이 다르면 '비슷한 장면'이라고 알린다
 PHOTOS, WORD_PDFS, PDFS, VIDEOS = 10, 2, 3, 5     # 원본을 다시 읽을 파일 수. WORD_PDFS는 글자로, 나머지는 벡터로 고른다
 WORDS = 40                # 캡처의 글자 가운데 찾는 데 쓸 단어 수
 FIRST_PAGES = 6           # 자리부터 찾아 볼 쪽
@@ -202,9 +202,10 @@ class Finder:
             return None
 
     def ordered(self) -> list[Hit]:
-        """맞는 것부터. 가장 맞은 것보다 많이 덜 맞으면 틀만 같은 다른 쪽·장면이라 뺀다."""
-        hits = sorted((hit for hit in self.hits if hit.score >= SHOWN), key=lambda hit: -hit.score)
-        return [hit for hit in hits if hit.sure or hit.score >= hits[0].score - APART]
+        """맞는 것부터. 모양이 거의 같아도 색이 다르면 확실한 것 아래에 둔다. 가장 맞은 것보다 많이 덜 맞으면 틀만 같은 다른 쪽·장면이라 뺀다."""
+        hits = sorted((hit for hit in self.hits if hit.score >= SHOWN), key=lambda hit: (not hit.sure, -hit.score))
+        top = max((hit.score for hit in hits), default=0.0)
+        return [hit for hit in hits if hit.sure or hit.score >= top - APART]
 
     @staticmethod
     def _readable(file: _File) -> bool:
@@ -266,12 +267,12 @@ class Finder:
     def _add(self, file: _File, match: matching.Match, segment: str, loc: float | None, moments: list[Moment] | None = None) -> None:
         if match.blocks:
             self.hits.append(Hit(file.path, file.kind, match.score, None, None, None, segment, 0, loc, None, file.info,
-                                 moments=moments or [], sure=match.score >= SURE))
+                                 moments=moments or [], sure=match.sure))
 
     def _photo(self, file: _File) -> None:
         with Image.open(file.path) as image:
             image.draft("RGB", (matching.SIDE * 2, matching.SIDE * 2))
-            picture = matching.gray(clean(image), matching.SIDE)
+            picture = matching.Picture.of(clean(image))
         self._add(file, self.capture.compare(picture)[0], "image", None)
 
     def _pdf(self, file: _File) -> None:
@@ -281,7 +282,7 @@ class Finder:
             pdf = pdfium.PdfDocument(file.path)
             total = len(pdf)
         try:
-            def page(number: int) -> np.ndarray:
+            def page(number: int) -> matching.Picture:
                 if self.should_stop():
                     raise Stopped
                 with extractors.PDFIUM:            # 쪽마다 놓는다: 색인과 미리보기도 같은 라이브러리를 쓴다
@@ -290,7 +291,7 @@ class Finder:
                     picture = bitmap.to_pil().copy()
                     bitmap.close()
                     sheet.close()
-                return matching.gray(picture, matching.SIDE)
+                return matching.Picture.of(picture)
 
             order = [n for n in dict.fromkeys(int(loc) - 1 for _, loc in file.places) if 0 <= n < total]
             first = order[:FIRST_PAGES]
@@ -299,16 +300,15 @@ class Finder:
             if not looked:
                 return
             top, (best, place) = max(looked.items(), key=lambda item: item[1][0].score)
+            matches = {n: match for n, (match, _) in looked.items()}
             if place is not None:
                 near = sorted(range(max(0, top - 15), min(total, top + 16)), key=lambda n: abs(n - top))
                 rest = [n for n in dict.fromkeys([*near, *order[:MORE_PAGES]]) if n not in looked]
-                for n in rest[:MORE_PAGES]:
-                    match = place.compare(matching.Sheet(page(n)))
-                    if match.score > best.score:
-                        top, best = n, match
+                matches |= {n: matching.compare([place], page(n))[0] for n in rest[:MORE_PAGES]}
+                best = matching.closest(matches.values())
                 if best.score >= SURE:
                     self.layouts.append(place)
-            self._add(file, best, "page", float(top + 1))
+            self._add(file, best, "page", float(next(n for n, match in matches.items() if match is best) + 1))
         finally:
             with extractors.PDFIUM:
                 pdf.close()
@@ -352,12 +352,15 @@ class Finder:
                 spans.append((max(0.0, start - 0.5), end - start + step, 0.5))
             else:                  # 비슷한 장면을 하나로 합친 긴 구간: 처음부터 끝까지 훑을 때 본다
                 spans.append((min(start + step / 2, max(duration - 0.5, 0.0)), 1.0, 1.0))
-        frames = [frame for part in self.pool.map(lambda span: list(media.scan(file.path, *span, matching.SIDE, False, self.should_stop)), spans)
-                  for frame in part]
+        frames = [frame for part in self.pool.map(lambda span: list(self._frames(file, *span, False)), spans) for frame in part]
         self._full(video, frames)
         return video
 
-    def _full(self, video: "_Video", frames: list[tuple[float, np.ndarray]]) -> None:
+    def _frames(self, file: _File, start: float, length: float, step: float, keys_only: bool) -> Iterator[tuple[float, matching.Picture]]:
+        for at, gray, colors in media.scan(file.path, start, length, step, matching.SIDE, keys_only, self.should_stop):
+            yield at, matching.Picture(gray, colors)
+
+    def _full(self, video: "_Video", frames: list[tuple[float, matching.Picture]]) -> None:
         """자리를 모르는 채 하나씩 견준다. 맞은 자리는 이 영상의 다른 장면을 볼 때 쓴다: 한 영상에서 캡처가 놓이는 자리는 하나이고,
         다른 슬라이드라도 틀이 같으면 그 자리가 나온다."""
         for (at, _), (match, place) in zip(frames, self.pool.map(lambda frame: self.capture.compare(frame[1]), frames)):
@@ -375,24 +378,24 @@ class Finder:
         size = video.duration / count
         step = max(STEP, video.duration / MOST_FRAMES)
 
-        def read(number: int) -> tuple[list[tuple[float, bool]], list[tuple[float, tuple, bytes]]]:
+        def read(number: int) -> tuple[list[tuple[float, bool]], list[tuple[float, tuple, bytes, np.ndarray]]]:
             keys, out, last, kept = [], [], None, None
-            for at, picture in media.scan(file.path, size * number, size, step, matching.SIDE, True, self.should_stop):
-                if last is not None and np.array_equal(picture, last):
+            for at, picture in self._frames(file, size * number, size, step, True):
+                if last is not None and np.array_equal(picture.gray, last.gray) and np.array_equal(picture.colors, last.colors):
                     continue
                 last, new = picture, kept is None or matching.changed(picture, kept)
                 keys.append((at, new))
                 if new:
                     kept = picture
-                    out.append((at, picture.shape, zlib.compress(picture, 1)))      # 한 시간이면 수백 MB라 눌러 둔다
+                    out.append((at, picture.gray.shape, zlib.compress(picture.gray, 1), picture.colors))    # 한 시간이면 수백 MB라 눌러 둔다
             return keys, out
 
         parts = list(self.pool.map(read, range(count)))
         video.keys = [key for keys, _ in parts for key in keys]
         frames = [frame for _, kept in parts for frame in kept]
 
-        def picture(frame: tuple[float, tuple, bytes]) -> np.ndarray:
-            return np.frombuffer(zlib.decompress(frame[2]), np.uint8).reshape(frame[1])
+        def picture(frame: tuple[float, tuple, bytes, np.ndarray]) -> matching.Picture:
+            return matching.Picture(np.frombuffer(zlib.decompress(frame[2]), np.uint8).reshape(frame[1]), frame[3])
 
         if frames:                 # 같은 슬라이드의 PDF 쪽을 찾았으면 화면을 꽉 채운 영상에서는 그 자리가 그대로 맞는다
             video.layouts = [place for place in self.layouts if place.shape == frames[0][1]]
@@ -404,20 +407,15 @@ class Finder:
             self._full(video, [(frame[0], picture(frame)) for frame in chosen[turn::3]])
         if places := video.known():
             self._keep(video, zip((frame[0] for frame in frames),
-                                  self.pool.map(lambda frame: self._best(places, picture(frame)), frames)))
+                                  self.pool.map(lambda frame: matching.compare(places, picture(frame))[0], frames)))
         if video.best < SURE:      # 다른 슬라이드의 글자에 우연히 맞은 자리일 수 있다: 골라 둔 장면을 마저 본다
             seen = {at for at, _ in video.fitted}
             before = video.best
             self._full(video, [(frame[0], picture(frame)) for frame in chosen if frame[0] not in seen])
             if video.best > before and video.best < SURE:
                 self._keep(video, zip((frame[0] for frame in frames),
-                                      self.pool.map(lambda frame: self._best(video.known(), picture(frame)), frames)))
+                                      self.pool.map(lambda frame: matching.compare(video.known(), picture(frame))[0], frames)))
         return True
-
-    @staticmethod
-    def _best(places: list[matching.Place], picture: np.ndarray) -> matching.Match:
-        sheet = matching.Sheet(picture)
-        return max((place.compare(sheet) for place in places), key=lambda match: match.score, default=matching.Match())
 
     @staticmethod
     def _keep(video: "_Video", looks) -> None:
@@ -445,10 +443,10 @@ class Finder:
 
         def look(gap: tuple[float, float]) -> list[tuple[float, matching.Match]]:
             out, last = [], None
-            for at, picture in media.scan(file.path, gap[0], gap[1] - gap[0], 1.0, matching.SIDE, False, self.should_stop):
+            for at, picture in self._frames(file, gap[0], gap[1] - gap[0], 1.0, False):
                 if last is None or matching.changed(picture, last):
                     last = picture
-                    match = self._best(places, picture)
+                    match = matching.compare(places, picture)[0]
                     if unsure and match.score < SURE and next(tries, None) is not None:
                         match = max(match, self.capture.compare(picture)[0], key=lambda match: match.score)
                     out.append((at, match))
@@ -464,11 +462,11 @@ class Finder:
         best: dict[float, matching.Match] = {}         # 같은 시각을 여러 번 견줬으면 가장 맞은 것
         for at, match in video.seen:
             best.setdefault(round(at, 1), match)
-        seen, top = list(best.items()), max(match.score for match in best.values())
+        seen, top = list(best.items()), matching.closest(best.values())
         runs: list[list[float]] = []          # [시작, 끝, 가장 맞은 정도]
         open_run = False
         for (at, match), after in zip(seen, [*(at for at, _ in seen[1:]), video.duration]):
-            if match.score >= top - TIE:
+            if match is top or (match.score >= top.score - TIE and match.colors >= top.colors):
                 if open_run:
                     runs[-1][1], runs[-1][2] = after, max(runs[-1][2], match.score)
                 else:
@@ -477,5 +475,4 @@ class Finder:
             elif at > (runs[-1][0] if runs else -1):
                 open_run = False
         moments = [Moment(round(a, 2), round(b, 2), "capture") for a, b, _ in runs]
-        at, match = max(seen, key=lambda look: look[1].score)
-        self._add(video.file, match, "capture", at, moments)
+        self._add(video.file, top, "capture", next(at for at, match in seen if match is top), moments)

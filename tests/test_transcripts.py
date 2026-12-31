@@ -551,10 +551,29 @@ def test_picture_in_a_video_keeps_its_place(talks):
     assert order("빙판", 5)[:2] == "가나"
 
 
+@pytest.mark.parametrize("line", [vector(8001), near(vector(5), 1, .9)], ids=["sound", "sentence"])
+def test_video_whose_sound_is_closer_than_its_matching_picture_keeps_its_place(talks, line):
+    store, (a, b, _), order = talks
+    store.db.execute("UPDATE files SET kind = 'video' WHERE id = ?", (a,))
+    store.add_segment(a, "frame", "image", loc=15.0, loc_end=17.0, vector=near(vector(5), 3, .7))
+    store.add_segment(a, "audio", "audio", loc=0.0, loc_end=30.0, vector=near(vector(5), 4, .8))
+    store.commit()
+    speak(store, a, (5.0, 6.0, "한밤중 교통 정보", line))
+    alone = {hit.path: hit.score for hit in Searcher(store).search("빙판", vector(5), limit=100)}
+    speak(store, b, (8.0, 12.0, "빙판을 통과합니다.", near(vector(5), 2, .3)))
+    assert order("빙판", 5)[:2] == "가나"
+    path = store.db.execute("SELECT path FROM files WHERE id = ?", (a,)).fetchone()[0]
+    after = {hit.path: hit.score for hit in Searcher(store).search("빙판", vector(5), limit=100)}
+    assert after[path] == pytest.approx(alone[path], rel=1e-6)          # 다른 녹음이 그 말을 했다고 점수가 바뀌지 않는다
+
+
 @pytest.mark.parametrize("query, says, other", [
     ("API 문서", "그 API를 설명하는 문서를 썼어요.", "Apiary 문서만 봤어요."),     # 영문에 붙은 조사
     ("동성 결혼", "동성결혼 합법화 법안", "동성 친구의 이야기"),                        # 띄어쓰기는 받아쓰기가 정한다
     ("커피 한 잔", "따뜻한 커피 한 잔을 마셨다", "커피 다섯 잔을 마셨다"),               # 한 글자 단어도 있어야 한다
+    ("커피 한 잔 주문", "커피 한 잔 주문 했습니다", "커피주문 했습니다"),                 # 붙여 말한 단어가 빠진 단어를 대신하지 않는다
+    ("커피 한 잔 주문", "커피주문 한 잔 했습니다", "커피주문 다섯 잔 했습니다"),
+    ("커피 주문", "커피주문 했습니다", "커피를 마셨다"),
 ])
 def test_which_sentences_say_the_words(talks, query, says, other):
     store, (a, b, _), order = talks

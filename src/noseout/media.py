@@ -9,6 +9,7 @@ ffmpeg는 vendor/ffmpeg/*/bin(프로젝트 안), $NOSEOUT_FFMPEG, PATH 순으로
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import threading
@@ -23,6 +24,7 @@ import numpy as np
 from PIL import Image
 
 from . import programs
+from .engine import _ServerJob
 from .extractors import ExtractError, Stopped
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +38,9 @@ FRAME_INTERVAL = 3.0
 FRAME_PIXELS = 1024
 MAX_FRAMES = 1200
 HASH_BITS_SAME = 4
+log = logging.getLogger("noseout")
+_job: _ServerJob | None = None      # 이 앱이 띄운 ffmpeg·ffprobe를 묶는 Windows 작업 개체
+_job_lock = threading.Lock()
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # 시간 제한. 전체 시간으로 자르면 긴 정상 영상이 실패하므로 "새 결과가 나오지 않는 시간"으로 자른다: 길어도 나아가고 있으면 끝까지 읽는다.
 # - ffprobe는 파일 앞부분과 목차만 읽어 보통 1초 안에 끝난다. 2분은 잠든 디스크와 느린 네트워크 폴더까지 본 값이다.
@@ -75,6 +80,19 @@ def _tool(name: str) -> str:
     return path
 
 
+def _own_job() -> _ServerJob | None:
+    """앱이 비정상으로 끝나면 Windows가 ffmpeg·ffprobe도 끝내게 하는 작업 개체. 출력을 읽던 앱이 없어지면 ffmpeg는 다음 장면을 쓸 때 스스로
+    끝나지만, 오래 쓸 것이 없거나(긴 구간을 푸는 중) 파일로 쓰는 중이면 끝까지 남아 돌았다. 프로그램을 띄우기 전에 만들어 둔다."""
+    global _job
+    with _job_lock:
+        if _job is None and os.name == "nt":
+            try:
+                _job = _ServerJob()
+            except OSError:
+                log.warning("could not create a job for media tools", exc_info=True)
+        return _job
+
+
 class _Tool:
     """ffmpeg·ffprobe 하나. 지켜보는 스레드가 '중지'를 눌렀거나 `limit`초 동안 `progress()`가 그대로면 강제로 끝낸다(출력을 읽던 쪽은
     파일 끝을 만나 풀려난다). with를 벗어나면 어떤 경우에도 프로세스가 남지 않는다."""
@@ -85,8 +103,15 @@ class _Tool:
         self.limit, self.should_stop, self.progress = limit, should_stop, progress
         self.ended_by: str | None = None         # None | "stop" | "stall"
         self._done = threading.Event()
+        job = _own_job()
         self.process = subprocess.Popen(args, stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL,
                                         creationflags=_NO_WINDOW)
+        try:
+            if job is not None:
+                job.assign(self.process)
+        except OSError:           # 벌써 끝난 프로세스이거나 묶을 수 없는 환경: 하던 일은 그대로 한다
+            if self.process.poll() is None:
+                log.warning("could not tie a media tool to the app", exc_info=True)
         self._thread = threading.Thread(target=self._watch, daemon=True)
         self._thread.start()
 
@@ -341,36 +366,41 @@ def write_wav(samples: np.ndarray, path: Path) -> None:
 
 
 def scan(path: str, start: float, length: float, step: float, side: int, keys_only: bool,
-         should_stop: Callable[[], bool] = _never) -> Iterator[tuple[float, np.ndarray]]:
-    """`start`초부터 `length`초 동안 `step`초마다의 장면을 (시각, 긴 변 `side`의 회색 그림)으로 준다. 디스크에 쓰지 않는다.
+         should_stop: Callable[[], bool] = _never) -> Iterator[tuple[float, np.ndarray, np.ndarray]]:
+    """`start`초부터 `length`초 동안 `step`초마다의 장면을 (시각, 긴 변이 `side`인 회색 그림, 가로세로를 4분의 1로 줄인 색 그림)으로 준다. 디스크에 쓰지 않는다.
 
     `keys_only`: 앞 장면을 풀지 않아도 되는 장면(키프레임)만 푼다. 훨씬 빠르지만 그 사이에만 나온 장면은 앞의 것으로 나온다."""
-    scale = (f"fps={1 / step}:start_time=0,scale={side}:{side}:force_original_aspect_ratio=decrease,format=gray")
+    size = f"scale={side}:{side}:force_original_aspect_ratio=decrease"
+    # 회색 그림 아래에 높이만 줄인 색 그림을 붙여 한 장으로 받는다
+    scale = (f"fps={1 / step}:start_time=0,split[a][b];[a]{size},format=gray,format=rgb24[gray];"
+             f"[b]{size},pad=iw:ceil(ih/4)*4,scale=iw:ih/4:flags=area,format=rgb24[color];[gray][color]vstack")
     data, received = bytearray(), 0
     # -noaccurate_seek: 첫 장면이 `start`보다 앞의 키프레임이 되게 한다. 없으면 다음 키프레임까지의 장면이 비어 시각이 밀린다.
     args = [_tool("ffmpeg"), "-v", "error", "-nostdin", "-threads", "1" if keys_only else "2",
             *(["-skip_frame", "nokey", "-noaccurate_seek"] if keys_only else []), "-ss", f"{start:.3f}", "-t", f"{length:.3f}",
-            "-i", path, "-an", "-vf", scale, "-fps_mode", "passthrough", "-f", "image2pipe", "-c:v", "pgm", "-"]
+            "-i", path, "-an", "-vf", scale, "-fps_mode", "passthrough", "-f", "image2pipe", "-c:v", "ppm", "-"]
     with _Tool(args, SCAN_STALL_SECONDS, should_stop, progress=lambda: received) as tool:
         number = 0
         while chunk := tool.process.stdout.read(1 << 18):
             received += len(chunk)
             data += chunk
-            while (picture := _pgm(data)) is not None:
-                yield start + number * step, picture
+            while (picture := _ppm(data)) is not None:
+                height = len(picture) * 4 // 5             # 전체 = 높이 + 높이/4(올림)
+                yield start + number * step, picture[:height, :, 0].copy(), np.asarray(Image.fromarray(picture[height:]).reduce((4, 1)))
                 number += 1
         tool.finish()
 
 
-def _pgm(data: bytearray) -> np.ndarray | None:
-    """맨 앞의 PGM 한 장을 떼어 준다. 아직 다 오지 않았으면 None."""
-    head = bytes(data[:40]).split(b"\n", 3)          # P5 / 너비 높이 / 255 / 픽셀
-    if len(head) < 4 or head[0] != b"P5":
+def _ppm(data: bytearray) -> np.ndarray | None:
+    """맨 앞의 PPM 한 장을 떼어 준다. 아직 다 오지 않았으면 None."""
+    head = bytes(data[:40]).split(b"\n", 3)          # P6 / 너비 높이 / 255 / 픽셀
+    if len(head) < 4 or head[0] != b"P6":
         return None
     width, height = map(int, head[1].split())
     begin = sum(len(line) + 1 for line in head[:3])
-    if len(data) < begin + width * height:
+    end = begin + width * height * 3
+    if len(data) < end:
         return None
-    picture = np.frombuffer(bytes(data[begin:begin + width * height]), np.uint8).reshape(height, width)
-    del data[:begin + width * height]
+    picture = np.frombuffer(bytes(memoryview(data)[begin:end]), np.uint8).reshape(height, width, 3)
+    del data[:end]
     return picture
