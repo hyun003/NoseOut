@@ -1,5 +1,5 @@
 {
- "note": "중간 결과. Apple M1 Pro의 Metal에서 transcribe.cpp 0.6.0으로 받아썼다. 속도와 메모리는 Windows PC와 다르고, ran_alone이 false인 줄은 둘씩 함께 돌려 속도를 견줄 수 없다. whisper.cpp와 llama-server의 모델, 찾은 비율, 4코어 x64의 속도는 아직 재지 않았다.",
+ "note": "Apple M1 Pro의 Metal에서 transcribe.cpp 0.6.0으로 받아썼다. 속도와 메모리는 Windows PC와 다르고, ran_alone이 false인 줄은 둘씩 함께 돌려 속도를 견줄 수 없다. Windows의 속도, whisper와의 비교, 찾은 비율은 transcripts-pc.json에 있다.",
  "rows": [
   {
    "name": "cohere-nano Q4_K_M ko",
