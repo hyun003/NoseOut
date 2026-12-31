@@ -9,7 +9,7 @@ import zipfile
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from PIL import Image, ImageOps
 
@@ -37,6 +37,10 @@ MAX_TEXT_BYTES = 32 * 1024 * 1024
 # - 글(XML): 색인하는 양(900만 자)을 서식이 아주 잘게 나뉜 문서로 만들어도 99MB였고 읽을 때 메모리를 1.2GB 썼다(2026-12-31 측정).
 MAX_DOCX_BYTES = 512 * 1024 * 1024
 MAX_DOCX_XML_BYTES = 128 * 1024 * 1024
+# docx 표의 크기 제한. 합친 칸의 글은 칸 수만큼 되풀이해 읽는다(이렇게 만든 색인이 이미 있어 그대로 둔다). Word의 표는 63열까지라 그보다
+# 넓게 적힌 값은 63으로 본다. 표에서 읽는 글은 모두 합쳐 MAX_TEXT_BYTES와 같은 수까지다: 색인하는 양(900만 자)을 덮는다.
+MAX_TABLE_COLUMNS = 63
+MAX_TABLE_CHARS = 32 * 1024 * 1024
 
 
 class ExtractError(Exception):
@@ -168,10 +172,39 @@ def _docx_text(path: str) -> str:
     except Exception as error:  # 암호가 걸렸거나 깨진 파일
         raise ExtractError(f"unreadable docx: {error}") from None
     parts = [p.text for p in document.paragraphs]
+    left = MAX_TABLE_CHARS
     for table in document.tables:
-        for row in table.rows:
-            parts.append("\t".join(cell.text for cell in row.cells))
+        for line in _table_lines(table):
+            parts.append(line[:left])
+            left -= len(line) + 1
+            if left <= 0:
+                return "\n".join(parts)
     return "\n".join(parts)
+
+
+def _table_lines(table) -> Iterator[str]:
+    """표의 줄마다 칸의 글을 탭으로 잇는다. 크기 제한 안에서는 python-docx의 `"\\t".join(cell.text for cell in row.cells)`과 같다: 가로로 합친
+    칸은 열 수만큼, 세로로 합친 칸은 줄마다 되풀이한다."""
+    from docx.table import _Cell
+
+    above: dict[int, tuple[str, int]] = {}        # 윗줄에서 칸이 시작하는 열 → (글, 합친 열 수)
+    for row in table._tbl.tr_lst:
+        now: dict[int, tuple[str, int]] = {}
+        cells, size, column = [], 0, row.grid_before
+        for tc in row.tc_lst:
+            if tc.vMerge == "continue":
+                if column not in above:
+                    raise ValueError(f"no `tc` element at grid_offset={column}")
+                text, span = above[column]
+            else:
+                text, span = _Cell(tc, table).text, min(tc.grid_span, MAX_TABLE_COLUMNS)
+            now.setdefault(column, (text, span))
+            column += tc.grid_span
+            if span > 0 and size <= MAX_TABLE_CHARS:
+                cells.append("\t".join([text] * span))
+                size += len(cells[-1]) + 1
+        above = now
+        yield "\t".join(cells)
 
 
 # PDF
