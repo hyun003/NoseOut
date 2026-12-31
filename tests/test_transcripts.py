@@ -1,0 +1,514 @@
+"""받아쓴 문장을 색인에 넣고 찾기 (엔진·ffmpeg 없이, 만든 소리와 가짜 엔진으로)."""
+
+import logging
+import os
+import sqlite3
+from pathlib import Path
+
+import numpy as np
+import pytest
+import requests
+
+from noseout import media, prompts, speech, transcripts
+from noseout.engine import InputRejected
+from noseout.extractors import ExtractError
+from noseout.searcher import Moment, Searcher
+from noseout.store import DIM, IndexStore
+from noseout.transcripts import EngineTrouble, Transcriber
+from ranking_data import QUERIES, build, near, vector
+
+RATE = media.SAMPLE_RATE
+
+
+class Voices:
+    """받아쓰기 엔진과 글 엔진을 대신한다. 소리의 값은 몇 초째인지(1000 + 초)라서 받은 조각이 어디인지 안다."""
+
+    def __init__(self, script, kills=lambda second: False, dead=False):
+        self.script, self.kills, self.dead = script, kills, dead     # script: (시작, 끝, 단어)
+        self.asked, self.open, self.texts, self.launched = [], 0, [], []
+
+    def recognizer(self):
+        self.launched.append("speech")
+        return _Engine(self, words=self._words)
+
+    def embedder(self):
+        self.launched.append("text")
+        return _Engine(self, embed_texts=self._embed)
+
+    def _words(self, samples, should_stop=lambda: False):
+        if self.dead:
+            raise speech.SpeechError("gone")
+        if len(np.unique(samples)) > 100:               # 엔진이 멀쩡한지 보는 소리
+            return []
+        first = int(samples[0]) - 1000
+        self.asked.append((first, len(samples) / RATE))
+        if self.kills(first):
+            raise speech.SpeechError("gone")
+        return [(a - first, b - first, w) for a, b, w in self.script if first <= a < first + len(samples) / RATE]
+
+    def _embed(self, texts):
+        self.texts += texts
+        return np.stack([meaning_of(text) for text in texts])
+
+
+class _Engine:
+    def __init__(self, owner, **calls):
+        self.owner = owner
+        owner.open += 1
+        for name, call in calls.items():
+            setattr(self, name, call)
+
+    def close(self):
+        self.owner.open -= 1
+
+
+TOPIC = {"얼룩말": vector(1), "예산": vector(2)}
+
+
+def meaning_of(text: str) -> np.ndarray:
+    seed = abs(hash(text)) % 100_000 + 10_000
+    return next((near(target, seed, 0.8) for word, target in TOPIC.items() if word in text), vector(seed))
+
+
+def said(*lines):
+    """[(시각, "문장")] → 0.5초에 한 단어"""
+    return [(at + n * 0.5, at + n * 0.5 + 0.4, word) for at, text in lines for n, word in enumerate(text.split())]
+
+
+@pytest.fixture
+def lab(tmp_path, monkeypatch):
+    """녹음 파일은 길이(초)만 적힌 글이다. media가 그만큼의 소리를 만든다."""
+    def probe(path, should_stop=None):
+        text = Path(path).read_text()
+        if text == "broken":
+            raise ExtractError("unreadable media")
+        return float(text.split()[0]), "silent" not in text, False
+
+    def sound(path, duration, start=0.0, should_stop=None):
+        opened.append((Path(path).name, start))
+        second = np.arange(int(start * RATE), int(duration * RATE)) // RATE
+        yield (1000 + second).astype(np.int16) if "quiet" not in Path(path).read_text() else np.zeros(len(second), np.int16)
+
+    opened: list = []
+    monkeypatch.setattr(media, "probe", probe)
+    monkeypatch.setattr(media, "sound", sound)
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        yield Lab(store, tmp_path / "녹음", opened)
+
+
+class Lab:
+    def __init__(self, store, folder, opened):
+        self.store, self.folder, self.opened = store, folder, opened
+        folder.mkdir()
+
+    def record(self, name="강의.m4a", content="90", state="done", kind="audio", **info):
+        path = self.folder / name
+        path.write_text(content)
+        now = os.stat(path)
+        file = self.store.upsert_file(str(path), kind, now.st_size, now.st_mtime, now.st_ino, now.st_dev)
+        self.store.add_segment(file, "audio", "audio", loc=0.0, loc_end=30.0, vector=vector(900 + file))
+        self.store.finish(file, state, info={"duration": content.split()[0], **info})
+        self.store.commit()
+        return file
+
+    def run(self, voices, **options):
+        report = Transcriber(self.store, voices.recognizer, voices.embedder, **options).run()
+        assert voices.open == 0                     # 엔진을 남기지 않는다
+        return report
+
+    def rows(self, table):
+        return self.store.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+
+# 넣기
+
+
+def test_sentences_are_stored_with_their_times(lab):
+    file = lab.record()
+    voices = Voices(said((3, "얼룩말은 아프리카에 산다."), (8, "네."), (41, "다음 달 예산을 정합니다.")))
+    seen = []
+    report = lab.run(voices, progress=lambda p: seen.append((p.file, p.files, p.read_to, p.duration)))
+    assert (report.done, report.failed, report.stopped) == (1, 0, False)
+    assert [(a, text) for a, _, text in lab.store.lines(file)] == [
+        (3, "얼룩말은 아프리카에 산다."), (8, "네."), (41, "다음 달 예산을 정합니다.")]
+    assert lab.store.transcript(file)[0] == "done"
+    assert seen[0] == (1, 1, 0.0, 90.0) and [s[2] for s in seen] == sorted(s[2] for s in seen) and seen[-1][2] == 90
+    assert max(length for _, length in voices.asked) <= 30
+    # 너무 짧은 말은 단어로만 찾는다
+    assert lab.store.db.execute("SELECT count(*) FROM lines WHERE vec IS NULL").fetchone()[0] == 1
+    assert transcripts.background(lab.store).shape == (DIM,)
+    # 색인의 나머지는 그대로다
+    assert lab.store.db.execute("SELECT state FROM files").fetchall() == [("done",)] and lab.rows("segments") == 2
+    voices.asked.clear()
+    assert lab.run(voices).done == 0 and not voices.asked and voices.launched == ["speech", "text"]
+
+
+def test_a_sentence_cut_between_two_pieces_is_joined(lab):
+    file = lab.record(content="50")
+    # 20초(가장 조용한 곳으로 고르는 자리)에 걸친 문장
+    lab.run(Voices([(18.5, 18.9, "내년"), (19.2, 19.8, "예산은"), (20.1, 20.5, "동결"), (20.6, 21.0, "합니다.")]))
+    assert lab.store.lines(file) == [(18.5, 21.0, "내년 예산은 동결 합니다.")]
+    assert lab.rows("lines_fts") == 1
+
+
+@pytest.mark.parametrize("how", ["stop", "yield", "crash"])
+def test_interrupted_transcription_continues_where_it_was(lab, how):
+    file = lab.record(content="100")
+    script = said((3, "첫 문장입니다."), (23, "둘째 문장입니다."), (47, "셋째 문장입니다."), (90, "마지막 문장입니다."))
+    first = Voices(script)
+    if how == "crash":       # 셋째 조각을 넣기 전에 앱이 통째로 죽은 것처럼: 커밋하지 않은 것은 사라진다
+        def words(samples, should_stop):
+            if len(first.asked) == 2:
+                raise KeyboardInterrupt
+            return Voices._words(first, samples)
+        first._words = words
+        with pytest.raises(KeyboardInterrupt):
+            lab.run(first)
+    else:
+        flag = {"should_stop" if how == "stop" else "should_yield": lambda: len(first.asked) >= 2}
+        assert lab.run(first, **flag).stopped
+    state, read_to, _ = lab.store.transcript(file)
+    assert (state, read_to) == ("partial", 40) and [line[0] for line in lab.store.lines(file)] == [3, 23]
+    second = Voices(script)
+    assert lab.run(second).done == 1
+    assert second.asked[0][0] == 40 and lab.opened[-1] == ("강의.m4a", 40.0)
+    assert [line[0] for line in lab.store.lines(file)] == [3, 23, 47, 90]
+
+
+def test_unfinished_file_comes_first(lab):
+    a, b = lab.record("a.m4a"), lab.record("b.m4a", "100000")
+    Transcriber(lab.store, None, None)
+    lab.store.begin_transcript(b, "m", 100000)
+    lab.store.set_transcript(b, "partial", 40)
+    lab.store.commit()
+    assert [row[0] for row in transcripts.waiting(lab.store)] == [b, a]
+    assert transcripts.counts(lab.store) == {"done": 0, "waiting": 2, "failed": 0}
+    assert transcripts.counts(lab.store, lambda path: path.endswith("a.m4a"))["waiting"] == 1
+
+
+def test_only_finished_recordings_with_sound_are_transcribed(lab):
+    lab.record("pending.m4a", state="pending")
+    lab.record("failed.m4a", state="failed")
+    lab.record("silent.mp4", kind="video", sound_windows="0")
+    lab.record("note.txt", kind="doc")
+    quiet = lab.record("조용함.m4a", "60 quiet")
+    mute = lab.record("소리없음.mp4", "60 silent", kind="video")
+    voices = Voices([])
+    report = lab.run(voices)
+    assert (report.done, report.skipped) == (1, 1) and voices.asked == []       # 소리가 없으면 엔진에 보내지 않는다
+    assert lab.store.transcript(quiet)[0] == "done" and lab.store.transcript(mute)[0] == "skipped"
+    assert lab.run(voices) == transcripts.Report()
+
+
+def test_broken_file_fails_once(lab):
+    file = lab.record("깨짐.mp4", "broken", kind="video")
+    good = lab.record("a.m4a", "30")
+    voices = Voices(said((1, "멀쩡한 녹음입니다.")))
+    assert (lab.run(voices).failed, len(lab.store.lines(good))) == (1, 1)
+    assert lab.store.transcript(file)[0] == "failed"
+    assert lab.run(voices) == transcripts.Report()
+    lab.record("깨짐.mp4", "30", kind="video")                # 고쳐진 파일은 다시 받아쓴다
+    assert lab.run(voices).done == 1
+
+
+def test_file_that_changes_or_goes_away_midway(lab):
+    file = lab.record(content="100")
+    script = said((3, "첫 문장입니다."), (47, "셋째 문장입니다."))
+    voices = Voices(script)
+    path = lab.folder / "강의.m4a"
+    assert lab.run(voices, progress=lambda p: p.read_to == 40 and path.write_text("100 changed")).later == 1
+    assert [s for s, _ in voices.asked] == [0, 20]           # 바뀐 뒤의 소리를 옛 문장에 이어 붙이지 않는다
+    lab.record(content="100 changed again")                  # 색인이 다시 읽었다: 옛 문장은 없고 처음부터
+    assert lab.store.lines(file) == [] and lab.rows("lines_fts") == 0
+    path.unlink()
+    assert lab.run(voices).later == 1 and lab.store.transcript(file) is None
+
+
+def test_cloud_only_file_is_not_opened(lab, monkeypatch):
+    lab.record()
+    monkeypatch.setattr(transcripts.rules, "is_placeholder", lambda st: True)
+    assert lab.run(Voices([])).later == 1 and lab.opened == []
+
+
+def test_removed_file_takes_its_sentences_with_it(lab):
+    file, other = lab.record(content="30"), lab.record("b.m4a", "30")
+    lab.run(Voices(said((1, "얼룩말 이야기입니다."))))
+    lab.store.remove_file(file)
+    lab.store.commit()
+    assert [lab.rows(t) for t in ("lines", "lines_fts", "transcripts")] == [1, 1, 1]
+    # 이 표를 모르는 이전 버전이 지워도 함께 지워진다
+    lab.store.db.execute("DELETE FROM files WHERE id = ?", (other,))
+    lab.store.commit()
+    assert [lab.rows(t) for t in ("lines", "lines_fts", "transcripts")] == [0, 0, 0]
+
+
+def test_sentences_of_a_file_changed_by_an_older_version_are_not_used(lab):
+    file = lab.record(content="30")
+    voices = Voices(said((1, "얼룩말 이야기입니다.")))
+    lab.run(voices)
+    assert len(Searcher(lab.store).search("얼룩말", None)) == 1
+    lab.store.db.execute("UPDATE files SET size = size + 1 WHERE id = ?", (file,))
+    lab.store.commit()
+    assert lab.store.lines(file) == [] and Searcher(lab.store).search("얼룩말", None) == []
+    assert [row[0] for row in transcripts.waiting(lab.store)] == [file]
+
+
+# 엔진의 문제
+
+
+def test_piece_that_kills_the_engine_is_left_out(lab):
+    file = lab.record(content="100")
+    voices = Voices(said((3, "첫 문장입니다."), (23, "둘째 문장입니다."), (47, "셋째 문장입니다.")), kills=lambda s: s == 20)
+    assert lab.run(voices).done == 1
+    assert [line[0] for line in lab.store.lines(file)] == [3, 47]
+    assert [s for s, _ in voices.asked].count(20) == 2       # 두 번만 해 본다
+
+
+def test_file_that_keeps_killing_the_engine_fails(lab):
+    file = lab.record(content="600")
+    voices = Voices([], kills=lambda s: True)
+    assert lab.run(voices).failed == 1 and lab.store.transcript(file)[0] == "failed"
+    assert len(voices.asked) == 2 * transcripts.SKIPS
+
+
+def test_dead_engine_blames_no_file(lab):
+    file = lab.record()
+    with pytest.raises(EngineTrouble):
+        lab.run(Voices([], dead=True))
+    assert lab.store.transcript(file)[0] == "partial" and transcripts.counts(lab.store)["failed"] == 0
+
+
+def test_text_engine_is_launched_again_once(lab):
+    file = lab.record(content="30")
+    voices = Voices(said((1, "얼룩말 이야기입니다.")))
+    real, failures = voices._embed, [requests.ConnectionError("reset")]
+
+    def embed(texts):
+        if failures:
+            raise failures.pop()
+        return real(texts)
+    voices._embed = embed
+    assert lab.run(voices).done == 1 and voices.launched == ["speech", "text", "text"]
+    lab.record(content="31")
+    failures += [requests.ConnectionError("reset")] * 9
+    with pytest.raises(EngineTrouble):
+        lab.run(voices)
+    assert lab.store.lines(file) == [] and lab.store.transcript(file)[:2] == ("partial", 0)
+
+
+def test_rejected_sentence_is_still_found_by_word(lab):
+    file = lab.record(content="30")
+    voices = Voices(said((1, "거부되는 얼룩말 문장입니다."), (10, "평범한 문장입니다.")))
+    real = voices._embed
+
+    def embed(texts):
+        if any("거부" in text for text in texts):
+            raise InputRejected("no")
+        return real(texts)
+    voices._embed = embed
+    assert lab.run(voices).done == 1
+    assert len(lab.store.lines(file)) == 2 and Searcher(lab.store).search("거부되는", None)[0].loc == 1
+
+
+def test_stopping_while_an_engine_starts_is_not_an_error(lab):
+    lab.record()
+    stop = []
+
+    def launch():
+        stop.append(True)
+        raise RuntimeError("llama-server startup stopped")
+    voices = Voices([])
+    voices.recognizer = launch
+    assert lab.run(voices, should_stop=lambda: bool(stop)).stopped
+
+
+def test_nothing_said_reaches_the_log(lab, caplog):
+    caplog.set_level(logging.DEBUG)
+    lab.record("비밀스러운이름.m4a", "100")
+    lab.run(Voices(said((3, "얼룩말 비밀입니다."), (23, "둘째 문장입니다.")), kills=lambda s: s == 40))
+    assert "speech engine" in caplog.text and "비밀" not in caplog.text
+
+
+# 지어낸 문장
+
+
+def test_made_up_sentences_are_left_out():
+    line = speech.Line
+    keep = [line(0, 3, "네, 네, 네. 그렇게 하겠습니다."), line(3, 4, "네."), line(4, 5, "네."), line(5, 9, "하하하하하 정말요?"),
+            line(9, 14, "예산은 삼백오십만 원에서 사백만 원으로 올랐습니다.")]
+    assert speech.trusted(keep) == keep
+    loop = line(0, 30, "감사합니다. " * 40)
+    letters = line(0, 30, "아" * 300)
+    phrase = line(0, 30, "그래서 " + "다음 영상에서 만나요 " * 12)
+    fast = line(0, 1, "한 번에 말할 수 없을 만큼 긴 글이 일 초 만에 쏟아져 나오면 지어낸 것으로 봅니다")
+    dots = line(0, 3, "... !!")
+    assert speech.trusted([loop, letters, phrase, fast, dots]) == []
+    again = [line(n, n + 1, "시청해 주셔서 감사합니다.") for n in range(5)]
+    assert speech.trusted(again) == again[:1] and speech.trusted(again, ["시청해 주셔서 감사합니다."]) == []
+
+
+def test_made_up_sentences_do_not_reach_the_results(lab):
+    file = lab.record(content="60")
+    lab.run(Voices([*said((3, "얼룩말을 보았습니다.")), *[(20 + n * 0.05, 20 + n * 0.05, "얼룩말") for n in range(190)]]))
+    assert [line[0] for line in lab.store.lines(file)] == [3]
+    hit = Searcher(lab.store).search("얼룩말", TOPIC["얼룩말"])[0]
+    assert [m for m in hit.moments if m.kind == "speech"] == [Moment(3, 3.9, "speech", "얼룩말을 보았습니다.")]
+
+
+def test_quiet_place_is_where_the_sound_is_cut():
+    rng = np.random.default_rng(1)
+    samples = rng.normal(0, 3000, 40 * RATE).astype(np.int16)
+    samples[int(25.0 * RATE):int(25.6 * RATE)] = 0
+    assert 25.0 <= speech.first_cut(samples) / RATE <= 25.6
+    assert not speech.is_silent(samples) and speech.is_silent(np.zeros(RATE * 30, np.int16))
+    word = np.zeros(RATE * 30, np.int16)
+    word[:RATE] = samples[:RATE] // 100          # 아주 작게 한 마디
+    assert not speech.is_silent(word)
+
+
+# 옛 색인
+
+
+def test_old_index_is_left_alone_until_the_first_transcript(lab):
+    lab.record()
+    before = lab.store.db.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall()
+    Searcher(lab.store).search("강의", vector(1))
+    assert transcripts.counts(lab.store) == {"done": 0, "waiting": 1, "failed": 0} and lab.store.lines(1) == []
+    assert lab.store.db.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall() == before
+
+
+def test_interrupted_upgrade_leaves_the_index_as_it_was(lab):
+    file = lab.record()
+    statements = []
+    real = lab.store.db
+
+    class Failing:
+        """셋째 문장을 실행하다 앱이 죽은 것처럼."""
+
+        def execute(self, sql, *rest):
+            if sql.lstrip().startswith("CREATE"):
+                statements.append(sql)
+                if len(statements) == 3:
+                    raise sqlite3.OperationalError("disk I/O error")
+            return real.execute(sql, *rest)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+    before = real.execute("SELECT name FROM sqlite_master ORDER BY name").fetchall()
+    lab.store.db = Failing()
+    with pytest.raises(sqlite3.OperationalError):
+        lab.store.ensure_transcripts()
+    lab.store.db = real
+    assert real.execute("SELECT name FROM sqlite_master ORDER BY name").fetchall() == before
+    assert not lab.store.has_transcripts() and lab.rows("segments") == 2
+    assert lab.run(Voices(said((1, "얼룩말 이야기입니다.")))).done == 1 and lab.store.lines(file)
+
+
+# 찾기
+
+
+def speak(store, file, *lines, model="m"):
+    """lines: (시작, 끝, 글, 벡터 또는 None)"""
+    store.ensure_transcripts()
+    if transcripts.background(store) is None:
+        store.db.execute("INSERT INTO meta(key, value) VALUES(?, ?)",
+                         (transcripts.BACKGROUND_KEY, (vector(77) * 0.3).astype("<f4").tobytes().hex()))
+    store.begin_transcript(file, model, 120.0)
+    for start, stop, text, vec in lines:
+        store.add_line(file, start, stop, text, vec)
+    store.set_transcript(file, "done", 120.0)
+    store.commit()
+
+
+def found(hits):
+    return [(h.path, h.score, h.z, h.segment, h.segment_id, h.loc, h.excerpt, h.moments) for h in hits]
+
+
+def test_other_files_keep_their_scores_and_order(tmp_path):
+    """받아쓴 내용이 없는 파일의 점수·순서·가리키는 곳은 하나도 달라지지 않는다."""
+    def ask(store):
+        finder = Searcher(store)
+        return [found(finder.search(text, None if seed is None else vector(seed), kinds=kinds, limit=100))
+                for text, seed, kinds in QUERIES]
+    with build(tmp_path / "index.sqlite") as store:
+        before = ask(store)
+        store.ensure_transcripts()
+        assert ask(store) == before                 # 표만 생겼을 때는 완전히 같다
+        spoken = [(file, path) for file, path in store.db.execute("SELECT id, path FROM files WHERE kind = 'audio' LIMIT 4")]
+        for n, (file, _) in enumerate(spoken):
+            speak(store, file, *[(s, s + 4, f"얼룩말 줄무늬 비용 회의 {s}", near(vector(1 + n % 3), 9000 + s, .7)) for s in range(0, 100, 5)])
+        after = ask(store)
+    paths = {path for _, path in spoken}
+    raised = 0
+    for old, new in zip(before, after, strict=True):
+        assert [h for h in new if h[0] not in paths] == [h for h in old if h[0] not in paths]
+        was = {h[0]: h[1] for h in old}
+        for hit in new:
+            if hit[0] in paths:                     # 받아쓴 녹음의 점수는 오르기만 한다
+                assert hit[1] >= was.get(hit[0], 0)
+                raised += hit[1] > was.get(hit[0], 0)
+    assert raised > 5
+
+
+@pytest.fixture
+def library(tmp_path):
+    with build(tmp_path / "index.sqlite") as store:
+        yield store, store.db.execute("SELECT id FROM files WHERE path LIKE '%clip_01.audio'").fetchone()[0]
+
+
+def test_found_by_meaning_and_by_exact_words(library):
+    store, file = library
+    speak(store, file, (12.5, 16.0, "초원에 사는 줄무늬 동물", near(vector(5), 8001, .8)),
+          (61.0, 64.0, "프로젝터가 고장 나서 회의를 미뤘습니다.", vector(8002)), (90.0, 92.0, "다음 주에 봅시다.", vector(8003)))
+    finder = Searcher(store)
+    hit = finder.search("아무 단어도 겹치지 않는 말", vector(5))[0]
+    assert (hit.segment, hit.loc, hit.loc_end, hit.excerpt) == ("speech", 12.5, 16.0, "초원에 사는 줄무늬 동물")
+    assert hit.moments[0] == Moment(12.5, 16.0, "speech", "초원에 사는 줄무늬 동물")
+    # 조사가 붙어 있어도 찾고, 찾은 단어를 표시한다
+    hit = next(h for h in finder.search("프로젝터 고장", vector(6)) if h.path.endswith("clip_01.audio"))
+    assert (hit.loc, hit.excerpt) == (61.0, "«프로젝터가» «고장» 나서 회의를 미뤘습니다.")
+    assert finder.search("프로젝터 고장", None)[0].loc == 61.0           # 뜻 없이 단어만으로도
+    # 단어가 한 문장에 모두 있어야 한다: 흔한 단어 하나로 긴 녹음이 끼어들지 않는다
+    assert finder.search("프로젝터 구매 영수증", None) == []
+    assert finder.search("고장 봅시다", None) == []
+
+
+def test_sentence_time_replaces_the_sound_window_that_holds_it(library):
+    store, file = library
+    store.db.execute("DELETE FROM segments WHERE file = ? AND kind = 'audio'", (file,))
+    for n, start in enumerate((0.0, 25.0, 50.0, 75.0)):
+        store.add_segment(file, "audio", "audio", loc=start, loc_end=start + 30,
+                          vector=near(vector(5), 7000 + n, .9) if start in (25.0, 75.0) else vector(7000 + n))
+    store.commit()
+    speak(store, file, (31.0, 35.0, "약하게 맞는 문장", near(vector(5), 8001, .3)), (60.0, 62.0, "다른 말", vector(8002)))
+    hit = next(h for h in Searcher(store).search("겹치지 않는 말", vector(5)) if h.path.endswith("clip_01.audio"))
+    # 소리 창이 더 잘 맞았어도, 그 안에서 찾은 문장이 있으면 문장의 시각을 가리킨다. 문장이 없는 창은 그대로 남는다.
+    assert (hit.segment, hit.loc) == ("speech", 31.0)
+    assert hit.moments == [Moment(31.0, 35.0, "speech", "약하게 맞는 문장"), Moment(75.0, 105.0, "audio")]
+
+
+def test_sentences_that_changed_since_loading_are_not_shown(library):
+    store, file = library
+    speak(store, file, (10.0, 12.0, "프로젝터 하나", vector(8001)), (20.0, 22.0, "프로젝터 둘", vector(8002)))
+    finder = Searcher(store)
+    assert len(finder.search("프로젝터", None)[0].moments) == 2
+    speak(store, file, (50.0, 52.0, "새로 받아쓴 말", vector(8003)))      # 번호가 다시 쓰인다
+    assert finder.search("프로젝터", None) == []
+    finder.reload()
+    assert finder.search("새로 받아쓴", None)[0].loc == 50.0
+
+
+def test_kinds_and_allowed_files_apply_to_sentences(library):
+    store, file = library
+    speak(store, file, (10.0, 12.0, "프로젝터 하나", vector(8001)))
+    finder = Searcher(store)
+    assert finder.search("프로젝터", None, kinds={"doc"}) == [] and len(finder.search("프로젝터", None, kinds={"audio"})) == 1
+    assert finder.search("프로젝터", None, allowed_files=set()) == [] and len(finder.search("프로젝터", None, allowed_files={file})) == 1
+
+
+def test_background_sentences_are_embedded_like_documents(lab):
+    lab.record(content="30")
+    voices = Voices(said((1, "얼룩말 이야기입니다.")))
+    lab.run(voices)
+    assert voices.texts[: len(transcripts.BACKGROUND)] == [prompts.document(t) for t in transcripts.BACKGROUND]
+    assert prompts.document("얼룩말 이야기입니다.") in voices.texts

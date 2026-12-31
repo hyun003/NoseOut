@@ -6,6 +6,8 @@ CODE_WORD_WEIGHT, 결과마다 열 줄(focus)과 코드 문맥을 정한다. 일
 - 단어: 검색어의 단어를 FTS5로 찾고, 파일마다 검색어 단어 중 몇 %가 있는지(coverage)
 - 점수 = 뜻 가중치 × max(z, 0) + 단어 가중치 × coverage^1.5 (+ 질의가 말한 종류면 1)
 - 후보: z ≥ 2(눈에 띄는 뜻) 또는 단어 절반 이상
+- 받아쓴 문장(transcripts.py)은 위의 점수에 섞지 않고 따로 매긴다(Spoken). 녹음의 점수 = max(위의 점수, 가장 잘 맞는 문장의 점수)
+  이므로 받아쓴 내용이 없는 파일의 점수와 순서는 달라지지 않는다.
 """
 
 from __future__ import annotations
@@ -16,15 +18,21 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import code as code_files
-from . import search_text
+from . import search_text, transcripts
 from .indexer import BIG_PDF_PAGES, DOC_STEP, PDF_STEP
 from .media import FRAME_INTERVAL, MAX_FRAMES
-from .store import DIM, IndexStore
+from .store import CURRENT_TRANSCRIPTS, DIM, IndexStore
 
 WORD_WEIGHT = 2.0
 # 코드의 단어는 어디에나 있다("app", "running"): 원본이 실제 코드 평가(2026-10-09, 27개 질의)로 정한 값. 코드 색인에만.
 CODE_WORD_WEIGHT = 1.0
 Z_GATE = 2.0
+# 받아쓴 문장의 뜻 점수가 이 이상이어야 그 녹음을 찾은 것으로 본다. 한 시간 녹음이면 문장이 수백 개라 그중 가장 높은 값은 우연히도 커진다:
+# 두 시간 반 분량의 녹음을 함께 두고 문서를 찾는 질문 29개에서, 찾던 문서가 다섯 결과 밖으로 밀려나지 않는 가장 낮은 값(2027-01-01).
+# 따로 둔 질문 32개에서는 하나가 밀려났다(results/transcripts-pc.json).
+SPEECH_GATE = 4.0
+# 이미 찾은 녹음에서 순간으로 보여 줄 문장. 순위에는 쓰지 않는다. 소리 창의 기준(Z_GATE)과 비슷한 수의 순간이 나오는 값이다.
+SPEECH_MOMENT_GATE = 3.0
 BLOCK_ROWS = 16384
 
 STOPWORDS = {
@@ -52,10 +60,12 @@ KIND_WORDS = {
 
 @dataclass
 class Moment:
-    """영상·녹음에서 검색한 것이 나온 구간(초). frame은 장면이 이어진 동안이고, audio는 30초 창이라 그 안 어디쯤인지는 모른다."""
+    """영상·녹음에서 검색한 것이 나온 구간(초). frame은 장면이 이어진 동안이고, audio는 30초 창이라 그 안 어디쯤인지는 모른다.
+    speech는 받아쓴 문장 하나를 말한 동안이다."""
     start: float
     end: float
-    kind: str       # "frame" | "audio"
+    kind: str       # "frame" | "audio" | "speech"
+    text: str = ""  # speech: 그 문장
 
 
 @dataclass
@@ -128,6 +138,12 @@ def kind_hints(text: str) -> set[str]:
 
 
 def meaning(scores: np.ndarray, modality: np.ndarray, sets_scale: np.ndarray | None = None) -> np.ndarray:
+    centered, mean, deviation = spread(scores, modality, sets_scale)
+    return (centered - mean) / deviation
+
+
+def spread(scores: np.ndarray, modality: np.ndarray,
+           sets_scale: np.ndarray | None = None) -> tuple[np.ndarray, float, float]:
     """원본 Searcher.meaning과 같은 식:
         c = 코사인 − (그 모달의 평균, 단 모달이 20개 미만이면 전체 평균)
         z = (c − mean(c)) / max(std(c), 0.02)
@@ -144,7 +160,7 @@ def meaning(scores: np.ndarray, modality: np.ndarray, sets_scale: np.ndarray | N
         counted = mask & scale
         centered[mask] -= scores[counted].mean() if counted.sum() >= 20 else overall
     deviation = max(float(centered[scale].std()), 0.02)
-    return (centered - centered[scale].mean()) / deviation
+    return centered, centered[scale].mean(), deviation
 
 
 def join_moments(pieces: list[tuple[str, float, float]]) -> list[Moment]:
@@ -160,6 +176,110 @@ def join_moments(pieces: list[tuple[str, float, float]]) -> list[Moment]:
         last[kind] = Moment(start, max(start, end), kind)
         out.append(last[kind])
     return out
+
+
+@dataclass
+class _Heard:
+    """검색 한 번에서 한 파일의 받아쓴 문장들."""
+    score: float              # 이 녹음을 찾은 것으로 볼 문장이 없으면 -inf (순위에 쓰지 않는다)
+    best: int                 # Spoken의 행 번호
+    rows: list[tuple[int, float]]     # 찾은 문장 모두(행 번호, 점수): 뜻이 순간의 기준을 넘었거나, 검색어의 단어가 모두 들었다
+
+
+class Spoken:
+    """받아쓴 문장의 검색. 벡터와 단어 색인을 문서·그림과 따로 둔다.
+
+    뜻: z = (문장 코사인 − 평범한 문장들의 평균 코사인 − 전체의 치우침) / 전체의 표준편차. 뒤의 둘은 그 검색에서 문서·그림·소리에 쓴 값이라
+    같은 눈금이 되고, 평범한 문장을 빼므로 받아쓴 녹음이 하나뿐이어도 부풀지 않는다(results/u1-asr2.json의 '전사 채널').
+    단어: 검색어의 단어가 한 문장에 모두 있을 때만 후보가 된다. 절반만 맞아도 넣으면 흔한 단어 하나로 긴 녹음이 문서 검색마다 끼어든다."""
+
+    def __init__(self, store: IndexStore):
+        rows = store.db.execute(
+            f"""SELECT l.id, l.file, l.start, l.stop, l.vec FROM {CURRENT_TRANSCRIPTS} JOIN lines l ON l.file = t.file
+                ORDER BY l.id""").fetchall() if store.has_transcripts() else []
+        self.store = store
+        self.line = np.array([r[0] for r in rows], np.int64)
+        self.file = np.array([r[1] for r in rows], np.int64)
+        self.span = [(r[2], r[3]) for r in rows]
+        self.voiced = np.array([r[4] is not None for r in rows], bool)
+        self.matrix = np.zeros((len(rows), DIM), np.float16)
+        for i, r in enumerate(rows):
+            if r[4] is not None:
+                self.matrix[i] = np.frombuffer(r[4], np.float16)
+        self.background = transcripts.background(store) if rows else None
+
+    def __len__(self) -> int:
+        return len(self.line)
+
+    def search(self, vector: np.ndarray | None, scale: tuple[float, float], pats: list[str], weights: tuple[float, float],
+               allowed) -> dict[int, _Heard]:
+        meaning_weight, words_weight = weights
+        z = np.full(len(self), -np.inf)
+        if vector is not None and self.background is not None:
+            mean, deviation = scale
+            z = np.empty(len(self), np.float64)
+            for start in range(0, len(self), BLOCK_ROWS):
+                block = self.matrix[start:start + BLOCK_ROWS].astype(np.float32)
+                z[start:start + len(block)] = block @ vector
+            z = (z - float(self.background @ vector) - mean) / deviation
+            z[~self.voiced] = -np.inf
+        share = np.zeros(len(self))
+        for pattern in pats:
+            found = [row for (row,) in self.store.db.execute("SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?", (pattern,))]
+            share[np.isin(self.line, found)] += 1 / len(pats)
+        worded = share > 1 - 1e-6
+        counts = (z >= SPEECH_GATE) | worded
+        out: dict[int, _Heard] = {}
+        scores = meaning_weight * np.maximum(z, 0) + words_weight * share ** 1.5
+        for row in np.flatnonzero((z >= SPEECH_MOMENT_GATE) | worded):
+            file, row, score = int(self.file[row]), int(row), float(scores[row])
+            if file not in out:
+                if not allowed(file):
+                    continue
+                out[file] = _Heard(float("-inf"), row, [])
+            heard = out[file]
+            heard.rows.append((row, score))
+            if counts[row] and score > heard.score:
+                heard.score, heard.best = score, row
+        return out
+
+    def patterns(self, words: list[str], prefix_last: bool) -> list[str]:
+        """_search의 pats와 같은 규칙: 받아쓴 문장 어디에도 없는 단어는 더 긴 단어의 앞부분으로 찾는다."""
+        out = patterns(words, prefix_last)
+        for i, word in enumerate(words):
+            if len(word) >= 3 and not out[i].endswith("*") and self.store.db.execute(
+                    "SELECT 1 FROM lines_fts WHERE lines_fts MATCH ? LIMIT 1", (out[i],)).fetchone() is None:
+                out[i] += "*"
+        return out
+
+    def text(self, row: int, query: str) -> str | None:
+        """찾은 단어를 «»로 감싼 문장. 그 사이 지워졌거나 다른 문장이 되었으면 None (Searcher._still_there와 같은 이유)."""
+        found = self.store.db.execute("SELECT file, start, vec, text FROM lines WHERE id = ?", (int(self.line[row]),)).fetchone()
+        vec = self.matrix[row].tobytes() if self.voiced[row] else None
+        if found is None or found[:3] != (int(self.file[row]), self.span[row][0], vec):
+            return None
+        marked = self.store.db.execute(
+            "SELECT highlight(lines_fts, 0, '«', '»') FROM lines_fts WHERE lines_fts MATCH ? AND rowid = ?",
+            (query, int(self.line[row]))).fetchone() if query else None
+        return marked[0] if marked else found[3]
+
+    def moments(self, rows: list[int]) -> list[Moment]:
+        out = []
+        for start in range(0, len(rows), 500):
+            part = {int(self.line[row]): row for row in rows[start:start + 500]}
+            for line, file, begin, text in self.store.db.execute(
+                    f"SELECT id, file, start, text FROM lines WHERE id IN ({','.join('?' * len(part))})", list(part)):
+                row = part[line]
+                if (file, begin) == (int(self.file[row]), self.span[row][0]):
+                    out.append(Moment(*self.span[row], "speech", text))
+        return out
+
+
+def with_speech(windows: list[tuple[str, float, float]], spoken: list[Moment]) -> list[Moment]:
+    """장면·소리 창과 문장을 시각 순으로. 30초 소리 창 안에서 문장도 찾았으면 그 창은 뺀다: 문장이 더 정확한 자리를 안다."""
+    left = [(kind, start, end) for kind, start, end in windows
+            if kind != "audio" or not any(m.start < end and m.end > start for m in spoken)]
+    return sorted([*join_moments(left), *spoken], key=lambda m: (m.start, m.kind))
 
 
 def shown_at(moment: Moment, duration: float) -> float:
@@ -196,6 +316,7 @@ class Searcher:
         self.file_kind, self.file_path = {}, {}
         for file, kind, path in self.store.db.execute("SELECT id, kind, path FROM files"):
             self.file_kind[file], self.file_path[file] = kind, path.casefold()
+        self.spoken = Spoken(self.store)
 
     def _still_there(self, file: int, row: int | None) -> tuple[str, str, str | None] | None:
         """후보가 reload 때 본 그 파일·그 구간이면 (path, kind, info), 아니면 None. 색인은 다른 연결이 바꾸므로 메모리의 번호가
@@ -232,11 +353,12 @@ class Searcher:
             # 결과 상한 뒤에 제외하면 남아야 할 후보도 사라진다. 점수·setsScale은 전체 행 기준을 유지한다.
             self.store.db.create_function("noseout_allowed", 1, lambda file: file in allowed_files)
 
-        z = None
+        z, centre = None, None
         best: dict[int, tuple[float, float, int]] = {}   # file → (z, cosine, row)
         if query_vector is not None and len(self.row_file):
             scores = self._scores(np.asarray(query_vector, np.float32))
-            z = meaning(scores, self.row_modality, self.row_sets_scale)
+            centered, mean, deviation = spread(scores, self.row_modality, self.row_sets_scale)
+            z, centre = (centered - mean) / deviation, (float(mean), deviation)
             for row in np.argsort(-z):
                 file = int(self.row_file[row])
                 if file not in best and allowed(file):
@@ -293,17 +415,33 @@ class Searcher:
             if self.file_kind.get(f) in hinted:
                 score += 1
             scored[f] = score
+        heard, written, spoken_pats = {}, scored, []
+        if len(self.spoken):
+            spoken_pats = self.spoken.patterns(words, prefix_last)
+            heard = self.spoken.search(None if centre is None else np.asarray(query_vector, np.float32),
+                                       centre or (0.0, 1.0), spoken_pats, (meaning_weight, words_weight), allowed)
+            scored = dict(written)
+            for f, found in heard.items():
+                if found.score > float("-inf"):
+                    found.score += self.file_kind.get(f) in hinted
+                    scored[f] = max(written.get(f, found.score), found.score)
 
         hits = []
         for f, score in sorted(scored.items(), key=lambda kv: (-kv[1], kv[0])):
             if len(hits) >= limit:
                 break
             semantic = best.get(f)
+            voice = heard.get(f)
             current = self._still_there(f, semantic[2] if semantic else None)
             if current is None:
                 continue      # 그 사이 지워졌거나 다시 색인됐다: 이 결과만 뺀다(다음 reload 뒤에 나온다)
             path, kind, info = current
             kw = keyword.get(f)
+            if semantic is None and kw is None:      # 뜻 없이 단어로만 검색해 받아쓴 문장에서만 찾은 녹음
+                hit = Hit(path, kind, score, None, None, None, "speech", 0, None, None, json.loads(info) if info else {})
+                if self._place_speech(hit, voice, float("-inf"), [], spoken_pats):
+                    hits.append(hit)
+                continue
             use_meaning = semantic is not None and (semantic[0] >= z_gate or kw is None)
             segment_id = int(self.row_segment[semantic[2]]) if use_meaning else kw[1]
             focus = None
@@ -318,8 +456,12 @@ class Searcher:
             hit = Hit(path, kind, score, semantic[0] if semantic else None, semantic[1] if semantic else None,
                       kw[0] if kw else None, seg_kind, segment_id, loc, snippet or stored,
                       json.loads(info) if info else {}, loc_end)
-            if kind in ("audio", "video") and z is not None:
-                hit.moments = self._moments(f, z, z_gate)
+            if kind in ("audio", "video"):
+                pieces = self._pieces(f, z, z_gate) if z is not None else []
+                hit.moments = join_moments(pieces)
+                if voice is not None and not self._place_speech(hit, voice, written.get(f, float("-inf")), pieces, spoken_pats) \
+                        and f not in written:
+                    continue      # 문장으로만 찾았는데 그 문장이 그 사이 없어졌다
             if seg_kind in ("chunk", "lines", "cells"):
                 hit.body = self.segment_text(segment_id)
             if self.code:
@@ -329,8 +471,8 @@ class Searcher:
             hits.append(hit)
         return hits
 
-    def _moments(self, file: int, z: np.ndarray, gate: float) -> list[Moment]:
-        """이 파일에서 기준을 넘은 장면·소리 조각을 모두 구간으로. 점수와 순위에는 쓰지 않는다. 그 사이 다시 색인된 조각은 뺀다
+    def _pieces(self, file: int, z: np.ndarray, gate: float) -> list[tuple[str, float, float]]:
+        """이 파일에서 기준을 넘은 장면·소리 조각 모두 (종류, 시작, 끝). 점수와 순위에는 쓰지 않는다. 그 사이 다시 색인된 조각은 뺀다
         (_still_there와 같은 이유로 벡터까지 비교한다)."""
         rows = {int(self.row_segment[row]): row for row in np.flatnonzero((self.row_file == file) & (z >= gate))}
         if not rows:
@@ -339,8 +481,29 @@ class Searcher:
             f"""SELECT id, kind, loc, loc_end, vec FROM segments
                 WHERE file = ? AND kind IN ('audio', 'frame') AND id IN ({','.join('?' * len(rows))})""",
             (file, *rows)).fetchall()
-        return join_moments([(kind, loc, loc if end is None else end) for segment, kind, loc, end, vec in found
-                             if loc is not None and vec == self.matrix[rows[segment]].tobytes()])
+        return [(kind, loc, loc if end is None else end) for segment, kind, loc, end, vec in found
+                if loc is not None and vec == self.matrix[rows[segment]].tobytes()]
+
+    def _place_speech(self, hit: Hit, voice: _Heard, written: float, pieces: list[tuple[str, float, float]],
+                      pats: list[str]) -> bool:
+        """찾은 문장을 순간에 더하고, 문장이 더 잘 맞았거나 가리키던 30초 소리 창 안에 찾은 문장이 있으면 그 문장을 가리킨다.
+        `written`: 문장 없이 매긴 점수. 가리킬 문장이 그 사이 없어졌으면 거짓(결과는 그대로 둔다)."""
+        row = voice.best
+        if written > voice.score:
+            inside = [(score, row) for row, score in voice.rows if hit.segment == "audio" and hit.loc is not None
+                      and self.spoken.span[row][0] < (hit.loc_end or hit.loc) and self.spoken.span[row][1] > hit.loc]
+            row = max(inside)[1] if inside else None
+        spoken = self.spoken.moments([row for row, _ in voice.rows])
+        hit.moments = with_speech(pieces, spoken)
+        if row is None:
+            return True
+        found = self.spoken.text(row, " OR ".join(pats))
+        if found is None:
+            return False
+        hit.segment, hit.segment_id = "speech", int(self.spoken.line[row])
+        hit.loc, hit.loc_end = self.spoken.span[row]
+        hit.excerpt = found
+        return True
 
     def segment_text(self, segment_id: int) -> str | None:
         """구간의 원문(정규화로 바뀐 경우 원래 글자). 코드 문맥 보기용."""

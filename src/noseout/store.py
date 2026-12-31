@@ -17,6 +17,36 @@ DIM = 768
 TOKENIZER = "porter unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
 # 경로 조회는 모두 COLLATE NOCASE다. files.path의 UNIQUE 인덱스는 대소문자를 구분해 이 조회에 쓰이지 못하고 전체를 훑는다.
 PATH_INDEX = "CREATE INDEX IF NOT EXISTS files_path_nocase ON files(path COLLATE NOCASE)"
+# 영상·녹음에서 말한 문장 (transcripts.py). 받아쓰기를 처음 할 때 더한다: 받아쓰기 부품이 없으면 색인은 전과 똑같다.
+# segments·fts와 다른 표에 둔다. 같은 표에 넣으면 단어의 희귀한 정도(bm25)와 뜻 점수의 평균이 달라져 다른 파일의 순위가 바뀐다.
+# - transcripts: 파일마다 어디까지 받아썼는지. size·mtime·inode는 받아쓴 그 파일의 것이다. 이 표를 모르는 이전 버전의 앱이 바뀐 파일을
+#   다시 읽으면 옛 문장이 남는데, files의 값과 달라지므로 쓰지 않는다(CURRENT_TRANSCRIPTS).
+# - 방아쇠: 이전 버전이 파일을 지워 문장이 함께 지워질 때(CASCADE)도 단어 색인에 남지 않게 한다.
+TRANSCRIPT_TABLES = (
+    """CREATE TABLE IF NOT EXISTS transcripts(
+        file INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+        state TEXT NOT NULL,                      -- partial | done | skipped | failed
+        read_to REAL NOT NULL DEFAULT 0,          -- 여기(초)까지 받아썼다
+        duration REAL NOT NULL DEFAULT 0,
+        detail TEXT,
+        model TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        mtime REAL NOT NULL,
+        inode INTEGER NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS lines(
+        id INTEGER PRIMARY KEY,
+        file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+        start REAL NOT NULL,
+        stop REAL NOT NULL,
+        text TEXT NOT NULL,
+        vec BLOB)""",
+    "CREATE INDEX IF NOT EXISTS lines_file ON lines(file, start)",
+    f'CREATE VIRTUAL TABLE IF NOT EXISTS lines_fts USING fts5(body, tokenize = "{TOKENIZER}")',
+    """CREATE TRIGGER IF NOT EXISTS lines_gone AFTER DELETE ON lines
+       BEGIN DELETE FROM lines_fts WHERE rowid = old.id; END""",
+)
+CURRENT_TRANSCRIPTS = """transcripts t JOIN files f ON f.id = t.file AND f.size = t.size AND f.mtime = t.mtime
+                         AND f.inode = t.inode"""
 FTS_COLUMNS = f"name, body, original UNINDEXED, tokenize = \"{TOKENIZER}\""
 
 
@@ -32,6 +62,7 @@ class IndexStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path)
+        self._transcripts = False
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA journal_mode = WAL")
         if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
@@ -86,6 +117,26 @@ class IndexStore:
         색인을 바꾸지 않도록 생성자가 아니라 쓰는 쪽(Indexer)이 버전을 확인한 뒤에 부른다."""
         self.db.execute(PATH_INDEX)
         self.db.commit()
+
+    def ensure_transcripts(self) -> None:
+        """받아쓴 문장을 담을 표를 더한다. 이미 있는 것은 그대로다. 한 트랜잭션이라 도중에 앱이 꺼져도 반쯤 생긴 표가 남지 않는다."""
+        if self.has_transcripts():
+            return
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            for statement in TRANSCRIPT_TABLES:
+                self.db.execute(statement)
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def has_transcripts(self) -> bool:
+        """받아쓴 문장의 표가 있는가. 다른 연결이 더할 수 있어 없으면 그때마다 다시 본다."""
+        if not self._transcripts:
+            self._transcripts = self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lines_fts'").fetchone() is not None
+        return self._transcripts
 
     # meta
 
@@ -189,6 +240,48 @@ class IndexStore:
     def _delete_segments(self, file_id: int) -> None:
         self.db.execute("DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file = ?)", (file_id,))
         self.db.execute("DELETE FROM segments WHERE file = ?", (file_id,))
+        self.drop_transcript(file_id)      # 파일이 바뀌었거나 색인에서 빠진다: 말한 내용도 함께
+
+    # 받아쓴 문장
+
+    def drop_transcript(self, file_id: int) -> None:
+        if self.has_transcripts():
+            self.db.execute("DELETE FROM lines WHERE file = ?", (file_id,))      # lines_fts는 방아쇠가 지운다
+            self.db.execute("DELETE FROM transcripts WHERE file = ?", (file_id,))
+
+    def begin_transcript(self, file_id: int, model: str, duration: float) -> None:
+        self.drop_transcript(file_id)
+        self.db.execute("""INSERT INTO transcripts(file, state, duration, model, size, mtime, inode)
+                           SELECT id, 'partial', ?, ?, size, mtime, inode FROM files WHERE id = ?""",
+                        (duration, model, file_id))
+
+    def transcript(self, file_id: int) -> tuple[str, float, float] | None:
+        """지금 그 파일의 (상태, 어디까지, 길이). 받아쓴 뒤 파일이 바뀌었으면 None."""
+        if not self.has_transcripts():
+            return None
+        return self.db.execute(f"SELECT t.state, t.read_to, t.duration FROM {CURRENT_TRANSCRIPTS} WHERE t.file = ?",
+                               (file_id,)).fetchone()
+
+    def set_transcript(self, file_id: int, state: str, read_to: float, detail: str | None = None) -> None:
+        self.db.execute("UPDATE transcripts SET state = ?, read_to = ?, detail = coalesce(?, detail) WHERE file = ?",
+                        (state, read_to, detail, file_id))
+
+    def add_line(self, file_id: int, start: float, stop: float, text: str, vector: np.ndarray | None) -> int:
+        blob = None if vector is None else np.asarray(vector, dtype=np.float16).tobytes()
+        line = self.db.execute("INSERT INTO lines(file, start, stop, text, vec) VALUES(?, ?, ?, ?, ?)",
+                               (file_id, start, stop, text, blob)).lastrowid
+        self.db.execute("INSERT INTO lines_fts(rowid, body) VALUES(?, ?)", (line, search_text.normalized(text)))
+        return line
+
+    def remove_line(self, line: int) -> None:
+        self.db.execute("DELETE FROM lines WHERE id = ?", (line,))
+
+    def lines(self, file_id: int) -> list[tuple[float, float, str]]:
+        """지금 그 파일에서 말한 문장들 (시각 순)."""
+        if not self.has_transcripts():
+            return []
+        return self.db.execute(f"""SELECT l.start, l.stop, l.text FROM {CURRENT_TRANSCRIPTS}
+                                   JOIN lines l ON l.file = t.file WHERE t.file = ? ORDER BY l.start, l.id""", (file_id,)).fetchall()
 
     def commit(self) -> None:
         self.db.commit()
