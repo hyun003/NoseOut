@@ -84,7 +84,7 @@ def film(path: Path, seconds: int = 12) -> str:
     tool = media.find("ffmpeg")
     if tool is None:
         pytest.skip("ffmpeg가 없다")
-    done = subprocess.run([tool, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=320x180:r=10:d={seconds}", "-c:v", "libx264",
+    done = subprocess.run([tool, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=320x180:r=10:d={seconds}", "-c:v", "mpeg4", "-q:v", "3",
                            "-pix_fmt", "yuv420p", str(path)], capture_output=True)
     if done.returncode:
         pytest.skip("이 ffmpeg로는 시험 영상을 만들 수 없다")
