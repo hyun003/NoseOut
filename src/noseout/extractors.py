@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import threading
 import zipfile
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -175,6 +176,10 @@ def _docx_text(path: str) -> str:
 
 # PDF
 
+# PDFium은 여러 스레드가 함께 부를 수 없다(문서가 달라도). 색인과 미리보기가 함께 쓰므로 부르는 동안 잡는다. 긴 PDF를 색인하는
+# 동안에도 미리보기가 오래 기다리지 않게 쪽마다 놓는다.
+PDFIUM = threading.RLock()
+
 
 @dataclass
 class Page:
@@ -190,23 +195,27 @@ def pdf_pages(path: str, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
     import pypdfium2 as pdfium
 
     try:
-        pdf = pdfium.PdfDocument(path)
+        with PDFIUM:
+            pdf = pdfium.PdfDocument(path)
     except pdfium.PdfiumError as error:
         raise ExtractError(f"unreadable pdf: {error}") from None
     try:
-        total = len(pdf)
-        title = (pdf.get_metadata_dict().get("Title") or "").strip() or None
+        with PDFIUM:
+            total = len(pdf)
+            title = (pdf.get_metadata_dict().get("Title") or "").strip() or None
         pages = []
         for index in range(start, min(total, stop, MAX_PAGES)):
             if cancelled():
                 raise Stopped
-            pages.append(_read_page(pdf, index, render_to))
+            with PDFIUM:
+                pages.append(_read_page(pdf, index, render_to))
         return pages, total, title
     except pdfium.PdfiumError as error:
         # 문서는 열렸지만 페이지가 깨진 경우: 이 파일만 실패로 두고 나머지 파일은 계속 (sync 전체를 멈추지 않게)
         raise ExtractError(f"unreadable pdf page: {error}") from None
     finally:
-        pdf.close()
+        with PDFIUM:
+            pdf.close()
 
 
 def _read_page(pdf, index: int, render_to: Path) -> Page:
