@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import requests
 
-from noseout import reading, services
+from noseout import indexer, media, reading, services
 from noseout.indexer import DOC_STEP, ENGINE_DOUBT, EngineUnstable, Indexer
 from noseout.store import IndexStore
 from test_index_isolation import states
@@ -225,6 +225,173 @@ def test_service_reports_an_unstable_engine_and_leaves_no_engine(tmp_path):
     (root / "0.txt").write_text("KILL", encoding="utf-8")
     service.run([str(root)])
     assert finished[-1]["failed"] == 1 and finished[-1]["done"] == 4
+
+
+# 같은 엔진 장애가 이어지다가 돌아왔을 때
+
+REAL_FILES_KILL = lambda part, content: "technician" in content            # noqa: E731  평범한 입력만 되는 엔진
+
+
+def run_out(tmp_path, root, lab):
+    """엔진이 고장 난 채 한 번 색인한다. 멈추든 끝까지 가든 상태를 돌려준다."""
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        try:
+            Indexer(store, lab).sync([root])
+        except EngineUnstable:
+            pass
+        return states(store)
+
+
+@pytest.mark.parametrize("count, outages", [(1, 2), (2, 2), (4, 2), (7, 2), (2, 5), (4, 5)])
+def test_good_files_are_read_again_after_repeated_outages(tmp_path, monkeypatch, count, outages):
+    root = folder_with(tmp_path, {f"{n}.txt": LONG for n in range(count)})
+    for _ in range(outages):
+        found = run_out(tmp_path, root, Lab(REAL_FILES_KILL))
+        if count >= ENGINE_DOUBT:
+            assert set(found.values()) == {"pending"}
+    real = indexer.time.time
+    monkeypatch.setattr(indexer.time, "time", lambda: real() + indexer.DOUBT_REST * (outages > indexer.DOUBT_TRIES))
+    assert set(index(tmp_path, root, Lab())[1].values()) == {"done"}
+
+
+def test_engine_that_breaks_after_reading_some_files(tmp_path):
+    """앞의 파일은 읽었고 그 뒤로 진짜 파일마다 죽는다: 성공한 적이 있다고 뒤의 파일을 탓하지 않는다."""
+    root = folder_with(tmp_path, {"a.txt": "short but real words here", **{f"b{n}.txt": LONG * 2 for n in range(5)}})
+    lab = Lab()
+    lab.kills = lambda part, content: bool(done) and ("technician" in content or "real words" in content)
+    done = []
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        with pytest.raises(EngineUnstable):
+            Indexer(store, lab).sync([root], progress=lambda *a: done.append(a[2]))
+        assert states(store) == {"a.txt": "done", **{f"b{n}.txt": "pending" for n in range(5)}}
+    assert set(index(tmp_path, root, Lab())[1].values()) == {"done"}
+
+
+def test_real_culprits_are_settled_against_content_read_before(tmp_path):
+    """다른 새 파일이 없어도, 전에 읽은 내용을 엔진이 읽으면 파일 탓이다: 셋이 이어져도 멈추지 않고 다시 읽지도 않는다."""
+    root = folder_with(tmp_path, {"good.txt": LONG})
+    index(tmp_path, root, Lab())
+    folder_with(tmp_path, {f"bad{n}.txt": "KILL" for n in range(ENGINE_DOUBT + 1)})
+    kills = lambda part, content: "KILL" in content                       # noqa: E731
+    assert set(index(tmp_path, root, Lab(kills))[1].values()) == {"done", "failed"}
+    again = Lab(kills)
+    assert index(tmp_path, root, again)[0].results == {} and not again.engines
+
+
+def test_lone_culprit_does_not_come_back_every_time(tmp_path, monkeypatch):
+    """견줄 내용이 없는 색인에 나쁜 파일 하나뿐이다: 몇 번만 다시 보고, 그 뒤로는 하루에 한 번. 다른 파일을 읽어 내면 바로 확정한다."""
+    root = folder_with(tmp_path, {"bad.txt": "KILL"})
+    kills = lambda part, content: "KILL" in content                       # noqa: E731
+    for _ in range(indexer.DOUBT_TRIES):
+        lab = Lab(kills)
+        assert index(tmp_path, root, lab)[1] == {"bad.txt": "failed"} and lab.engines
+    rested = Lab(kills)
+    assert index(tmp_path, root, rested)[1] == {"bad.txt": "failed"} and not rested.engines
+    real, days = indexer.time.time, [1]
+    monkeypatch.setattr(indexer.time, "time", lambda: real() + days[0] * (indexer.DOUBT_REST + 60))
+    tried = Lab(kills)
+    assert index(tmp_path, root, tried)[1] == {"bad.txt": "failed"} and tried.engines
+    days[0] = 2
+    folder_with(tmp_path, {"good.txt": LONG})
+    assert index(tmp_path, root, Lab(kills))[1] == {"bad.txt": "failed", "good.txt": "done"}
+    days[0] = 4
+    settled = Lab(kills)
+    assert index(tmp_path, root, settled)[0].results == {} and not settled.engines
+
+
+def test_file_blamed_early_is_read_once_more_when_the_engine_works(tmp_path):
+    """맨 앞의 정상 파일이 잠깐의 장애에 두 번 걸렸다: 같은 색인 안에서 엔진이 돌아오면 그 파일도 읽는다."""
+    root = folder_with(tmp_path, {"a.txt": LONG, "b.txt": LONG * 5})
+    lab = Lab()
+    lab.kills = lambda part, content: len(lab.engines) <= 2 and "technician" in content
+    assert index(tmp_path, root, lab)[1] == {"a.txt": "done", "b.txt": "done"}
+
+
+def test_rest_of_a_long_file_survives_an_outage(tmp_path):
+    text = "\n\n".join(f"Part {n}. {LONG * 4}" for n in range(DOC_STEP + 20))
+    root = folder_with(tmp_path, {"long.txt": text})
+    kills = lambda part, content: bool(read) and "technician" in content   # noqa: E731
+    read = []
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        for _ in range(2):
+            with pytest.raises(EngineUnstable):
+                Indexer(store, Lab(kills)).sync([root], progress=lambda *a: read.append(a[3]))
+            assert states(store) == {"long.txt": "partial"}
+        Indexer(store, Lab()).sync([root])
+        assert store.db.execute("SELECT state, detail FROM files").fetchall() == [("done", None)]
+        chunks = [int(n) for (n,) in store.db.execute("SELECT loc FROM segments WHERE kind = 'chunk' ORDER BY loc")]
+        assert chunks == list(range(1, len(chunks) + 1)) and len(chunks) > DOC_STEP
+
+
+def test_pictures_are_compared_with_a_picture_read_before(tmp_path):
+    root = pictures(tmp_path / "chosen", ["good.png"])
+    index(tmp_path, root, Lab())
+    pictures(root, [f"new{n}.png" for n in range(4)])
+    outage = Lab(lambda part, content: content.endswith(".png") and content != "control.png")
+    assert set(run_out(tmp_path, root, outage).values()) == {"done", "pending"}
+    found = index(tmp_path, root, Lab(lambda part, content: content == "new1.png"))[1]
+    assert found == {"good.png": "done", "new0.png": "done", "new1.png": "failed", "new2.png": "done", "new3.png": "done"}
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith("noseout-")]
+
+
+def test_recordings_are_compared_with_a_recording_read_before(tmp_path, monkeypatch):
+    root = tmp_path / "chosen"
+    root.mkdir()
+    (root / "good.wav").write_bytes(b"good")
+
+    def windows(path, folder, duration, should_stop=None):
+        out = folder / f"{Path(path).stem}.wav"
+        out.write_bytes(b"x")
+        yield media.Piece(str(out), 0.0, 30.0)
+
+    monkeypatch.setattr(media, "probe", lambda path, should_stop=None: (30.0, True, False))
+    monkeypatch.setattr(media, "audio_windows", windows)
+    monkeypatch.setattr(LabEngine, "embed_audio", lambda self, path: self._take("audio", Path(path).name)
+                        or FakeEmbedder.embed_texts(self, ["x"])[0], raising=False)
+    assert index(tmp_path, root, Lab())[1] == {"good.wav": "done"}
+    (root / "new.wav").write_bytes(b"new one")
+    assert run_out(tmp_path, root, Lab(lambda part, content: content != "control.wav"))["new.wav"] == "pending"
+    assert index(tmp_path, root, Lab(lambda part, content: content == "new.wav"))[1]["new.wav"] == "failed"
+    settled = Lab()
+    index(tmp_path, root, settled)
+    assert not settled.engines
+
+
+# 이전 버전이 장애 때 잘못 실패로 적은 색인
+
+
+@pytest.mark.parametrize("reason", [indexer.ENGINE_STOPPED, indexer.ENGINE_SILENT])
+def test_older_index_with_wrongly_failed_files_recovers_once(tmp_path, reason):
+    root = folder_with(tmp_path, {"a.txt": LONG, "b.txt": LONG * 2, "bad.txt": "KILL", "ok.txt": LONG * 3, "other.txt": LONG})
+    kills = lambda part, content: "KILL" in content                       # noqa: E731
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, Lab()).sync([root])
+        for name, why in (("a.txt", reason), ("b.txt", reason), ("bad.txt", reason), ("other.txt", "unreadable")):
+            file = store.file_at(str(root / name))[1][0]
+            store.clear_content(file)
+            store.finish(file, "failed", why)
+        store.commit()
+        before = store.db.execute("SELECT * FROM files WHERE path LIKE '%ok.txt' OR path LIKE '%other.txt'").fetchall()
+        report = Indexer(store, Lab(kills)).sync([root])
+        assert states(store) == {"a.txt": "done", "b.txt": "done", "bad.txt": "failed", "ok.txt": "done", "other.txt": "failed"}
+        assert {Path(p).name for p in report.results} == {"a.txt", "b.txt", "bad.txt"}
+        assert store.db.execute("SELECT * FROM files WHERE path LIKE '%ok.txt' OR path LIKE '%other.txt'").fetchall() == before
+        settled = Lab(kills)
+        assert Indexer(store, settled).sync([root]).results == {} and not settled.engines
+
+
+def test_older_index_with_a_cut_long_file_is_read_to_the_end(tmp_path):
+    text = "\n\n".join(f"Part {n}. {LONG * 4}" for n in range(DOC_STEP + 20))
+    root = folder_with(tmp_path, {"long.txt": text})
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, Lab()).sync([root], finish_long=False)
+        file, info = store.db.execute("SELECT id, info FROM files").fetchone()
+        info = {k: v for k, v in store.info(file).items() if not k.startswith("read_")}
+        store.finish(file, "done", f"read to {DOC_STEP}, not after: {indexer.ENGINE_STOPPED}", info)
+        store.commit()
+        Indexer(store, Lab()).sync([root])
+        assert store.db.execute("SELECT state, detail FROM files").fetchall() == [("done", None)]
+        assert store.db.execute("SELECT count(*) FROM segments WHERE kind = 'chunk'").fetchone()[0] == int(info["chunks"])
 
 
 # 앱이 통째로 죽었을 때
