@@ -152,6 +152,11 @@ class Transcriber:
         if close:
             close()
 
+    def interrupt(self) -> None:
+        """다른 스레드에서, should_stop이 참이 된 뒤에 부른다. 글 엔진의 답을 기다리는 중이면 엔진을 닫아 바로 풀려나게 한다(소리 엔진은
+        기다리는 동안 should_stop을 스스로 본다)."""
+        self._drop("text")
+
     # 파일 하나
 
     def _file(self, file: _File, number: int, total: int) -> str:
@@ -316,8 +321,12 @@ class Transcriber:
     def _embed(self, texts: list[str]) -> list:
         for last_try in (False, True):
             try:
-                self._background()
-                return list(self._engine("text").embed_texts(texts))
+                launched = "text" not in self._engines
+                text_engine = self._engine("text")
+                if launched and self._stop():       # 띄우는 사이에 멈췄다: interrupt가 닫을 엔진이 아직 없었다
+                    raise Stopped
+                self._background(text_engine)
+                return list(text_engine.embed_texts(texts))
             except InputRejected:
                 # 글 하나가 거부되면 하나씩 보내 그 글만 벡터 없이 둔다(단어로는 찾는다)
                 return [None] if len(texts) == 1 else [vector for text in texts for vector in self._embed([text])]
@@ -330,10 +339,10 @@ class Transcriber:
                 log.warning("the text engine stopped while adding a transcript; launching it again")
         raise AssertionError
 
-    def _background(self) -> None:
+    def _background(self, text_engine) -> None:
         """평범한 문장들의 평균 벡터를 한 번 만들어 색인에 적어 둔다. 검색은 이 벡터 하나만 읽는다."""
         if self.store.meta(BACKGROUND_KEY) is None:
-            vectors = self._engine("text").embed_texts([prompts.document(text) for text in BACKGROUND])
+            vectors = text_engine.embed_texts([prompts.document(text) for text in BACKGROUND])
             self.store.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
                                   (BACKGROUND_KEY, np.mean(vectors, axis=0).astype("<f4").tobytes().hex()))
 

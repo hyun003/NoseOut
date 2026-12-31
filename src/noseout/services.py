@@ -832,6 +832,7 @@ class IndexService(QObject):
         # 받아쓰기는 색인의 중지와 따로 멈춘다: 다른 작업에 자리를 내주는 것과 그만두는 것이 다르다
         self._speech_stop = threading.Event()
         self._speech_yield = threading.Event()
+        self._transcriber: transcripts.Transcriber | None = None      # 지금 도는 받아쓰기
         self._speech_factory = speech_factory or (
             lambda: speech.Recognizer(should_stop=self._speech_stop.is_set),
             lambda: engine.Embedder(engine.ServerConfig(media_model=None), should_stop=self._speech_stop.is_set))
@@ -863,8 +864,11 @@ class IndexService(QObject):
         self._speech_yield.set()
 
     def stop_transcripts(self) -> None:
-        """받아쓰기를 바로 멈춘다. 하던 조각만 버린다."""
+        """받아쓰기를 바로 멈춘다. 하던 조각만 버린다. 문장 벡터를 기다리는 중이면 그 엔진을 끊는다."""
         self._speech_stop.set()
+        transcriber = self._transcriber
+        if transcriber is not None:
+            transcriber.interrupt()
 
     def request_pause(self) -> None:
         with self._control:
@@ -1096,9 +1100,10 @@ class IndexService(QObject):
                 with IndexStore(self.db) as store:
                     if not version_problem(store) and transcripts.waiting(store, allowed):
                         self._close_engine()     # 자동 갱신 뒤 남겨 둔 색인 엔진: 받아쓰는 동안은 필요 없다
-                        report = transcripts.Transcriber(
+                        self._transcriber = transcripts.Transcriber(
                             store, *self._speech_factory, should_stop=self._speech_stop.is_set,
-                            should_yield=self._speech_yield.is_set, progress=self.heard.emit, allowed=allowed).run()
+                            should_yield=self._speech_yield.is_set, progress=self.heard.emit, allowed=allowed)
+                        report = self._transcriber.run()
         except speech.BadParts as error:
             log.warning("transcription parts were refused: %s", error)
             problem = "받아쓰기 엔진이나 모델이 정해 둔 파일과 다릅니다. '받아쓰기 다운로드'로 다시 받으세요."
@@ -1109,6 +1114,7 @@ class IndexService(QObject):
             log.exception("transcription failed")
             problem = friendly(error)
         finally:
+            self._transcriber = None
             self.running = False
         self.transcribed.emit(report, problem)
 
