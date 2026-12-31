@@ -371,6 +371,69 @@ def test_found_by_meaning_and_by_exact_words(library):
     assert finder.search("고장 봅시다", None) == []
 
 
+@pytest.fixture
+def talks(tmp_path):
+    """소리 창은 저마다 다른 녹음 셋. 이름으로 부른다."""
+    with build(tmp_path / "index.sqlite") as store:
+        files = [file for (file,) in store.db.execute("SELECT id FROM files WHERE kind = 'audio' ORDER BY path LIMIT 3")]
+
+        def order(text, seed):
+            by = {store.db.execute("SELECT path FROM files WHERE id = ?", (file,)).fetchone()[0]: name for file, name in zip(files, "가나다")}
+            return "".join(by[hit.path] for hit in Searcher(store).search(text, None if seed is None else vector(seed), limit=100) if hit.path in by)
+        yield store, files, order
+
+
+def test_recording_that_says_it_comes_before_one_that_only_means_it(talks):
+    store, (a, b, c), order = talks
+    speak(store, a, (5.0, 6.0, "완전 냉동.", near(vector(5), 1, .95)))
+    speak(store, b, (8.0, 12.0, "겨울에 빙판을 통과하면 소음이 납니다.", near(vector(5), 2, .3)))
+    assert order("빙판", 5)[:2] == "나가"
+    # 아무도 말하지 않은 단어면 뜻이 가까운 순서 그대로다
+    assert order("살얼음", 5)[0] == "가"
+    # 30초 소리 창이 비슷할 뿐인 녹음도, 다 받아썼는데 그 말이 없으면 위에 오지 않는다
+    store.add_segment(c, "audio", "audio", loc=0.0, loc_end=30.0, vector=vector(5))
+    speak(store, c, (1.0, 2.0, "다른 이야기입니다.", vector(8003)))
+    assert order("빙판", 5)[0] == "나"
+    # 아직 받아쓰는 중이면 나머지에서 말했을 수 있어 소리 창의 순위를 지킨다
+    store.set_transcript(c, "partial", 30.0)
+    store.commit()
+    assert order("빙판", 5)[0] == "다"
+
+
+def test_recordings_without_sentences_or_found_by_name_are_not_moved(talks):
+    store, (a, b, c), order = talks
+    for file in (a, c):
+        store.add_segment(file, "audio", "audio", loc=0.0, loc_end=30.0, vector=vector(5))
+    store._add_name_row(c, "빙판 소리.wav")
+    store.commit()
+    speak(store, b, (8.0, 12.0, "겨울에 빙판을 통과하면 소음이 납니다.", near(vector(5), 2, .3)))
+    speak(store, a)                                              # 다 받아썼지만 말이 없는 연주
+    speak(store, c, (1.0, 2.0, "다른 이야기입니다.", vector(8003)))    # 이름에 검색어가 있다
+    assert order("빙판", 5) == "다가나"
+
+
+def test_picture_in_a_video_keeps_its_place(talks):
+    store, (a, b, _), order = talks
+    store.db.execute("UPDATE files SET kind = 'video' WHERE id = ?", (a,))
+    store.add_segment(a, "frame", "image", loc=0.0, loc_end=3.0, vector=vector(5))
+    store.commit()
+    speak(store, a, (5.0, 6.0, "완전 냉동.", vector(8001)))
+    speak(store, b, (8.0, 12.0, "빙판을 통과합니다.", near(vector(5), 2, .3)))
+    assert order("빙판", 5)[:2] == "가나"
+
+
+@pytest.mark.parametrize("query, says, other", [
+    ("API 문서", "그 API를 설명하는 문서를 썼어요.", "Apiary 문서만 봤어요."),     # 영문에 붙은 조사
+    ("동성 결혼", "동성결혼 합법화 법안", "동성 친구의 이야기"),                        # 띄어쓰기는 받아쓰기가 정한다
+    ("커피 한 잔", "따뜻한 커피 한 잔을 마셨다", "커피 다섯 잔을 마셨다"),               # 한 글자 단어도 있어야 한다
+])
+def test_which_sentences_say_the_words(talks, query, says, other):
+    store, (a, b, _), order = talks
+    speak(store, a, (1.0, 2.0, other, None))
+    speak(store, b, (1.0, 2.0, says, None))
+    assert order(query, None) == "나"
+
+
 def test_sentence_time_replaces_the_sound_window_that_holds_it(library):
     store, file = library
     store.db.execute("DELETE FROM segments WHERE file = ? AND kind = 'audio'", (file,))

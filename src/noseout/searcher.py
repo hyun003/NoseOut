@@ -13,6 +13,7 @@ CODE_WORD_WEIGHT, 결과마다 열 줄(focus)과 코드 문맥을 정한다. 일
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -29,7 +30,7 @@ CODE_WORD_WEIGHT = 1.0
 Z_GATE = 2.0
 # 받아쓴 문장의 뜻 점수가 이 이상이어야 그 녹음을 찾은 것으로 본다. 한 시간 녹음이면 문장이 수백 개라 그중 가장 높은 값은 우연히도 커진다:
 # 두 시간 반 분량의 녹음을 함께 두고 문서를 찾는 질문 29개에서, 찾던 문서가 다섯 결과 밖으로 밀려나지 않는 가장 낮은 값(2027-01-01).
-# 따로 둔 질문 32개에서는 하나가 밀려났다(results/transcripts-pc.json).
+# 따로 둔 질문 32개에서도 찾던 파일은 모두 남고, 찾던 것이 아닌 파일 하나가 밀려났다(results/transcripts-pc.json).
 SPEECH_GATE = 4.0
 # 이미 찾은 녹음에서 순간으로 보여 줄 문장. 순위에는 쓰지 않는다. 소리 창의 기준(Z_GATE)과 비슷한 수의 순간이 나오는 값이다.
 SPEECH_MOMENT_GATE = 3.0
@@ -114,6 +115,12 @@ def terms(text: str) -> list[str]:
     return out
 
 
+def small_terms(text: str) -> list[str]:
+    """terms가 빼는 한글 한 글자 단어("한", "잔")."""
+    return [word for word in dict.fromkeys(search_text.words(text))
+            if len(word) == 1 and word not in STOPWORDS and search_text.inflects(word)]
+
+
 def patterns(words: list[str], prefix_last: bool = False) -> list[str]:
     return [f'"{w}"' + ("*" if (prefix_last and i == len(words) - 1) or search_text.inflects(w) else "")
             for i, w in enumerate(words)]
@@ -183,6 +190,7 @@ class _Heard:
     """검색 한 번에서 한 파일의 받아쓴 문장들."""
     score: float              # 이 녹음을 찾은 것으로 볼 문장이 없으면 -inf (순위에 쓰지 않는다)
     best: int                 # Spoken의 행 번호
+    said: bool                # 검색어의 단어를 모두 말한 문장이 있다
     rows: list[tuple[int, float]]     # 찾은 문장 모두(행 번호, 점수): 뜻이 순간의 기준을 넘었거나, 검색어의 단어가 모두 들었다
 
 
@@ -191,7 +199,9 @@ class Spoken:
 
     뜻: z = (문장 코사인 − 평범한 문장들의 평균 코사인 − 전체의 치우침) / 전체의 표준편차. 뒤의 둘은 그 검색에서 문서·그림·소리에 쓴 값이라
     같은 눈금이 되고, 평범한 문장을 빼므로 받아쓴 녹음이 하나뿐이어도 부풀지 않는다(results/u1-asr2.json의 '전사 채널').
-    단어: 검색어의 단어가 한 문장에 모두 있을 때만 후보가 된다. 절반만 맞아도 넣으면 흔한 단어 하나로 긴 녹음이 문서 검색마다 끼어든다."""
+    단어: 검색어의 단어가 한 문장에 모두 있을 때만 후보가 된다. 절반만 맞아도 넣으면 흔한 단어 하나로 긴 녹음이 문서 검색마다 끼어든다.
+    순서: 검색어를 말한 녹음이 있으면, 말하지 않고 뜻만 비슷한 문장의 녹음은 그보다 위에 오지 않는다. 짧은 문장은 뜻 점수가 높게 나와
+    ("빙판"에 "완전 냉동.") 점수만으로는 앞선다(results/transcripts-rank.json)."""
 
     def __init__(self, store: IndexStore):
         rows = store.db.execute(
@@ -207,12 +217,16 @@ class Spoken:
             if r[4] is not None:
                 self.matrix[i] = np.frombuffer(r[4], np.float16)
         self.background = transcripts.background(store) if rows else None
+        # 문장이 있고 다 받아쓴 파일. 소리는 있어도 말이 없는 파일(연주)은 넣지 않는다
+        self.done = {file for (file,) in store.db.execute(
+            f"SELECT t.file FROM {CURRENT_TRANSCRIPTS} WHERE t.state = 'done'")} & {int(f) for f in self.file} if rows else set()
 
     def __len__(self) -> int:
         return len(self.line)
 
-    def search(self, vector: np.ndarray | None, scale: tuple[float, float], pats: list[str], weights: tuple[float, float],
-               allowed) -> dict[int, _Heard]:
+    def search(self, vector: np.ndarray | None, scale: tuple[float, float], words: list[str], small: list[str],
+               pats: list[str], weights: tuple[float, float], allowed) -> dict[int, _Heard]:
+        """`small`: 검색어의 한 글자 단어. 다른 단어와 함께일 때만 본다("커피 한 잔"에 "커피 다섯 잔"은 모두 말한 것이 아니다)."""
         meaning_weight, words_weight = weights
         z = np.full(len(self), -np.inf)
         if vector is not None and self.background is not None:
@@ -224,9 +238,13 @@ class Spoken:
             z = (z - float(self.background @ vector) - mean) / deviation
             z[~self.voiced] = -np.inf
         share = np.zeros(len(self))
-        for pattern in pats:
-            found = [row for (row,) in self.store.db.execute("SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?", (pattern,))]
-            share[np.isin(self.line, found)] += 1 / len(pats)
+        said = [self._said(word, pattern) for word, pattern in zip(words, pats)]
+        if said:
+            said += [self._said(word, None) for word in small]
+        for rows in said:
+            share[rows] += 1 / len(said)
+        if len(words) > 1:                        # 띄어쓰기는 받아쓰기가 정한다: "동성 결혼"과 "동성결혼"
+            share[self._said("".join(words), f'"{"".join(words)}"*')] = 1
         worded = share > 1 - 1e-6
         counts = (z >= SPEECH_GATE) | worded
         out: dict[int, _Heard] = {}
@@ -236,19 +254,33 @@ class Spoken:
             if file not in out:
                 if not allowed(file):
                     continue
-                out[file] = _Heard(float("-inf"), row, [])
+                out[file] = _Heard(float("-inf"), row, False, [])
             heard = out[file]
             heard.rows.append((row, score))
             if counts[row] and score > heard.score:
                 heard.score, heard.best = score, row
+        for file in {int(file) for file in self.file[worded]} & out.keys():
+            out[file].said = True
         return out
+
+    def _said(self, word: str, pattern: str | None) -> np.ndarray:
+        """이 단어를 말한 문장(행마다 참·거짓). `pattern`이 없으면 한글 한 글자 단어다.
+        영문은 조사가 붙으면 단어 색인에서 한 단어가 되므로("API를") 앞부분이 맞는 문장의 글에서 영문만 견준다.
+        한 글자 단어는 앞부분으로 찾으면 거의 모든 문장이 나오므로("한"과 "한국") 조사를 뗀 단어가 꼭 같아야 한다."""
+        rows = [] if pattern is None else [row for (row,) in self.store.db.execute(
+            "SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?", (pattern,))]
+        if pattern is None or not search_text.inflects(word):
+            ending = rf"(?:{'|'.join(KO_PARTICLES)})?(?![^\W_])" if pattern is None else "(?![a-z0-9])"
+            exact = re.compile(rf"(?<![^\W_]){re.escape(word)}{ending}")
+            rows += [row for row, body in self.store.db.execute(
+                "SELECT rowid, body FROM lines_fts WHERE lines_fts MATCH ?", (f'"{word}"*',)) if exact.search(body.lower())]
+        return np.isin(self.line, rows)
 
     def patterns(self, words: list[str], prefix_last: bool) -> list[str]:
         """_search의 pats와 같은 규칙: 받아쓴 문장 어디에도 없는 단어는 더 긴 단어의 앞부분으로 찾는다."""
         out = patterns(words, prefix_last)
         for i, word in enumerate(words):
-            if len(word) >= 3 and not out[i].endswith("*") and self.store.db.execute(
-                    "SELECT 1 FROM lines_fts WHERE lines_fts MATCH ? LIMIT 1", (out[i],)).fetchone() is None:
+            if len(word) >= 3 and not out[i].endswith("*") and not self._said(word, out[i]).any():
                 out[i] += "*"
         return out
 
@@ -419,12 +451,26 @@ class Searcher:
         if len(self.spoken):
             spoken_pats = self.spoken.patterns(words, prefix_last)
             heard = self.spoken.search(None if centre is None else np.asarray(query_vector, np.float32),
-                                       centre or (0.0, 1.0), spoken_pats, (meaning_weight, words_weight), allowed)
+                                       centre or (0.0, 1.0), words, small_terms(text), spoken_pats,
+                                       (meaning_weight, words_weight), allowed)
             scored = dict(written)
             for f, found in heard.items():
                 if found.score > float("-inf"):
                     found.score += self.file_kind.get(f) in hinted
                     scored[f] = max(written.get(f, found.score), found.score)
+            # 말한 녹음이 있으면, 말하지 않고 뜻(문장이나 30초 소리 창)만 비슷한 녹음은 그보다 위에 오지 않는다. 영상의 장면이 맞은 것은 다르다.
+            lowest = min((scored[f] for f, found in heard.items() if found.said), default=None)
+            if lowest is not None:
+                limit_to = float(np.nextafter(lowest, -np.inf))
+                for f in (heard.keys() | self.spoken.done) & scored.keys():
+                    if f in heard and heard[f].said:
+                        continue
+                    own, spoken = written.get(f, float("-inf")), heard[f].score if f in heard else float("-inf")
+                    # 아직 받아쓰는 중이면 나머지에서 말했을 수도 있고, 파일 이름이 맞은 녹음은 뜻만 비슷한 것이 아니다
+                    if (f in self.spoken.done and not coverage.get(f) and f in best
+                            and self.row_modality[best[f][2]] == "audio"):
+                        own = min(own, limit_to)
+                    scored[f] = max(own, min(spoken, limit_to))
 
         hits = []
         for f, score in sorted(scored.items(), key=lambda kv: (-kv[1], kv[0])):
@@ -497,7 +543,8 @@ class Searcher:
         hit.moments = with_speech(pieces, spoken)
         if row is None:
             return True
-        found = self.spoken.text(row, " OR ".join(pats))
+        # 영문은 조사가 붙은 것("API를")도 표시하게 앞부분으로도 찾는다
+        found = self.spoken.text(row, " OR ".join([*pats, *(p + "*" for p in pats if not p.endswith("*"))]))
         if found is None:
             return False
         hit.segment, hit.segment_id = "speech", int(self.spoken.line[row])
