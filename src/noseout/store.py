@@ -28,7 +28,7 @@ TRANSCRIPT_TABLES = (
         state TEXT NOT NULL,                      -- partial | done | skipped | failed
         read_to REAL NOT NULL DEFAULT 0,          -- 여기(초)까지 받아썼다
         duration REAL NOT NULL DEFAULT 0,
-        detail TEXT,
+        detail TEXT,                              -- failed·done: 까닭. partial: 마지막 문장이 이어질 수 있는가 (open | closed)
         model TEXT NOT NULL,
         size INTEGER NOT NULL,
         mtime REAL NOT NULL,
@@ -263,7 +263,7 @@ class IndexStore:
                                (file_id,)).fetchone()
 
     def set_transcript(self, file_id: int, state: str, read_to: float, detail: str | None = None) -> None:
-        self.db.execute("UPDATE transcripts SET state = ?, read_to = ?, detail = coalesce(?, detail) WHERE file = ?",
+        self.db.execute("UPDATE transcripts SET state = ?, read_to = ?, detail = ? WHERE file = ?",
                         (state, read_to, detail, file_id))
 
     def add_line(self, file_id: int, start: float, stop: float, text: str, vector: np.ndarray | None) -> int:
@@ -272,6 +272,12 @@ class IndexStore:
                                (file_id, start, stop, text, blob)).lastrowid
         self.db.execute("INSERT INTO lines_fts(rowid, body) VALUES(?, ?)", (line, search_text.normalized(text)))
         return line
+
+    def last_line(self, file_id: int) -> tuple[int, float, float, str, bool] | None:
+        """마지막에 넣은 문장 (번호, 시작, 끝, 글, 다음 조각의 말이 이어질 수 있는가). 이것을 적지 않던 버전의 색인이면 이어질 수 있다고 본다."""
+        return self.db.execute("""SELECT l.id, l.start, l.stop, l.text, t.detail IS NOT 'closed' FROM lines l
+                                  JOIN transcripts t ON t.file = l.file WHERE l.file = ? ORDER BY l.id DESC LIMIT 1""",
+                               (file_id,)).fetchone()
 
     def remove_line(self, line: int) -> None:
         self.db.execute("DELETE FROM lines WHERE id = ?", (line,))

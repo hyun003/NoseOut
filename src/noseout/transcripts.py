@@ -106,7 +106,7 @@ class _File:
     path: str
     read_to: float = 0.0
     duration: float = 0.0
-    tail: list = field(default_factory=list)      # 앞 조각의 마지막 문장: 다음 조각에서 이어질 수 있다
+    tail: list = field(default_factory=list)      # 앞 조각의 마지막 문장 (통째로 한 단어처럼): 다음 조각에서 이어질 수 있다
     tail_line: int | None = None
     before: list = field(default_factory=list)    # 바로 앞 문장의 글 (되풀이 거르기)
     skips: int = 0
@@ -162,6 +162,7 @@ class Transcriber:
             known = self.store.transcript(file.id)
             if known:
                 file.read_to, file.duration = known[1:]
+                self._recall(file)
             else:
                 duration, has_audio, _ = media.probe(file.path, self._stop)
                 self.store.begin_transcript(file.id, speech.MODEL_NAME, duration)
@@ -240,18 +241,26 @@ class Transcriber:
         if not self._unchanged(file):
             self.store.db.rollback()       # 이어 붙이려고 지운 앞 문장도 돌아온다
             return False
-        added = [self.store.add_line(file.id, line.start, line.end, line.text,
-                                     next(vectors) if self._has_meaning(line.text) else None) for line in lines]
+        for line in lines:
+            self.store.add_line(file.id, line.start, line.end, line.text, next(vectors) if self._has_meaning(line.text) else None)
         file.read_to = start + length
-        self.store.set_transcript(file.id, "partial", file.read_to)
-        self.store.commit()
         # 마지막 문장이 아직 끝나지 않았으면 다음 조각의 말과 이어 붙인다. 이어 붙이기 전에 앱이 꺼져도 지금 넣은 문장은 남는다.
         last = speech.sentences(words)[-1] if words else []
-        file.tail = last if last and lines and speech.to_line(last) == lines[-1] else []
-        file.tail_line = added[-1] if file.tail else None
-        if lines:
-            file.before = [lines[-1].text]
+        goes_on = bool(last and lines and speech.to_line(last) == lines[-1])
+        self.store.set_transcript(file.id, "partial", file.read_to, "open" if goes_on else "closed")
+        self.store.commit()
+        self._recall(file)
         return True
+
+    def _recall(self, file: _File) -> None:
+        """앞 조각의 마지막 문장을 색인에서 읽는다. 이어서 할 때나 쭉 할 때나 같은 것을 보므로 어디서 멈췄든 결과가 같다."""
+        last = self.store.last_line(file.id)
+        file.tail, file.tail_line = [], None
+        if last:
+            line, start, stop, text, goes_on = last
+            file.before = [text]
+            if goes_on:
+                file.tail, file.tail_line = [(start, stop, text)], line
 
     def _lines(self, file: _File, words: list) -> list[speech.Line]:
         """이 조각의 문장들. 앞 조각의 마지막 문장이 이어지면 그 문장을 빼고 이어진 문장으로 바꾼다(같은 트랜잭션)."""

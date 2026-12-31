@@ -49,6 +49,55 @@ def test_a_sentence_cut_between_two_pieces_is_joined(lab):
     assert lab.rows("lines_fts") == 1
 
 
+def everything(lab, file):
+    """그 파일에 대해 색인에 남은 것 모두 (번호 빼고)."""
+    db = lab.store.db
+    return (db.execute("SELECT start, stop, text, vec FROM lines WHERE file = ? ORDER BY start, id", (file,)).fetchall(),
+            db.execute("""SELECT body FROM lines_fts WHERE rowid IN (SELECT id FROM lines WHERE file = ?) ORDER BY body""", (file,)).fetchall(),
+            db.execute("SELECT state, read_to, duration, detail FROM transcripts WHERE file = ?", (file,)).fetchall())
+
+
+ACROSS = {     # 조각은 20초마다 잘린다
+    "이어지는 문장": [(18.5, 18.9, "내년"), (19.2, 19.8, "예산은"), (20.1, 20.5, "동결"), (20.6, 21.0, "합니다.")],
+    "세 조각에 걸친 문장": [(18.8 + n, 19.4 + n, f"낱말{n}") for n in range(24)],
+    "마침표로 끝난 문장": [(19.2, 19.8, "끝났습니다."), (20.1, 20.5, "다음"), (20.6, 21.0, "이야기")],
+    "쉬었다 시작한 문장": [(17.0, 17.8, "여기서"), (20.1, 20.5, "다시"), (20.6, 21.0, "시작")],
+    "걸러진 마지막 문장": [(10, 10.5, "멀쩡한"), (10.6, 11.0, "문장입니다."), *[(11.1 + n * 0.09, 11.15 + n * 0.09, "음") for n in range(98)],
+                   (20.1, 20.5, "그다음"), (20.6, 21.0, "말")],
+    "경계에서 되풀이한 문장": [(18.0, 18.5, "시청해"), (18.6, 19.0, "주셔서"), (19.1, 19.5, "감사합니다."), (20.1, 20.5, "시청해"),
+                     (20.6, 21.0, "주셔서"), (21.1, 21.5, "감사합니다.")],
+    "건너뛴 조각": [(19.2, 19.8, "앞의"), (40.1, 40.5, "뒤의"), (40.6, 41.0, "말")],
+}
+
+
+@pytest.mark.parametrize("name", ACROSS)
+def test_resumed_transcript_is_the_same_as_an_uninterrupted_one(lab, name):
+    """조각마다 멈췄다 잇는다. 문장, 벡터, 단어 색인이 한 번에 받아쓴 것과 같다."""
+    kills = lambda second: name == "건너뛴 조각" and second == 20        # noqa: E731
+    whole = lab.record("한 번에.m4a", "70")
+    assert lab.run(Voices(ACROSS[name], kills=kills)).done == 1
+    pieces = lab.record("나눠서.m4a", "70")
+    for _ in range(10):
+        voices = Voices(ACROSS[name], kills=kills)
+        if lab.run(voices, should_yield=lambda: bool(voices.asked)).done:
+            break
+    a, b = everything(lab, whole), everything(lab, pieces)
+    assert a[:2] == b[:2] and a[0] and lab.store.transcript(pieces)[0] == "done"
+    if name != "건너뛴 조각":        # 건너뛴 조각의 수는 이어서 할 때 다시 센다
+        assert a == b and a[2][0][3] is None
+
+
+def test_partial_transcript_of_an_older_version_continues_the_sentence(lab):
+    file = lab.record(content="50")
+    script = ACROSS["이어지는 문장"]
+    voices = Voices(script)
+    assert lab.run(voices, should_yield=lambda: bool(voices.asked)).stopped
+    lab.store.db.execute("UPDATE transcripts SET detail = NULL")       # 이전 버전은 적지 않았다
+    lab.store.commit()
+    assert lab.run(Voices(script)).done == 1
+    assert lab.store.lines(file) == [(18.5, 21.0, "내년 예산은 동결 합니다.")]
+
+
 @pytest.mark.parametrize("how", ["stop", "yield", "crash"])
 def test_interrupted_transcription_continues_where_it_was(lab, how):
     file = lab.record(content="100")
