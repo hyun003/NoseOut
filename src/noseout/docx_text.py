@@ -176,7 +176,9 @@ class _Word:
             for tc in _inside(row, _CELL):
                 if self._full():
                     return page._rows([tuple(cell) for cell in cells])
-                cell = above.get(column) if tc.vMerge == "continue" else None
+                if tc.vMerge == "continue" and column not in above:
+                    raise ValueError(f"no cell above the merged one at column {column}")
+                cell = above[column] if tc.vMerge == "continue" else None
                 if gone:
                     pass                        # 위에서 이어 온 칸은 이 줄을 건너 아래로 이어진다
                 elif cell is not None:
