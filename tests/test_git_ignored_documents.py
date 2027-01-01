@@ -144,6 +144,20 @@ def test_a_folder_chosen_by_the_user_comes_first(tmp_path, monkeypatch):
 
 
 @needs_git
+def test_a_chosen_submodule_inside_an_ignored_folder(tmp_path):
+    """무시하는 폴더에 일부러 넣은 하위 모듈을 바로 골랐다. 저장소가 그 모듈을 추적한다고 해서 안의 파일을 모두 무시하면 안 된다."""
+    repo = put(tmp_path / "저장소", {".gitignore": "vendor/\n", "읽기.md": "", "vendor/모듈/안내.md": "", "vendor/모듈/비밀.txt": "",
+                                 "vendor/모듈/.gitignore": "비밀.txt\n"})
+    module = repo / "vendor" / "모듈"
+    for folder in (repo, module):
+        git(folder, "init", "-q")
+    git(module, "add", ".")
+    git(module, "commit", "-qm", "1")
+    git(repo, "add", "-f", "vendor/모듈")
+    assert read(module) == {"안내.md"} and read(repo) == {"읽기.md"}
+
+
+@needs_git
 @pytest.mark.parametrize("rules, private", [
     ("*\n!.gitconfig\n", False), ("/*\n!/.config/\n", False), ("*\n!*/\n!.gitconfig\n", False), ("*.pdf\n*.jpg\n", False),
     ("/Documents/\n", False), (".cache/\n*.log\n/Documents/비밀.txt\n/Documents/열쇠/\n", True)])

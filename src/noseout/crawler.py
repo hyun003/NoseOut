@@ -356,32 +356,36 @@ ORDINARY = [f"NoseOut.{ext}" for ext in sorted({"pdf"} | rules.DOC_EXTENSIONS | 
                                                | rules.VIDEO_EXTENSIONS)]
 
 
-def git_ignored(folder: str, relative: list[str]) -> dict[str, str] | None:
+def git_ignored(folder: str, relative: list[str], trial: list[str] = ()) -> dict[str, str] | None:
     """`folder` 기준 상대 경로(normcase) 가운데 그 저장소가 무시하는 것 → 그 규칙이 적힌 파일. 저장소에 넣은(추적하는) 파일은 규칙에
     걸려도 무시하지 않는 것이다. 저장소가 아니거나 git이 저장소로 열어 주지 않으면(깨졌거나 소유자가 다른 폴더) 적힌 규칙만으로 답한다.
+    `trial`: 함께 물을 이름들. 하나라도 규칙에 걸리면 부른 쪽이 나머지를 쓰지 않으므로 추적하는 파일을 묻지 않고 바로 답한다.
     git이 없으면 None, 실행하지 못했거나 시간이 지났으면 예외. 읽기만 한다."""
     if GIT is None:
         return None
-    if not relative:
+    if not relative and not trial:
         return {}
     # --no-index: 안쪽 저장소의 파일도 묻는다(하위 모듈의 파일이 하나라도 있으면 git이 묶음 전체에 답하지 않는다). 추적하는 파일은
     # 따로 뺀다: check-ignore에 맡기면 물은 파일 수 × 추적하는 파일 수만큼 걸린다
     ask = ("check-ignore", "-z", "--verbose", "--no-index", "--stdin")
-    paths = "\0".join(r.replace(os.sep, "/") for r in relative) + "\0"
-    repository = os.path.exists(os.path.join(folder, ".git"))
-    answer = _git(folder, ask, paths) if repository else None
-    tracked: list[str] | None = []
-    if answer:
+    paths = "\0".join(r.replace(os.sep, "/") for r in (*relative, *trial)) + "\0"
+
+    def ruled(answer: list[str]) -> dict[str, str]:
+        return {os.path.normcase(os.path.normpath(path)): source for source, _, pattern, path in zip(*[iter(answer)] * 4)
+                if not pattern.startswith("!")}       # !로 시작하는 규칙: 무시하지 않는다
+
+    answer = _git(folder, ask, paths) if os.path.exists(os.path.join(folder, ".git")) else None
+    if answer is not None:
+        found = ruled(answer)
+        if not found or any(os.path.normcase(name) in found for name in trial):
+            return found
         tracked = _git(folder, ("ls-files", "-z", "--cached", "--ignored", "--exclude-standard"))
-    if answer is None or tracked is None:
-        answer, tracked = _git(folder, ask, paths, as_repository=False), []
-    if answer is None:
-        return None
-    found = {os.path.normcase(os.path.normpath(path)): source for source, _, pattern, path in zip(*[iter(answer)] * 4)
-             if not pattern.startswith("!")}          # !로 시작하는 규칙: 무시하지 않는다
-    for path in tracked:
-        found.pop(os.path.normcase(os.path.normpath(path)), None)
-    return found
+        if tracked is not None:
+            for path in tracked:
+                found.pop(os.path.normcase(os.path.normpath(path)), None)
+            return found
+    answer = _git(folder, ask, paths, as_repository=False)
+    return None if answer is None else ruled(answer)
 
 
 def _git(folder: str, args: tuple[str, ...], text: str = "", as_repository: bool = True) -> list[str] | None:
@@ -486,7 +490,7 @@ class _GitRules:
             trial = [here, *(os.path.join(here, name) for name in ORDINARY if everything)]
         elif top not in self.repos(top) and not any(self._has_rules(os.path.dirname(p), top) for p in paths):
             return set()                          # 규칙이 없는 프로젝트
-        found = git_ignored(top, [*(p[len(prefix):] for p in paths), *trial])
+        found = git_ignored(top, [p[len(prefix):] for p in paths], trial)
         if found is None:
             # git이 없어 물을 수 없다: 일반 색인은 무시 규칙이 있는 곳의 파일을 읽지 않는다. 코드 색인은 전처럼 모두 읽는다
             if everything:
