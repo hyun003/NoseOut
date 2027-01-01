@@ -3,13 +3,14 @@
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from noseout import app
-from noseout.results import ROW
+from noseout.results import ROW, find_words
 from noseout.searcher import Searcher
 from noseout.store import DIM, IndexStore
 from test_names_app import name_hit
-from test_ui import qt  # noqa: F401
+from test_ui import FakeHit, qt  # noqa: F401
 
 
 def test_a_file_that_could_not_be_read_is_marked_as_a_name_match(qt, tmp_path):  # noqa: F811
@@ -31,3 +32,17 @@ def test_a_file_that_could_not_be_read_is_marked_as_a_name_match(qt, tmp_path): 
     marks = {item.data(ROW).title: item.data(ROW).right.split(" · ")[0] for item in window.items}
     assert marks == {"보고서 잠김.hwp": "이름", "보고서 열림.txt": "이름·내용"}
     window.close()
+
+
+@pytest.mark.parametrize("query, excerpt, marked", [
+    ("합계 218.7", "«합계» «218».7 만원", ["합계", "218.7"]), ("6,252,000", "합계 «6»,«252»,«000»", ["6,252,000"]),
+    ("218", "«218».7 만원", ["218"]), ("합계 218.7", "«합계» 218", ["합계"]), ("218.7", "a «218» b", ["218"]),
+])
+def test_a_decimal_is_marked_as_one_number(query, excerpt, marked):
+    row = app.result_row(FakeHit(r"C:\d\a.txt", "doc", "chunk", 1.0, excerpt), False, app.search_words(query))
+    assert [row.detail[start:start + size] for start, size in row.marks] == marked
+
+
+def test_a_decimal_is_marked_in_the_preview():
+    text = "합계 218.7 (218.70)"
+    assert [text[a:a + n] for a, n in find_words(text, app.search_words("합계 218.7"))] == ["합계", "218.7", "218.7"]

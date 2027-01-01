@@ -34,7 +34,7 @@ from . import code as code_files
 from . import hangul, hotkey, look, narrowing, opener, paths, prefs, rules, runtime_setup, scope, speech, stats, when_line
 from .loading import TOO_LONG, Job, Loader
 from .preview import Preview, duration_of, start_thread
-from .results import HEAD, INDEX, MORE, ROW, ResultList, Row, badge, find_words, held_enter, marked
+from .results import HEAD, INDEX, MORE, ROW, ResultList, Row, badge, find_words, held_enter, marked, numbers, whole_numbers
 from .searcher import doubtful, look_at, shown_at, terms
 from .services import (CaptureService, IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
                        check_folder, check_name_folder)
@@ -579,8 +579,8 @@ def search_words(text: str) -> list[str]:
     """미리보기와 목록에서 노란색으로 표시할 단어: 검색이 실제로 찾는 단어와 같다."""
     code = code_files.query_text(text)
     if code is None:
-        return [*doubtful(text).values(), *terms(text)]
-    return [code.strip().removesuffix("()")] if code_files.identifier(code) else terms(code)
+        return [*numbers(text), *doubtful(text).values(), *terms(text)]
+    return [code.strip().removesuffix("()")] if code_files.identifier(code) else [*numbers(code), *terms(code)]
 
 
 def captured_place(hit) -> str:
@@ -759,6 +759,7 @@ def result_row(hit, both: bool, words: list[str]) -> Row:
         detail = next((line.strip() for number, line in context if number == focus), context[0][1].strip())
     elif hit.excerpt:
         detail, marks = marked(hit.excerpt)
+        marks = whole_numbers(detail, marks, words)
     return Row(path.name or hit.path, badge(hit.path, "folder" if getattr(hit, "is_dir", False) else hit.kind),
                " · ".join(t for t in ("이름" if getattr(hit, "named", False) else "이름·내용" if both else "", where, when_line.day(dated) if dated else "") if t), detail or str(path.parent), not detail,
                marks or find_words(detail, words), moments, duration_of(hit),

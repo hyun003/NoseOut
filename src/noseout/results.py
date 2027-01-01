@@ -48,6 +48,20 @@ def find_words(text: str, words: list[str]) -> list[tuple[int, int]]:
     return [(m.start(), m.end() - m.start()) for m in re.finditer("|".join(parts), text, re.IGNORECASE)] if parts else []
 
 
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)+")
+
+
+def numbers(text: str) -> list[str]:
+    """점이나 쉼표가 든 수("218.7"). 단어 색인은 이것을 나눠 담지만("218", "7") 화면에서는 한 덩어리로 표시한다."""
+    return _NUMBER.findall(text)
+
+
+def whole_numbers(text: str, marks: list[tuple[int, int]], words: list[str]) -> list[tuple[int, int]]:
+    """FTS가 표시한 자리에, 찾은 수의 나머지("218" 뒤의 ".7")까지 넣는다."""
+    found = find_words(text, [word for word in words if _NUMBER.fullmatch(word)])
+    return sorted(found + [(at, size) for at, size in marks if not any(at < start + length and start < at + size for start, length in found)])
+
+
 def marked(excerpt: str) -> tuple[str, list[tuple[int, int]]]:
     """FTS 발췌("초원의 «얼룩말» 무리")를 글과 표시할 자리로 나눈다."""
     text, marks = "", []
