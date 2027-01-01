@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import search_text
+from . import erase, search_text
 
 SCHEMA_VERSION = 1
 DIM = 768
@@ -47,6 +47,7 @@ TRANSCRIPT_TABLES = (
 )
 CURRENT_TRANSCRIPTS = """transcripts t JOIN files f ON f.id = t.file AND f.size = t.size AND f.mtime = t.mtime
                          AND f.inode = t.inode"""
+FINE = 20        # 1분 동안 낱말까지 바로 지울 파일 수
 FTS_COLUMNS = f"name, body, original UNINDEXED, tokenize = \"{TOKENIZER}\""
 
 
@@ -65,6 +66,10 @@ class IndexStore:
         self._transcripts = False
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA journal_mode = WAL")
+        self.db.execute("PRAGMA secure_delete = ON")       # 지운 행의 자리를 0으로 덮는다 (erase.py)
+        self.erased = False       # 지운 것이 아직 -wal에 남아 있을 수 있다
+        self.bulk = False         # 한꺼번에 많이 지우는 중: 낱말은 뒤이은 erase.wipe가 지운다
+        self._fine = [0.0, 0]     # 낱말까지 바로 지운 것을 세기 시작한 때와 그 수
         if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
             self._create()
 
@@ -110,12 +115,18 @@ class IndexStore:
             CREATE VIRTUAL TABLE fts USING fts5({FTS_COLUMNS});
             PRAGMA user_version = {SCHEMA_VERSION};
         """)
+        erase.watch(self.db, fresh=True)
         self.db.commit()
 
     def ensure_path_index(self) -> None:
         """이 인덱스가 생기기 전에 만든 색인에도 더한다(파일을 다시 읽지 않는다). 이미 있으면 아무것도 쓰지 않는다. 여는 것만으로
         색인을 바꾸지 않도록 생성자가 아니라 쓰는 쪽(Indexer)이 버전을 확인한 뒤에 부른다."""
         self.db.execute(PATH_INDEX)
+        self.db.commit()
+
+    def ensure_erasing(self) -> None:
+        """지우면 표시가 남게 한다(erase.watch). 이 버전 전에 만든 색인에도 더하고, ensure_path_index처럼 쓰는 쪽이 부른다."""
+        erase.watch(self.db)
         self.db.commit()
 
     def ensure_transcripts(self) -> None:
@@ -126,6 +137,7 @@ class IndexStore:
         try:
             for statement in TRANSCRIPT_TABLES:
                 self.db.execute(statement)
+            erase.watch(self.db)
             self.db.commit()
         except BaseException:
             self.db.rollback()
@@ -231,10 +243,33 @@ class IndexStore:
         새로 읽은 자리(쪽·청크 번호, 둘 다 포함). `last`가 없으면 끝까지."""
         where = "file = ? AND kind != 'name' AND (loc IS NULL OR loc >= ?)" + ("" if last is None else " AND loc <= ?")
         which = (file_id, first) if last is None else (file_id, first, last)
+        if not self.db.execute(f"SELECT 1 FROM segments WHERE {where} LIMIT 1", which).fetchone():
+            return
+        self._erasing()
         self.db.execute(f"DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE {where})", which)
         self.db.execute(f"DELETE FROM segments WHERE {where}", which)
 
+    def _erasing(self) -> None:
+        """지우기 바로 앞에 부른다. 낱말까지 바로 지우려면 큰 색인에서 파일마다 0.1초가 걸린다(구간 9만 개, 900MB에서 잰 것).
+        그래서 1분에 FINE개까지만 그렇게 하고, 넘으면 글과 벡터만 바로 지운다: 남은 낱말은 차례 없이 흩어져 있고 erase.wipe가 지운다.
+        되돌린 트랜잭션에서는 설정도 되돌아가므로 지울 때마다 적는다."""
+        now = time.monotonic()
+        if now - self._fine[0] > 60:
+            self._fine = [now, 0]
+        self._fine[1] += 1
+        fine = int(not self.bulk and self._fine[1] <= FINE)
+        for table in ("fts", "lines_fts") if self.has_transcripts() else ("fts",):
+            self.db.execute(f"INSERT INTO {table}({table}, rank) VALUES('secure-delete', ?)", (fine,))
+        self.erased = True
+
+    def empty_log(self) -> bool:
+        """지운 것이 커밋된 뒤 -wal에 남지 않게 한다. 다른 연결이 읽는 중이면 False: 나중에 다시 부른다."""
+        if self.erased and erase.empty_log(self.db):
+            self.erased = False
+        return not self.erased
+
     def _delete_segments(self, file_id: int) -> None:
+        self._erasing()
         self.db.execute("DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file = ?)", (file_id,))
         self.db.execute("DELETE FROM segments WHERE file = ?", (file_id,))
         self.drop_transcript(file_id)      # 파일이 바뀌었거나 색인에서 빠진다: 말한 내용도 함께
@@ -277,7 +312,7 @@ class IndexStore:
                                (file_id,)).fetchone()
 
     def remove_line(self, line: int) -> None:
-        self.db.execute("DELETE FROM lines WHERE id = ?", (line,))
+        self.db.execute("DELETE FROM lines WHERE id = ?", (line,))      # 다음 조각과 이어 붙여 다시 넣는다: 지우는 것이 아니다
 
     def lines(self, file_id: int) -> list[tuple[float, float, str]]:
         """지금 그 파일에서 말한 문장들 (시각 순)."""

@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import rules, scope, search_text
+from . import erase, rules, scope, search_text
 
 FORMAT = "2"              # 2: 검색 표에 stem (2026-10-14, 개발 중 측정 파일만 있었음)
 KINDS = "hwp"              # kind_of가 아는 종류가 바뀌면 바꾼다 (_update_kinds)
@@ -168,6 +168,7 @@ class NameIndex:
         self.db.execute("PRAGMA journal_mode = WAL")
         # 파생 데이터라 전원이 꺼져 마지막 커밋을 잃어도 다시 걸으면 된다. WAL + NORMAL은 손상되지는 않는다.
         self.db.execute("PRAGMA synchronous = NORMAL")
+        self.db.execute("PRAGMA secure_delete = ON")      # 지운 이름의 자리를 0으로 덮는다 (erase.py)
 
     def ready(self) -> bool:
         """읽는 쪽: 파일과 스키마가 생긴 뒤에 연다(쓰는 쪽보다 먼저 열어 빈 파일을 만들지 않게)."""
@@ -196,6 +197,8 @@ class NameIndex:
         if version == 1 and self._meta("format") == FORMAT and self._meta("fold") == FOLD:
             self._create_volumes()
             self._update_kinds()
+            erase.watch(self.db)
+            self.db.commit()
             return
         # 형식·접기 규칙이 다른 이름 목록: 사용자 데이터가 아니고 파일 시스템에서 다시 만들 수 있으므로 지우고 새로 만든다
         self.db.executescript("""
@@ -234,6 +237,7 @@ class NameIndex:
                             [("format", FORMAT), ("fold", FOLD), ("outer_roots", "[]"), ("kinds", KINDS)])
         self.db.execute("PRAGMA user_version = 1")
         self._create_volumes()
+        erase.watch(self.db, fresh=version == 0)
         self.db.commit()
 
     def _update_kinds(self) -> None:
@@ -271,7 +275,7 @@ class NameIndex:
 
     def set_scope(self, roots: list[str | Path], exclusions: list[str | Path],
                   code_roots: list[str | Path] = (), name_roots: list[str | Path] = ()) -> None:
-        """고른 폴더·제외 폴더를 바꾼다. 범위 밖이 된 행은 지운다(이름은 다시 걸으면 되므로 AI 색인처럼 보존하지 않는다).
+        """고른 폴더·제외 폴더를 바꾼다. 범위 밖이 된 행은 지운다.
         사라진 폴더·열 수 없는 폴더는 범위 안이면 지우지 않는다. `code_roots`: 코드 폴더도 이름 목록에 넣는다(코드 프로젝트의
         안전한 이름). 검색 폴더 밖인 코드 폴더 부분에는 코드 색인의 폴더 제외(vendor·build·dist·서브모듈)도 지킨다.
         `name_roots`: 이름 검색만 하는 범위(드라이브 루트 가능, rules.name_root_problem). AI 분석 범위와 무관하다."""
@@ -288,17 +292,19 @@ class NameIndex:
             clauses.append("(path >= ? AND path < ?)")
             params += [low, high]
         keep = " OR ".join(clauses) or "0"
-        self.db.execute(f"DELETE FROM entries WHERE NOT ({keep})", params)
+        gone = self.db.execute(f"DELETE FROM entries WHERE NOT ({keep})", params).rowcount
         self.db.execute(f"DELETE FROM trouble WHERE NOT ({keep} OR path IN ({','.join('?' * len(outer)) or 'NULL'}))",
                         params + outer)
         for excluded in self.exclusions:
-            self._delete_under(excluded, include_self=True)
+            gone += self._delete_under(excluded, include_self=True)
         # 제외해서 목록에 없는 폴더를 적어 둔다. 제외를 풀면 USN에는 그 폴더의 기록이 없으므로 이 목록을 보고 걷는다(reveal).
         self._set_gaps(self._gaps() + self.exclusions)
         known = [r for (r,) in self.db.execute("SELECT path FROM roots")]
         for root in known:
             if not any(os.path.normcase(root) == os.path.normcase(o) for o in outer):
-                self.db.execute("DELETE FROM roots WHERE path = ?", (root,))
+                gone += self.db.execute("DELETE FROM roots WHERE path = ?", (root,)).rowcount
+        if gone:
+            erase.mark_soon(self.db)
         if self._meta("outer_roots") != json.dumps(sorted(os.path.normcase(o) for o in outer)):
             self._refold_dirs(outer)
             self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('outer_roots', ?)",

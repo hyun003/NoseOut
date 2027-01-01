@@ -285,6 +285,7 @@ class Indexer:
         self.code = code
         self.versions = check_versions(store, CODE_COMPONENTS if code else COMPONENTS)
         store.ensure_path_index()
+        store.ensure_erasing()
         self._shared = job
         self.job = job or retries.Job()
         self._start_error: Exception | None = None
@@ -382,9 +383,13 @@ class Indexer:
         # 읽지 못한 폴더(접근 거부 등) 아래의 파일은 지워진 것이 아니므로 색인에 남겨 둔다
         unreadable = {os.path.normcase(p) for p in found.unreadable}
         under = tuple(p.rstrip("\\") + "\\" for p in unreadable)
+        chosen = self._scope()
         for path, (file_id, *_rest) in known.items():
-            if scope.excluded(path, exclusions):
-                continue  # 제외는 삭제가 아니다. 해제 후 같은 벡터를 쓸 수 있게 보존한다
+            if scope.excluded(path, exclusions):        # 제외한 것은 바로 지운다. 하나씩 고른 파일은 제외한 폴더 안이어도 찾을 수 있으므로 남긴다
+                if not (chosen and chosen.allows(path)):
+                    self.store.remove_file(file_id)
+                    report.removed += 1
+                continue
             if path not in seen and path not in unreadable and not path.startswith(under):
                 self.store.remove_file(file_id)
                 report.removed += 1
