@@ -3,6 +3,7 @@
 import itertools
 import json
 import os
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -20,6 +21,7 @@ from noseout import app, crawler, firstrun, media, pace, parts, parts_panel, pre
 from noseout.searcher import Hit  # noqa: E402
 from parts_shop import qt, shop  # noqa: E402,F401
 from test_review_fixes import FakeEmbedder  # noqa: E402
+from test_unsure_rules import locked  # noqa: E402
 
 
 def wait_for(condition, seconds=10):
@@ -109,6 +111,24 @@ def test_the_counts_leave_out_what_will_not_be_read(home, monkeypatch):
     assert (found.files, found.done, found.online) == (3, True, 0)
     monkeypatch.setattr(media, "usable", lambda: True)
     assert firstrun.count(str(place), threading.Event()).files == 4
+
+
+@pytest.mark.skipif(crawler.GIT is None or os.name != "nt", reason="git not installed, or not Windows file locks")
+def test_what_may_be_ignored_is_not_counted_because_it_will_not_be_read(home):
+    """Git이 무시하는 것이 확실한 문서도, 무시하는지 알 수 없는 문서(규칙을 읽지 못한 폴더)도 읽지 않으므로 세지 않는다."""
+    place = home.places["문서"]
+    fill(place, 2)
+    subprocess.run([crawler.GIT, "init", "-q", str(place)], check=True, capture_output=True)
+    (place / ".gitignore").write_text("비공개/\n", encoding="utf-8")
+    for name in ("비공개", "모름"):
+        (place / name).mkdir()
+        fill(place / name, 3)
+    assert firstrun.count(str(place), threading.Event()).files == 5
+    (place / "모름" / ".gitignore").write_text("*.log\n", encoding="utf-8")
+    with locked(place / "모름" / ".gitignore"):                     # 다른 프로그램이 쓰고 있어 규칙을 읽지 못한다
+        found = firstrun.count(str(place), threading.Event())
+        assert found.files == len(crawler.crawl([str(place)]).files) == 2 and not found.problem
+    assert firstrun.count(str(place), threading.Event()).files == 5
 
 
 def test_unchecking_stops_at_once_and_late_answers_are_ignored(home, monkeypatch):

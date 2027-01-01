@@ -33,7 +33,8 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QF
                                QStyledItemDelegate, QSystemTrayIcon, QVBoxLayout, QWidget, QToolButton)
 
 from . import captures, code as code_files
-from . import firstrun, hangul, hotkey, look, narrowing, opener, pace, parts, paths, prefs, rules, runtime_setup, scope, speech, start, stats, updates, when_line, when_what
+from . import (firstrun, hangul, hotkey, look, narrowing, opener, pace, parts, paths, prefs, rules, runtime_setup, scope, speech, start,
+               stats, updates, when_line, when_what)
 from .controls import Flow, Fold, Link, Page, PathList, Pick, Row as SettingRow, Switch, UndoLine, button, buttons, fit_to_screen, heading, line, scrolling, words
 from .loading import TOO_LONG, Job, Loader
 from .parts_panel import BUNDLES, PartsPanel, usable_ffmpeg
@@ -1323,7 +1324,7 @@ class SearchWindow(QWidget):
         groups, both = self._groups(reading)
         found = row_in(groups)
         for folded in ("names_expanded", "listed_expanded"):
-            if keep is not None and found < 0 and any(group.hidden for group in groups) and not getattr(self, folded):
+            if keep is not None and found < 0 and not getattr(self, folded) and any(group.hidden for group in groups):
                 setattr(self, folded, True)            # 고른 줄이 '더 보기' 뒤로 접힌다
                 wider, in_both = self._groups(reading)
                 found = row_in(wider)
@@ -1333,11 +1334,11 @@ class SearchWindow(QWidget):
                     groups, both = wider, in_both
         if self.picked is not None and found < 0:
             if self._drawn == (text, reading) and (self._names_due or self.content_state == "waiting"):
-                # 같은 말로 다시 찾는 중이라 아직 오지 않은 답에 있을 수 있다. 빠졌는지 알 때까지 지금 목록과 미리보기를 그대로 둔다
+                # 같은 검색을 다시 하는 중이라 아직 오지 않은 답에 있을 수 있다. 빠졌는지 알 때까지 지금 목록과 미리보기를 그대로 둔다
                 if self.capture is not None:
                     self._say_capture()
                 return
-            self.touched, self.picked = False, None      # 고른 파일이 결과에서 빠졌거나, 이전 말의 목록에서 고른 것이다
+            self.touched, self.picked = False, None      # 고른 파일이 결과에서 빠졌거나, 이전 검색의 목록에서 고른 것이다
         self.hits = [hit for group in groups for hit in group.hits]
         names = {id(hit) for hit in self.name_hits}
         self._found_for = {i: self._names_for if id(hit) in names else self._content_for for i, hit in enumerate(self.hits)}
