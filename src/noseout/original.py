@@ -4,9 +4,11 @@
 연 파일이 실제로 어느 경로의 것인지 Windows에 물어 그 경로일 때만 쓴다. 이름은 다시 쓰지 않는다. ffmpeg·ffprobe에도 이름이 아니라
 열린 파일을 넘긴다(media._Tool). `Original`은 일부러 문자열도 경로 객체도 아니다: 실수로 이름으로 여는 코드는 바로 오류가 난다.
 
-열어 두는 것은 내용을 읽는 동안뿐이고, 엔진의 답을 기다리거나 녹음의 한 구간을 처리하는 동안은 닫혀 있다. 다시 읽을 때마다 새로 열고 새로
-확인한다. 열어 둔 동안에도 사용자는 그 파일을 저장하고, 이름을 바꾸고, 지울 수 있다(모든 공유를 허락한다. 보통의 open()은 지우기와 이름
-바꾸기를 막는다). 상위 폴더의 이름 바꾸기와, 다른 파일로 통째로 덮어쓰는 저장은 그 순간에 잠깐 막힌다. 보통의 open()도 같다."""
+열어 두는 것은 내용을 읽는 동안뿐이고, 엔진의 답을 기다리거나 녹음의 한 구간을 처리하는 동안은 닫혀 있다. 다만 원하는 자리로 옮겨 가지 못하는
+녹음(길이를 모르거나 목차가 깨진 파일, 앞 10초와 똑같은 소리가 되풀이되는 긴 녹음)은 한 번에 이어서 풀어야 해서, 엔진의 답을 기다리는 동안에도 끝까지
+ffmpeg가 열어 둔다(media._stream). 다시 읽을 때마다 새로 열고 새로 확인한다. 열어 둔 동안에도 사용자는 그 파일을 저장하고, 이름을 바꾸고, 지울 수
+있다(모든 공유를 허락한다. 보통의 open()은 지우기와 이름 바꾸기를 막는다). 상위 폴더의 이름 바꾸기와, 다른 파일로 통째로 덮어쓰는 저장은 열려 있는
+동안 막힌다. 보통의 open()도 같다."""
 
 from __future__ import annotations
 
@@ -38,16 +40,32 @@ class Original:
 
     @contextmanager
     def open(self) -> Iterator[BinaryIO]:
+        """열 때와 다 읽었을 때 모두 본다: 읽는 사이 같은 파일에 덮어썼으면 읽은 것을 쓰지 않는다."""
         with _opened(self.path) as (file, now):
-            if (now.st_size, now.st_mtime, signed64(now.st_ino)) != (self.size, self.mtime, self.inode):
-                raise Changed("읽는 사이 파일이 바뀌었습니다")
+            self._same(now)
             yield file
+            self._same(os.fstat(file.fileno()))
+
+    def check(self) -> None:
+        """지금도 그대로인가. ffmpeg에 넘겨 읽은 파일은 그것이 끝난 뒤, 완료로 적기 직전에 본다."""
+        with self.open():
+            pass
+
+    def _same(self, now: os.stat_result) -> None:
+        if (now.st_size, now.st_mtime, signed64(now.st_ino)) != (self.size, self.mtime, self.inode):
+            raise Changed("읽는 사이 파일이 바뀌었습니다")
 
 
 def look(path: str) -> Original:
     """지금 그 자리에 있는 파일. 링크·정션을 지나면 다른 곳에 있는 것이므로 Changed."""
     with _opened(path) as (_, now):
         return Original(path, now.st_size, now.st_mtime, signed64(now.st_ino), signed64(now.st_dev))
+
+
+def head(path: str, length: int) -> bytes:
+    """파일의 앞부분. 색인하기 전에 무슨 파일인지 볼 때 쓴다."""
+    with _opened(path) as (file, _):
+        return file.read(length)
 
 
 @contextmanager

@@ -143,10 +143,11 @@ def code_skip_reason(path: Path) -> str | None:
 
 
 def is_mpeg_ts(path: str | Path) -> bool:
-    """.ts가 TypeScript가 아니라 MPEG-TS 영상인지: 188(또는 192)바이트마다 0x47 (원본과 같음). 앞 600바이트만 읽는다."""
+    """.ts가 TypeScript가 아니라 MPEG-TS 영상인지: 188(또는 192)바이트마다 0x47 (원본과 같음). 앞 600바이트만, 다른 읽기와 같은 길로 읽는다."""
+    from . import original        # original이 rules를 쓴다
+
     try:
-        with open(path, "rb") as f:
-            data = f.read(600)
+        data = original.head(str(path), 600)
     except OSError:
         return False
     if len(data) < 400:
