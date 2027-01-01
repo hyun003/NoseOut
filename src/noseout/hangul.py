@@ -5,13 +5,15 @@
   HWP 5.0 ─► _Storage(복합 파일) ─► _HwpSection(레코드) ─┐
   HWPX ────► zipfile ──────────────► _HwpxSection(XML) ──┴─► _Page(표, 글상자, 각주를 제자리에 놓는다) ─► 글
 
-인터넷에서 받은 파일을 여는 코드다. 재귀를 쓰지 않고, 푸는 크기, 기록의 수, 겹친 깊이, 글의 양에 한도를 둔다. 한도에 걸리거나 파일이
-중간에 깨졌으면 읽은 데까지 돌려주고 그 까닭을 함께 준다. 문서가 가리키는 바깥의 것은 열지 않는다.
+인터넷에서 받은 파일을 여는 코드다. 재귀를 쓰지 않고, 읽는 일 전체가 예산 하나(extractors.Budget)를 함께 쓴다. 되풀이하는 자리는 모두
+예산을 쓰면서 한도와 중지를 보고, 글은 되풀이해 복사하지 않고 위치만 들고 다닌다. 푸는 크기, 글의 양, 겹친 깊이에도 한도가 있다. 한도에
+걸리거나 파일이 중간에 깨졌으면 읽은 데까지 돌려주고 그 까닭을 함께 준다. 문서가 가리키는 바깥의 것은 열지 않는다.
 암호가 걸린 문서와 배포용 문서는 풀지 않는다."""
 
 from __future__ import annotations
 
 import errno
+import logging
 import os
 import re
 import struct
@@ -23,18 +25,23 @@ from itertools import groupby
 from typing import BinaryIO, Callable
 from xml.parsers import expat
 
-from .extractors import MAX_DOCX_XML_BYTES, MAX_TABLE_CHARS, ExtractError, LeftOut, Stopped, opened, table_lines
+from .extractors import (BLOCK, MAX_DOCX_XML_BYTES, MAX_TABLE_CHARS, Budget, ExtractError, Full, LeftOut, Stopped, opened, table_lines,
+                         tidy_lines)
+
+log = logging.getLogger(__name__)
 
 NOTICE = "본 제품은 한글과컴퓨터의 ᄒᆞᆫ글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다."
 
 MAX_BODY_BYTES = MAX_DOCX_XML_BYTES     # 압축을 푼 본문(HWP의 레코드, HWPX의 XML)
 MAX_CHARS = MAX_TABLE_CHARS             # 꺼내는 글
-MAX_ITEMS = 4_000_000                   # 레코드, 컨트롤 글자, XML 태그의 수. 글 백만 자에 백만 개쯤 나온다
+# 읽는 일의 양(Budget). 레코드, 컨트롤 글자, XML 태그 하나가 1이고, 글은 64자, 읽은 섹터는 4개가 1이다. 그래서 어느 쪽으로 다 쓰든 걸리는
+# 시간이 비슷하다. 글 백만 자에 백만쯤 쓰고, 글의 한도(MAX_CHARS)나 본문의 한도까지 채운 보통 모양의 문서가 5백만쯤 쓴다
+MAX_WORK = 6_000_000
+SECTION = 50                            # 구역 하나를 여는 일. 빈 구역만 수만 개여도 센다
 MAX_DEPTH = 32                          # 표와 글상자가 겹친 깊이
 MAX_XML_DEPTH = 1000
 MAX_GRID = 1 << 18                      # 표 하나의 줄 × 열. 넘으면 빈 칸을 적지 않는다
 LABEL = 60                              # 이보다 짧은 칸은 항목 이름으로 본다: 한 줄로 쓰고, 세로로 합쳤으면 줄마다 되풀이한다
-BLOCK = 1 << 16
 
 LOCKED = "암호가 걸린 한글 문서라 내용을 읽지 못했습니다. 파일 이름으로만 찾을 수 있습니다."
 SECURED = "보안(DRM) 설정이 된 한글 문서라 내용을 읽지 못했습니다. 파일 이름으로만 찾을 수 있습니다."
@@ -47,6 +54,10 @@ PREVIEW = {LOCKED: "암호가 걸린 문서라 문서에 함께 저장된 미리
 CUT = "문서가 너무 커서 앞부분만 읽었습니다."
 DEEP = "표나 글상자가 너무 여러 겹이라 가장 안쪽은 읽지 않았습니다."
 DAMAGED = "문서가 손상돼 읽을 수 있는 부분만 읽었습니다."
+BROKEN = "손상된 한글 문서라 읽지 못했습니다."
+TOO_BIG = "문서가 너무 크거나 복잡해 내용을 읽지 못했습니다. 파일 이름으로만 찾을 수 있습니다."
+NO_MEMORY = "메모리가 모자라 이 한글 문서의 내용을 읽지 못했습니다. 파일 이름으로만 찾을 수 있습니다."
+UNEXPECTED = "한글 문서에 예상하지 못한 내용이 있어 읽지 못했습니다. 파일 이름으로만 찾을 수 있습니다."
 
 
 def read(source: str | BinaryIO, cancelled: Callable[[], bool] = lambda: False) -> tuple[str, str | None]:
@@ -60,18 +71,23 @@ def read(source: str | BinaryIO, cancelled: Callable[[], bool] = lambda: False) 
                 return _hwpx(file, cancelled)
     except (struct.error, zipfile.BadZipFile, zipfile.LargeZipFile, NotImplementedError, RuntimeError, EOFError, UnicodeDecodeError,
             zlib.error) as error:
-        raise ExtractError(f"손상된 한글 문서라 읽지 못했습니다. ({type(error).__name__})") from None
+        raise ExtractError(f"{BROKEN} ({type(error).__name__})") from None
     except OSError as error:
         if error.errno != errno.EINVAL:         # 잠긴 파일이나 빠진 드라이브는 색인기가 나중에 다시 읽는다
             raise
-        raise ExtractError("손상된 한글 문서라 읽지 못했습니다. (OSError)") from None      # 파일이 말하는 자리가 음수다
+        raise ExtractError(f"{BROKEN} (OSError)") from None      # 파일이 말하는 자리가 음수다
+    except (ExtractError, Stopped):
+        raise
+    except Full:
+        raise ExtractError(TOO_BIG) from None
+    except MemoryError:
+        raise ExtractError(NO_MEMORY) from None
+    except Exception as error:  # noqa: BLE001 - 까닭은 미리보기에 그대로 보인다: 파이썬의 오류 문구를 내보내지 않는다
+        log.exception("unexpected error in a hangul document")
+        raise ExtractError(f"{UNEXPECTED} ({type(error).__name__})") from None
     if head.startswith(b"HWP Document File V"):
         raise LeftOut(OLD)
     raise ExtractError(UNKNOWN)
-
-
-class _Full(Exception):
-    """한도에 걸렸다: 지금까지 읽은 것으로 끝낸다."""
 
 
 # 글 짜기
@@ -80,12 +96,13 @@ class _Full(Exception):
 class _Frame:
     """문단들이 담기는 곳 하나: 본문, 표의 칸, 글상자, 캡션, 각주, 머리말. object는 표나 그림 자체이고 그 안에 칸과 글상자가 온다."""
 
-    __slots__ = ("kind", "lines", "text", "wrote", "after", "inline", "cells", "at", "tabled", "top", "bottom")
+    __slots__ = ("kind", "lines", "text", "number", "wrote", "after", "inline", "cells", "at", "tabled", "top", "bottom")
 
     def __init__(self, kind: str, inline: bool = True):
         self.kind = kind
         self.lines: list[str] = []
         self.text: list[str] | None = None        # 지금 문단의 글
+        self.number = 0                           # 지금 문단의 번호
         self.wrote = False                        # 지금 문단에 글자가 있는가
         self.after: list[str] = []                # 지금 문단 뒤에 놓을 것
         self.inline = inline                      # 글자처럼 취급하는 개체
@@ -103,8 +120,12 @@ class _Page:
       꼬리말은 한 번만 넣는다.
     - 표는 줄마다 한 줄이다(extractors.table_lines). 칸 안에 든 여러 줄짜리 표는 그 줄들을 따로 둔다."""
 
-    def __init__(self):
-        self.size = 0
+    def __init__(self, budget: Budget | None = None):
+        self.budget = budget or Budget(MAX_WORK)
+        self.size = 0                   # 꺼낸 글자 수. 글 없이 메모리를 쓰는 것(칸)도 글자로 친다
+        self.unpaid = 0                 # 아직 예산에 적지 않은 글자
+        self.cut = False                # 한도 때문에 빠진 것이 있다
+        self.paragraphs = 0
         self.stack = [_Frame("body")]
         self.hidden = 0                 # 버리는 곳(메모, 숨은 설명, 너무 깊은 곳) 안으로 몇 겹
         self.gone = False               # 변경 추적에서 지운 곳
@@ -113,35 +134,60 @@ class _Page:
         self.notes: list[str] = []
         self.tail: list[str] = []
         self.seen: set[str] = set()
-        self.fields: list[tuple[list[str] | None, int, str]] = []       # 열린 필드: 문단의 글, 그 안의 자리, 안내문
+        self.fields: list[tuple[int, int, str] | None] = []       # 열린 필드: 문단의 번호, 그 안의 자리, 안내문. 안내문이 없으면 None
+
+    @property
+    def silent(self) -> bool:
+        """지금 받는 글은 버린다: 만들 것도 없다."""
+        return self.hidden > 0 or self.gone
 
     def write(self, text: str) -> None:
-        frame = self.stack[-1]
         if self.hidden or self.gone or not text:
             return
-        if self.size > MAX_CHARS:
-            raise _Full
-        text = text[:MAX_CHARS]
+        room = MAX_CHARS - self.size
+        full = len(text) > room
+        if full:
+            text = text[:max(0, room)]
         self.size += len(text)
+        frame = self.stack[-1]
         if frame.text is None:
             frame.lines.append(text)
-            return
-        frame.text.append(text)
-        frame.wrote = frame.wrote or not text.isspace()
+        else:
+            frame.text.append(text)
+            frame.wrote = frame.wrote or not text.isspace()
+        if full:
+            raise Full
+        # 표와 글상자를 닫을 때마다 안의 글을 다시 짜므로 겹친 만큼 미리 센다. 그래서 예산을 다 쓴 뒤의 마무리도 길지 않다
+        self.unpaid += len(text) * len(self.stack)
+        if self.unpaid >= BLOCK:
+            amount, self.unpaid = self.unpaid >> 6, 0
+            self.budget.spend(amount)
+
+    def describe(self, text: str) -> None:
+        """개체 설명문."""
+        if text and not self.silent:
+            self.write(_described(text, self.budget))
+
+    def equation(self, script: str) -> None:
+        if script and not self.silent:
+            self.budget.spend(min(len(script), BLOCK) >> 3)
+            self.cut = self.cut or len(script) > BLOCK        # HWP의 식은 길이를 두 바이트로 적는다: 더 긴 식은 없다
+            self.write(_equation(script[:BLOCK]))
 
     def start_paragraph(self) -> None:
         if self.hidden:
             return
         self.end_paragraph()
         frame = self.stack[-1]
-        frame.text, frame.wrote = [], False
+        self.paragraphs += 1
+        frame.text, frame.number, frame.wrote = [], self.paragraphs, False
 
     def end_paragraph(self) -> None:
         frame = self.stack[-1]
         if self.hidden or frame.text is None:
             return
-        line = "\n".join(part for part in map(str.strip, "".join(frame.text).split("\n")) if part)
-        frame.text = None
+        line, frame.text = "".join(frame.text), None
+        line = tidy_lines(line, owe=self.budget.owe)
         if len(self.stack) == 1:
             frame.lines += self.heads
             self.heads = []
@@ -155,15 +201,35 @@ class _Page:
 
     def start_field(self, guide: str) -> None:
         if not self.hidden:
-            text = self.stack[-1].text
-            self.fields.append((text, len(text or ()), guide.strip()))
+            frame, guide = self.stack[-1], guide.strip()
+            self.fields.append((frame.number, len(frame.text), guide) if guide and frame.text is not None else None)
 
     def end_field(self) -> None:
         """채우지 않은 누름틀에는 안내문("이름을 입력하세요")이 본문의 글로 들어 있다. 사람이 쓴 글이 아니므로 뺀다."""
-        if not self.hidden and self.fields:
-            text, at, guide = self.fields.pop()
-            if guide and text is self.stack[-1].text and "".join(text[at:]).strip() == guide:
-                del text[at:]
+        if self.hidden or not self.fields or (field := self.fields.pop()) is None:
+            return
+        number, at, guide = field
+        frame = self.stack[-1]
+        if frame.text is not None and frame.number == number and self._says(frame.text, at, guide):
+            del frame.text[at:]
+
+    def _says(self, pieces: list[str], at: int, guide: str) -> bool:
+        """`at`부터의 글이 앞뒤 공백을 떼면 `guide`와 같은가. 글을 잇지 않고 앞에서부터 견줘, 다르면 거기서 그만둔다."""
+        said = 0                            # guide에서 여기까지 나왔다
+        for i in range(at, len(pieces)):
+            piece = pieces[i]
+            start = 0 if said else _BLANK.match(piece).end()
+            count = min(len(guide) - said, len(piece) - start)
+            self.budget.spend(1 + (start + count >> 6))
+            if not guide.startswith(piece[start:start + count], said):
+                return False
+            said += count
+            if start + count < len(piece):
+                end = _BLANK.match(piece, start + count).end()
+                self.budget.spend(end - start - count >> 6)
+                if end < len(piece):
+                    return False
+        return said == len(guide)
 
     def open(self, kind: str, inline: bool = True) -> _Frame | None:
         if self.hidden or kind == "hidden" or len(self.stack) >= MAX_DEPTH * 2:     # 표 하나가 개체와 칸의 두 겹이다
@@ -181,7 +247,7 @@ class _Page:
         frame = self.stack.pop()
         parent = self.stack[-1]
         if frame.kind == "object":
-            lines = [line for line in frame.lines + self._rows(frame.cells) + frame.bottom if line.strip()]
+            lines = [line for line in frame.lines + self._rows(frame.cells) + frame.bottom if line and not line.isspace()]
             if lines:
                 line = lines[0] if len(lines) == 1 and not frame.cells and frame.inline and parent.text is not None else ""
                 if line and "\n" not in line:
@@ -191,10 +257,11 @@ class _Page:
                     self._place(parent, block, frame.inline)
                     parent.tabled = parent.tabled or frame.tabled or bool(frame.cells) and ("\n" in block or "|" in block)
             return
-        text = "\n".join(line for line in frame.lines if line.strip())
+        text = "\n".join(line for line in frame.lines if line and not line.isspace())
         if frame.kind == "cell":
             if text or self.size <= MAX_CHARS:
                 self.size += 16          # 빈 칸만 많은 표도 센다
+                self.budget.owe(1)
                 parent.cells.append((*frame.at, f"\n{text}\n" if frame.tabled else text))
         elif not text:
             return
@@ -225,7 +292,9 @@ class _Page:
         """칸을 줄과 열의 자리에 놓는다. 세로로 합친 항목 이름은 걸친 줄마다 되풀이해 값과 떨어지지 않게 한다."""
         numbers = sorted({cell[0] for cell in cells if cell[4]})          # 글이 있는 줄
         rows: list[list[tuple[int, int, str]]] = [[] for _ in numbers]
-        for row, column, down, across, text in cells:
+        for number, (row, column, down, across, text) in enumerate(cells):
+            if not number & 0xFFF:
+                self.budget.owe(0xFFF >> 2)
             at = bisect_left(numbers, row)
             if at < len(numbers) and numbers[at] == row:
                 if _is_label(text):
@@ -233,29 +302,49 @@ class _Page:
                 rows[at].append((column, across, text))
                 at += 1
             # 합친 칸을 부풀린 표가 메모리를 다 쓰지 않게 되풀이한 것도 센다
-            while _is_label(text) and at < len(numbers) and numbers[at] < row + down and self.size <= MAX_CHARS:
+            while _is_label(text) and at < len(numbers) and numbers[at] < row + down:
+                if self.size > MAX_CHARS:
+                    self.cut = True
+                    break
                 self.size += len(text) + 16
+                self.budget.owe(1)
                 rows[at].append((column, across, text))
                 at += 1
         columns = sorted({cell[1] for cell in cells})
         area = len(rows) * len(columns)
         if area > MAX_GRID or self.size + area > MAX_CHARS:
-            return table_lines([[text for _, _, text in sorted(row, key=lambda cell: cell[0]) if text] for row in rows])
+            return table_lines([[text for _, _, text in sorted(row, key=lambda cell: cell[0]) if text] for row in rows], self.budget.owe)
         self.size += area
+        self.budget.owe(area >> 5)
         place = {column: i for i, column in enumerate(columns)}
         grid = []
         for row in rows:
             line: list[str | None] = [" "] * len(columns)
+            at, spans = 0, []                    # 여기까지 채웠다, 아직 끝나지 않은 합친 칸(끝, 나머지 자리에 둘 것)
             for column, same in groupby(sorted(row, key=lambda cell: cell[0]), lambda cell: cell[0]):
                 found = list(same)               # 망가진 표에서는 한 자리에 여러 칸이 온다
-                at, across, text = place[column], found[0][1], "\t".join(text for _, _, text in found if text)
-                line[at] = text
-                for i in range(at + 1, bisect_left(columns, column + across)):
-                    if self.size <= MAX_CHARS:
-                        self.size += 16
-                        line[i] = None if text else ""
+                across, text = found[0][1], "\t".join(text for _, _, text in found if text)
+                self._spread(line, spans, at, place[column])
+                at = place[column] + 1
+                line[at - 1] = text
+                if across > 1:
+                    spans.append((bisect_left(columns, column + across), None if text else ""))
+            self._spread(line, spans, at, len(line))
             grid.append(line)
-        return table_lines(grid)
+        return table_lines(grid, self.budget.owe)
+
+    def _spread(self, line: list[str | None], spans: list[tuple[int, str | None]], at: int, stop: int) -> None:
+        """`at`부터 `stop` 앞까지의 자리를 합친 칸으로 채운다. 망가진 표에서 서로 겹치면 뒤에 시작한 칸이 앞선다. 자리마다 한 번만 채운다."""
+        while spans and at < stop:
+            end, what = spans[-1]
+            if end > at:
+                count = min(end, stop) - at
+                self.size += 16 * count
+                line[at:at + count] = [what] * count
+                at += count
+            if end > stop:
+                break
+            spans.pop()
 
     def end_section(self) -> None:
         self.hidden, self.gone, self.fields = 0, False, []
@@ -275,6 +364,8 @@ def _is_label(text: str) -> bool:
     return len(text) <= LABEL and not text.startswith("\n")
 
 
+_BLANK = re.compile(r"\s*")
+
 # 한글이 개체 설명문에 저절로 넣는 줄. 한글로 저장한 문서 900개의 설명문에서 본 것만 적었다. 모르는 줄은 사람이 쓴 것으로 본다
 _MADE = re.compile(
     r"(그림|수식|사각형|묶음 개체|선|타원|호|곡선|다각형|개체 연결선|글맵시|동영상|OLE 개체) ?입니다\."
@@ -287,10 +378,19 @@ _MADE = re.compile(
     r"|35mm 초점 거리|EXIF 버전|대비|채도|선명도|화이트 밸런스) : .*")
 
 
-def _described(text: str) -> str:
+def _described(text: str, budget: Budget) -> str:
     """개체 설명문에서 사람이 쓴 줄만. 한글이 저절로 넣는 줄은 문서마다 똑같고, 원본의 이름에는 만든 사람의 폴더가 들어 있기도 하다."""
-    lines = map(str.strip, text.replace("\r", "\n").split("\n"))
-    return "\n".join(line for line in lines if line and not _MADE.fullmatch(line))
+    out, at, count, text = [], 0, 0, tidy_lines(text.replace("\r", "\n"), owe=budget.owe)
+    while at < len(text):
+        end = text.find("\n", at)
+        end = len(text) if end < 0 else end
+        count += 1
+        if not count & 0xFF:
+            budget.spend(0xFF)
+        if not _MADE.fullmatch(text, at, end):
+            out.append(text[at:end])
+        at = end + 1
+    return "\n".join(out)
 
 
 _HANGUL = re.compile(r"[가-힣]")
@@ -310,10 +410,12 @@ def _equation(script: str) -> str:
 
 
 class _Storage:
-    """OLE 복합 파일(MS-CFB)에서 이름으로 스트림을 읽는다. 파일이 말하는 수를 믿지 않고 파일 크기로 나올 수 있는 만큼만 따라간다."""
+    """OLE 복합 파일(MS-CFB)에서 이름으로 스트림을 읽는다. 파일이 말하는 수를 믿지 않고 파일 크기로 나올 수 있는 만큼만 따라간다. 여러 이름이
+    같은 자리를 가리킬 수 있으므로 읽은 섹터도 예산에 센다."""
 
-    def __init__(self, file: BinaryIO):
+    def __init__(self, file: BinaryIO, budget: Budget | None = None):
         self.file = file
+        self.budget = budget or Budget(MAX_WORK)
         self.damaged = False
         file.seek(0, os.SEEK_END)
         self.length = file.tell()
@@ -346,12 +448,13 @@ class _Storage:
             self.entries.append((name, kind, left, right, child, start, size))
         if not self.entries:
             raise ExtractError(UNKNOWN)
-        mini = self._join(self._chain(mini_fat, self.fat), self.length)
+        mini = self._join(self._chain(mini_fat, self.fat), min(self.length, MAX_BODY_BYTES))
         self.mini_fat = array("I", mini[:min(len(mini), self.length // 64 * 4) // 4 * 4])
         self.mini: bytes | None = None
         self.root = self._under(0)
 
     def _words(self, number: int) -> array:
+        self.budget.spend()
         data = self._read(number)
         return array("I", data[:len(data) // 4 * 4])
 
@@ -366,12 +469,19 @@ class _Storage:
             number = table[number]
             if number == out[0]:
                 break
+            if not len(out) & 0xFFF:
+                self.budget.spend(0xFFF >> 2)
         if number != 0xFFFFFFFE and out:
             self.damaged = True
         return out
 
     def _join(self, chain: list[int], most: int) -> bytes:
-        return b"".join(self._read(number) for number in chain[:most // self.sector + 1])
+        out = []
+        for number in chain[:most // self.sector + 1]:
+            if not len(out) & 0xFF:
+                self.budget.spend(0xFF >> 2)
+            out.append(self._read(number))
+        return b"".join(out)
 
     def _under(self, number: int) -> dict[str, int]:
         """저장소 안의 이름 → 항목. 항목은 이진 트리로 이어져 있다. 서로를 가리켜도 한 번씩만 본다."""
@@ -397,17 +507,18 @@ class _Storage:
             data = self._join(self._chain(start, self.fat), size)
         else:
             if self.mini is None:
-                self.mini = self._join(self._chain(self.entries[0][5], self.fat), self.length)
+                self.mini = self._join(self._chain(self.entries[0][5], self.fat), min(self.length, MAX_BODY_BYTES))
             data = b"".join(self.mini[i * 64:i * 64 + 64] for i in self._chain(start, self.mini_fat)[:size // 64 + 1])
         self.damaged = self.damaged or len(data) < size
         return data[:size]
 
 
-def _inflate(data: bytes, most: int) -> tuple[bytes, bool]:
+def _inflate(data: bytes, most: int, budget: Budget) -> tuple[bytes, bool]:
     """(푼 것, 끝까지 풀었는가). `most`보다 많이 풀지 않는다."""
     engine, out, size = zlib.decompressobj(-15), [], 0
     try:
         for at in range(0, len(data), BLOCK):
+            budget.spend(BLOCK >> 9)
             piece = engine.decompress(data[at:at + BLOCK], most - size)
             out.append(piece)
             size += len(piece)
@@ -418,13 +529,18 @@ def _inflate(data: bytes, most: int) -> tuple[bytes, bool]:
     return b"".join(out), engine.eof
 
 
-def _numbered(names, pattern: str) -> list[str]:
-    found = [(int(match[1]), name) for name in names if (match := re.fullmatch(pattern, name))]
-    return [name for _, name in sorted(found)]
+def _numbered(names, pattern: str) -> tuple[list[str], bool]:
+    """(구역의 이름을 번호 순서로, 0번부터 빠진 번호가 없는가). 같은 번호가 여럿이면 처음 것만."""
+    found: dict[int, str] = {}
+    for name in names:
+        if match := re.fullmatch(pattern, name):
+            found.setdefault(int(match[1]), name)
+    return [found[number] for number in sorted(found)], len(found) == max(found, default=-1) + 1
 
 
 def _hwp(file: BinaryIO, cancelled: Callable[[], bool]) -> tuple[str, str | None]:
-    storage = _Storage(file)
+    budget = Budget(MAX_WORK, cancelled)
+    storage = _Storage(file, budget)
     at = storage.root.get("FileHeader")
     header = storage.stream(at, 256) if at is not None else b""
     if not header.startswith(b"HWP Document File") or len(header) < 40:
@@ -434,33 +550,36 @@ def _hwp(file: BinaryIO, cancelled: Callable[[], bool]) -> tuple[str, str | None
     if blocked:
         at = storage.root.get("PrvText")
         return _preview(storage.stream(at, BLOCK) if at is not None else b"", blocked)
-    page, note, left, items = _Page(), None, MAX_BODY_BYTES, [MAX_ITEMS]
-    body = storage.folder("BodyText")
-    sections = _numbered(body, r"Section(\d{1,5})")
+    page, note, left = _Page(budget), None, MAX_BODY_BYTES
+    body = {name: at for name, at in storage.folder("BodyText").items() if storage.entries[at][1] == 2}
+    sections, complete = _numbered(body, r"Section(\d{1,5})")
+    storage.damaged = storage.damaged or not complete
     try:
         for name in sections:
+            budget.spend(SECTION)
             data, whole = storage.stream(body[name], MAX_BODY_BYTES + 1), True
             if flags & 1:
-                data, whole = _inflate(data, left + 1)
+                data, whole = _inflate(data, left + 1, budget)
             if len(data) > left:
                 note, data = CUT, data[:left]
             elif not whole:
                 storage.damaged = True
             left -= len(data)
-            whole = _HwpSection(page, bool(flags & 0x4000), items, cancelled).read(data)
+            whole = _HwpSection(page, bool(flags & 0x4000)).read(data)
             page.end_section()
             storage.damaged = storage.damaged or not whole and note is None
             if note:
                 break
-    except _Full:
+    except Full:
         note = CUT
     return _result(page, note or (DAMAGED if storage.damaged or not sections else None))
 
 
 def _result(page: _Page, note: str | None) -> tuple[str, str | None]:
     text = page.finish()
-    if note == DAMAGED and not text.strip():
-        raise ExtractError("손상된 한글 문서라 읽지 못했습니다.")
+    note = CUT if page.cut else note
+    if note in (CUT, DAMAGED) and (not text or text.isspace()):
+        raise ExtractError(BROKEN if note == DAMAGED else TOO_BIG)
     return text, note or (DEEP if page.deep else None)
 
 
@@ -484,7 +603,7 @@ _OBJECTS = {b"tbl ", b"gso ", b"eqed"}
 _NOTES = {b"head": "head", b"foot": "foot", b"fn  ": "note", b"en  ": "end"}
 # 1~8, 11, 12, 14~23번 글자는 뒤의 일곱 자리까지가 하나다. 그중 아래의 것에는 CTRL_HEADER가 딸린다
 _CONTROL = re.compile(r"[\x01-\x09\x0b\x0c\x0e-\x17][\s\S]{0,7}|[\x00\x0a\x0d\x18-\x1f]")
-_VISIBLE = re.compile(r"[\x20-\uffff]|[\x09][\s\S]{0,7}|[\x0a\x18-\x1f]|[\x01-\x08\x0b\x0c\x0e-\x17][\s\S]{0,7}")
+_ERASED = re.compile(r"(?:[\x00\x0a\x18-\uffff]+|[\x01-\x09\x0b\x0c\x0e-\x17][\s\S]{0,7})*+")        # 문단의 끝(\x0d)만 남긴다
 _EXTENDED = frozenset("\x01\x02\x03\x0b\x0c\x0e\x0f\x10\x11\x12\x15\x16\x17")
 _SPACES = {"\x09": "\t", "\x0a": "\n", "\x18": "-", "\x1e": " ", "\x1f": " "}
 DELETED = 0x11        # 영역 태그의 종류: 변경 추적에서 지운 곳. 공개 문서에 없어, 지운 글이 든 실제 문서와 그 PDF로 확인했다
@@ -508,11 +627,10 @@ class _Level:
 
 
 class _HwpSection:
-    def __init__(self, page: _Page, tracked: bool, items: list[int], cancelled: Callable[[], bool]):
+    def __init__(self, page: _Page, tracked: bool):
         self.page = page
         self.tracked = tracked
-        self.items = items
-        self.cancelled = cancelled
+        self.spend = page.budget.spend
         self.levels: list[_Level] = []
 
     def read(self, data: bytes) -> bool:
@@ -520,7 +638,6 @@ class _HwpSection:
         at, end, unpack = 0, len(data), struct.Struct("<I").unpack_from
         levels, memo = self.levels, None
         while at + 4 <= end:
-            self._count(1)
             word = unpack(data, at)[0]
             tag, level, size = word & 0x3FF, word >> 10 & 0x3FF, word >> 20
             at += 4
@@ -529,6 +646,7 @@ class _HwpSection:
                     return False
                 size = unpack(data, at)[0]
                 at += 4
+            self.spend(1 + (min(size, end - at) >> 8))
             if tag in _USED:
                 # 구역 끝에 모여 있는 메모. 뒤에 오는 같은 깊이의 리스트와 문단이 메모의 글이다
                 if memo is not None and level < memo:
@@ -544,15 +662,6 @@ class _HwpSection:
         while levels:
             self._leave()
         return at == end
-
-    def _count(self, number: int) -> None:
-        before = self.items[0] >> 12
-        self.items[0] -= number
-        if self.items[0] >> 12 != before:
-            if self.items[0] <= 0:
-                raise _Full
-            if self.cancelled():
-                raise Stopped
 
     def _leave(self) -> None:
         last = self.levels.pop()
@@ -574,8 +683,8 @@ class _HwpSection:
         """문단의 글을 다음 컨트롤 자리까지 쓴다. 그 컨트롤이 지운 곳에 있으면 True."""
         units, at = para.units, para.at
         for match in _CONTROL.finditer(units, at):
-            self._count(1)
-            self.page.write(_text(units[at:match.start()]))
+            self.spend()
+            self._write(units, at, match.start())
             at = match.end()
             sign = units[match.start()]
             if sign in _SPACES:
@@ -586,12 +695,29 @@ class _HwpSection:
                 para.at = at
                 before = bisect_right(para.gone, (match.start(), 1 << 32)) - 1
                 return before >= 0 and match.start() < para.gone[before][1]
-        self.page.write(_text(units[at:]))
+        self._write(units, at, len(units))
         para.at = len(units)
         return False
 
-    @staticmethod
-    def _erase(para: _Level, spans: list[tuple[int, int]]) -> None:
+    def _units(self, data: bytes) -> str:
+        """UTF-16을 한 자리에 한 글자씩인 글로."""
+        size, out = len(data) // 2 * 2, []
+        for at in range(0, size, BLOCK):
+            self.spend(min(size - at, BLOCK) >> 9)
+            out.append(array("I", array("H", data[at:min(at + BLOCK, size)])).tobytes().decode("utf-32-le", "surrogatepass"))
+        return "".join(out)
+
+    def _write(self, units: str, at: int, end: int) -> None:
+        """긴 글은 나눠 쓴다: 한도를 넘는 글은 만들기 전에 멈춘다."""
+        if self.page.silent:
+            return
+        while end - at > BLOCK:
+            cut = at + BLOCK + ("\ud800" <= units[at + BLOCK - 1] < "\udc00")        # 두 자리로 나뉜 글자는 가르지 않는다
+            self.page.write(_text(units[at:cut]))
+            at = cut
+        self.page.write(_text(units[at:end]))
+
+    def _erase(self, para: _Level, spans: list[tuple[int, int]]) -> None:
         """지운 자리의 글자를 아무것도 아닌 글자(0)로 바꾼다. 컨트롤은 딸린 CTRL_HEADER와 짝이 맞게 남긴다."""
         parts, at = [], 0
         for start, end in sorted(spans):
@@ -600,7 +726,13 @@ class _HwpSection:
                 para.gone[-1] = (para.gone[-1][0], end)
             else:
                 para.gone.append((start, end))
-            parts += [para.units[at:start], _VISIBLE.sub(lambda match: "\0" * len(match[0]), para.units[start:end])]
+            parts.append(para.units[at:start])
+            at, end = max(at, start), min(end, len(para.units))
+            while at < end:
+                self.spend()
+                stop = _ERASED.match(para.units, at, end).end()
+                parts.append("\0" * (stop - at) + para.units[stop:min(stop + 1, end)])
+                at = min(stop + 1, end)
             at = max(at, end)
         para.units = "".join(parts) + para.units[at:]
 
@@ -612,10 +744,10 @@ class _HwpSection:
             page.start_paragraph()
         elif tag == PARA_TEXT:
             if top and top.kind == PARA and not top.units:
-                top.units = array("I", array("H", data[:len(data) // 2 * 2])).tobytes().decode("utf-32-le", "surrogatepass")
+                top.units = self._units(data)
         elif tag == RANGE:
             if self.tracked and top and top.kind == PARA:
-                self._count(len(data) // 12)
+                self.spend(len(data) // 12)
                 spans = [(start, end) for start, end, what in struct.iter_unpack("<3I", data[:len(data) // 12 * 12])
                          if what >> 24 == DELETED and start < end]
                 if spans and not top.gone:
@@ -631,7 +763,7 @@ class _HwpSection:
         elif tag == EQUATION:
             if top:
                 top.began = True
-            page.write(_equation(_counted(data, 4)))
+            page.equation(_counted(data, 4))
         elif tag == TEXT_ART:
             page.write(_counted(data, 32))
         elif tag == FORM:
@@ -643,7 +775,7 @@ class _HwpSection:
             self._enter(entry, "hidden")
         elif name in _OBJECTS:
             self._enter(entry, "object", bool(data[4] & 1) if len(data) > 4 else True)
-            self.page.write(_described(_counted(data, 44)))
+            self.page.describe(_counted(data, 44))
         else:
             self._enter(entry)
             if name[:1] == b"%":                         # 필드. 시작한 자리는 지금 문단의 글이다
@@ -692,9 +824,12 @@ def _counted(data: bytes, at: int) -> str:
 
 
 def _strings(text: str, names: str) -> str:
-    """`Caption:wstring:5:명령 단추`처럼 적힌 속성에서 그 이름의 글."""
-    found = re.finditer(rf"(?<!\w)(?:{names}):wstring:(\d{{1,5}}):", text)
-    return " ".join(text[match.end():match.end() + int(match[1])] for match in found)
+    """`Caption:wstring:5:명령 단추`처럼 적힌 속성에서 그 이름의 글. 글 안에서는 다시 찾지 않는다: 길이를 부풀려도 `text`보다 길어지지 않는다."""
+    mark, found, at = re.compile(rf"(?<!\w)(?:{names}):wstring:(\d{{1,5}}):"), [], 0
+    while match := mark.search(text, at):
+        at = match.end() + int(match[1])
+        found.append(text[match.end():at])
+    return " ".join(found)
 
 
 # HWPX
@@ -703,7 +838,7 @@ def _strings(text: str, names: str) -> str:
 def _hwpx(file: BinaryIO, cancelled: Callable[[], bool]) -> tuple[str, str | None]:
     with zipfile.ZipFile(file) as archive:
         names = archive.namelist()
-        sections = _numbered(names, r"Contents/section(\d{1,5})\.xml")
+        sections, complete = _numbered(names, r"Contents/section(\d{1,5})\.xml")
         if not sections:
             raise ExtractError(UNKNOWN)
         # 한글이 쓰는 두 방식만 푼다. 다른 방식(LZMA)은 머리에 적힌 만큼 메모리를 먼저 잡는다
@@ -715,13 +850,15 @@ def _hwpx(file: BinaryIO, cancelled: Callable[[], bool]) -> tuple[str, str | Non
                 return _preview(preview.decode("utf-8").encode("utf-16-le"), LOCKED)
             except UnicodeDecodeError:
                 raise LeftOut(LOCKED) from None
-        page, note, left, items = _Page(), None, [MAX_BODY_BYTES], [MAX_ITEMS]
+        budget = Budget(MAX_WORK, cancelled)
+        page, note, left = _Page(budget), None if complete else DAMAGED, [MAX_BODY_BYTES]
         try:
             for name in sections:
-                whole = _HwpxSection(page, items, cancelled).read(archive, name, left)
+                budget.spend(SECTION)
+                whole = _HwpxSection(page).read(archive, name, left)
                 page.end_section()
                 note = note or (None if whole else DAMAGED)
-        except _Full:
+        except Full:
             note = CUT
     return _result(page, note)
 
@@ -743,10 +880,9 @@ _SAID = {"t", "script", "shapeComment", "mainText", "subText", "text"}
 class _HwpxSection:
     """구역의 XML을 흘려 읽는다. 나무를 만들지 않으므로 큰 문서도 메모리를 쓰지 않는다."""
 
-    def __init__(self, page: _Page, items: list[int], cancelled: Callable[[], bool]):
+    def __init__(self, page: _Page):
         self.page = page
-        self.items = items
-        self.cancelled = cancelled
+        self.spend = page.budget.spend
         self.names: list[str] = []
         self.said: list[str] | None = None       # 모으는 중인 글 (수식, 설명, 덧말)
         self.main = ""
@@ -765,7 +901,8 @@ class _HwpxSection:
                 while data := part.read(BLOCK):
                     left[0] -= len(data)
                     if left[0] < 0:
-                        raise _Full
+                        raise Full
+                    self.spend(1 + (len(data) >> 8))
                     parser.Parse(data)
                 parser.Parse(b"", True)
         except (expat.ExpatError, zipfile.BadZipFile, zlib.error, EOFError, LookupError, ValueError):   # 뒤의 둘은 모르는 인코딩
@@ -779,14 +916,9 @@ class _HwpxSection:
     def _start(self, name: str, attributes: dict[str, str]) -> None:
         name = name.rpartition(" ")[2]
         self.names.append(name)
-        self.items[0] -= 1
-        if not self.items[0] & 0xFFF:
-            if self.items[0] <= 0:
-                raise _Full
-            if self.cancelled():
-                raise Stopped
+        self.spend()
         if len(self.names) > MAX_XML_DEPTH:
-            raise _Full
+            raise Full
         page = self.page
         if name == "p":
             page.start_paragraph()
@@ -845,14 +977,14 @@ class _HwpxSection:
         elif name in _SAID and name != "t":
             text, self.said = "".join(self.said or ()), None
             if name == "script":
-                page.write(_equation(text))
+                page.equation(text)
             elif name == "shapeComment":
-                page.write(_described(text))
+                page.describe(text)
             elif name == "mainText":
                 self.main = text
-            elif name == "subText":
+            elif name == "subText" and not page.silent:
                 page.write(f"{self.main}({text})" if text.strip() else self.main)
-            else:
+            elif name != "subText":
                 page.write(text)
 
 
