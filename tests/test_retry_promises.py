@@ -20,6 +20,7 @@ import pytest
 
 from noseout import extractors, indexer, original, reading, retries, rules, services
 from noseout.store import IndexStore
+from test_code_search import git
 from test_engine_loss import Lab
 
 DAY = 24 * 3600.0
@@ -406,6 +407,8 @@ def test_normal_files_are_read_as_soon_as_the_user_asks_after_an_outage(tmp_path
 def test_both_indexes_and_chosen_files_are_one_job(tmp_path, clock, monkeypatch):
     """일반 색인, 코드 색인, 하나씩 고른 파일: 끊긴 파일은 모두의 제 차례가 끝난 뒤 맨 끝에 한 번 더, 상한은 함께."""
     monkeypatch.undo()
+    if git("init", "-q", cwd=tmp_path).returncode != 0:          # 임시 폴더가 이 저장소의 git 무시 목록에 든다
+        pytest.skip("git init failed")
     world, order = World(tmp_path), []
     (tmp_path / "code").mkdir()
     (tmp_path / "more").mkdir()
