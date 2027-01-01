@@ -278,7 +278,7 @@ def read_text(source: str | BinaryIO) -> str:
     ext = rules.extension(name_of(source))
     with opened(source) as file:
         if ext == "docx":
-            return _docx_text(file)
+            return docx_text(file)[0]
         raw = file.read(MAX_TEXT_BYTES)
     text = _decode(raw, cut=len(raw) == MAX_TEXT_BYTES)
     if ext in ("html", "htm"):
@@ -404,7 +404,8 @@ def _check_docx_size(file: BinaryIO) -> None:
             raise ExtractError(f"{what} is too big when unpacked ({size >> 20} MB, limit {limit >> 20} MB)")
 
 
-def _docx_text(file: BinaryIO) -> str:
+def docx_text(file: BinaryIO, cancelled: Callable[[], bool] = lambda: False) -> tuple[str, str | None]:
+    """DOCX의 (글, 다 읽지 못한 까닭)."""
     import docx  # python-docx
 
     try:
@@ -414,9 +415,9 @@ def _docx_text(file: BinaryIO) -> str:
         raise
     except Exception as error:  # 암호가 걸렸거나 깨진 파일
         raise ExtractError(f"unreadable docx: {error}") from None
-    from . import docx_text
+    from . import docx_text as word
 
-    return docx_text.read(document)
+    return word.read(document, cancelled)
 
 
 # PDF

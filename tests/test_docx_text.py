@@ -4,6 +4,9 @@ import re
 import tracemalloc
 
 import docx
+import pytest
+from docx.opc.packuri import PackURI
+from docx.opc.part import Part
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
 
@@ -142,6 +145,132 @@ def test_text_over_the_limit_is_never_built(tmp_path, monkeypatch):
     finally:
         tracemalloc.stop()
     assert cut.count("가") == 1000 and "끝" not in cut and peak < 8_000_000
+
+
+CHANGE = 'w:id="1" w:author="a" w:date="2027-01-01T00:00:00Z"'
+
+
+def cell(text: str, merge: str = "") -> str:
+    return f"<w:tc><w:tcPr>{merge}</w:tcPr><w:p>{run(text) if text else ''}</w:p></w:tc>"
+
+
+def rows(*lines: str) -> str:
+    return f"<w:tbl><w:tblPr/><w:tblGrid/>{''.join(f'<w:tr>{line}</w:tr>' for line in lines)}</w:tbl>"
+
+
+def test_rows_deleted_while_tracking_changes_are_not_read(tmp_path):
+    gone, start, more = f"<w:trPr><w:del {CHANGE}/></w:trPr>", "<w:vMerge w:val='restart'/>", "<w:vMerge/>"
+    document = docx.Document()
+    put(document, rows(cell("항목") + cell("금액"), gone + cell("지운 항목") + cell("삼만원"), cell("식비") + cell("이만원")))
+    assert text_of(document, tmp_path) == "항목\t금액\n식비\t이만원"
+    # 세로로 합친 칸은 지운 줄을 건너 이어지고, 시작이 지운 줄이었으면 남은 줄에서 새로 시작한다
+    document = docx.Document()
+    put(document, rows(cell("교통", start) + cell("버스"), gone + cell("", more) + cell("택시"), cell("", more) + cell("기차")))
+    assert text_of(document, tmp_path) == "교통\t버스\n교통\t기차"
+    document = docx.Document()
+    put(document, rows(gone + cell("지운 제목", start) + cell("가"), cell("", more) + cell("나"), cell("끝") + cell("다")))
+    assert text_of(document, tmp_path) == "| 나\n끝 | 다"
+
+
+def test_a_filled_control_is_read_even_if_the_guide_mark_is_left_off(tmp_path):
+    document = docx.Document()
+    for value, text in (("0", "홍길동"), ("false", "김하나"), ("off", "이둘"), ("1", "안내문 하나"), ("true", "안내문 둘")):
+        put(document, f"<w:p>{control(run(text), f'<w:showingPlcHdr w:val=\"{value}\"/>')}</w:p>")
+    assert text_of(document, tmp_path).split() == ["홍길동", "김하나", "이둘"]
+
+
+NAMES = ('xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:v="urn:schemas-microsoft-com:vml" '
+         'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"')
+
+
+def box(content: str) -> str:
+    """Word가 적는 글상자: 새 방식과 옛 방식으로 두 번."""
+    inner = f"<w:txbxContent>{content}</w:txbxContent>"
+    return (f"<w:r><mc:AlternateContent {NAMES}><mc:Choice Requires='wps'><w:drawing><wps:wsp><wps:txbx>{inner}</wps:txbx></wps:wsp></w:drawing></mc:Choice>"
+            f"<mc:Fallback><w:pict><v:shape><v:textbox>{inner}</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>")
+
+
+def test_text_boxes_are_read_once_after_their_paragraph(tmp_path):
+    document = docx.Document()
+    old = f"<w:r><w:pict {NAMES}><v:shape><v:textbox><w:txbxContent><w:p>{run('옛 글상자')}</w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r>"
+    put(document, f"<w:p>{run('문장의 앞 ')}{box(f'<w:p>{run('상자의 글')}{box(f'<w:p>{run('안쪽 상자')}</w:p>')}</w:p>')}{run('문장의 뒤')}</w:p>")
+    put(document, f"<w:p>{old}</w:p>")
+    put(document, f"<w:p><w:del {CHANGE}>{box(f'<w:p>{run('지운 상자')}</w:p>')}</w:del></w:p>")
+    put(document, rows(cell("가") + f"<w:tc><w:p>{run('나')}{box(f'<w:p>{run('칸의 상자')}</w:p>')}</w:p></w:tc>"))
+    assert [line for line in text_of(document, tmp_path).split("\n") if line] == [
+        "문장의 앞 문장의 뒤", "상자의 글", "안쪽 상자", "옛 글상자", "가\t나 칸의 상자"]
+
+
+def with_notes(document, kind: str, texts: dict[int, str], blob: bytes | None = None) -> None:
+    body = "".join(f"<w:{kind} w:id='{number}'><w:p><w:r><w:{kind}Ref/></w:r>{run(text)}</w:p></w:{kind}>" for number, text in texts.items())
+    line = f"<w:{kind} w:type='separator' w:id='-1'><w:p>{run('줄')}</w:p></w:{kind}>"
+    blob = blob or f"<w:{kind}s {nsdecls('w')}>{line}{body}</w:{kind}s>".encode()
+    document.part.relate_to(Part(PackURI(f"/word/{kind}s.xml"), f"application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}s+xml", blob,
+                                 document.part.package), f"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}s")
+
+
+def test_footnotes_follow_their_paragraph_and_endnotes_come_last(tmp_path):
+    def mark(kind: str, number: int) -> str:
+        return f"<w:r><w:{kind}Reference w:id='{number}'/></w:r>"
+
+    document = docx.Document()
+    put(document, f"<w:p>{run('첫 문단')}{mark('footnote', 2)}{mark('endnote', 2)}{run('의 끝')}</w:p>")
+    put(document, f"<w:p>{run('둘째 문단')}<w:del {CHANGE}>{mark('footnote', 3)}</w:del></w:p>")
+    put(document, rows(cell("가") + f"<w:tc><w:p>{run('나')}{mark('footnote', 4)}</w:p></w:tc>", cell("다") + cell("라")))
+    with_notes(document, "footnote", {2: "각주의 글", 3: "지운 각주", 4: "표의 각주", 5: "아무도 가리키지 않는 각주"})
+    with_notes(document, "endnote", {2: "미주의 글"})
+    assert text_of(document, tmp_path) == "첫 문단의 끝\n각주의 글\n둘째 문단\n가\t나\n다\t라\n표의 각주\n미주의 글"
+    broken = docx.Document()
+    put(broken, f"<w:p>{run('본문')}{mark('footnote', 2)}</w:p>")
+    with_notes(broken, "footnote", {}, b"<w:footnotes")
+    assert text_of(broken, tmp_path) == "본문"
+
+
+def test_a_table_inside_a_cell_keeps_its_lines(tmp_path):
+    """한글 문서와 같은 글이 된다."""
+    inner = rows(cell("상반기") + cell("10억"), cell("하반기") + cell(""))
+    one = rows(cell("한 줄"))
+    document = docx.Document()
+    put(document, rows(cell("매출") + f"<w:tc><w:p>{run('단위: 원')}</w:p>{inner}<w:p/></w:tc>" + cell("잠정"), cell("비용") + f"<w:tc>{one}<w:p/></w:tc>" + cell("")))
+    assert text_of(document, tmp_path) == "매출 |\n단위: 원\n상반기 | 10억\n하반기 |\n| 잠정\n비용 | 한 줄 |"
+    deep = "<w:p/>"
+    for number in range(40):
+        deep = rows(f"<w:tc><w:p>{run(f'{number}겹')}</w:p>{deep}<w:p/></w:tc>")
+    document = docx.Document()
+    put(document, deep)
+    document.save(tmp_path / "b.docx")
+    with open(tmp_path / "b.docx", "rb") as file:
+        text, note = extractors.docx_text(file)
+    assert "39겹" in text and "20겹" in text and "0겹" not in text.split() and note == hangul.DEEP
+
+
+def test_the_index_says_why_the_blanks_of_a_huge_table_are_missing(tmp_path, monkeypatch):
+    root = tmp_path / "문서"
+    root.mkdir()
+    document = docx.Document()
+    document.add_paragraph(LONG)
+    table(document, [["항목", "전월", "금월"], ["교통비", "", "삼만원"]])
+    document.save(root / "a.docx")
+
+    def note() -> str | None:
+        with IndexStore(tmp_path / "index.sqlite") as store:
+            store.db.execute("UPDATE files SET state = 'pending'")
+            store.commit()
+            Indexer(store, FakeEmbedder()).sync([root])
+            return store.info(1).get("note")
+
+    assert note() is None
+    monkeypatch.setattr(hangul, "MAX_GRID", 5)
+    assert note() == hangul.WIDE
+
+
+def test_building_a_table_can_be_stopped(tmp_path):
+    document = docx.Document()
+    line = "".join(cell("가") for _ in range(60))
+    put(document, rows(*[line] * 200))
+    document.save(tmp_path / "a.docx")
+    with open(tmp_path / "a.docx", "rb") as file, pytest.raises(extractors.Stopped):
+        extractors.docx_text(file, lambda: True)
 
 
 def test_columns_are_limited(tmp_path):
