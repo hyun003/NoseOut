@@ -392,6 +392,7 @@ class WatchService(QObject):
         self._name_rescanned: dict[str, float] = {}
         self.ignore = [str(Path(p).resolve()) for p in (ignore or [])]
         self.enabled = enabled
+        self.closed = False              # 앱을 끄는 중: 늦게 온 결과가 감시를 다시 띄우지 않는다
         self.held = False                # 중지 뒤: 다음 '색인 시작'까지 자동 갱신을 하지 않는다
         self.busy = busy
         self.factory = watcher_factory
@@ -430,6 +431,7 @@ class WatchService(QObject):
         self._update_state()
 
     def shutdown(self) -> None:
+        self.closed = True
         self.timer.stop()
         self.idle.stop()
         for reader in self._readers.values():
@@ -478,7 +480,7 @@ class WatchService(QObject):
         self.extra = {os.path.normcase(os.path.abspath(f)) for f in files}
 
     def _sync_watchers(self) -> None:
-        wanted = {os.path.normcase(r): r for r in self._watched()} if self.enabled else {}
+        wanted = {os.path.normcase(r): r for r in self._watched()} if self.enabled and not self.closed else {}
         for key in [k for k in self.watchers if k not in wanted]:
             self.watchers.pop(key).stop()
             self.errors.pop(key, None)
