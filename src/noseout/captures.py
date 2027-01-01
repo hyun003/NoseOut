@@ -53,6 +53,7 @@ WORKERS = max(2, min(6, (os.cpu_count() or 4) // 2))
 KINDS = ("frame", "image", "page_image", "page")
 
 
+NO_FFMPEG = "FFmpeg가 없어 영상은 찾지 못했습니다."
 MIN_SIDE = 32              # 이보다 작은 그림은 찾을 무늬가 없다
 
 

@@ -816,6 +816,12 @@ def test_alike_and_missing_results_are_said(window):
     assert window.status.text().startswith("비슷한 것 2개를 찾았습니다.")
     window.show_capture_results(window.request, [], "FFmpeg가 없어 영상은 찾지 못했습니다.", True)
     assert window.status.text() == "이 캡처와 같은 장면이나 쪽을 찾지 못했습니다. FFmpeg가 없어 영상은 찾지 못했습니다."
+    asked = []
+    window.open_parts.connect(lambda: asked.append(True))
+    assert window.parts_button.isVisibleTo(window)            # 안내 옆에서 바로 받으러 간다
+    window.parts_button.click()
+    window.show_capture_results(window.request, [], "", True)
+    assert asked == [True] and not window.parts_button.isVisibleTo(window)
 
 
 def test_an_unreadable_picture_is_said_and_dropped(window):

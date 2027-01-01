@@ -123,6 +123,19 @@ def _ai(path: Path, roots: list[str], exclusions: list[str], extra: list[str], f
     return out
 
 
+def unread_media(index: Path) -> list[str]:
+    """FFmpeg가 없어 읽지 못한 영상과 녹음의 경로. 다 받은 뒤 이어서 분석할 것을 고를 때 쓴다."""
+    from . import indexer
+
+    if not _wal_ready(index):
+        return []
+    try:
+        with closing(_connect(index)) as db:
+            return [path for _, path in indexer.unread_without_tool(db)]
+    except sqlite3.Error:
+        return []
+
+
 def collect(base: Path, folders: list[str], code_folders: list[str], extra_files: list[str],
             exclusions: list[str], failures: bool = True) -> dict:
     """설정 폴더(base)의 index.sqlite·code.sqlite·names.sqlite를 읽기만 해서 센다. 읽지 못한 색인은 그 칸에 'error'."""

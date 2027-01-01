@@ -15,7 +15,7 @@ from typing import Callable
 import requests
 
 from . import code as code_files
-from . import crawler, extractors, media, ocr, prompts, reading, scope, search_text
+from . import crawler, extractors, media, ocr, parts, prompts, reading, scope, search_text
 from .engine import Embedder, InputRejected, control
 from .store import IndexStore, signed64
 from .workdir import working_folder
@@ -217,6 +217,12 @@ def _plain(text: str, limit: int = 300) -> str:
     return text.encode("utf-8", "replace").decode("utf-8")[:limit]
 
 
+def unread_without_tool(db: sqlite3.Connection) -> list[tuple[int, str]]:
+    """FFmpeg가 없어 읽지 못한 영상과 녹음 (id, 경로). 버전이 바뀌어 다시 읽으려다 못 읽은 파일(done으로 남는다)도 들어간다."""
+    return db.execute("""SELECT id, path FROM files WHERE state IN ('failed', 'done') AND kind IN ('audio', 'video')
+                         AND detail LIKE '%' || ?""", (parts.NO_TOOL,)).fetchall()
+
+
 class Indexer:
     def __init__(self, store: IndexStore, embedder: Embedder | Callable[[], Embedder], code: bool = False,
                  release: Callable[[], None] | None = None, note: reading.ReadingNote | None = None,
@@ -331,6 +337,7 @@ class Indexer:
             if path not in seen and path not in unreadable and not path.startswith(under):
                 self.store.remove_file(file_id)
                 report.removed += 1
+        self._retry_without_tool(seen)
         self.store.commit()
         self._take_note(report)
         # 이번에 고른 폴더에서 찾은 파일만 읽는다 (다른 폴더의 대기 파일은 그 폴더를 sync할 때)
@@ -375,6 +382,12 @@ class Indexer:
                 report.results[path] = result
         report.seconds = time.perf_counter() - started
         return report
+
+    def _retry_without_tool(self, seen: set[str]) -> None:
+        """FFmpeg가 없어 읽지 못했던 영상과 녹음 가운데 이번에 찾은 것만 다시 읽게 한다. 이미 분석한 파일은 그대로다."""
+        if media.find("ffmpeg") and media.find("ffprobe"):
+            self.store.db.executemany("UPDATE files SET state = 'pending' WHERE id = ?", [
+                (file_id,) for file_id, path in unread_without_tool(self.store.db) if os.path.normcase(path) in seen])
 
     def finish_long_files(self, scope: set[str] | None = None,
                           progress: Callable[[int, int, str, str], None] | None = None,

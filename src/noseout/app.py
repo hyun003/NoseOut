@@ -27,14 +27,15 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget, QStyledItemDelegate,
                                QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
-from . import code as code_files
+from . import captures, code as code_files
 from . import hotkey, look, opener, paths, prefs, rules, runtime_setup, scope, speech, stats
 from .loading import TOO_LONG, Job, Loader
+from .parts_panel import PartsPanel, usable_ffmpeg
 from .preview import Preview, duration_of, start_thread
 from .results import HEAD, INDEX, MORE, ROW, ResultList, Row, badge, find_words, marked
 from .searcher import look_at, shown_at, terms
 from .services import (CaptureService, IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
-                       check_folder, check_name_folder)
+                       check_folder, check_name_folder, said)
 from .watcher import WatchService
 
 log = logging.getLogger("noseout")
@@ -239,6 +240,10 @@ class SetupDialog(QDialog):
         self.start_box = QCheckBox("확인을 누르면 고른 폴더의 내용 분석을 바로 시작")
         self.start_box.setChecked(True)
         layout.addWidget(self.start_box)
+        if not usable_ffmpeg():
+            parts_note = QLabel("영상과 녹음은 설정 > 영상·녹음에서 부품을 받아야 분석합니다.")
+            parts_note.setWordWrap(True)
+            layout.addWidget(parts_note)
         layout.addStretch(1)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
@@ -659,6 +664,7 @@ class SearchWindow(QWidget):
     analyze = Signal(str)             # 이름 결과의 '내용 분석' (그 파일만)
     open_folders = Signal()
     open_settings = Signal()
+    open_parts = Signal()
     hidden = Signal()                 # 창 크기·위치를 저장할 때
     _thumb_jobs = Signal(object)
 
@@ -738,6 +744,9 @@ class SearchWindow(QWidget):
         tools_layout.setContentsMargins(look.PAD, 5, look.PAD - 4, 5)
         tools_layout.setSpacing(4)
         tools_layout.addWidget(self.status, 1)
+        self.parts_button = FootButton("", "FFmpeg 받기…")      # FFmpeg가 없어 영상을 찾지 못했다는 안내 옆에만 보인다
+        self.parts_button.hide()
+        tools_layout.addWidget(self.parts_button, 0, Qt.AlignmentFlag.AlignTop)
         tools_layout.addStretch(0)
         tools_layout.addWidget(self.kind_filter, 0, Qt.AlignmentFlag.AlignTop)
         tools_layout.addWidget(self.view_mode, 0, Qt.AlignmentFlag.AlignTop)
@@ -828,6 +837,7 @@ class SearchWindow(QWidget):
         self.analyze_button.clicked.connect(self._analyze_clicked)
         self.reveal_button.clicked.connect(self.reveal_selected)
         self.settings_button.clicked.connect(self.open_settings)
+        self.parts_button.clicked.connect(self.open_parts)
         self.close_button.clicked.connect(self.close_preview)
         for keys, action in (("Ctrl+Return", self.reveal_selected), ("Ctrl+Enter", self.reveal_selected),
                              ("Escape", self.escape), ("Ctrl+V", self.box.paste_picture), ("Ctrl+P", self.preview.media.toggle),
@@ -853,7 +863,7 @@ class SearchWindow(QWidget):
         self.colors = look.current()
         self.page.setFont(look.font())
         self.page.setStyleSheet(look.sheet(self.colors))
-        for widget in (*self.foot_buttons, self.kind_filter, self.view_mode, self.chip):
+        for widget in (*self.foot_buttons, self.parts_button, self.kind_filter, self.view_mode, self.chip):
             widget.colors = self.colors
             widget.update()
         self.preview.paint_with(self.colors)
@@ -866,6 +876,7 @@ class SearchWindow(QWidget):
     # 검색
 
     def _next_request(self) -> None:
+        self.parts_button.hide()
         self.request += 1
         self.superseded.emit(self.request)
 
@@ -928,6 +939,7 @@ class SearchWindow(QWidget):
 
     def _say_capture(self) -> None:
         count = len(self.content_hits)
+        self.parts_button.setVisible(self.content_state == "done" and captures.NO_FFMPEG in self.capture_note)
         if self.content_state == "error":
             self.status.setText(self.content_error)
         elif self.content_state != "done":
@@ -1474,6 +1486,7 @@ class FoldersDialog(QWidget):
     pause_speech = Signal()
     resume_speech = Signal()
     stop_speech = Signal()
+    open_parts = Signal()
 
     def __init__(self, folders: list[str], parent=None, exclusions: list[str] | None = None, watch: bool = True,
                  code_folders: list[str] | None = None, code_editor: str = "", name_folders: list[str] | None = None,
@@ -1539,6 +1552,10 @@ class FoldersDialog(QWidget):
             row.addWidget(button)
         row.addStretch(1)
         actions = QHBoxLayout()
+        self.parts_button = QPushButton("영상·녹음 부품 받기…")      # FFmpeg가 없어 분석하지 못한 파일이 있을 때만 보인다
+        self.parts_button.hide()
+        self.parts_button.clicked.connect(self.open_parts)
+        actions.addWidget(self.parts_button)
         actions.addStretch(1)
         actions.addWidget(self.pause_button)
         actions.addWidget(self.start_button)
@@ -1921,7 +1938,9 @@ class FoldersDialog(QWidget):
         if self.pause_button.isEnabled() and not self.stop_requested:
             self.state.setText(f"{done}/{total}  {Path(path).name}")
         if result.startswith(("failed", "retry")):
-            self.log.appendPlainText(f"문제: {Path(path).name} — {result}")
+            self.log.appendPlainText(f"문제: {Path(path).name} — {said(result)}")
+            if said(result) != result:
+                self.parts_button.show()
 
     def indexing_status(self, message: str) -> None:
         if self.pause_button.isEnabled() and not self.stop_requested:
@@ -2011,7 +2030,7 @@ class SettingsDialog(QDialog):
     """apply(values) → 오류 문구 또는 None. 실패하면 App이 이전 설정·단축키·시작 항목을 되돌리고, 여기의 입력은 남겨 고칠 수 있게
     한다. 취소는 적용하지 않은 입력만 버린다(이미 적용한 설정은 되돌리지 않는다)."""
 
-    TABS = ("general", "scope", "display", "status")
+    TABS = ("general", "scope", "display", "status", "parts")
 
     def __init__(self, folders: QWidget, current, apply, startup: prefs.Startup, parent=None):
         super().__init__(parent)
@@ -2054,6 +2073,9 @@ class SettingsDialog(QDialog):
         form.addRow("받아쓰기", self.speech_box)
         self.speech_note = QLabel()
         self.speech_note.setWordWrap(True)
+        self.speech_note.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
+                                                 | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+        self.speech_note.linkActivated.connect(self.show_tab)
         form.addRow("", self.speech_note)
         self.speech_missing = speech.missing        # App이 자기 것으로 바꾼다
 
@@ -2101,6 +2123,10 @@ class SettingsDialog(QDialog):
         self.refresh_button = QPushButton("새로 고침")
         self.open_settings_button = QPushButton("설정 폴더 열기")
         self.open_logs_button = QPushButton("로그 폴더 열기")
+        self.parts_button = QPushButton("영상·녹음 부품 받기…")      # 없어서 분석하지 못한 파일이 있을 때만 보인다
+        self.parts_button.hide()
+        self.parts_button.clicked.connect(lambda: self.show_tab("parts"))
+        status_buttons.addWidget(self.parts_button)
         for button in (self.refresh_button, self.open_settings_button, self.open_logs_button):
             status_buttons.addWidget(button)
         status_buttons.addStretch(1)
@@ -2111,6 +2137,8 @@ class SettingsDialog(QDialog):
         self.tabs.addTab(folders, "검색 범위")
         self.tabs.addTab(display, "화면")
         self.tabs.addTab(status, "색인 현황")
+        self.parts = PartsPanel()
+        self.tabs.addTab(self.parts, "영상·녹음")
 
         self.defaults_button = QPushButton("기본값 복원…")
         self.defaults_button.setToolTip("일반·화면 설정만 기본값으로 돌립니다. 검색 범위·제외·개별 분석 파일·색인은 그대로입니다.")
@@ -2196,9 +2224,9 @@ class SettingsDialog(QDialog):
         note = ("모두 이 PC 안에서 합니다. 다른 분석이 끝난 뒤 천천히 받아쓰고, 자동으로 받아써서 틀린 곳이 있을 수 있습니다. "
                 "끄면 새로 받아쓰지 않으며, 이미 받아쓴 문장은 계속 찾을 수 있습니다.")
         if missing:
-            note = (f"아직 없는 것이 있어 받아쓰지 않습니다: {', '.join(missing)}. 따로 받는 방법은 사용법에 있습니다. "
-                    "받은 뒤 NoseOut을 다시 시작하세요.")
+            note = f"아직 없는 것이 있어 받아쓰지 않습니다: {', '.join(missing)}. <a href='parts'>영상·녹음에서 받기</a>"
         self.speech_note.setText(note)
+        self.speech_note.setFocusPolicy(Qt.FocusPolicy.StrongFocus if missing else Qt.FocusPolicy.NoFocus)
 
     def _show_startup_state(self, settings: Settings) -> None:
         state = self.startup.state()
@@ -2325,11 +2353,13 @@ class SettingsDialog(QDialog):
             item.setToolTip(path)
             self.failures.addItem(item)
         self.failure_reason.setText("" if self._failure_rows else "실패한 파일이 없습니다.")
+        self.parts_button.setVisible(any(said(reason) != reason for _, reason in self._failure_rows)
+                                     or bool(counts["waiting"] and self.current().transcribe and self.speech_missing()))
 
     def _failure_selected(self, row: int) -> None:
         if 0 <= row < len(self._failure_rows):
             path, reason = self._failure_rows[row]
-            self.failure_reason.setText(f"{path}\n이유: {reason or '기록 없음'}")
+            self.failure_reason.setText(f"{path}\n이유: {said(reason) or '기록 없음'}")
 
 
 # 앱
@@ -2415,6 +2445,9 @@ class App(QObject):
         self.folders.editor_changed.connect(self._save_editor)
         self.window.open_folders.connect(self.show_folders)
         self.window.open_settings.connect(self.show_settings)
+        self.window.open_parts.connect(lambda: self.show_settings("parts"))
+        self.folders.open_parts.connect(lambda: self.show_settings("parts"))
+        self.preferences.parts.ready.connect(self._part_ready)
         # 작업 상태: 이름 등록과 내용(AI) 분석을 따로 (검색 창 작업 줄, 설정 > 색인 현황, 결과 없음 안내)
         self.name_job = {"state": "idle", "added": 0}
         self.ai_job = {"state": "idle", "done": 0, "total": 0, "planned": False}
@@ -3209,6 +3242,34 @@ class App(QObject):
         self._run_queued_files()
         self._start_speech()
 
+    # 따로 받는 부품 (parts_panel.py)
+
+    def _part_ready(self, what: str) -> None:
+        """방금 받은 부품을 바로 쓴다. FFmpeg가 없어 빠졌던 영상·녹음만 이어서 분석하고, 그것이 끝나면 받아쓰기가 시작된다."""
+        if self.quitting:
+            return
+        note = ""
+        if what == "media":
+            self.folders.parts_button.hide()
+            left = [path for path in stats.unread_media(self.db) if self._ai_scope(path)]
+            if left and self.settings.watch and not self.watch.held:
+                for path in left:
+                    self.watch.batcher.add(path)      # 다른 분석이 도는 중이면 끝난 뒤에 시작한다
+                note = f"빠졌던 영상·녹음 {len(left):,}개를 이어서 분석합니다."
+            elif left:
+                note = f"빠졌던 영상·녹음이 {len(left):,}개 있습니다. '검색 범위'에서 [색인 시작]을 누르면 분석합니다."
+        elif not self.settings.transcribe:
+            note = "받아쓰기가 꺼져 있습니다. '일반'에서 켜고 [적용]을 누르면 시작합니다."
+        elif usable_ffmpeg():
+            note = "다른 분석이 끝나면 말한 내용을 받아쓰기 시작합니다."
+        if note:
+            self.preferences.parts.say(what, note)
+        self.preferences._show_speech_state()
+        if self.speech_job["state"] == "failed":      # 없거나 틀린 부품 때문에 멈췄을 수 있다. 사용자가 멈춘 것은 그대로 둔다
+            self.speech_job = {"state": "idle", "progress": None, "error": ""}
+        self._start_speech()
+        self.refresh_stats()
+
     # 말한 내용 받아쓰기
 
     def _start_speech(self) -> None:
@@ -3305,6 +3366,7 @@ class App(QObject):
         self.window.hide()
         self.window.shutdown()
         self.preferences.hide()
+        self.preferences.parts.close_down()      # 받던 부품은 다음에 이어 받는다
         self._stats_timer.stop()
         self.watch.shutdown()
         self._refresh_timer.stop()

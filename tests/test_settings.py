@@ -343,7 +343,7 @@ def test_scope_tab_is_the_same_folder_screen_and_saves_immediately(make_app, tmp
     application, base = make_app(app.Settings())
     dialog = application.preferences
     assert dialog.tabs.widget(dialog.TABS.index("scope")) is application.folders
-    assert [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())] == ["일반", "검색 범위", "화면", "색인 현황"]
+    assert [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())] == ["일반", "검색 범위", "화면", "색인 현황", "영상·녹음"]
     tabs = application.folders.tabs
     assert [tabs.tabText(i) for i in range(tabs.count())] == \
         ["AI 분석 폴더", "코드 폴더", "제외 폴더(공통)", "이름 검색 범위", "AI 분석 개별 파일"]
