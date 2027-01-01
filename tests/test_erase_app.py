@@ -268,12 +268,54 @@ def test_nothing_is_erased_unless_confirmed_and_recorded(home):
     made.preferences.warn = lambda title, text: said.append(text)
     with locked(home.base / "settings.json"):          # 폴더를 설정에서 빼지 못한다
         home.erase(made)
-        assert not made.erasing and not (home.base / erase.MARK).exists()
+        assert not made.erasing and not (home.base / erase.MARK).exists() and "아무것도 지우지 않았습니다" in said.pop()
     (home.base / erase.MARK).mkdir()                   # 표시를 적지 못한다
     home.erase(made)
     assert not made.erasing and "아무것도 지우지 않았습니다" in said[-1]
     (home.base / erase.MARK).rmdir()
     assert len(made.settings.folders) == 2 and traces(home.base, home.rare["go"])
+
+
+def test_it_goes_on_when_it_can_be_neither_saved_nor_taken_back(home, monkeypatch):
+    """설정도 저장하지 못하고 시작했다는 표시도 지우지 못했다. 지우지 않았다고 말하면 다음에 켤 때 말과 다르게 지워진다."""
+    made = home.start(("keep", "go"))
+    home.index(made)
+    said = []
+    made.preferences.warn = lambda title, text: said.append(text)
+    monkeypatch.setattr(erase, "begin", lambda base, old, real=erase.begin: (real(base, old), held.append(open(base / erase.MARK, "rb"))))
+    held = []
+    with locked(home.base / "settings.json"):
+        home.erase(made)
+        assert made.erasing and not said
+        held.pop().close()
+        assert wait_for(lambda: "settings.json" in made.preferences.erase_note.text(), 15)
+        assert (home.base / erase.MARK).exists()
+    assert wait_for(lambda: not made.erasing, 10)
+    assert set(home.files()) <= {"app.log", "settings.json"} and traces(home.base, home.rare["go"] + home.rare["keep"]) == {}
+
+
+def test_name_list_of_an_older_version_is_rewritten_even_when_no_name_changed(home):
+    made = home.start(("keep", "go"))
+    home.index(made)
+    made.quit()
+    path, ghost = home.base / "names.sqlite", home.words.english()
+    with sqlite3.connect(path) as db:                      # 전 버전이 남긴 모습: 방아쇠도 표시도 없고, 지운 이름이 빈자리에 있다
+        for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND (name LIKE '%_left' OR name LIKE '%_renamed')").fetchall():
+            db.execute(f"DROP TRIGGER {name}")
+        db.execute("DELETE FROM meta WHERE key LIKE 'wiped%'")
+        db.execute("PRAGMA secure_delete = OFF")
+        db.execute("CREATE TABLE ghost(a)")
+        db.executemany("INSERT INTO ghost VALUES(?)", [(ghost * 20,)] * 50)
+        db.commit()
+        db.execute("DROP TABLE ghost")
+    db.close()
+    assert traces(home.base, [ghost])
+    home.start()
+    assert wait_for(lambda: home.gone([ghost]), 20)
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT value FROM meta WHERE key = 'wiped'").fetchone() == ("1",)
+        assert db.execute("SELECT count(*) FROM entries").fetchone()[0] >= 12
+    db.close()
 
 
 @pytest.mark.parametrize("damage", ["locked", "damaged", "missing"])

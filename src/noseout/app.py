@@ -3430,9 +3430,14 @@ class App(QObject):
             self.preferences.warn("지우지 못했습니다", f"설정 폴더에 쓸 수 없어 아무것도 지우지 않았습니다({error.strerror or '알 수 없는 오류'}).")
             return
         empty = replace(self.settings, **{key: [] for key in erase.SCOPE})
-        if not self._persist(empty, "아무것도 지우지 않았습니다."):
-            erase.cancel(self.base)
-            return
+        try:
+            self._save_settings(empty)
+        except OSError as error:
+            log.warning("the chosen folders could not be removed from the settings: %s", logs.describe(error))
+            if erase.cancel(self.base):
+                self.preferences.warn("지우지 못했습니다", f"설정 파일을 저장하지 못해 아무것도 지우지 않았습니다({error.strerror or '알 수 없는 오류'}).")
+                return
+            # 지우는 중이라는 표시가 남았으므로 다음에 켤 때 어차피 지운다: 지우지 않았다고 말하지 않고 그대로 한다. 설정은 _all_erased가 다시 비운다
         self.erasing = {"old": with_old, "had_old": old}
         self.settings = empty
         self.preferences.show_erasing("저장된 내용을 지우는 중입니다…", busy=True)
@@ -3465,6 +3470,11 @@ class App(QObject):
     def _all_erased(self, left: list) -> None:
         if self.quitting or not self.erasing:
             return
+        if not left:
+            try:
+                erase.clear_scope(self.base)        # 시작할 때 저장하지 못했으면 여기서 비운다
+            except OSError:
+                left = ["settings.json"]
         if not left and not erase.finish(self.base):
             left = [erase.MARK]
         if left:         # 다른 프로그램이 잡고 있다. 지울 때까지 색인을 새로 만들지 않는다

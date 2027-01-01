@@ -255,8 +255,9 @@ def asked(base: Path) -> dict | None:
         return {"old": False}
 
 
-def cancel(base: Path) -> None:
-    _delete([base / MARK], 5, 0.1)
+def cancel(base: Path) -> bool:
+    """시작했다고 적은 것을 되돌린다. 표시를 지우지 못하면 False: 그러면 다음에 켤 때 지우게 되므로 그만둔 것이 아니다."""
+    return not _delete([base / MARK], 5, 0.1)
 
 
 def close_logs() -> None:
