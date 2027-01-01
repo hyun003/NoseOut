@@ -19,10 +19,17 @@ from . import search_text
 _LETTERS = r"(?:[^\W_]|[\u0300-\u036f\u0900-\u0963\u0966-\u0dff]|(?<=\d)\.(?=\d))+"      # "2.1"은 한 단어다
 _WORD = re.compile(_LETTERS)
 _THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
-_PARTICLE = ("에게서|에게|에서|한테|으로|까지|부터|처럼|보다|만큼|이라도|라도|이나|이랑|랑|하고|마다|밖에|조차|마저|씩|쯤|뿐|"
-             "은|는|이|가|을|를|에|의|도|와|과|로|만|나")
-_PARTICLES = re.compile(rf"(?:{_PARTICLE})|(?:에서|에게|에|한테|으로|로|까지|부터|처럼|만)(?:는|은|도|만|의)")
-_ENDING = re.compile(rf"{_PARTICLES.pattern}|(?:이다|입니|이에요|이예요|예요|에요|이었|였|이야|야|이고|이지|이죠|이라|이니|이면|이네|인데|인가|일까).*")
+# 낱말에 붙는 말. 문서의 단어 찾기(searcher.Searcher)도 이 목록을 쓴다
+PARTICLES = tuple(("에게서 에게 에서 한테 으로 까지 부터 처럼 보다 만큼 이라도 라도 이나 이랑 랑 하고 마다 밖에 조차 마저 씩 쯤 뿐 "
+                   "은 는 이 가 을 를 에 의 도 와 과 로 만 나").split())
+DOUBLED = tuple(head + tail for heads, tails in (
+    ("에서 에게 에 한테 으로 로 까지 부터 처럼 만", "는 은 도 만 의"), ("와 과 이랑 랑 하고 보다 에게서", "는 은 도 의"), ("만 까지 부터", "이 가 을 를"))
+    for head in heads.split() for tail in tails.split() if head != tail)
+# '-이다'의 꼴. 뒤에 무엇이 더 붙어도 되는 것("입니다", "였습니다")과, 더 붙으면 다른 낱말이 될 수 있는 것("이야기", "이면지")
+OPEN_COPULA = tuple("입니 이었 였 이라 이고 이지 이죠 이네 인데 인가 일까".split())
+COPULA = tuple("이다 이에요 이예요 예요 에요 이야 야 이니 이니까 이면 이며".split())
+_PARTICLES = re.compile("|".join((*DOUBLED, *PARTICLES)))
+_ENDING = re.compile(rf"{_PARTICLES.pattern}|(?:{'|'.join((*OPEN_COPULA, *COPULA))}).*")
 _CLOSE = str.maketrans("", "", " \t\r\n-,")
 
 

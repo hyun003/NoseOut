@@ -105,9 +105,10 @@ KO_PARTICLES = ("에서는", "으로는", "에게서", "에서", "에게", "으�
 
 # 이 조사들은 낱말의 끝 글자이기도 하다: "고양이"는 고양에 '이'가 붙은 말일 수도, 그 자체가 한 낱말일 수도 있다
 NOUN_ENDINGS = frozenset("이가에의도와과로만")
-# 그런 낱말은 입력한 그대로(1)를 먼저 찾고, 조사를 뗀 말은 홀로 쓰였거나 조사만 붙었을 때("고양", "고양의") 보조로 본다. 다른 글자가 더 붙은
-# 말("고양시")은 다른 낱말일 수 있어 그것만으로는 결과가 되지 않는다(0.5 미만).
+# 그런 낱말은 입력한 그대로(1)를 먼저 찾고, 조사를 뗀 말은 홀로 쓰였거나 조사나 '-이다'가 붙었을 때("고양", "고양의", "고양에서는", "고양입니다")
+# 보조로 본다. 다른 글자가 더 붙은 말("고양시")은 다른 낱말일 수 있어 그것만으로는 결과가 되지 않는다(0.5 미만).
 BARE, LONGER = 0.9, 0.4
+ENDINGS = ("", *saying.PARTICLES, *saying.DOUBLED, *saying.COPULA)
 
 
 def strip_particle(word: str) -> str:
@@ -459,7 +460,7 @@ class Searcher:
             if w in doubt:
                 ways[i] = [(f'"{doubt[w]}"*', 1.0)]
                 if doubt[w] not in nouns:
-                    ways[i] += [(" OR ".join(f'"{w}{particle}"' for particle in ("", *KO_PARTICLES)), BARE), (f'"{w}"*', LONGER)]
+                    ways[i] += [(" OR ".join([f'"{w}{end}"' for end in ENDINGS] + [f'"{w}{end}"*' for end in saying.OPEN_COPULA]), BARE), (f'"{w}"*', LONGER)]
         if pats:
             query = " OR ".join(pattern for way in ways for pattern, share in way if share != BARE)      # 홀로 쓰인 꼴은 LONGER가 덮는다
             # 파일마다 가장 잘 맞는 구간 하나로 순위를 매긴다. 구간 단위로 상위 N개를 자르면 페이지가 많은 PDF 하나가

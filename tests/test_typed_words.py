@@ -45,6 +45,20 @@ def test_a_real_particle_is_still_removed(tmp_path, query):
     assert len(find(tmp_path / "2", {"가": "계약서", "나": "계약서를 확인", "다": "계약서는 두 부"}, query)) == 3
 
 
+@pytest.mark.parametrize("typed, body", [
+    ("계약서만", "임대 계약서입니다"), ("계약서의", "이 계약서에는 도장이 없다"), ("계약서에", "계약서에는 도장이 없다"), ("엄마와", "엄마랑 시장에 갔다"),
+    ("계약이", "내년 계약입니다"), ("계약이", "내년 계약이었습니다"), ("부산에", "부산에서도 보인다"), ("엄마가", "엄마하고 통화했다"), ("회의록만", "지난 회의록이라서"),
+    ("서울로", "서울까지만 간다"), ("계약서의", "두 번째 계약서였다"), ("계약서와", "계약서인데 날짜가 없다")])
+def test_what_the_word_ends_with_does_not_matter(tmp_path, typed, body):
+    """조사나 '-이다'가 붙은 것은 같은 낱말이다: 조사를 안 뗀 꼴이 든 글 다음에 바로 나온다."""
+    assert find(tmp_path, {"가": body, "나": "아무 상관 없는 글"}, typed) == ["가"]
+
+
+@pytest.mark.parametrize("typed, body", [("서울의", "서울이야기 모음"), ("계약서의", "계약서이면지"), ("고양이", CITY), ("고양이", "고양시에서는 안 된다"), ("고양이", "고양시입니다")])
+def test_another_word_is_not_taken_for_an_ending(tmp_path, typed, body):
+    assert find(tmp_path, {"가": body}, typed) == []
+
+
 @pytest.mark.parametrize("word", ["놀이", "나이", "회의", "강의", "주의", "제도", "지도", "온도"])
 def test_two_letter_words_are_kept_whole(tmp_path, word):
     assert searcher.terms(word) == [word]
