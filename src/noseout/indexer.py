@@ -297,7 +297,7 @@ class Indexer:
         started = time.perf_counter()
         exclusions = exclusions or []
         self._given = Chosen(list(roots), exclusions)
-        found = crawler.crawl(roots, exclusions=exclusions, code=self.code)
+        found = crawler.crawl(roots, exclusions=exclusions, code=self.code, chosen=self._scope().folders)
         known: dict[str, tuple[int, int, float, int]] = {}
         for root in roots:
             for path, row in self.store.files_under(str(Path(root).resolve())).items():

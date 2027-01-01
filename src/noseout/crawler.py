@@ -1,6 +1,6 @@
 """사용자가 고른 폴더만 걷는다. 원본 Crawler.swift처럼 숨김·개발 폴더·비밀 파일을 건너뛰고, 기계가 만든 이름의 미디어가 수백 개
-모인 폴더(데이터셋)는 건너뛴다. 코드 프로젝트 안의 문서·사진·영상·녹음은 원본과 달리 색인하되, 빌드 결과·의존성 폴더와 Git이
-무시하는 파일에서는 원본처럼 스크린샷만 색인한다."""
+모인 폴더(데이터셋)는 건너뛴다. 코드 프로젝트 안의 문서·사진·영상·녹음은 원본과 달리 색인하되, 빌드 결과·의존성 폴더에서는
+원본처럼 스크린샷만 색인한다. Git이 무시하는 파일은 어디에 있든 스크린샷만 색인한다(_GitRules)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import subprocess
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 from . import programs, rules, scope
 
@@ -18,15 +19,20 @@ DATASET_MINIMUM = 300
 log = logging.getLogger("noseout")
 
 
-# 폴더가 프로젝트의 어디인지
 OUTSIDE, PROJECT, BUILT = range(3)
 
 
-def _place(folder: Path, parent: int = OUTSIDE) -> int:
-    """`parent`: 상위 폴더의 자리. 고른 폴더부터 차례로 내려가며 구한다."""
-    if parent == OUTSIDE:
-        return PROJECT if rules.is_project_root(folder) else OUTSIDE
-    return BUILT if parent == BUILT or rules.is_built_folder(folder) else PROJECT
+class Place(NamedTuple):
+    """폴더가 프로젝트의 어디인지."""
+    kind: int = OUTSIDE
+    project: str | None = None     # 고른 폴더 안에서 가장 바깥의 프로젝트 폴더
+
+
+def _place(folder: Path, above: Place = Place()) -> Place:
+    """`above`: 상위 폴더의 자리. 고른 폴더부터 차례로 내려가며 구한다."""
+    if above.kind == OUTSIDE:
+        return Place(PROJECT, str(folder)) if rules.is_project_root(folder) else above
+    return Place(BUILT, above.project) if above.kind == BUILT or rules.is_built_folder(folder) else above
 
 
 @dataclass
@@ -37,7 +43,8 @@ class Found:
     mtime: float
     file_id: int     # NTFS file ID (os.stat st_ino)
     device: int
-    chosen: str | None = None     # 일반 색인에서 프로젝트 안의 파일이면 고른 폴더 (_leave_out_ignored)
+    root: str | None = None       # 고른 폴더. 고른 폴더가 겹치면 안쪽 것
+    project: str | None = None    # Place.project
 
 
 @dataclass
@@ -45,6 +52,7 @@ class CrawlResult:
     files: list[Found] = field(default_factory=list)
     skipped: dict[str, str] = field(default_factory=dict)   # path → 이유 (보고용)
     unreadable: set[str] = field(default_factory=set)        # 열거·stat에 실패한 경로: 지워졌다고 보지 않는다
+    roots: set[str] = field(default_factory=set)             # 사용자가 고른 폴더들 (normcase)
 
 
 def root_problem(root: str | Path) -> str | None:
@@ -123,32 +131,37 @@ def crawl_files(paths: list[str | Path]) -> CrawlResult:
     return result
 
 
-def crawl(roots: list[str | Path], exclusions: list[str | Path] | None = None, code: bool = False) -> CrawlResult:
+def crawl(roots: list[str | Path], exclusions: list[str | Path] | None = None, code: bool = False,
+          chosen: list[str | Path] | None = None) -> CrawlResult:
     """`code`: 코드 색인용으로 걷는다(6단계, 원본 Crawler의 options.code): 코드 파일만(rules.classify_code), 남의 코드·
-    빌드 폴더와 서브모듈 제외, git 저장소 안에서는 git이 무시하는 파일 제외. 데이터셋·프로젝트 규칙은 일반 색인에만(프로젝트
-    안에서 git이 무시하는 파일은 스크린샷만)."""
+    빌드 폴더와 서브모듈 제외. 데이터셋·프로젝트 규칙은 일반 색인에만. git이 무시하는 파일은 둘 다 뺀다(일반 색인은 스크린샷만 남긴다).
+    `chosen`: 사용자가 고른 폴더 전부. `roots`가 그 일부일 때 준다: 안쪽에 따로 고른 폴더는 거기서부터 다시 본다."""
     exclusions = exclusions or []
-    result = CrawlResult()
+    result = CrawlResult(roots=_keys([*roots, *(chosen or [])]))
     for root in roots:
         root = Path(root)
         problem = root_problem(root)
         if problem:
             raise ValueError(problem)
-        _walk(root.resolve(), root.resolve(), OUTSIDE, result=result, exclusions=exclusions, code=code)
-    if code:
-        _drop_git_ignored(result)
-    else:
+        _walk(root.resolve(), root.resolve(), Place(), result=result, exclusions=exclusions, code=code)
+    if not code:
         _drop_datasets(result, {str(Path(r).resolve()) for r in roots})
-        _leave_out_ignored(result)
+    _leave_out_ignored(result, code)
     return result
 
 
-def _walk(folder: Path, root: Path, parent: int, result: CrawlResult, exclusions: list[str | Path],
+def _keys(folders: list[str | Path]) -> set[str]:
+    return {os.path.normcase(Path(folder).resolve()) for folder in folders}
+
+
+def _walk(folder: Path, root: Path, above: Place, result: CrawlResult, exclusions: list[str | Path],
           recursive: bool = True, code: bool = False) -> None:
     if scope.excluded(folder, exclusions):
         result.skipped[str(folder)] = "excluded by user"
         return
-    place = _place(folder, parent)
+    if os.path.normcase(folder) in result.roots:
+        root, above = folder, Place()       # 고른 폴더 안에 따로 고른 폴더: 바깥에서 왔어도 그 폴더를 바로 걸은 것과 같다
+    place = _place(folder, above)
     try:
         entries = list(os.scandir(folder))
     except OSError as error:
@@ -170,7 +183,7 @@ def _walk(folder: Path, root: Path, parent: int, result: CrawlResult, exclusions
         _visit(Path(entry.path), st, root, place, result, exclusions, recursive, code)
 
 
-def _visit(path: Path, st: os.stat_result, root: Path, place: int, result: CrawlResult,
+def _visit(path: Path, st: os.stat_result, root: Path, place: Place, result: CrawlResult,
            exclusions: list[str | Path], recursive: bool = True, code: bool = False) -> None:
     """폴더 항목 하나의 판정. 전체 걷기와 감시(바뀐 경로만 살피기)가 같은 규칙을 쓰도록 나눴다."""
     if rules.is_link(st):
@@ -195,8 +208,8 @@ def _visit(path: Path, st: os.stat_result, root: Path, place: int, result: Crawl
         return
     if code and rules.extension(path.name) in ("ts", "mts") and rules.is_mpeg_ts(path):
         return  # 영상(MPEG-TS)이지 TypeScript가 아니다
-    if not code and place and detail != "screenshot" and (place == BUILT or rules.is_project_file(path.name)):
-        result.skipped[str(path)] = "built or vendored file" if place == BUILT else "project file"
+    if not code and place.kind and detail != "screenshot" and (place.kind == BUILT or rules.is_project_file(path.name)):
+        result.skipped[str(path)] = "built or vendored file" if place.kind == BUILT else "project file"
         return
     if rules.is_placeholder(st):
         result.skipped[str(path)] = "cloud-only file"
@@ -212,7 +225,7 @@ def _visit(path: Path, st: os.stat_result, root: Path, place: int, result: Crawl
         result.skipped[str(path)] = "too big to be written by hand"
         return
     result.files.append(Found(str(path), detail, full.st_size, full.st_mtime, full.st_ino, full.st_dev,
-                              chosen=str(root) if place and not code else None))
+                              str(root), place.project))
 
 
 def crawl_targets(roots: list[str | Path], targets: list[str | Path],
@@ -223,7 +236,7 @@ def crawl_targets(roots: list[str | Path], targets: list[str | Path],
     - 접근이 안 되는 경로·고른 폴더 자체의 문제는 unreadable로 두어 기존 색인을 지우지 않는다.
     - 상위 폴더가 링크·정션·숨김·건너뛸 폴더가 되었으면 전체 걷기처럼 그 아래 파일을 색인 대상에서 뺀다."""
     exclusions = exclusions or []
-    result = CrawlResult()
+    result = CrawlResult(roots=_keys(roots))
     covered: set[str] = set()
     whole: list[Path] = []   # 하위까지 다 걸은 폴더 (데이터셋 판정에 폴더 전체가 들어 있다)
     resolved_roots = [Path(r).resolve() for r in roots]
@@ -258,7 +271,7 @@ def crawl_targets(roots: list[str | Path], targets: list[str | Path],
             continue
         if target == root:
             covered.add(os.path.normcase(str(target)))
-            _walk(target, root, OUTSIDE, result, exclusions, code=code)
+            _walk(target, root, Place(), result, exclusions, code=code)
             whole.append(target)
             continue
         covered.add(os.path.normcase(str(target)))
@@ -275,11 +288,9 @@ def crawl_targets(roots: list[str | Path], targets: list[str | Path],
         if stat.S_ISDIR(st.st_mode) and not rules.is_link(st):
             whole.append(target)
         _visit(target, st, root, place, result, exclusions, code=code)
-    if code:
-        _drop_git_ignored(result)
-    else:
+    if not code:
         _drop_datasets(result, {str(r) for r in resolved_roots}, whole, exclusions)
-        _leave_out_ignored(result)
+    _leave_out_ignored(result, code)
     return result, covered
 
 
@@ -314,20 +325,20 @@ def _drop_datasets(result: CrawlResult, roots: set[str], whole: list[Path] | Non
     result.files = [f for f in result.files if f.path not in drop]
 
 
-def _place_above(folder: Path, roots: set[str]) -> int:
+def _place_above(folder: Path, roots: set[str]) -> Place:
     """상위 폴더의 자리. 전체 걷기처럼 고른 폴더부터 본다(고른 폴더 위는 보지 않는다)."""
     chosen = [Path(r) for r in roots if scope.contains(r, folder)]
+    place = Place()
     if not chosen:
-        return OUTSIDE
+        return place
     path = max(chosen, key=lambda r: len(str(r)))
-    place = OUTSIDE
     for part in folder.relative_to(path).parts:
         place = _place(path, place)
         path = path / part
     return place
 
 
-# git이 무시하는 파일 (원본 GitRepos·GitFiles). 코드 색인은 빼고, 일반 색인은 프로젝트 안에서 스크린샷만 남긴다
+# git이 무시하는 파일 (원본 GitRepos·GitFiles). 코드 색인은 빼고, 일반 색인은 스크린샷만 남긴다
 
 GIT = programs.find("git")
 # 받은 폴더의 저장소 설정(.git/config)이 프로그램을 실행하지 못하게 막는다. 명령줄 설정은 저장소 설정보다 우선한다.
@@ -338,161 +349,176 @@ GIT_SAFE = ("-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}")
 # 읽기만 하는 일이라 저장소가 정한 원격에 연결하지 않는다. 앞의 변수는 새 git만 알아서, 옛 git에서도 통하는 "허용하는 전송 방식
 # 없음"을 함께 둔다.
 GIT_OFFLINE = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
-# 저장소가 아닌 프로젝트의 .gitignore를 git으로 읽을 때 쓰는 빈 저장소. 사용자의 전역 무시 규칙은 저장소에만 쓴다.
+# 저장소로 열 수 없는 폴더의 무시 규칙을 git으로 읽을 때 쓰는 빈 저장소
 NO_REPOSITORY = Path(__file__).parent / "assets" / "no-repository"
+# 색인하는 종류마다 하나씩, 사람이 쓸 법한 이름의 파일 (_GitRules._ask)
+ORDINARY = [f"NoseOut.{ext}" for ext in sorted({"pdf"} | rules.DOC_EXTENSIONS | rules.IMAGE_EXTENSIONS | rules.AUDIO_EXTENSIONS
+                                               | rules.VIDEO_EXTENSIONS)]
 
 
-def _repo_of(folder: Path, cache: dict[str, str | None]) -> str | None:
-    """folder가 든 git 저장소(.git이 있는 가장 가까운 상위 폴더). 하위 모듈과 워크트리는 .git이 파일이다. 홈 폴더·드라이브
-    루트에서 멈춘다."""
-    key = os.path.normcase(str(folder))
-    if key in cache:
-        return cache[key]
-    answer = None
-    if (folder / ".git").exists():
-        answer = str(folder)
-    elif folder.parent != folder and folder != Path.home():
-        answer = _repo_of(folder.parent, cache)
-    cache[key] = answer
-    return answer
-
-
-def git_ignored(repo: str, relative: list[str]) -> set[str] | None:
-    """repo 기준 상대 경로 가운데 git이 무시하는 것. git이 없거나 답하지 못하면 None.
-    추적 중인 파일은 무시 규칙에 걸려도 나오지 않는다(git check-ignore 기본 동작, 원본의 ls-files와 같은 결과)."""
-    try:
-        return _ask_git(repo, relative)
-    except (OSError, subprocess.SubprocessError):
-        log.warning("git check-ignore failed in %s", repo, exc_info=True)
+def git_ignored(folder: str, relative: list[str]) -> dict[str, str] | None:
+    """`folder` 기준 상대 경로(normcase) 가운데 그 저장소가 무시하는 것 → 그 규칙이 적힌 파일. 저장소에 넣은(추적하는) 파일은 규칙에
+    걸려도 무시하지 않는 것이다. 저장소가 아니거나 git이 저장소로 열어 주지 않으면(깨졌거나 소유자가 다른 폴더) 적힌 규칙만으로 답한다.
+    git이 없으면 None, 실행하지 못했거나 시간이 지났으면 예외. 읽기만 한다."""
+    if GIT is None:
         return None
-
-
-def _ask_git(folder: str, relative: list[str]) -> set[str] | None:
-    """git_ignored와 같지만 실행하지 못했거나 시간이 지났으면 예외를 낸다. None은 git이 없거나 거절한 것이다. `folder`에 .git이 없으면
-    그 아래의 .gitignore만으로 답한다. 읽기만 한다: 저장소 잠금을 잡지 않는다(GIT_OPTIONAL_LOCKS=0)."""
-    if GIT is None or not relative:
+    if not relative:
+        return {}
+    # --no-index: 안쪽 저장소의 파일도 묻는다(하위 모듈의 파일이 하나라도 있으면 git이 묶음 전체에 답하지 않는다). 추적하는 파일은
+    # 따로 뺀다: check-ignore에 맡기면 물은 파일 수 × 추적하는 파일 수만큼 걸린다
+    ask = ("check-ignore", "-z", "--verbose", "--no-index", "--stdin")
+    paths = "\0".join(r.replace(os.sep, "/") for r in relative) + "\0"
+    repository = os.path.exists(os.path.join(folder, ".git"))
+    answer = _git(folder, ask, paths) if repository else None
+    tracked: list[str] | None = []
+    if answer:
+        tracked = _git(folder, ("ls-files", "-z", "--cached", "--ignored", "--exclude-standard"))
+    if answer is None or tracked is None:
+        answer, tracked = _git(folder, ask, paths, as_repository=False), []
+    if answer is None:
         return None
+    found = {os.path.normcase(os.path.normpath(path)): source for source, _, pattern, path in zip(*[iter(answer)] * 4)
+             if not pattern.startswith("!")}          # !로 시작하는 규칙: 무시하지 않는다
+    for path in tracked:
+        found.pop(os.path.normcase(os.path.normpath(path)), None)
+    return found
+
+
+def _git(folder: str, args: tuple[str, ...], text: str = "", as_repository: bool = True) -> list[str] | None:
+    """git의 답(\\0으로 나뉜 것들). None은 거절한 것이다. 저장소 잠금을 잡지 않는다(GIT_OPTIONAL_LOCKS=0)."""
     env = {**os.environ, **GIT_OFFLINE, "GIT_OPTIONAL_LOCKS": "0",
-           # 찾은 저장소 위로 올라가지 않게: .git이 깨진 폴더에서 바깥 저장소의 무시 규칙을 쓰면 엉뚱한 파일이 빠진다(2026-10-14,
-           # 평가 중 재현). 그때는 git이 답하지 못한다.
+           # 찾은 저장소 위로 올라가지 않게: .git이 깨진 폴더에서 바깥 저장소가 대신 답하면 물은 저장소의 답인 줄 안다
            "GIT_CEILING_DIRECTORIES": str(Path(folder).parent)}
     options = [*GIT_SAFE]
-    if not (Path(folder) / ".git").exists():
+    if not as_repository:
         env.update(GIT_DIR=str(NO_REPOSITORY), GIT_WORK_TREE=".")
-        options += ["-c", "core.excludesFile=", "-c", f"core.ignoreCase={str(os.name == 'nt').lower()}"]
-    paths = "\0".join(r.replace(os.sep, "/") for r in relative) + "\0"
-    reply = subprocess.run([GIT, *options, "-C", folder, "check-ignore", "-z", "--stdin"], input=paths.encode("utf-8"),
-                           capture_output=True, timeout=60, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        # 사용자의 전역 무시 규칙은 저장소에만 쓴다. 대신 저장소의 info/exclude를 읽게 한다(없어도 된다)
+        options += ["-c", f"core.excludesFile={Path(folder, '.git', 'info', 'exclude').as_posix()}",
+                    "-c", f"core.ignoreCase={str(os.name == 'nt').lower()}"]
+    reply = subprocess.run([GIT, *options, "-C", folder, *args], input=text.encode("utf-8"), capture_output=True, timeout=60,
+                           env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if reply.returncode not in (0, 1):       # 1: 무시하는 것이 없다
-        log.warning("git check-ignore exited %s in %s", reply.returncode, folder)
+        log.warning("git %s exited %s in %s", args[0], reply.returncode, folder)
         return None
-    return {os.path.normcase(os.path.normpath(p)) for p in reply.stdout.decode("utf-8", "replace").split("\0") if p}
+    return reply.stdout.decode("utf-8", "replace").split("\0")[:-1]
 
 
-def _drop_git_ignored(result: CrawlResult) -> None:
-    cache: dict[str, str | None] = {}
-    by_repo: dict[str, list[Found]] = defaultdict(list)
+def _leave_out_ignored(result: CrawlResult, code: bool) -> None:
+    """Git이 무시하는 파일은 읽지 않는다. 비공개로 두려고 무시한 메모와 열쇠가 많다. 일반 색인은 빌드 결과처럼 스크린샷만 남긴다."""
+    by_root: dict[str, list[Found]] = defaultdict(list)
     for f in result.files:
-        repo = _repo_of(Path(f.path).parent, cache)
-        if repo:
-            by_repo[repo].append(f)
-    drop = set()
-    for repo, files in by_repo.items():
-        ignored = git_ignored(repo, [os.path.relpath(f.path, repo) for f in files])
-        for f in files:
-            if ignored and os.path.normcase(os.path.normpath(os.path.relpath(f.path, repo))) in ignored:
-                drop.add(f.path)
-                result.skipped[f.path] = "ignored by git"
-    result.files = [f for f in result.files if f.path not in drop]
-
-
-def _leave_out_ignored(result: CrawlResult) -> None:
-    """일반 색인: 프로젝트 안에서 Git이 무시하는 파일은 빌드 결과처럼 스크린샷만 남긴다. 비공개로 두려고 무시한 메모가 많다."""
-    chosen: dict[str, list[str]] = defaultdict(list)
-    for f in result.files:
-        if f.chosen and f.kind != "screenshot":
-            chosen[f.chosen].append(f.path)
+        if f.kind != "screenshot":
+            by_root[f.root].append(f)
+    git = _GitRules(code)
     drop: set[str] = set()
-    for root, paths in chosen.items():
-        ignored, unknown = _Ignored(Path(root)).among(paths)
+    for root, files in by_root.items():
+        ignored, unknown = git.ignored(root, files)
         result.skipped.update(dict.fromkeys(ignored, "ignored by git"))
         result.unreadable |= unknown       # 이번에 알 수 없다: 새로 읽지 않고, 이미 읽은 것은 지우지 않는다
         drop |= ignored | unknown
     result.files = [f for f in result.files if f.path not in drop]
 
 
-class _Ignored:
-    """고른 폴더 `root` 안의 프로젝트 파일을 Git이 무시하는지. 파일이 든 저장소와, 그 저장소를 품은 바깥 저장소에 모두 묻는다."""
+class _GitRules:
+    """찾은 파일을 Git이 무시하는가. 전체 걷기, 바뀐 경로만 살피기, 코드 색인이 모두 여기에 묻는다.
 
-    def __init__(self, root: Path):
-        self.root = root
-        self._repos: dict[str, str | None] = {}
-        self._blind: dict[str, bool] = {}            # 고른 폴더 위의 저장소 → 고른 폴더를 통째로 무시하는가
+    규칙은 하나다: 파일에서 위로 올라가며 만나는 저장소 가운데 하나라도 무시하면 무시하는 파일이다. 고른 폴더가 저장소의 일부여도,
+    저장소 안에 저장소가 있어도 같다. 고른 폴더의 위쪽에서는 .git이 있는지와 무시 규칙만 본다.
+    사용자가 고른 것이 먼저인 때만 듣지 않는다: 고른 폴더를 통째로 무시하는 저장소와, 사용자 폴더 전체나 드라이브 맨 위가 저장소이고
+    평범한 파일까지 무시할 때다(설정 파일만 담으려고 나머지를 모두 무시한다)."""
 
-    def among(self, paths: list[str]) -> tuple[set[str], set[str]]:
-        """(무시하는 것, git이 제때 답하지 못해 알 수 없는 것)."""
-        tops: dict[str, str | None] = {}             # 파일의 폴더나 안쪽 저장소 → 규칙이 있는 바깥 폴더
-        asked: dict[str, set[str]] = defaultdict(set)
-        for path in paths:
-            inside, folder = path, str(Path(path).parent)
-            while True:
-                if folder not in tops:
-                    tops[folder] = self._top(Path(folder))
-                top = tops[folder]
-                if top is None or inside in asked[top]:
-                    break
-                asked[top].add(inside)
-                inside, folder = top, str(Path(top).parent)
-        ignored: set[str] = set()
+    def __init__(self, code: bool):
+        self.code = code
+        self._repos: dict[str, tuple[str, ...]] = {}
+        self._ruled: dict[tuple[str, str], bool] = {}
+
+    def repos(self, folder: str) -> tuple[str, ...]:
+        """`folder`가 든 저장소들, 가까운 것부터. 하위 모듈과 워크트리는 .git이 파일이다."""
+        if folder not in self._repos:
+            parent = os.path.dirname(folder)
+            above = self.repos(parent) if parent != folder else ()
+            self._repos[folder] = (folder, *above) if os.path.exists(os.path.join(folder, ".git")) else above
+        return self._repos[folder]
+
+    def ignored(self, root: str, files: list[Found]) -> tuple[set[str], set[str]]:
+        """고른 폴더 `root`에서 찾은 파일 가운데 (무시하는 것, git이 제때 답하지 못해 알 수 없는 것)."""
+        out: set[str] = set()
         unknown: set[str] = set()
-        for top, items in asked.items():
-            try:
-                ignored |= self._ask(top, items)
-            except (OSError, subprocess.SubprocessError):
-                log.warning("git check-ignore failed in %s", top, exc_info=True)
-                unknown |= items
+        unheard: set[str] = set()                 # 듣지 않는 저장소
 
-        def within(path: str, marked: set[str]) -> bool:
-            top = tops[str(Path(path).parent)]
-            return path in marked or top is not None and within(top, marked)
+        def ask(asked: dict[str, list[str]]) -> None:
+            for top, paths in asked.items():
+                try:
+                    found = self._ask(top, paths, root)
+                except (OSError, subprocess.SubprocessError):
+                    log.warning("git failed in %s", top, exc_info=True)
+                    unknown.update(paths)
+                    continue
+                if found is None:
+                    unheard.add(top)
+                else:
+                    out.update(found)
 
-        out = {path for path in paths if within(path, ignored)}
-        return out, {path for path in paths if path not in out and within(path, unknown)}
+        by_repo: dict[str, list[str]] = defaultdict(list)
+        for f in files:
+            for repo in self.repos(os.path.dirname(f.path)):
+                by_repo[repo].append(f.path)
+        ask(by_repo)
+        # 저장소가 아닌 프로젝트(git init을 하지 않았거나 .git 없이 복사했다)는 그 안의 .gitignore를 듣는다
+        by_project: dict[str, list[str]] = defaultdict(list)
+        for f in files:
+            if f.project and not self.code:
+                outermost = next((r for r in reversed(self.repos(os.path.dirname(f.path))) if r not in unheard), None)
+                if outermost is None or len(outermost) > len(f.project):
+                    by_project[f.project].append(f.path)
+        ask(by_project)
+        return out, unknown - out
 
-    def _top(self, folder: Path) -> str | None:
-        """`folder`의 파일에 쓰는 무시 규칙이 시작하는 폴더: 가장 가까운 저장소, 없으면 고른 폴더 안에서 가장 바깥의 프로젝트.
-        고른 폴더 위의 저장소도 본다. 다만 그 저장소가 고른 폴더를 통째로 무시하면 사용자가 바로 고른 것이 먼저다."""
-        repo = _repo_of(folder, self._repos)
-        if repo and not scope.contains(self.root, repo):
-            if repo not in self._blind:
-                self._blind[repo] = bool(git_ignored(repo, [os.path.relpath(self.root, repo)]))
-            repo = None if self._blind[repo] else repo
-        if repo:
-            return repo
-        inside = [p for p in (folder, *folder.parents) if scope.contains(self.root, p) and rules.is_project_root(p)]
-        return str(inside[-1]) if inside else None
-
-    def _ask(self, top: str, paths: set[str]) -> set[str]:
-        by_name = {os.path.normcase(os.path.relpath(p, top)): p for p in paths}
-        if not (Path(top) / ".git").exists() and not any(_has_rules(Path(p).parent, Path(top)) for p in paths):
-            return set()
-        found = _ask_git(top, [os.path.relpath(p, top) for p in paths])
+    def _ask(self, top: str, paths: list[str], root: str) -> set[str] | None:
+        """`top`이 무시하는 파일. 이 저장소의 규칙을 듣지 않기로 했으면 None."""
+        prefix = top.rstrip("\\/") + os.sep
+        names = {os.path.normcase(p[len(prefix):]): p for p in paths}
+        trial: list[str] = []                     # 이 가운데 무시하는 것이 있으면 듣지 않는다
+        everything = False
+        if len(top) < len(root):                  # 고른 폴더의 위쪽
+            here = root[len(prefix):]
+            everything = rules.forbidden_root_reason(Path(top)) is not None
+            trial = [here, *(os.path.join(here, name) for name in ORDINARY if everything)]
+        elif top not in self.repos(top) and not any(self._has_rules(os.path.dirname(p), top) for p in paths):
+            return set()                          # 규칙이 없는 프로젝트
+        found = git_ignored(top, [*(p[len(prefix):] for p in paths), *trial])
         if found is None:
-            # git이 없거나 깨진 저장소라 물을 수 없다: 무시 규칙이 있는 곳의 파일은 무시한다고 본다
-            return {p for p in paths if _has_rules(Path(p).parent, Path(top))}
-        return {by_name[name] for name in found if name in by_name}
+            # git이 없어 물을 수 없다: 일반 색인은 무시 규칙이 있는 곳의 파일을 읽지 않는다. 코드 색인은 전처럼 모두 읽는다
+            if everything:
+                return None
+            return set() if self.code else {p for p in paths if self._has_rules(os.path.dirname(p), top)}
+        if any(os.path.normcase(name) in found for name in trial):
+            return None
+        inner = {source for source in set(found.values()) if self._inner(top, source)}
+        return {names[name] for name, source in found.items() if name in names and source not in inner}
+
+    def _inner(self, top: str, source: str) -> bool:
+        """안쪽 저장소의 규칙인가. 그 규칙은 안쪽 저장소에 따로 묻는다: 거기서는 추적하는 파일일 수 있다."""
+        if os.path.basename(source) != ".gitignore":
+            return False
+        folder = os.path.normpath(os.path.join(top, os.path.dirname(source)))
+        return scope.contains(top, folder) and any(len(repo) > len(top) for repo in self.repos(folder))
+
+    def _has_rules(self, folder: str, top: str) -> bool:
+        """`top`부터 `folder`까지 무시 규칙이 있는가."""
+        key = folder, top
+        if key not in self._ruled:
+            self._ruled[key] = os.path.isfile(os.path.join(folder, ".gitignore")) or (
+                _has_private_rules(top) if folder == top else self._has_rules(os.path.dirname(folder), top))
+        return self._ruled[key]
 
 
-def _has_rules(folder: Path, top: Path) -> bool:
-    """`top`부터 `folder`까지 무시 규칙이 있는가."""
-    while folder != top:
-        if (folder / ".gitignore").is_file():
-            return True
-        folder = folder.parent
-    if (top / ".gitignore").is_file() or (top / ".git").is_file():      # 하위 모듈과 워크트리의 규칙은 다른 곳에 있다
+def _has_private_rules(repo: str) -> bool:
+    """저장소의 .git 안에 적힌 무시 규칙이 있는가. 하위 모듈과 워크트리(.git이 파일)의 규칙은 다른 곳에 있어 있다고 본다."""
+    if os.path.isfile(os.path.join(repo, ".git")):
         return True
     try:
-        lines = (top / ".git" / "info" / "exclude").read_text("utf-8", "replace").splitlines()
+        lines = Path(repo, ".git", "info", "exclude").read_text("utf-8", "replace").splitlines()
     except OSError:
         return False
     return any(line.strip() and not line.startswith("#") for line in lines)
