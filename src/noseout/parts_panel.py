@@ -168,7 +168,10 @@ class Card(QWidget):
         self.cancel_button = Button("취소")
         self.read_button = Button()                    # 받은 뒤의 일에 할 것이 있을 때 (NEXT)
         self.read_button.hide()
-        buttons = Flow(self.get_button, self.cancel_button, self.read_button)
+        self.folder_button = Button("폴더 열기")         # 먼저 치워야 하는 것이 있을 때
+        self.folder_button.setAccessibleName(f"{bundle.title} 폴더 열기")
+        self.folder_button.hide()
+        buttons = Flow(self.get_button, self.cancel_button, self.folder_button, self.read_button)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, look.GAP, 0, look.PAD)
         layout.setSpacing(6)
@@ -181,9 +184,10 @@ class Card(QWidget):
         self.sources.setText("<br>".join(f"{p.name} · {p.source} · {p.license} (<a href='{p.key}' style='color: {ink}'>라이선스 보기</a>)"
                                          for p in (parts.PARTS[name] for name in self.bundle.parts)))
 
-    def show_state(self, state: str, note: str = "", get: str = "", cancel: bool = False, percent: int | None = None, go: str = "") -> None:
-        """`get`: 받기 단추의 글. 비어 있으면 숨긴다. `percent`: 막대. None이면 숨긴다."""
-        focused = any(button.hasFocus() for button in (self.get_button, self.cancel_button, self.read_button))
+    def show_state(self, state: str, note: str = "", get: str = "", cancel: bool = False, percent: int | None = None, go: str = "",
+                   folder: bool = False) -> None:
+        """`get`: 받기 단추의 글. 비어 있으면 숨긴다. `percent`: 막대. None이면 숨긴다. `folder`: [폴더 열기]를 보인다."""
+        focused = any(button.hasFocus() for button in (self.get_button, self.cancel_button, self.read_button, self.folder_button))
         self.state.setText(state)
         self.note.setText(note)
         self.note.setVisible(bool(note))
@@ -194,6 +198,7 @@ class Card(QWidget):
         self.cancel_button.setVisible(cancel)
         self.read_button.setText(NEXT.get(go, ""))
         self.read_button.setVisible(bool(go))
+        self.folder_button.setVisible(folder)
         self.bar.setVisible(percent is not None)
         self.bar.setValue(percent or 0)
         if focused:          # 누른 단추가 사라져도 키보드의 자리를 잃지 않게
@@ -213,6 +218,7 @@ class PartsPanel(QWidget):
         self.root = root or parts.ROOT
         self.busy: dict[str, tuple[str, int, int]] = {}      # 받는 묶음 → (waiting | receiving | checking | stopping, 받은 바이트, 모두)
         self.notes: dict[str, str] = {}                      # 받지 못한 까닭
+        self.folders: dict[str, Path] = {}                   # 그 까닭을 없애려면 열어 볼 폴더
         self.after: dict[str, str] = {}                      # 받은 뒤에 하는 일이 어디까지 됐는지 (App이 바뀔 때마다 알린다)
         self.next = ""
         self._started: dict[str, tuple[float, int]] = {}     # 남은 시간을 재는 기준: 받기 시작한 때와 그때 받은 바이트
@@ -244,6 +250,7 @@ class PartsPanel(QWidget):
             layout.addWidget(card)
             card.get_button.clicked.connect(lambda _=False, key=key: self.start(key))
             card.cancel_button.clicked.connect(lambda _=False, key=key: self.cancel(key))
+            card.folder_button.clicked.connect(lambda _=False, key=key: self.show_folder(key))
             on_press(card.read_button, lambda: self.next, self.go.emit)
         layout.addStretch(1)
         self._hints = QGuiApplication.styleHints()
@@ -285,7 +292,7 @@ class PartsPanel(QWidget):
             if both:
                 wanted = ["media", "speech"]
         for name in wanted:
-            self.notes.pop(name, None)
+            self._forget(name)
             self._started.pop(name, None)
             self.receiver.allow(name)
             self.busy[name] = ("waiting", 0, 0)
@@ -308,13 +315,33 @@ class PartsPanel(QWidget):
     def cancel(self, key: str) -> None:
         """받는 중이면 멈추고, 받다가 멈춰 둔 것이면 버린다. 어느 쪽이든 받던 것은 지운다."""
         self.receiver.cancel(key)
-        self.notes.pop(key, None)
+        self._forget(key)
         if key in self.busy:
             self.busy[key] = ("stopping", 0, 0)
         else:
             for name in BUNDLES[key].parts:
                 parts.discard(parts.PARTS[name], self.root)
         self.refresh()
+
+    def _forget(self, key: str) -> None:
+        self.notes.pop(key, None)
+        self.folders.pop(key, None)
+
+    def show_folder(self, key: str) -> None:
+        """치워야 할 것이 있는 폴더를 연다. 그사이 없어졌으면 그 위의 폴더."""
+        folder = self._folder(key)
+        if found := next((place for place in (folder, *folder.parents) if place.is_dir()), None) if folder else None:
+            self.open_folder(str(found))
+
+    def _folder(self, key: str) -> Path | None:
+        if key in self.notes:
+            return self.folders.get(key)
+        way = self._in_the_way(key)
+        return way.folder if way else None
+
+    def _in_the_way(self, key: str) -> parts.Trouble | None:
+        """받기를 누르기 전에 먼저 치워야 하는 것."""
+        return next((way for part in self._missing(key) if (way := parts.in_the_way(part, self.root))), None)
 
     def open_license(self, key: str) -> None:
         """받은 것이나 앱에 든 글이 있으면 그것을, 없으면 배포처의 쪽을 연다."""
@@ -344,6 +371,8 @@ class PartsPanel(QWidget):
         self.busy.pop(key, None)
         if isinstance(result, parts.Trouble):
             self.notes[key] = result.text
+            if result.folder:
+                self.folders[key] = result.folder
         self.refresh()
         if result is None:
             self.ready.emit(key)
@@ -403,6 +432,7 @@ class PartsPanel(QWidget):
         chosen = [parts.PARTS[name] for name in BUNDLES[key].parts]
         states = [parts.state(part, self.root) for part in chosen]
         own = chosen_ffmpeg() if key == "media" else ""
+        folder = bool(note) and key in self.folders
         if all(state == parts.READY for state in states):
             if own:
                 card.show_state("받음", f"환경 변수 {own}으로 정한 FFmpeg를 먼저 쓰고 있습니다. 받은 것을 쓰려면 그 환경 변수를 지우고 "
@@ -415,20 +445,23 @@ class PartsPanel(QWidget):
                 card.show_state("받음", "'영상·녹음 읽기'도 받아야 시작합니다.")
         elif key == "media" and usable_ffmpeg():
             card.show_state("사용 중", note or (f"환경 변수 {own}으로 정한 FFmpeg를 쓰고 있습니다. 받아도 그것을 먼저 씁니다." if own else
-                                            "이 PC에 따로 있는 FFmpeg를 쓰고 있습니다. 받으면 받은 것을 씁니다."), "받기")
+                                            "이 PC에 따로 있는 FFmpeg를 쓰고 있습니다. 받으면 받은 것을 씁니다."), "받기", folder=folder)
         elif (received := sum(parts.part_received(p, self.root) for p, s in zip(chosen, states) if s != parts.READY)):
             share = int(100 * received / sum(p.size for p, s in zip(chosen, states) if s != parts.READY))
-            card.show_state(f"받다가 멈춤 {share}%", note, "이어서 받기", cancel=True, percent=share)
+            card.show_state(f"받다가 멈춤 {share}%", note, "이어서 받기", cancel=True, percent=share, folder=folder)
         elif parts.DAMAGED in states:
-            card.show_state("손상됨", note or "파일이 없어졌거나 바뀌어 쓰지 않습니다. 다시 받으면 고쳐집니다.", "다시 받기")
+            way = None if note else self._in_the_way(key)
+            card.show_state("손상됨", note or (way.text.replace("다시 누르세요", "[다시 받기]를 누르세요") if way else
+                                            "일부 파일이 없어져 쓰지 않습니다. [다시 받기]를 누르면 없는 것을 받아 채웁니다."), "다시 받기",
+                            folder=folder or bool(way and way.folder))
         elif parts.READY in states:
-            card.show_state("일부만 있음", note, "받기")
+            card.show_state("일부만 있음", note, "받기", folder=folder)
         elif key == "media" and media.too_old():
             card.show_state("오래됨", note or (f"환경 변수 {own}으로 정한 FFmpeg가 6.0보다 오래되어 쓸 수 없습니다. 받은 것을 쓰려면 그 환경 변수를 "
                                           "지우고 NoseOut을 다시 켜세요." if own else
-                                          "이 PC에 있는 FFmpeg가 6.0보다 오래되어 쓸 수 없습니다. 받으면 받은 것을 씁니다."), "받기")
+                                          "이 PC에 있는 FFmpeg가 6.0보다 오래되어 쓸 수 없습니다. 받으면 받은 것을 씁니다."), "받기", folder=folder)
         else:
-            card.show_state("없음", note, "받기")
+            card.show_state("없음", note, "받기", folder=folder)
 
     def _left(self, key: str, received: int, total: int) -> str:
         began, had = self._started.get(key, (time.monotonic(), received))
