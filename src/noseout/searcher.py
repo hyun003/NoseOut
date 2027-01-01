@@ -13,6 +13,7 @@ CODE_WORD_WEIGHT, 결과마다 열 줄(focus)과 코드 문맥을 정한다. 일
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -200,23 +201,23 @@ class Spoken:
 
     def __init__(self, store: IndexStore):
         rows = store.db.execute(
-            f"""SELECT l.id, l.file, l.start, l.stop, l.vec, w.body FROM {CURRENT_TRANSCRIPTS} JOIN lines l ON l.file = t.file
-                JOIN lines_fts w ON w.rowid = l.id ORDER BY l.id""").fetchall() if store.has_transcripts() else []
+            f"""SELECT l.id, l.file, l.start, l.stop, l.vec FROM {CURRENT_TRANSCRIPTS} JOIN lines l ON l.file = t.file
+                ORDER BY l.id""").fetchall() if store.has_transcripts() else []
         self.store = store
         self.line = np.array([r[0] for r in rows], np.int64)
         self.file = np.array([r[1] for r in rows], np.int64)
-        self.span = [(r[2], r[3]) for r in rows]
-        self.body = [r[5] for r in rows]
-        self.squeezed = [saying.squeezed(body) for body in self.body]
+        self.span = np.array([[r[2] for r in rows], [r[3] for r in rows]], np.float64).T      # 시작과 끝 (초)
         self.voiced = np.array([r[4] is not None for r in rows], bool)
         self.matrix = np.zeros((len(rows), DIM), np.float16)
         for i, r in enumerate(rows):
             if r[4] is not None:
                 self.matrix[i] = np.frombuffer(r[4], np.float16)
-        self.background = transcripts.background(store) if rows else None
+        del rows
+        self.lines = saying.Lines([body for _, body in part] for part in self._bodies(range(len(self)), 1000))
+        self.background = transcripts.background(store) if len(self) else None
         # 문장이 있고 다 받아쓴 파일. 소리는 있어도 말이 없는 파일(연주)은 넣지 않는다
         self.done = {file for (file,) in store.db.execute(
-            f"SELECT t.file FROM {CURRENT_TRANSCRIPTS} WHERE t.state = 'done'")} & {int(f) for f in self.file} if rows else set()
+            f"SELECT t.file FROM {CURRENT_TRANSCRIPTS} WHERE t.state = 'done'")} & set(self.file.tolist()) if len(self) else set()
 
     def __len__(self) -> int:
         return len(self.line)
@@ -235,15 +236,20 @@ class Spoken:
             z[~self.voiced] = -np.inf
         close = z >= SPEECH_MOMENT_GATE
         share, worded = np.zeros(len(self)), np.zeros(len(self), bool)
-        stems = [self._stemmed(word) for word in words]
-        said = {row: saying.said(self.body[row], words) | {number for number, rows in enumerate(stems) if row in rows}
-                for row in ({*np.flatnonzero(close).tolist(), *self._holding(words, stems)} if words else ())}
-        needed = {number for number, word in enumerate(words) if word.counts}
-        whole = needed | {number for number, word in enumerate(words) if word.article}
-        if not any(whole <= found and allowed(int(self.file[row])) for row, found in said.items()):
-            whole = needed            # "a"까지 말한 문장이 없다: 관사로 본다
-        for row, found in said.items():
-            share[row], worded[row] = len(found & whole) / len(whole), needed <= found
+        if words:
+            maybe, said = self._look(words)
+            needed = np.array([word.counts for word in words])
+            # 단어로든 뜻으로든 후보가 되는 문장 가운데 확실하지 않은 것만 글을 읽어 본다
+            unclear = (close | maybe[needed].all(axis=0)) & (maybe & ~said).any(axis=0)
+            for part in self._bodies(np.flatnonzero(unclear).tolist()):
+                for row, body in part:
+                    said[list(saying.said(body, words)), row] = True
+            worded = said[needed].all(axis=0)
+            whole = needed | np.array([word.article for word in words])
+            full = worded & said[whole].all(axis=0)
+            if not any(allowed(int(file)) for file in np.unique(self.file[full])):
+                whole = needed            # "a"까지 말한 문장이 없다: 관사로 본다
+            share = said[whole].mean(axis=0)
         counts = (z >= SPEECH_GATE) | worded
         out: dict[int, _Heard] = {}
         scores = meaning_weight * np.maximum(z, 0) + words_weight * share ** 1.5
@@ -257,46 +263,55 @@ class Spoken:
             heard.rows.append((row, score))
             if counts[row] and score > heard.score:
                 heard.score, heard.best = score, row
-        for file in {int(file) for file in self.file[worded & (share == 1)]} & out.keys():
+        for file in set(self.file[worded & (share == 1)].tolist()) & out.keys():
             out[file].said = True
         return out
 
-    def _holding(self, words: list[saying.Word], stems: list[set[int]]) -> list[int]:
-        """띄어쓰기를 뺀 글에 이 단어들이 모두 든 문장. 말한 문장은 모두 이 안에 있다."""
-        rows = range(len(self))
-        for word, same in zip(words, stems):
-            if not word.counts:
-                continue
-            rows = [row for row in rows if row in same or any(form in self.squeezed[row] for form in word.forms)]
-        return list(rows)
+    def _bodies(self, rows: Sequence[int], size: int = 500) -> Iterator[list[tuple[int, str]]]:
+        """문장의 번호와 글을 몇백 개씩. 그 사이 지워진 문장의 글은 비어 있다."""
+        for start in range(0, len(rows), size):
+            part = rows[start:start + size]
+            lines = self.line[part].tolist()
+            # 이어진 번호는 범위로 읽는 편이 두 배 빠르다
+            close = lines[-1] - lines[0] < 2 * len(lines)
+            found = dict(self.store.db.execute(
+                f"SELECT rowid, body FROM lines_fts WHERE rowid {'BETWEEN ? AND ?' if close else 'IN (' + ','.join('?' * len(lines)) + ')'}",
+                (lines[0], lines[-1]) if close else lines))
+            yield [(row, found.get(line, "")) for row, line in zip(part, lines)]
 
-    def _stemmed(self, word: saying.Word) -> set[int]:
-        """영어 단어의 다른 꼴("design"과 "designed")을 말한 문장. 단어 색인이 어간으로 찾는다."""
-        if not (word.counts and word.forms[0].isascii() and word.forms[0].isalpha()):
-            return set()
-        lines = [line for (line,) in self.store.db.execute(
-            "SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?", (f'"{word.forms[0]}"',))]
-        return set(np.flatnonzero(np.isin(self.line, lines)).tolist())
+    def _look(self, words: list[saying.Word]) -> tuple[np.ndarray, np.ndarray]:
+        """(말했을 수도 있는 문장, 확실히 말한 문장), 단어마다 한 줄. 영어는 다른 꼴("design"과 "designed")로 말한 것도 단어 색인이 어간으로 찾는다."""
+        maybe, sure = self.lines.look(words)
+        for number, word in enumerate(words):
+            if word.counts and word.forms[0].isascii() and word.forms[0].isalpha():
+                lines = np.array([line for (line,) in self.store.db.execute(
+                    "SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?", (f'"{word.forms[0]}"',))], np.int64)
+                rows = np.searchsorted(self.line, lines)
+                rows = rows[(rows < len(self)) & (self.line[np.minimum(rows, len(self) - 1)] == lines)]
+                maybe[number, rows] = sure[number, rows] = True
+        return maybe, sure
 
     def words(self, text: str, prefix_last: bool) -> list[saying.Word]:
         """_search의 pats와 같은 규칙: 받아쓴 문장 어디에도 없는 영문과 숫자는 더 긴 단어의 앞부분으로 찾는다."""
         words = saying.query_words(text, STOPWORDS, strip_particle)
+        asked = [number for number, word in enumerate(words) if word.counts and word.extends and (
+                 len(word.forms[0]) >= 3 or len(word.forms[0]) == 2 and search_text.inflects(word.forms[0][-1]))]
+        maybe, sure = self._look(words) if asked else (None, None)
 
-        def unheard(number: int, word: saying.Word) -> bool:
+        def unheard(number: int) -> bool:
             # 다른 단어와 함께 봐야 한다: 붙여 쓴 "새API배포"의 "API"는 "새" 뒤라는 것을 알아야 말한 것이다
-            return word.counts and not self._stemmed(word) and not any(
-                number in saying.said(self.body[row], words) for row in self._holding([word], [set()]))
+            return not sure[number].any() and not any(
+                number in saying.said(body, words) for part in self._bodies(np.flatnonzero(maybe[number]).tolist()) for _, body in part)
 
-        return [replace(word, open=word.extends and len(word.forms[0]) >= 2 and (
-                        prefix_last and number == len(words) - 1
-                        or (len(word.forms[0]) >= 3 or search_text.inflects(word.forms[0][-1])) and unheard(number, word)))
+        last = len(words) - 1 if prefix_last else -1
+        return [replace(word, open=word.extends and number == last and len(word.forms[0]) >= 2 or number in asked and unheard(number))
                 for number, word in enumerate(words)]
 
     def text(self, row: int, query: str) -> str | None:
         """찾은 단어를 «»로 감싼 문장. 그 사이 지워졌거나 다른 문장이 되었으면 None (Searcher._still_there와 같은 이유)."""
         found = self.store.db.execute("SELECT file, start, vec, text FROM lines WHERE id = ?", (int(self.line[row]),)).fetchone()
         vec = self.matrix[row].tobytes() if self.voiced[row] else None
-        if found is None or found[:3] != (int(self.file[row]), self.span[row][0], vec):
+        if found is None or found[:3] != (int(self.file[row]), self.span[row, 0], vec):
             return None
         marked = self.store.db.execute(
             "SELECT highlight(lines_fts, 0, '«', '»') FROM lines_fts WHERE lines_fts MATCH ? AND rowid = ?",
@@ -310,8 +325,8 @@ class Spoken:
             for line, file, begin, text in self.store.db.execute(
                     f"SELECT id, file, start, text FROM lines WHERE id IN ({','.join('?' * len(part))})", list(part)):
                 row = part[line]
-                if (file, begin) == (int(self.file[row]), self.span[row][0]):
-                    out.append(Moment(*self.span[row], "speech", text))
+                if (file, begin) == (int(self.file[row]), self.span[row, 0]):
+                    out.append(Moment(*self.span[row].tolist(), "speech", text))
         return out
 
 
@@ -561,7 +576,7 @@ class Searcher:
         row = voice.best
         if written > voice.score:
             inside = [(score, row) for row, score in voice.rows if hit.segment == "audio" and hit.loc is not None
-                      and self.spoken.span[row][0] < (hit.loc_end or hit.loc) and self.spoken.span[row][1] > hit.loc]
+                      and self.spoken.span[row, 0] < (hit.loc_end or hit.loc) and self.spoken.span[row, 1] > hit.loc]
             row = max(inside)[1] if inside else None
         spoken = self.spoken.moments([row for row, _ in voice.rows])
         hit.moments = with_speech(pieces, spoken)
@@ -572,7 +587,7 @@ class Searcher:
         if found is None:
             return False
         hit.segment, hit.segment_id = "speech", int(self.spoken.line[row])
-        hit.loc, hit.loc_end = self.spoken.span[row]
+        hit.loc, hit.loc_end = self.spoken.span[row].tolist()
         hit.excerpt = found
         return True
 

@@ -1,15 +1,18 @@
 """받아쓴 문장을 색인에 넣고 찾기 (엔진·ffmpeg 없이, 만든 소리와 가짜 엔진으로)."""
 
 import logging
+import random
 import sqlite3
+import tracemalloc
+from dataclasses import replace
 
 import numpy as np
 import pytest
 import requests
 
-from noseout import media, prompts, speech, transcripts
+from noseout import media, prompts, saying, speech, transcripts
 from noseout.engine import InputRejected
-from noseout.searcher import Moment, Searcher
+from noseout.searcher import STOPWORDS, Moment, Searcher, Spoken, strip_particle
 from noseout.store import DIM
 from noseout.transcripts import EngineTrouble, Transcriber
 from ranking_data import QUERIES, build, near, vector
@@ -530,6 +533,45 @@ def test_which_sentences_say_the_words(talks, query, says, other):
     speak(store, a, (1.0, 2.0, other, None))
     speak(store, b, (1.0, 2.0, says, None))
     assert order(query, None) == "나"
+
+
+def test_looking_at_all_sentences_at_once_agrees_with_reading_each():
+    """문장이 많으면 단어가 나온 자리를 한꺼번에 찾아 읽을 문장을 줄인다(saying.Lines). 하나씩 읽었을 때와 답이 같아야 한다."""
+    chance = random.Random(7)
+    pieces = ["회의", "자료", "앞", "한", "이", "를", "만", "에서", "층", "차", "원", "시", "분", "간", "100", "10", "1", "0", "2.1", "3:30", "1,000", "만",
+              "천", "api", "API", "a", "A", "b", "plan", "s", "é", "ก", "बि", "😀", "𠀀", "_", "입니다", "짜리"]
+    gaps = ["", "", " ", " ", "  ", "-", ",", ", ", ". ", ".", ":", "\n"]
+    bodies = ["".join(chance.choice(pieces) + chance.choice(gaps) for _ in range(chance.randint(0, 7))) for _ in range(500)] + ["", " ", "끝"]
+    lines = saying.Lines([bodies[:200], [], bodies[200:]])
+    kinds = {"확실": 0, "읽어 봄": 0, "아님": 0}
+    for _ in range(120):
+        query = "".join(chance.choice(pieces) + chance.choice(["", " ", " "]) for _ in range(chance.randint(1, 4)))
+        words = [replace(word, open=chance.random() < .3) for word in saying.query_words(query, STOPWORDS, strip_particle)]
+        maybe, sure = lines.look(words)
+        for row, body in enumerate(bodies):
+            told = saying.said(body, words)
+            for number, word in enumerate(words):
+                if word.counts or word.article:
+                    assert maybe[number, row] >= (number in told) >= sure[number, row], (query, body, word)
+                    kinds["확실" if sure[number, row] else "읽어 봄" if maybe[number, row] else "아님"] += 1
+    assert kinds["확실"] > kinds["읽어 봄"] > 0
+
+
+def test_only_doubtful_sentences_are_read(talks, monkeypatch):
+    """검색은 글자를 칠 때마다 한다. 문장이 많아도 흔한 단어나 없는 단어로 찾을 때 문장을 하나하나 읽지 않고, 글을 메모리에 두지도 않는다."""
+    store, (a, b, _), order = talks
+    speak(store, a, *((i * 4.0, i * 4 + 3.0, f"오늘 논의할 회의 자료에 있는 신제품 일정과 고객 요청에 대한 답변입니다 {i}", None) for i in range(3000)))
+    speak(store, b, (1.0, 2.0, "회의자료는 어디에 있나요", None))
+    tracemalloc.start()
+    spoken = Spoken(store)
+    kept = tracemalloc.get_traced_memory()[0] - spoken.matrix.nbytes
+    tracemalloc.stop()
+    assert len(spoken) == 3001 and kept < 3001 * 250         # 전에는 한 문장에 600바이트쯤이었다
+    read, judge = [], saying.said
+    monkeypatch.setattr(saying, "said", lambda text, words: read.append(text) or judge(text, words))
+    for query, found, most in (("회의 자료", "가나", 1), ("자료", "가", 1), ("산호초", "", 0), ("plan B review", "", 0), ("pla", "", 0), ("일정 20", "가", 0)):
+        read.clear()
+        assert order(query, None) == found and len(read) <= most, (query, read[:3])
 
 
 def test_an_article_counts_only_when_some_sentence_says_it(talks):

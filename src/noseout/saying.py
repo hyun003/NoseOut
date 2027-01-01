@@ -11,9 +11,13 @@
 
 from __future__ import annotations
 
+import functools
 import re
 from bisect import bisect_right
+from collections.abc import Iterable
 from dataclasses import dataclass
+
+import numpy as np
 
 from . import search_text
 
@@ -31,7 +35,6 @@ _PARTICLE = ("에게서|에게|에서|한테|으로|까지|부터|처럼|보다|
              "은|는|이|가|을|를|에|의|도|와|과|로|만|나")
 _PARTICLES = re.compile(rf"(?:{_PARTICLE})|(?:에서|에게|에|한테|으로|로|까지|부터|처럼|만)(?:는|은|도|만|의)")
 _ENDING = re.compile(rf"{_PARTICLES.pattern}|(?:이다|입니|이에요|이예요|이요|예요|에요|이었|였|이야|야|이고|이지|이죠|이라|이니|이면|이네|인데|인가|일까).*")
-_CLOSE = str.maketrans("", "", " \t\r\n-,")
 
 
 @dataclass(frozen=True)
@@ -48,11 +51,6 @@ class Word:
     def extends(self) -> bool:
         """더 긴 단어의 앞부분일 수 있다(`open`이 뜻이 있다): 영문, 숫자("100km"), 단위가 붙은 수("3층건물")."""
         return not search_text.inflects(self.forms[0][-1]) or _COUNTED.search(self.forms[0]) is not None
-
-
-def squeezed(text: str) -> str:
-    """문장을 빨리 거르는 데 쓴다: 말한 단어는 띄어쓰기를 뺀 글에 반드시 들어 있다."""
-    return text.lower().translate(_CLOSE)
 
 
 def query_words(text: str, stopwords: set[str], strip_particle) -> list[Word]:
@@ -153,7 +151,7 @@ def _ends(line: str, starts: list[int], begin: int, end: int, open_: bool) -> bo
     if number and _MORE.match(line, end):
         return False
     if number or not search_text.inflects(line[end - 1]):
-        return open_ or search_text.inflects(line[end])
+        return open_ or search_text.inflects(line[end]) and not line[end].isdigit()
     after = bisect_right(starts, end)
     piece = end - max(begin, starts[after - 1])          # 마지막으로 띄어 쓴 조각의 길이
     counted = _COUNTED.search(line, begin, end)
@@ -164,3 +162,117 @@ def _ends(line: str, starts: list[int], begin: int, end: int, open_: bool) -> bo
         end = about.end()
     left = line[end:stop].split("|")[0]
     return not left or _ENDING.fullmatch(left) is not None
+
+
+# 문장이 많을 때: 한 단어가 나온 자리를 한 번에 찾아, 규칙을 하나씩 볼 문장을 줄인다
+
+_SPACE, _MARK, _LETTER, _DIGIT, _KOREAN = range(5)      # 글자의 종류. _SPACE는 버리는 것, _KOREAN은 조사가 붙는 문자
+_INSIDE, _START, _DOUBT, _BREAK = range(4)              # 글자의 자리. _DOUBT: 단어의 시작이거나, 앞의 수에 이어진 수다
+
+
+@functools.cache
+def _kinds() -> np.ndarray:
+    def kind(ch: str) -> int:
+        if ch in " \t\r-":
+            return _SPACE
+        if not _WORD.fullmatch(ch):
+            return _LETTER if 0xD800 <= ord(ch) < 0xE000 else _MARK       # 두 칸짜리 글자의 반쪽
+        return _DIGIT if ch.isdigit() else _KOREAN if search_text.inflects(ch) else _LETTER
+
+    return np.array([kind(chr(code)) for code in range(0x10000)], np.uint8)
+
+
+def _units(text: str) -> np.ndarray:
+    return np.frombuffer(text.encode("utf-16-le", "surrogatepass"), np.uint16)
+
+
+_SCALES = _units("십백천만억조")
+_DOTS = _units(".:")
+_PICTURES = re.compile("[^\\w\0-\uffff]")      # 두 칸짜리 가운데 글자가 아닌 것(그림 문자)
+
+
+class Lines:
+    """문장들의 글을 띄어쓰기 없이 하나로 이은 배열. 글자마다 단어의 어느 자리인지도 둔다 (글자마다 3바이트)."""
+
+    def __init__(self, parts: Iterable[list[str]]):
+        """`parts`: 문장을 몇천 개씩 나눈 것. 한꺼번에 읽지 않아도 된다."""
+        units, marks = [np.zeros(0, np.uint16)], [np.zeros(0, np.uint8)]
+        for bodies in parts:
+            text = "\n".join([*bodies, ""])
+            if text.count("\n") != len(bodies):
+                text = "\n".join([*(body.replace("\n", " ") for body in bodies), ""])
+            text = text.lower()
+            line = _units(text)
+            if len(line) != len(text):
+                line = _units(_PICTURES.sub("·", text))
+            kind = _kinds()[line]
+            digit = kind == _DIGIT
+            within = np.flatnonzero(digit[:-2] & digit[2:]) + 1
+            kind[within[np.isin(line[within], _DOTS)]] = _LETTER       # "2.1"과 "3:30"은 한 단어다
+            kind[within[line[within] == ord(",")]] = _SPACE            # "13,000"
+            start = (kind >= _LETTER) & (np.concatenate([[_MARK], kind[:-1]]) < _LETTER)
+            kept = kind != _SPACE
+            line, kind, start = line[kept], kind[kept], start[kept]
+            mark = np.where(kind == _MARK, _BREAK, np.where(start, _START, _INSIDE)).astype(np.uint8)
+            before = np.concatenate([[_MARK], kind[:-1]])
+            mark[1:][start[1:] & (kind[1:] == _DIGIT) & ((before[1:] == _DIGIT) | np.isin(line[:-1], _SCALES))] = _DOUBT
+            units.append(line)
+            marks.append(mark)
+        self.units, self.marks = np.concatenate(units), np.concatenate(marks)
+        self.stops = np.flatnonzero(self.units == 10).astype(np.int32)        # 문장마다 끝에 둔 줄바꿈
+
+    def look(self, words: list[Word]) -> tuple[np.ndarray, np.ndarray]:
+        """(말했을 수도 있는 문장, 확실히 말한 문장). 단어마다 한 줄, 문장마다 한 칸. 앞의 것에만 든 문장은 said로 보아야 한다."""
+        maybe, sure = np.zeros((2, len(words), len(self.stops)), bool)
+        said = np.zeros(0, np.int64)         # 앞선 단어를 확실히 말한 자리의 끝
+        for number, word in enumerate(words):
+            if word.counts or word.article:
+                lasts = _units("".join(form[-1] for other in words[:number] for form in other.forms))
+                firsts = _units("".join(form[0] for other in words[number + 1:] for form in other.forms))
+                ends = [said]
+                for form in word.forms:
+                    at, certain = self._spots(form, word.open, lasts, firsts, said)
+                    rows = np.searchsorted(self.stops, at)
+                    maybe[number, rows] = True
+                    sure[number, rows[certain]] = True
+                    ends.append(at[certain] + len(_units(form)))
+                said = np.concatenate(ends)
+        return maybe, sure
+
+    def _spots(self, form: str, open_: bool, lasts: np.ndarray, firsts: np.ndarray, said: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """이 꼴을 말했을 수 있는 자리들과 그 가운데 확실한 것. `lasts`, `firsts`: 앞선 단어들의 끝 글자와 뒤에 올 단어들의 첫 글자."""
+        kinds, wanted = _kinds(), _units(form)
+        at = np.flatnonzero(self.units == wanted[0])
+        for step, unit in enumerate(wanted[1:], 1):           # 글은 줄바꿈으로 끝나므로 넘어가지 않는다
+            at = at[self.units[at + step] == unit]
+            if unit in _DOTS:
+                at = at[self.marks[at + step] == _INSIDE]     # "2. 1"이 아니라 "2.1"
+        # 시작: 단어의 처음이 아니면 앞선 단어나 그 조사 바로 뒤여야 한다
+        before = self.units[at - 1]
+        at = at[(self.marks[at] != _INSIDE) | (len(lasts) > 0) & ((kinds[before] == _KOREAN) | np.isin(before, lasts))]
+        # 끝: 영문과 숫자 뒤에 다른 영문이나 숫자가 이어지면 다음 단어의 처음이어야 한다
+        korean, counted = kinds[wanted[-1]] == _KOREAN, _COUNTED.search(form) is not None
+        if not korean and not open_:
+            after = self.units[at + len(wanted)]
+            at = at[(self.marks[at + len(wanted)] != _INSIDE) | (kinds[after] == _KOREAN) | np.isin(after, firsts)]
+        after, mark = self.units[at + len(wanted)], self.marks[at + len(wanted)]
+        # 확실한 것: 단어의 처음이나 확실히 말한 앞 단어 바로 뒤에서 시작해, 조사인지 따져 볼 것 없이 끝난다
+        certain = self.marks[at] == _START
+        if len(said):
+            certain |= np.isin(at, said) & ~((kinds[wanted[0]] == _DIGIT) & (kinds[self.units[at - 1]] == _DIGIT))
+        first, last = np.zeros((2, len(at)), np.int64)        # 처음과 마지막으로 띄어 말한 곳
+        for step in range(1, len(wanted)):
+            spaced = self.marks[at + step] == _START
+            certain &= spaced | (self.marks[at + step] == _INSIDE)
+            first[spaced & (first == 0)] = last[spaced] = step
+        certain &= (first == 0) | (kinds[wanted[0]] == _KOREAN) & ((first > 1) | (form[0] not in _POINTING))
+        ends = (mark == _START) | (mark == _BREAK)
+        if _NUMBER.search(form):
+            ends |= (kinds[after] == _KOREAN) & ~np.isin(after, _SCALES)
+        elif not korean:
+            ends |= (kinds[after] == _KOREAN) | open_
+        elif counted:
+            ends |= open_
+        else:
+            ends |= len(wanted) - last >= 2
+        return at, certain & ends
