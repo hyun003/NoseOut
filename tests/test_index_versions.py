@@ -174,7 +174,7 @@ def test_only_html_without_text_is_read_again_for_the_open_head(folder, tmp_path
     with IndexStore(tmp_path / "i.sqlite") as store:
         with monkeypatch.context() as old:
             read = extractors.read_text
-            old.setattr(extractors, "read_text", lambda path: "" if path.endswith("open.html") else read(path))
+            old.setattr(extractors, "read_text", lambda file: "" if file.name.endswith("open.html") else read(file))
             Indexer(store, FakeEmbedder()).sync([folder])
         old_components(store, "doc.html.head")
         before = vectors_by_file(store)

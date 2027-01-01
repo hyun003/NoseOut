@@ -80,7 +80,7 @@ python -m venv .venv
 
 - 모델: EmbeddingGemma 2 Q8_0와 mmproj, `models/`에 준비합니다.
 - 엔진: llama.cpp b11461의 Windows 바이너리를 `vendor/llama/`에 준비합니다.
-- 음성·영상: FFmpeg와 FFprobe를 `vendor/ffmpeg/<버전>/bin/`에 준비합니다.
+- 음성·영상: FFmpeg와 FFprobe(6.0 이상)를 `vendor/ffmpeg/<버전>/bin/`에 준비합니다.
 - 말한 내용 받아쓰기(선택): `scripts/download_transcribe.ps1`이 엔진은 `vendor/transcribe/`에, 모델은 `models/`에 받습니다.
 - 리비전·다운로드 경로·해시는 [모델 검증 기록](docs/model-validation.md)의 재현 방법을 참고합니다.
 - 설치된 HEIC 라이브러리 wheel에는 GPL 구성요소가 있습니다. [제3자 고지](THIRD_PARTY_NOTICES.md)를 읽어 주세요.

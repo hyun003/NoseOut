@@ -89,7 +89,7 @@ def test_headers_are_counted_once_while_a_long_pdf_is_read(tmp_path, store, monk
     monkeypatch.setattr(indexer_module.ocr, "text_of_image", lambda path: "")
     counted = []
     real = extractors.pdf_repeated_lines
-    monkeypatch.setattr(extractors, "pdf_repeated_lines", lambda path, *rest: counted.append(Path(path).name) or real(path, *rest))
+    monkeypatch.setattr(extractors, "pdf_repeated_lines", lambda file, *rest: counted.append(Path(file.name).name) or real(file, *rest))
     root = tmp_path / "chosen"
     pdf_with(root / "plain.pdf", 70)
     write_text_pdf(root / "header.pdf", [[f"{HEADER} {n}"] for n in range(1, 101)], "Header")

@@ -1,5 +1,5 @@
 """지금 읽는 파일을 색인 옆에 적어 두는 쪽지(<색인 이름>.reading). 앱이 파일을 읽다가 통째로 죽으면(PDF·그림 해석 라이브러리의 오류, 메모리
-부족) 쪽지가 남고, 다음 색인은 그 파일을 실패로 적고 나머지를 읽는다(Indexer._take_note).
+부족, 강제 종료) 쪽지가 남고, 다음 색인은 그 파일을 맨 끝으로 미룬다(Indexer._take_note, retries.py).
 
 원본 DigUp의 Watchdog.swift(StoppedFile)에서 가져온 방식이다(MIT, THIRD_PARTY_NOTICES.md). 원본은 감시 스레드가 도우미 프로세스를 끝내며
 적지만, 여기서는 읽기가 앱 프로세스 안에서 돌아 스스로 끝낼 수 없으므로 읽기 전에 적고 끝나면 지운다.
@@ -10,16 +10,9 @@ from __future__ import annotations
 import json
 import logging
 import threading
-import time
 from pathlib import Path
 
 log = logging.getLogger("noseout")
-CLOCK_SLACK = 300.0      # 켜진 시각은 시계 맞추기로 조금씩 달라진다
-
-
-def _started_at() -> float:
-    """Windows가 켜진 시각(대략)."""
-    return time.time() - time.monotonic()
 
 
 def location(index: Path) -> Path:
@@ -36,7 +29,7 @@ class ReadingNote:
 
     def begin(self, index: Path, path: str, size: int, mtime: float) -> None:
         with self._lock:
-            self._now = (location(index), {"path": path, "size": size, "mtime": mtime, "started_at": _started_at()})
+            self._now = (location(index), {"path": path, "size": size, "mtime": mtime})
             if not self._held:
                 self._write()
 
@@ -75,12 +68,11 @@ class ReadingNote:
 
 
 def take(index: Path) -> dict | None:
-    """앞 실행이 남긴 쪽지. 읽으면서 지운다. `restarted`: 그 뒤 Windows가 다시 켜졌다(정전 등, 파일 탓이 아닐 수 있다)."""
+    """앞 실행이 남긴 쪽지. 읽으면서 지운다."""
     file = location(index)
     try:
         body = json.loads(file.read_text(encoding="utf-8"))
-        note = {"path": str(body["path"]), "size": int(body["size"]), "mtime": float(body["mtime"]),
-                "restarted": abs(float(body["started_at"]) - _started_at()) > CLOCK_SLACK}
+        note = {"path": str(body["path"]), "size": int(body["size"]), "mtime": float(body["mtime"])}
     except FileNotFoundError:
         return None
     except (OSError, ValueError, KeyError, TypeError):      # 전원이 나가 반쯤 적힌 쪽지

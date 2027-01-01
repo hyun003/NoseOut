@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import requests
 
-from noseout import media, prompts, speech, transcripts
+from noseout import media, prompts, rules, speech, transcripts
 from noseout.engine import InputRejected
 from noseout.searcher import Moment, Searcher
 from noseout.store import DIM
@@ -253,7 +253,7 @@ def test_file_deleted_right_after_the_last_piece_is_not_finished(lab):
 
 def test_cloud_only_file_is_not_opened(lab, monkeypatch):
     lab.record()
-    monkeypatch.setattr(transcripts.rules, "is_placeholder", lambda st: True)
+    monkeypatch.setattr(rules, "is_placeholder", lambda st: True)
     assert lab.run(Voices([])).later == 1 and lab.opened == []
 
 

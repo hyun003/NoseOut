@@ -1,8 +1,10 @@
 """파일에서 색인할 내용을 꺼낸다: 문서 텍스트 청크, PDF 페이지(텍스트 또는 렌더링한 그림), 이미지 정보.
-원본 Extractors.swift, PDF+Portable.swift, Images+Portable.swift의 동작을 따른다. 파일은 읽기만 한다."""
+원본 Extractors.swift, PDF+Portable.swift, Images+Portable.swift의 동작을 따른다. 파일은 읽기만 한다.
+아래 함수의 `source`는 경로이거나 이미 연 파일이다. 색인은 열어서 확인한 파일을 준다(original.py)."""
 
 from __future__ import annotations
 
+import os
 import re
 import threading
 import zipfile
@@ -11,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Callable, Iterable, Iterator
+from typing import BinaryIO, Callable, Iterable, Iterator
 
 from PIL import Image, ImageOps
 
@@ -59,6 +61,21 @@ class LeftOut(ExtractError):
     """읽을 수는 있지만 색인하지 않기로 한 파일(코드 색인: 바이너리, 생성·압축된 코드, 개인 키). failed가 아니라 skipped."""
 
 
+@contextmanager
+def opened(source: str | BinaryIO) -> Iterator[BinaryIO]:
+    """경로면 열고, 이미 연 파일이면 그 파일을 처음부터."""
+    if isinstance(source, (str, os.PathLike)):
+        with open(source, "rb") as file:
+            yield file
+    else:
+        source.seek(0)
+        yield source
+
+
+def name_of(source: str | BinaryIO) -> str:
+    return str(getattr(source, "name", source))
+
+
 # 문서
 
 
@@ -89,13 +106,13 @@ def chunks(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP, limi
     return out
 
 
-def read_text(path: str) -> str:
+def read_text(source: str | BinaryIO) -> str:
     """txt/md/html/docx의 본문."""
-    ext = rules.extension(path)
-    if ext == "docx":
-        return _docx_text(path)
-    with open(path, "rb") as f:
-        raw = f.read(MAX_TEXT_BYTES)
+    ext = rules.extension(name_of(source))
+    with opened(source) as file:
+        if ext == "docx":
+            return _docx_text(file)
+        raw = file.read(MAX_TEXT_BYTES)
     text = _decode(raw, cut=len(raw) == MAX_TEXT_BYTES)
     if ext in ("html", "htm"):
         text = _html_text(text)
@@ -195,9 +212,9 @@ def _html_text(source: str) -> str:
     return " ".join(_HTMLText(source).parts)
 
 
-def _check_docx_size(path: str) -> None:
+def _check_docx_size(file: BinaryIO) -> None:
     """머리에 적힌 크기를 믿어도 된다: zipfile은 거기 적힌 만큼만 풀고, 실제가 더 길면 CRC 오류를 낸다."""
-    with zipfile.ZipFile(path) as archive:
+    with zipfile.ZipFile(file) as archive:
         parts = archive.infolist()
     total = sum(part.file_size for part in parts)
     # 그림·글꼴·첨부 폴더가 아니면 XML로 해석된다고 본다
@@ -208,12 +225,12 @@ def _check_docx_size(path: str) -> None:
             raise ExtractError(f"{what} is too big when unpacked ({size >> 20} MB, limit {limit >> 20} MB)")
 
 
-def _docx_text(path: str) -> str:
+def _docx_text(file: BinaryIO) -> str:
     import docx  # python-docx
 
     try:
-        _check_docx_size(path)
-        document = docx.Document(path)
+        _check_docx_size(file)
+        document = docx.Document(file)
     except ExtractError:
         raise
     except Exception as error:  # 암호가 걸렸거나 깨진 파일
@@ -271,11 +288,11 @@ class Page:
     image_path: str | None   # 글자가 적어 렌더링했을 때
 
 
-def pdf_pages(path: str, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
+def pdf_pages(source: str | BinaryIO, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
               cancelled: Callable[[], bool] = lambda: False) -> tuple[list[Page], int, str | None]:
     """페이지 `start`..`stop`(0부터, stop 미포함)의 (페이지들, 전체 페이지 수, 문서 제목). 긴 PDF는 나눠 읽는다.
     `cancelled`가 참이면 다음 쪽 앞에서 Stopped."""
-    with _open_pdf(path) as pdf:
+    with _open_pdf(source) as pdf:
         with PDFIUM:
             total = len(pdf)
             title = (pdf.get_metadata_dict().get("Title") or "").strip() or None
@@ -283,21 +300,21 @@ def pdf_pages(path: str, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
                                lambda page, index: _read_page(page, index, render_to))), total, title
 
 
-def pdf_repeated_lines(path: str, cancelled: Callable[[], bool] = lambda: False) -> set[str]:
+def pdf_repeated_lines(source: str | BinaryIO, cancelled: Callable[[], bool] = lambda: False) -> set[str]:
     """PDF 전체에서 되풀이되는 줄(repeated_lines). 글자만 읽고 그리지 않는다."""
-    with _open_pdf(path) as pdf:
+    with _open_pdf(source) as pdf:
         with PDFIUM:
             total = len(pdf)
         return repeated_lines(_each_page(pdf, range(min(total, MAX_PAGES)), cancelled, lambda page, _: _page_text(page)))
 
 
 @contextmanager
-def _open_pdf(path: str) -> Iterator:
+def _open_pdf(source: str | BinaryIO) -> Iterator:
     import pypdfium2 as pdfium
 
     try:
         with PDFIUM:
-            pdf = pdfium.PdfDocument(path)
+            pdf = pdfium.PdfDocument(source)
     except pdfium.PdfiumError as error:
         raise ExtractError(f"unreadable pdf: {error}") from None
     try:
@@ -377,10 +394,10 @@ class ImageInfo:
     taken: str | None
 
 
-def image_info(path: str) -> ImageInfo:
+def image_info(source: str | BinaryIO) -> ImageInfo:
     """보이는 방향(EXIF 회전 적용) 크기와 촬영 시각. 너무 작은 그림(아이콘)은 ExtractError."""
     try:
-        with Image.open(path) as image:
+        with opened(source) as file, Image.open(file) as image:
             exif = image.getexif()
             taken = exif.get_ifd(0x8769).get(0x9003) or exif.get(0x0132)
             oriented = ImageOps.exif_transpose(image)

@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -20,11 +19,12 @@ from typing import Callable
 import numpy as np
 import requests
 
-from . import media, prompts, rules, scope, search_text, speech
+from . import media, original, prompts, search_text, speech
 from .engine import InputRejected
 from .extractors import ExtractError, Stopped
 from .indexer import priority
-from .store import CURRENT_TRANSCRIPTS, IndexStore, signed64
+from .original import Original
+from .store import CURRENT_TRANSCRIPTS, IndexStore
 
 log = logging.getLogger("noseout")
 
@@ -104,6 +104,7 @@ def counts(store, allowed: Callable[[str], bool] = lambda path: True) -> dict:
 class _File:
     id: int
     path: str
+    source: Original | None = None                # 색인이 본 그 파일. 소리는 이것으로만 연다
     read_to: float = 0.0
     duration: float = 0.0
     tail: list = field(default_factory=list)      # 앞 조각의 마지막 문장 (통째로 한 단어처럼): 다음 조각에서 이어질 수 있다
@@ -166,11 +167,11 @@ class Transcriber:
             if not self._unchanged(file):
                 return "later"
             known = self.store.transcript(file.id)
+            duration, has_audio, _ = media.probe(file.source, self._stop)      # 이어서 할 때도: 어떤 형식으로 열지 여기서 정해진다
             if known:
                 file.read_to, file.duration = known[1:]
                 self._recall(file)
             else:
-                duration, has_audio, _ = media.probe(file.path, self._stop)
                 self.store.begin_transcript(file.id, speech.MODEL_NAME, duration)
                 file.duration = duration
                 if not has_audio:
@@ -210,21 +211,22 @@ class Transcriber:
 
     def _unchanged(self, file: _File) -> bool:
         """색인이 본 그 파일인가. 링크가 되었거나, 지워졌거나, 바뀌었거나, 클라우드로 올라가 PC에 없으면 열지 않는다(내려받게 된다)."""
-        if not scope.readable_file(file.path):
-            return False
         try:
-            now = os.stat(file.path, follow_symlinks=False)
+            now = original.look(file.path)
         except OSError:
             return False
         row = self.store.db.execute("SELECT size, mtime, inode FROM files WHERE id = ? AND path = ? AND state = 'done'",
                                     (file.id, file.path)).fetchone()
-        return row == (now.st_size, now.st_mtime, signed64(now.st_ino)) and not rules.is_placeholder(now)
+        if row != (now.size, now.mtime, now.inode):
+            return False
+        file.source = file.source or now
+        return True
 
     def _chunks(self, file: _File):
         """이어서 받아쓸 소리를 30초 이하 조각으로. 조용한 곳에서 자른다."""
         longest = int(speech.LONGEST * media.SAMPLE_RATE)
         rest = np.zeros(0, np.int16)
-        for section in media.sound(file.path, file.duration, file.read_to, self._stop):
+        for section in media.sound(file.source, file.duration, file.read_to, self._stop):
             rest = np.concatenate([rest, section])
             while len(rest) > longest:
                 cut = speech.first_cut(rest)

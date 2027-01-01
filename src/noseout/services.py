@@ -24,7 +24,7 @@ from PySide6.QtCore import QObject, QTimer, Signal, Slot
 from PySide6.QtGui import QImage
 
 from . import code as code_files
-from . import captures, engine, names, ntfs, ocr, prompts, rules, scope, speech, stats, transcripts
+from . import captures, engine, names, ntfs, ocr, prompts, retries, rules, scope, speech, stats, transcripts
 from .crawler import root_problem
 from .indexer import Chosen, CODE_COMPONENTS, EngineUnstable, IncompatibleIndex, Indexer, version_problem
 from .reading import ReadingNote
@@ -58,8 +58,8 @@ def friendly(error: BaseException) -> str:
     if isinstance(error, EngineGaveUp):
         return "검색 엔진이 되풀이해서 멈춰 더 시작하지 않습니다. GPU 메모리나 엔진 파일을 확인한 뒤 NoseOut을 다시 시작하세요."
     if isinstance(error, EngineUnstable):
-        return ("분석 엔진이 여러 파일에서 연달아 멈춰 분석을 중지했습니다. 파일은 실패로 적지 않았습니다. GPU 메모리나 엔진 파일을 "
-                "확인한 뒤 '색인 시작'을 다시 누르세요.")
+        return ("분석 엔진이 되풀이해서 멈춰 분석을 중지했습니다. 남은 파일은 실패로 적지 않았습니다. GPU 메모리나 엔진 파일을 "
+                "확인한 뒤 '색인 시작'을 다시 누르면 이어서 읽습니다.")
     if isinstance(error, engine.InputRejected):
         return "검색 엔진이 이 검색어를 처리하지 못했습니다. 다른 검색어로 찾아 보세요."
     if isinstance(error, (TimeoutError, RuntimeError)) and "llama-server" in str(error):
@@ -840,7 +840,8 @@ class IndexService(QObject):
         self._paths: list[str] = []
         self.exclusions: list[str] = []
         self._abort = threading.Event()     # 앱을 끄는 중: 지금 파일도 끝내지 않는다
-        self.note = ReadingNote()           # 지금 읽는 파일 (앱이 읽다가 죽으면 다음 색인이 그 파일을 건너뛴다)
+        self._job = retries.Job()           # 지금 작업에서 엔진을 다시 띄운 횟수 (색인기 여럿이 함께 센다)
+        self.note = ReadingNote()           # 지금 읽는 파일 (앱이 읽다가 죽으면 다음 색인이 그 파일을 맨 끝으로 미룬다)
         # 받아쓰기는 색인의 중지와 따로 멈춘다: 다른 작업에 자리를 내주는 것과 그만두는 것이 다르다
         self._speech_stop = threading.Event()
         self._speech_yield = threading.Event()
@@ -863,7 +864,7 @@ class IndexService(QObject):
             return Chosen(self.folders, self.exclusions, self.extra_files)
 
         return Indexer(store, self._engine, code=code, release=self._close_engine, note=self.note,
-                       cancelled=self._abort.is_set, chosen=chosen)
+                       cancelled=self._abort.is_set, chosen=chosen, job=self._job)
 
     def request_stop(self) -> None:
         """화면 스레드에서 부른다: 지금 파일이 끝나면 멈춘다. ffmpeg가 도는 중이면 바로 끊고 그 파일은 다음에 다시 읽는다."""
@@ -972,7 +973,7 @@ class IndexService(QObject):
 
     @Slot(list)
     def run(self, folders: list) -> None:
-        self.running = True
+        self.running, self._job = True, retries.Job()
         self._roots = list(folders)
         summary = self._summary()
         try:
@@ -1028,7 +1029,7 @@ class IndexService(QObject):
     @Slot(list)
     def run_files(self, paths: list) -> None:
         """이름 결과에서 '내용 분석'을 고른 파일만 읽는다. 같은 색인 스레드라 다른 작업과 겹치지 않는다."""
-        self.running = True
+        self.running, self._job = True, retries.Job()
         self._paths = list(paths)
         summary = self._summary()
         summary["files"] = True
@@ -1084,7 +1085,7 @@ class IndexService(QObject):
         """감시가 알려 준 변경만 반영한다(6단계). 같은 색인 스레드에서 돌므로 수동 색인과 겹치지 않고, 일시정지·중지도
         같은 체크포인트를 쓴다. `rescans`(놓친 변경 확인)는 이미 색인한 폴더만 다시 살핀다: 처음 색인은 사용자가 시작한다.
         열 수 없는 고른 폴더는 건너뛰고 그 색인은 지우지 않는다. 엔진은 끄지 않고 남겨 다음 변경을 빨리 읽는다."""
-        self.running = True
+        self.running, self._job = True, retries.Job()
         self._roots = list(roots)
         summary = self._summary(auto=True)
         try:
