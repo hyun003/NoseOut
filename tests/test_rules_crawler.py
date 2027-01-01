@@ -72,11 +72,15 @@ def test_crawl_test_data(test_data):
 
 
 MADE_BY_PEOPLE = ["README.md", "메모.txt", "보고서/최종.docx", "보고서/발표.pdf", "사진/실험.jpg", "녹음/회의.m4a", "영상/시연.mp4",
-                  "packages/app/기획.md", "notice_1107.txt", "license_plate.jpg", "requirements.md", "license 계약 메모.txt"]
+                  "packages/app/기획.md", "notice_1107.txt", "license_plate.jpg", "requirements.md", "license 계약 메모.txt",
+                  "build-notes/빌드 방법.md", "docs/설계.md", "examples/예제 설명.txt", "엔진/구조.md"]
 LEFT_OUT = ["node_modules/a/README.md", ".venv/b.md", "myenv/share/c.md", "dist/설명.md", "app/build/그림.png", "Bin/Debug/로고.png",
             "vendor/lib/README.md", "app.egg-info/SOURCES.txt", "src/__pycache__/d.txt", "logs/실행.txt", "packages/app/out/e.pdf",
             "index.html", "templates/메일.htm", "requirements.txt", "requirements-dev.txt", "LICENSE.txt", "LICENSE-MIT.md",
-            "CMakeLists.txt", "NOTICE.txt", "robots.txt", "main.py", "data.csv"]
+            "CMakeLists.txt", "NOTICE.txt", "robots.txt", "main.py", "data.csv",
+            "cmake-build-debug/a.txt", "build-x64/b.txt", "build-앱-Desktop_Qt_6_MSVC_64bit-Debug/c.txt", "build_win32/d.txt",
+            "vcpkg_installed/x64-windows/share/fmt/usage.txt", "src/__snapshots__/화면.txt", "엔진/CMakeLists.txt", "엔진/CMakeCache.txt",
+            "출력/CMakeCache.txt", "출력/_deps/fmt/README.md", "내캐시/CACHEDIR.TAG", "내캐시/e.txt"]
 
 
 @pytest.fixture

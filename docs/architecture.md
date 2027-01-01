@@ -302,6 +302,7 @@ Searcher.spoken ─► 파일 점수 = max(기존 점수, 문장 점수) ─► 
 | 글자 적은 PDF 쪽 | 200자보다 적은 쪽은 그림 벡터에 더해, 글 벡터도 만든다. 세 쪽 이상에 되풀이되는 줄(숫자는 달라도 같은 줄)을 빼고 단어가 5개 이상일 때만이다. 단어 색인은 한 구간에만 둔다 | 짧은 안내문의 그림 벡터는 뜻이 약하다. 쪽 번호나 머리글만인 쪽의 글 벡터는 아무 질문에나 걸렸다 |
 | `</head>` 없는 HTML | head에 올 수 없는 태그나 글자가 나오면 본문으로 본다. `script`, `style`, `title`, `noscript`, `template`의 내용은 넣지 않는다 | 생략할 수 있는 태그다. 전에는 글 전체가 빠졌다 |
 | 프로젝트 폴더 | `.git`이나 `package.json` 같은 표지가 있는 폴더 안의 문서·사진·영상·녹음도 읽는다. 의존성·빌드 결과·가상 환경·캐시·로그 폴더(`rules.is_built_folder`)는 전처럼 스크린샷만, HTML과 `requirements.txt`·라이선스 같은 프로젝트 파일은 뺀다 | 과제와 졸업 작품의 보고서가 빠졌다 |
+| 빌드 폴더 가르기 | 이름이 분명한 것(`cmake-build-*`, `build-x64`처럼 설정이나 CPU가 붙은 것, `vcpkg_installed`, `__snapshots__`)과 도구가 두는 표지 파일(`CMakeCache.txt`, `pyvenv.cfg`, `CACHEDIR.TAG`)로 가른다. `CMakeLists.txt`가 함께 있으면 소스 폴더다 | 빌드 폴더의 이름은 사람마다 다르다. `packages`, `docs`, `examples`, `build-notes`에는 사람이 쓴 글이 있다 |
 | Git이 무시하는 파일 | 프로젝트 안에서 Git이 무시하는 파일은 전처럼 스크린샷만 읽는다(`crawler._leave_out_ignored`). 코드 색인과 같은 `git check-ignore`에 묻고, 전체 걷기와 감시가 같은 길을 지난다. 이름으로 찾기는 그대로다 | 공개하지 않으려고 무시한 메모와 열쇠가 많다 |
 | 파일이 적을 때 | 눈금을 구할 구간이 60개가 안 되면 평범한 글의 벡터(`assets/ordinary.npz`, `scripts/make_ordinary.py`)로 60개까지 채운 눈금으로도 재어 높은 쪽을 쓴다 | 구간 n개의 z는 √(n−1)을 넘지 못해, 네 개까지는 아무리 잘 맞아도 문턱 2를 넘지 못했다. 전에 나오던 것은 모두 나오고 60개부터는 점수가 그대로다 |
 
