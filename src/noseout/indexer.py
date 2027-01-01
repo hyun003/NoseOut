@@ -237,8 +237,10 @@ class Chosen:
 
     def allows(self, path: str) -> bool:
         """`path`: 색인에 든 절대 경로. scope.allows와 같은 판정인데, 남은 파일을 셀 때 수십만 번 부르므로 폴더는 한 번만 정리해 둔다."""
-        path, ((folders, inside), (excluded, outside)) = os.path.normcase(path), self._bounds
-        return path in self._picked or (path in folders or path.startswith(inside)) and not (path in excluded or path.startswith(outside))
+        if os.path.normcase(path) in self._picked:
+            return True
+        path, ((folders, inside), (excluded, outside)) = os.path.normcase(os.path.abspath(path)), self._bounds
+        return (path in folders or path.startswith(inside)) and not (path in excluded or path.startswith(outside))
 
 
 class Indexer:
