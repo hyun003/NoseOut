@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import requests
 
-from noseout import extractors
+from noseout import extractors, indexer as indexer_module
 from noseout.indexer import BIG_PDF_PAGES, DOC_STEP, PDF_STEP, Indexer
 from noseout.searcher import Searcher
 from noseout.store import IndexStore
@@ -61,6 +61,56 @@ def test_pdf_up_to_big_pdf_pages_is_read_at_once(tmp_path, store):
     report = Indexer(store, FakeEmbedder()).sync([root], finish_long=False)
     assert list(report.results.values()) == [f"done: {BIG_PDF_PAGES} pages, 0 as images"]
     assert page_locs(store, "page") == list(range(1, BIG_PDF_PAGES + 1))
+
+
+HEADER = "Weekly Company Financial Report For Employees"
+
+
+@pytest.mark.parametrize("count", [3, 51, 61, 62, 63, 90, 91])
+@pytest.mark.parametrize("step", [7, PDF_STEP])
+def test_headers_are_told_from_the_whole_pdf(tmp_path, store, monkeypatch, count, step):
+    """쪽의 판정은 몇 쪽씩 나눠 읽는지와 관계없다: 끝에 남은 한두 쪽의 머리글도, 흩어진 세 쪽의 머리글도 글이 아니다."""
+    monkeypatch.setattr(indexer_module, "PDF_STEP", step)
+    monkeypatch.setattr(extractors, "RENDER_PIXELS", 60)           # 그림은 보지 않는다
+    monkeypatch.setattr(indexer_module.ocr, "text_of_image", lambda path: "")
+    rare = {1, count // 2 + 1, count}
+    notice = {2: "Parking garage closed for repainting on Monday", count - 1: "Water will be off from nine until noon"}
+    root = tmp_path / "chosen"
+    root.mkdir()
+    write_text_pdf(root / "book.pdf", [[f"{HEADER} {n}", *(["Printed by the north office of our town"] if n in rare else []),
+                                        *([notice[n]] if n in notice else [])] for n in range(1, count + 1)], "Book")
+    Indexer(store, FakeEmbedder()).sync([root])
+    assert page_locs(store, "page") == sorted(notice) and page_locs(store, "page_image") == list(range(1, count + 1))
+
+
+def test_headers_are_counted_once_while_a_long_pdf_is_read(tmp_path, store, monkeypatch):
+    """머리글을 세려고 전체를 훑는 것은 PDF마다 한 번이고, 글자가 많은 쪽뿐이면 훑지 않는다. 다시 켜면 이어서 읽으며 한 번 더 센다."""
+    monkeypatch.setattr(extractors, "RENDER_PIXELS", 60)
+    monkeypatch.setattr(indexer_module.ocr, "text_of_image", lambda path: "")
+    counted = []
+    real = extractors.pdf_repeated_lines
+    monkeypatch.setattr(extractors, "pdf_repeated_lines", lambda path, *rest: counted.append(Path(path).name) or real(path, *rest))
+    root = tmp_path / "chosen"
+    pdf_with(root / "plain.pdf", 70)
+    write_text_pdf(root / "header.pdf", [[f"{HEADER} {n}"] for n in range(1, 101)], "Header")
+    Indexer(store, FakeEmbedder()).sync([root], finish_long=False)
+    assert counted == ["header.pdf"]
+    Indexer(store, FakeEmbedder()).sync([root])
+    assert counted == ["header.pdf"] * 2 and page_locs(store, "page_image") == list(range(1, 101))
+
+
+def test_pages_with_only_a_number_or_a_header_are_read_as_pictures(tmp_path, store, monkeypatch):
+    """스캔한 쪽에 쪽 번호나 머리글만 글자로 들어 있어도 그림 속 글자를 읽는다. 글이 있는 쪽은 읽지 않는다."""
+    monkeypatch.setattr(indexer_module.ocr, "text_of_image", lambda path: f"elevator inspection {Path(path).stem.replace('-', '')}")
+    notice = "Parking garage closed for repainting on Monday"
+    root = tmp_path / "chosen"
+    root.mkdir()
+    write_text_pdf(root / "scan.pdf", [["1"], [HEADER], [HEADER], [HEADER, notice], ["Annex B"], []], "Scan")
+    Indexer(store, FakeEmbedder()).sync([root])
+    found = {page: [hit.loc for hit in Searcher(store).search(f"page{page}", None)] for page in range(1, 7)}
+    assert found == {1: [1], 2: [2], 3: [3], 4: [], 5: [5], 6: [6]}
+    assert Searcher(store).search("annex", None)[0].loc == 5          # 쪽에 있던 글자도 그대로 찾는다
+    assert page_locs(store, "page") == [4]
 
 
 def test_long_document_steps_match_whole_chunking(tmp_path, store):

@@ -7,10 +7,11 @@ import re
 import threading
 import zipfile
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterable, Iterator
 
 from PIL import Image, ImageOps
 
@@ -274,6 +275,24 @@ def pdf_pages(path: str, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
               cancelled: Callable[[], bool] = lambda: False) -> tuple[list[Page], int, str | None]:
     """페이지 `start`..`stop`(0부터, stop 미포함)의 (페이지들, 전체 페이지 수, 문서 제목). 긴 PDF는 나눠 읽는다.
     `cancelled`가 참이면 다음 쪽 앞에서 Stopped."""
+    with _open_pdf(path) as pdf:
+        with PDFIUM:
+            total = len(pdf)
+            title = (pdf.get_metadata_dict().get("Title") or "").strip() or None
+        return list(_each_page(pdf, range(start, min(total, stop, MAX_PAGES)), cancelled,
+                               lambda page, index: _read_page(page, index, render_to))), total, title
+
+
+def pdf_repeated_lines(path: str, cancelled: Callable[[], bool] = lambda: False) -> set[str]:
+    """PDF 전체에서 되풀이되는 줄(repeated_lines). 글자만 읽고 그리지 않는다."""
+    with _open_pdf(path) as pdf:
+        with PDFIUM:
+            total = len(pdf)
+        return repeated_lines(_each_page(pdf, range(min(total, MAX_PAGES)), cancelled, lambda page, _: _page_text(page)))
+
+
+@contextmanager
+def _open_pdf(path: str) -> Iterator:
     import pypdfium2 as pdfium
 
     try:
@@ -282,16 +301,7 @@ def pdf_pages(path: str, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
     except pdfium.PdfiumError as error:
         raise ExtractError(f"unreadable pdf: {error}") from None
     try:
-        with PDFIUM:
-            total = len(pdf)
-            title = (pdf.get_metadata_dict().get("Title") or "").strip() or None
-        pages = []
-        for index in range(start, min(total, stop, MAX_PAGES)):
-            if cancelled():
-                raise Stopped
-            with PDFIUM:
-                pages.append(_read_page(pdf, index, render_to))
-        return pages, total, title
+        yield pdf
     except pdfium.PdfiumError as error:
         # 문서는 열렸지만 페이지가 깨진 경우: 이 파일만 실패로 두고 나머지 파일은 계속 (sync 전체를 멈추지 않게)
         raise ExtractError(f"unreadable pdf page: {error}") from None
@@ -300,38 +310,61 @@ def pdf_pages(path: str, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
             pdf.close()
 
 
-def own_words(pages: list[Page]) -> dict[int, str]:
-    """그림으로 읽는 쪽(MIN_PAGE_TEXT보다 글자가 적은 쪽) 가운데 뜻으로도 찾을 글이 있는 것: 쪽 번호 → 글. 여러 쪽에 되풀이되는
-    머리글·바닥글(숫자는 달라도 같은 줄로 본다)을 빼고도 단어가 SHORT_PAGE_WORDS개는 있어야 한다: 쪽 번호나 머리글만인 쪽의
-    벡터는 아무 질문에나 걸린다."""
-    lines = {page.number: [" ".join(line.split()) for line in page.text.splitlines()] for page in pages}
-    seen = Counter(key for found in lines.values() for key in {_DIGITS.sub("0", line) for line in found})
+def _each_page(pdf, numbers: range, cancelled: Callable[[], bool], read: Callable) -> Iterator:
+    for index in numbers:
+        if cancelled():
+            raise Stopped
+        with PDFIUM:
+            page = pdf[index]
+            try:
+                found = read(page, index)
+            finally:
+                page.close()
+        yield found
+
+
+def _lines(text: str) -> list[str]:
+    return [" ".join(line.split()) for line in text.splitlines()]
+
+
+def repeated_lines(texts: Iterable[str]) -> set[str]:
+    """PDF의 쪽마다의 글에서 머리글·바닥글로 볼 줄: REPEATED_LINE쪽 이상에 나온다. 숫자는 달라도 같은 줄로 보고 0으로 적는다.
+    문서 전체를 보아야 한다: 나눠 읽는 묶음만 보면 마지막 몇 쪽의 머리글은 되풀이되지 않는 것처럼 보인다."""
+    seen = Counter(key for text in texts for key in {_DIGITS.sub("0", line) for line in _lines(text)})
+    return {line for line, count in seen.items() if count >= REPEATED_LINE}
+
+
+def own_words(pages: list[Page], repeated: set[str]) -> dict[int, str]:
+    """그림으로 읽는 쪽(MIN_PAGE_TEXT보다 글자가 적은 쪽) 가운데 뜻으로도 찾을 글이 있는 것: 쪽 번호 → 글. 머리글·바닥글(`repeated`)을
+    빼고도 단어가 SHORT_PAGE_WORDS개는 있어야 한다: 쪽 번호나 머리글만인 쪽의 벡터는 아무 질문에나 걸린다."""
     out = {}
     for page in pages:
         if page.image_path is not None:
-            text = "\n".join(line for line in lines[page.number] if line and seen[_DIGITS.sub("0", line)] < REPEATED_LINE)
+            text = "\n".join(line for line in _lines(page.text) if line and _DIGITS.sub("0", line) not in repeated)
             if sum(any(ch.isalpha() for ch in word) for word in search_text.words(text)) >= SHORT_PAGE_WORDS:
                 out[page.number] = text
     return out
 
 
-def _read_page(pdf, index: int, render_to: Path) -> Page:
-    page = pdf[index]
+def _page_text(page) -> str:
+    textpage = page.get_textpage()
     try:
-        textpage = page.get_textpage()
-        text = textpage.get_text_bounded().replace("\r\n", "\n").strip()
-        textpage.close()
-        image_path = None
-        if len(text) < MIN_PAGE_TEXT:
-            width, height = page.get_size()
-            bitmap = page.render(scale=RENDER_PIXELS / max(width, height))
-            render_to.mkdir(parents=True, exist_ok=True)
-            image_path = str(render_to / f"page-{index + 1}.png")
-            bitmap.to_pil().convert("RGB").save(image_path)
-            bitmap.close()
-        return Page(index + 1, text, image_path)
+        return textpage.get_text_bounded().replace("\r\n", "\n").strip()
     finally:
-        page.close()
+        textpage.close()
+
+
+def _read_page(page, index: int, render_to: Path) -> Page:
+    text = _page_text(page)
+    image_path = None
+    if len(text) < MIN_PAGE_TEXT:
+        width, height = page.get_size()
+        bitmap = page.render(scale=RENDER_PIXELS / max(width, height))
+        render_to.mkdir(parents=True, exist_ok=True)
+        image_path = str(render_to / f"page-{index + 1}.png")
+        bitmap.to_pil().convert("RGB").save(image_path)
+        bitmap.close()
+    return Page(index + 1, text, image_path)
 
 
 # 이미지

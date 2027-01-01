@@ -208,10 +208,11 @@ def test_short_page_has_words_of_its_own():
     head = "주식회사 한빛상사 2026년 사업 보고서 대외비 {}쪽"
     pages = [page(1, head.format(1) + "\n지하 주차장 바닥을 3월에 다시 칠합니다"), page(2, head.format(2)),
              page(3, head.format(3) + "\n" + "긴 글 " * 100, drawn=False), page(4, "- 4 -"), page(5, ""), page(6, "목차")]
-    assert extractors.own_words(pages) == {1: "지하 주차장 바닥을 3월에 다시 칠합니다"}
-    assert extractors.own_words([page(1, "1234 5678 90 11 12 13 14 15\n16 17 18")]) == {}
+    own_words = lambda pages: extractors.own_words(pages, extractors.repeated_lines(p.text for p in pages))  # noqa: E731
+    assert own_words(pages) == {1: "지하 주차장 바닥을 3월에 다시 칠합니다"}
+    assert own_words([page(1, "1234 5678 90 11 12 13 14 15\n16 17 18")]) == {}
     two = [page(n, "이번 주 토요일 오전에 물이 나오지 않습니다") for n in (1, 2)]       # 같은 안내문 두 장은 머리글이 아니다
-    assert set(extractors.own_words(two)) == {1, 2}
+    assert set(own_words(two)) == {1, 2}
 
 
 def test_pdf_scanned_page_is_rendered(test_data, tmp_path):
