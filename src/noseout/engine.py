@@ -277,8 +277,10 @@ def _probe_audio() -> bytes:
 
 
 def control(embedder, part: str, folder: Path) -> None:
-    """엔진이 이 종류의 평범한 입력을 처리하는지 실제 파일만 한 크기로 확인한다(안 되면 embed_*의 오류가 그대로 난다). 작은 입력은
-    메모리가 모자란 엔진도 통과할 수 있어 `_probe_*`를 쓰지 않는다. `folder`: 그림·소리를 잠깐 둘 임시 폴더."""
+    """엔진이 이 종류의 입력을 처리하는지 앱이 가진 시험 자료로 확인한다(안 되면 embed_*의 오류가 그대로 난다). 사용자 파일은 쓰지 않는다.
+    앱은 그림을 280토큰까지 줄이고, 소리는 30초, 글은 2048토큰에서 자른다. 시험 자료는 모두 그 상한과 같은 크기라 큰 입력에서만
+    멈추는 엔진도 통과하지 못한다(작은 `_probe_*`를 쓰지 않는 이유다). 색인은 글을 여러 개씩 보내지만 서버가 하나씩 처리하므로 하나만 보낸다:
+    여럿이면 GPU 없는 PC에서 제한 시간을 넘긴다. `folder`: 그림·소리를 잠깐 둘 임시 폴더."""
     if part == "image":
         from PIL import Image
 
@@ -295,7 +297,7 @@ def control(embedder, part: str, folder: Path) -> None:
             target.writeframes(sound.astype("<i2").tobytes())
         embedder.embed_audio(str(folder / "control.wav"))
     else:
-        embedder.embed_texts(["The quarterly report lists every pump and valve checked on site. " * 28] * 4)
+        embedder.embed_texts(["The quarterly report lists every pump and valve checked on site. " * 200])
 
 
 def _first_seconds(path: str, seconds: int) -> bytes:

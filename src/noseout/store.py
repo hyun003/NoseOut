@@ -187,11 +187,6 @@ class IndexStore:
         self._delete_segments(file_id)
         self.db.execute("DELETE FROM files WHERE id = ?", (file_id,))
 
-    def pending(self) -> list[tuple[int, str, str]]:
-        order = "CASE kind WHEN 'screenshot' THEN 0 WHEN 'image' THEN 1 WHEN 'pdf' THEN 2 WHEN 'doc' THEN 3 ELSE 4 END"
-        return self.db.execute(f"SELECT id, path, kind FROM files WHERE state = 'pending' ORDER BY {order}, path") \
-            .fetchall()
-
     def partial(self) -> list[tuple[int, str, str]]:
         """첫 단계만 읽은 긴 파일들 (원본 IndexStore.unfinished)."""
         order = "CASE kind WHEN 'pdf' THEN 0 ELSE 1 END"

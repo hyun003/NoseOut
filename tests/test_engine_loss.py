@@ -41,7 +41,7 @@ class LabEngine(FakeEmbedder):
         assert not self.closed
         if self.dead or self.lab.kills(part, content):
             self.dead = True
-            raise self.lab.error
+            raise type(self.lab.error)(*self.lab.error.args)       # 같은 오류 객체를 다시 던지면 호출 기록이 쌓여 로그가 점점 느려진다
 
     def embed_texts(self, texts):
         self._take("text", "\n".join(texts))
@@ -83,18 +83,19 @@ def test_file_that_kills_the_engine_fails_alone(tmp_path):
     report, found = index(tmp_path, root, lab)
     assert found == {"a.txt": "failed", "b.txt": "done", "c.txt": "done"}
     assert failed_reason(report, "a.txt") == "failed: the engine stopped while reading this file, twice"
-    assert len(lab.engines) == 5                      # 처음에 두 번, 다른 파일을 읽은 뒤 그 내용과 번갈아 두 번 더 끊긴다
+    assert len(lab.engines) == 4                      # 처음에 두 번, 다른 파일을 읽은 뒤 맨 끝에서 한 번 더 끊긴다
     assert not list(tmp_path.glob("noseout-check-*"))
 
 
 @pytest.mark.skipif(os.name != "nt", reason="경로 조회가 Windows 경로를 전제로 한다")
-def test_failed_file_is_not_read_again_until_it_changes(tmp_path):
+def test_failed_file_soon_rests_until_it_changes(tmp_path):
     root = folder_with(tmp_path, {"a.txt": "KILL " + LONG, "b.txt": LONG})
-    lab = Lab(lambda part, content: "KILL" in content)
-    index(tmp_path, root, lab)
-    again = Lab(lambda part, content: "KILL" in content)
-    report, found = index(tmp_path, root, again)
-    assert report.results == {} and not again.engines and found["a.txt"] == "failed"
+    launches = []
+    for _ in range(5):
+        lab = Lab(lambda part, content: "KILL" in content)
+        assert index(tmp_path, root, lab)[1] == {"a.txt": "failed", "b.txt": "done"}
+        launches.append(len(lab.engines))
+    assert launches == [3, 2, 2, 0, 0]                # 몇 번만 다시 읽고 그 뒤로는 쉰다
     (root / "a.txt").write_text("repaired " + LONG, encoding="utf-8")
     assert index(tmp_path, root, Lab())[1] == {"a.txt": "done", "b.txt": "done"}
 
@@ -119,12 +120,17 @@ def test_one_bad_picture_among_good_texts(tmp_path):
     assert found == {"bad.png": "failed", "good.png": "done", "b.txt": "done", "c.txt": "done"}
 
 
-def test_many_bad_files_do_not_stop_an_engine_that_has_worked(tmp_path):
-    """같은 종류를 이미 읽어 낸 엔진이면, 나쁜 파일이 여럿 이어져도 멈추지 않는다."""
+def test_many_bad_files_do_not_keep_the_others_from_being_read(tmp_path):
+    """나쁜 파일이 이어지면 엔진을 의심해 멈추지만, 색인을 되풀이하면 나머지를 모두 읽고 더는 엔진을 띄우지 않는다."""
     bad = {f"bad{n}.txt": "KILL " + LONG * 5 for n in range(ENGINE_DOUBT + 2)}
     root = folder_with(tmp_path, {"a.txt": "short but real words here", **bad, "z.txt": LONG * 9})
-    found = index(tmp_path, root, Lab(lambda part, content: "KILL" in content))[1]
-    assert found == {"a.txt": "done", "z.txt": "done", **{name: "failed" for name in bad}}
+    launches = []
+    for _ in range(6):
+        lab = Lab(lambda part, content: "KILL" in content)
+        found = run_out(tmp_path, root, lab)
+        launches.append(len(lab.engines))
+        assert found["a.txt"] == "done" and (len(launches) == 1 or found["z.txt"] == "done")
+    assert set(found.values()) == {"done", "failed"} and launches[-1] == 0 and sum(launches) <= 1 + 4 * len(bad) + len(launches)
 
 
 # 잠깐의 장애
@@ -245,9 +251,9 @@ def run_out(tmp_path, root, lab):
 @pytest.mark.parametrize("count, outages", [(1, 2), (2, 2), (4, 2), (7, 2), (2, 5), (4, 5)])
 def test_good_files_are_read_again_after_repeated_outages(tmp_path, monkeypatch, count, outages):
     root = folder_with(tmp_path, {f"{n}.txt": LONG for n in range(count)})
-    for _ in range(outages):
+    for outage in range(outages):
         found = run_out(tmp_path, root, Lab(REAL_FILES_KILL))
-        if count >= ENGINE_DOUBT:
+        if count >= ENGINE_DOUBT and not outage:
             assert set(found.values()) == {"pending"}
     real = indexer.time.time
     monkeypatch.setattr(indexer.time, "time", lambda: real() + indexer.DOUBT_REST * (outages > indexer.DOUBT_TRIES))
@@ -267,36 +273,37 @@ def test_engine_that_breaks_after_reading_some_files(tmp_path):
     assert set(index(tmp_path, root, Lab())[1].values()) == {"done"}
 
 
-def test_real_culprits_are_settled_against_content_read_before(tmp_path):
-    """다른 새 파일이 없어도, 전에 읽은 내용을 엔진이 읽으면 파일 탓이다: 셋이 이어져도 멈추지 않고 다시 읽지도 않는다."""
-    root = folder_with(tmp_path, {"good.txt": LONG})
-    index(tmp_path, root, Lab())
-    folder_with(tmp_path, {f"bad{n}.txt": "KILL" for n in range(ENGINE_DOUBT + 1)})
-    kills = lambda part, content: "KILL" in content                       # noqa: E731
-    assert set(index(tmp_path, root, Lab(kills))[1].values()) == {"done", "failed"}
-    again = Lab(kills)
-    assert index(tmp_path, root, again)[0].results == {} and not again.engines
-
-
 def test_lone_culprit_does_not_come_back_every_time(tmp_path, monkeypatch):
-    """견줄 내용이 없는 색인에 나쁜 파일 하나뿐이다: 몇 번만 다시 보고, 그 뒤로는 하루에 한 번. 다른 파일을 읽어 내면 바로 확정한다."""
+    """나쁜 파일 하나뿐이다: 몇 번만 다시 보고, 그 뒤로는 하루에 한 번만 읽는다."""
     root = folder_with(tmp_path, {"bad.txt": "KILL"})
-    kills = lambda part, content: "KILL" in content                       # noqa: E731
-    for launches in (3, 2, 2):                        # 두 번째부터는 한 번만 읽어 본다(엔진을 새로 띄우는 것은 멀쩡한지 보려고)
-        lab = Lab(kills)
-        assert index(tmp_path, root, lab)[1] == {"bad.txt": "failed"} and len(lab.engines) == launches
-    rested = Lab(kills)
-    assert index(tmp_path, root, rested)[1] == {"bad.txt": "failed"} and not rested.engines
-    real, days = indexer.time.time, [1]
-    monkeypatch.setattr(indexer.time, "time", lambda: real() + days[0] * (indexer.DOUBT_REST + 60))
-    tried = Lab(kills)
-    assert index(tmp_path, root, tried)[1] == {"bad.txt": "failed"} and tried.engines
-    days[0] = 2
-    folder_with(tmp_path, {"good.txt": LONG})
-    assert index(tmp_path, root, Lab(kills))[1] == {"bad.txt": "failed", "good.txt": "done"}
-    days[0] = 4
-    settled = Lab(kills)
-    assert index(tmp_path, root, settled)[0].results == {} and not settled.engines
+    real, launches = indexer.time.time, []
+    for days in (0, 0, 0, 0, 0, 1, 1, 2, 2):
+        later = days * (indexer.DOUBT_REST + 60)
+        monkeypatch.setattr(indexer.time, "time", lambda later=later: real() + later)
+        lab = Lab(lambda part, content: "KILL" in content)
+        assert index(tmp_path, root, lab)[1] == {"bad.txt": "failed"}
+        launches.append(len(lab.engines))
+    assert launches == [3, 2, 2, 0, 0, 2, 0, 2, 0]    # 두 번째부터는 한 번만 읽어 본다(하나 더 띄우는 것은 엔진이 멀쩡한지 보려고)
+
+
+@pytest.mark.parametrize("outages", [1, 2, 3, 5])
+@pytest.mark.parametrize("bad", [(0, 1, 2), (3, 4, 5), (0, 1, 2, 3, 4)])
+def test_good_files_get_their_turn_while_others_keep_killing_the_engine(tmp_path, monkeypatch, outages, bad):
+    """모든 파일에서 엔진이 끊기다가 일부만 정상으로 돌아온다. 먼저 읽히는 쪽이 계속 끊어도, 색인을 되풀이하면 정상인 파일까지 차례가 온다.
+    장애가 세 번 이상이면 정상인 파일도 세 번 끊긴 뒤라 하루를 쉬고 나서 읽는다."""
+    root = folder_with(tmp_path, {f"{n}.txt": ("KILL " if n in bad else "GOOD ") + LONG for n in range(6)})
+    for _ in range(outages):
+        run_out(tmp_path, root, Lab(REAL_FILES_KILL))
+    if outages >= indexer.DOUBT_TRIES:
+        real = indexer.time.time
+        monkeypatch.setattr(indexer.time, "time", lambda: real() + indexer.DOUBT_REST)
+    launches = []
+    for _ in range(4):                                # 색인기와 색인 파일을 매번 새로 연다(앱을 다시 켠 것과 같다)
+        lab = Lab(lambda part, content: "KILL" in content)
+        found = run_out(tmp_path, root, lab)
+        launches.append(len(lab.engines))
+    assert found == {f"{n}.txt": "failed" if n in bad else "done" for n in range(6)}
+    assert launches[-1] == 0 and sum(launches) <= 3 * len(bad) + len(launches)
 
 
 def test_file_blamed_early_is_read_once_more_when_the_engine_works(tmp_path):
@@ -307,21 +314,9 @@ def test_file_blamed_early_is_read_once_more_when_the_engine_works(tmp_path):
     assert index(tmp_path, root, lab)[1] == {"a.txt": "done", "b.txt": "done"}
 
 
-def test_outage_after_another_file_was_read_blames_no_file(tmp_path):
-    """a가 두 번 끊긴 뒤 b는 읽혔고, 그 직후 진짜 파일마다 끊긴다: 앞서 b를 읽었다는 것만으로 a를 탓하지 않는다."""
-    root = folder_with(tmp_path, {"a.txt": LONG, "b.txt": "OTHER words here " * 60})
-    read = []
-    lab = Lab(lambda part, content: "technician" in content or bool(read) and "OTHER" in content)
-    with IndexStore(tmp_path / "index.sqlite") as store:
-        with pytest.raises(EngineUnstable):
-            Indexer(store, lab).sync([root], progress=lambda d, t, path, r: read.append(path) if path.endswith("b.txt") else None)
-        assert states(store) == {"a.txt": "pending", "b.txt": "done"}
-    assert index(tmp_path, root, Lab())[1] == {"a.txt": "done", "b.txt": "done"}
-
-
 @pytest.mark.parametrize("lost", [1, 2, 3])
 def test_brief_losses_while_reading_a_good_file(tmp_path, lost):
-    """정상 파일을 읽을 때 몇 번 끊겼지만 엔진은 곧 돌아온다. 견줄 내용이 없을 때 두 번, 다른 파일을 읽은 뒤 한 번까지는 그 자리에서 읽어 낸다."""
+    """정상 파일을 읽을 때 몇 번 끊겼지만 엔진은 곧 돌아온다. 두 번까지는 그 색인에서, 그보다 많으면 다음 색인에서 읽어 낸다."""
     root = folder_with(tmp_path, {"a.txt": LONG, "b.txt": "OTHER words here " * 60})
     left = [lost]
 
@@ -331,11 +326,12 @@ def test_brief_losses_while_reading_a_good_file(tmp_path, lost):
         left[0] -= 1
         return True
 
+    assert index(tmp_path, root, Lab(kills))[1] == {"a.txt": "done" if lost < 3 else "failed", "b.txt": "done"}
     assert index(tmp_path, root, Lab(kills))[1] == {"a.txt": "done", "b.txt": "done"}
 
 
-def test_culprit_is_not_compared_with_its_own_old_content(tmp_path):
-    """버전이 바뀌어 다시 읽는 파일이 이제 엔진을 끊는다. 남아 있는 자기 옛 내용으로 견주면 늘 엔진 탓이 되어 색인이 그 파일에서 되풀이해 멈춘다."""
+def test_culprit_that_was_read_before_keeps_its_old_content(tmp_path):
+    """버전이 바뀌어 다시 읽는 파일이 이제 엔진을 끊는다: 전에 읽은 내용은 계속 검색된다."""
     root = folder_with(tmp_path, {"a.txt": "KILL " + LONG, "b.txt": LONG * 5})
     index(tmp_path, root, Lab())
     with IndexStore(tmp_path / "index.sqlite") as store:
@@ -352,47 +348,13 @@ def test_rest_of_a_long_file_survives_an_outage(tmp_path):
     read = []
     with IndexStore(tmp_path / "index.sqlite") as store:
         for _ in range(2):
-            with pytest.raises(EngineUnstable):
-                Indexer(store, Lab(kills)).sync([root], progress=lambda *a: read.append(a[3]))
-            assert states(store) == {"long.txt": "partial"}
+            Indexer(store, Lab(kills)).sync([root], progress=lambda *a: read.append(a[3]))
+            assert store.db.execute("SELECT state, detail FROM files").fetchall() == [
+                ("done", f"read to {DOC_STEP}, not after: {indexer.ENGINE_STOPPED}")]     # 앞부분은 그대로 검색된다
         Indexer(store, Lab()).sync([root])
         assert store.db.execute("SELECT state, detail FROM files").fetchall() == [("done", None)]
         chunks = [int(n) for (n,) in store.db.execute("SELECT loc FROM segments WHERE kind = 'chunk' ORDER BY loc")]
         assert chunks == list(range(1, len(chunks) + 1)) and len(chunks) > DOC_STEP
-
-
-def test_pictures_are_compared_with_a_picture_read_before(tmp_path):
-    root = pictures(tmp_path / "chosen", ["good.png"])
-    index(tmp_path, root, Lab())
-    pictures(root, [f"new{n}.png" for n in range(4)])
-    outage = Lab(lambda part, content: content.endswith(".png") and content != "control.png")
-    assert set(run_out(tmp_path, root, outage).values()) == {"done", "pending"}
-    found = index(tmp_path, root, Lab(lambda part, content: content == "new1.png"))[1]
-    assert found == {"good.png": "done", "new0.png": "done", "new1.png": "failed", "new2.png": "done", "new3.png": "done"}
-    assert not [p for p in tmp_path.iterdir() if p.name.startswith("noseout-")]
-
-
-def test_recordings_are_compared_with_a_recording_read_before(tmp_path, monkeypatch):
-    root = tmp_path / "chosen"
-    root.mkdir()
-    (root / "good.wav").write_bytes(b"good")
-
-    def windows(path, folder, duration, should_stop=None):
-        out = folder / f"{Path(path).stem}.wav"
-        out.write_bytes(b"x")
-        yield media.Piece(str(out), 0.0, 30.0)
-
-    monkeypatch.setattr(media, "probe", lambda path, should_stop=None: (30.0, True, False))
-    monkeypatch.setattr(media, "audio_windows", windows)
-    monkeypatch.setattr(LabEngine, "embed_audio", lambda self, path: self._take("audio", Path(path).name)
-                        or FakeEmbedder.embed_texts(self, ["x"])[0], raising=False)
-    assert index(tmp_path, root, Lab())[1] == {"good.wav": "done"}
-    (root / "new.wav").write_bytes(b"new one")
-    assert run_out(tmp_path, root, Lab(lambda part, content: content != "control.wav"))["new.wav"] == "pending"
-    assert index(tmp_path, root, Lab(lambda part, content: content == "new.wav"))[1]["new.wav"] == "failed"
-    settled = Lab()
-    index(tmp_path, root, settled)
-    assert not settled.engines
 
 
 # 이전 버전이 장애 때 잘못 실패로 적은 색인
@@ -419,7 +381,7 @@ def test_older_index_with_wrongly_failed_files_recovers_once(tmp_path, reason):
 
 
 def test_older_lone_culprit_is_read_once_and_then_rests(tmp_path, monkeypatch):
-    """이전 버전이 실패로 적은 파일 하나뿐이라 견줄 내용이 없다: 한 번만 다시 읽고, 또 끊기면 하루에 한 번만 읽는다."""
+    """이전 버전이 실패로 적은 파일 하나뿐이다: 한 번만 다시 읽고, 또 끊기면 하루에 한 번만 읽는다."""
     root = folder_with(tmp_path, {"bad.txt": "KILL"})
     kills = lambda part, content: "KILL" in content                       # noqa: E731
     with IndexStore(tmp_path / "index.sqlite") as store:
