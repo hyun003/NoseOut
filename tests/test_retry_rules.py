@@ -160,7 +160,7 @@ def test_videos_wait_for_the_missing_program_and_are_then_read(tmp_path, monkeyp
     report, found = index(tmp_path, root, Lab())
     assert found == {"talk.mp3": "failed", "b.txt": "done"} and "isn't installed" in str(report.results)
     assert index(tmp_path, root, Lab())[0].results == {}
-    monkeypatch.setattr(media, "ready", lambda: True, raising=False)
+    monkeypatch.setattr(media, "usable", lambda: True)
     monkeypatch.setattr(media, "probe", lambda source, should_stop=None: asked.append(source) or (0.0, False, False))
     assert index(tmp_path, root, Lab())[1] == {"talk.mp3": "skipped", "b.txt": "done"} and len(asked) == 1
 
