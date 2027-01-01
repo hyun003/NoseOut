@@ -7,7 +7,7 @@ import threading
 import pytest
 import requests
 
-from noseout import engine, media, retries, services
+from noseout import engine, media, parts, retries, services
 from noseout.indexer import ENGINE_DOUBT, EngineUnstable, Indexer
 from noseout.store import IndexStore
 from test_engine_loss import LOST, REAL_FILES_KILL, Lab, LabEngine, index, pictures, run_out
@@ -163,6 +163,25 @@ def test_videos_wait_for_the_missing_program_and_are_then_read(tmp_path, monkeyp
     monkeypatch.setattr(media, "usable", lambda: True)
     monkeypatch.setattr(media, "probe", lambda source, should_stop=None: asked.append(source) or (0.0, False, False))
     assert index(tmp_path, root, Lab())[1] == {"talk.mp3": "skipped", "b.txt": "done"} and len(asked) == 1
+
+
+def test_a_recording_in_the_last_turn_is_not_left_out_when_the_program_arrives_just_then(tmp_path, monkeypatch):
+    """전에 끊겨 맨 끝 차례가 된 녹음도, 그 차례에 읽는 사이에 FFmpeg를 받으면 같은 작업에서 읽는다."""
+    root, asked = folder_with(tmp_path, {"talk.mp3": "sound", "b.txt": LONG}), []
+
+    def probe(source, should_stop=None):
+        asked.append(source)
+        if len(asked) == 1:
+            raise media.ExtractError(f"ffprobe {parts.NO_TOOL}")       # 없다고 안 바로 뒤에 받기가 끝난다
+        return 0.0, False, False
+    monkeypatch.setattr(media, "usable", lambda: bool(asked))
+    monkeypatch.setattr(media, "probe", probe)
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        indexer = Indexer(store, Lab())
+        indexer.sync([root], should_stop=lambda: True)
+        retries.mark(store, store.file_at(str(root / "talk.mp3"))[1][0])
+        report = indexer.sync([root])
+        assert states(store) == {"talk.mp3": "skipped", "b.txt": "done"} and len(asked) == 2 and not report.left
 
 
 # 멈추거나 끄는 중에는 보내지 않는다
