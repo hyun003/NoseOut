@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
 from . import code as code_files
-from . import hotkey, look, opener, paths, prefs, rules, runtime_setup, scope, speech, stats
+from . import hangul, hotkey, look, opener, paths, prefs, rules, runtime_setup, scope, speech, stats
 from .loading import TOO_LONG, Job, Loader
 from .preview import Preview, duration_of, start_thread
 from .results import HEAD, INDEX, MORE, ROW, ResultList, Row, badge, find_words, marked
@@ -2253,6 +2253,9 @@ class SettingsDialog(QDialog):
         self.speech_note.setWordWrap(True)
         form.addRow("", self.speech_note)
         self.speech_missing = speech.missing        # App이 자기 것으로 바꾼다
+        hangul_note = QLabel(hangul.NOTICE)         # 한컴 공개 문서의 조건: 제품의 화면에도 적는다
+        hangul_note.setWordWrap(True)
+        form.addRow("한글 문서", hangul_note)
 
         # 화면
         display = Page()

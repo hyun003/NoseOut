@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import struct
@@ -55,8 +56,13 @@ def read(path: str, cancelled: Callable[[], bool] = lambda: False) -> tuple[str,
                 return _hwp(file, cancelled)
             if head.startswith(b"PK"):
                 return _hwpx(file, cancelled)
-    except (struct.error, zipfile.BadZipFile, zipfile.LargeZipFile, NotImplementedError, RuntimeError, EOFError, zlib.error) as error:
+    except (struct.error, zipfile.BadZipFile, zipfile.LargeZipFile, NotImplementedError, RuntimeError, EOFError, UnicodeDecodeError,
+            zlib.error) as error:
         raise ExtractError(f"손상된 한글 문서라 읽지 못했습니다. ({type(error).__name__})") from None
+    except OSError as error:
+        if error.errno != errno.EINVAL:         # 잠긴 파일이나 빠진 드라이브는 색인기가 나중에 다시 읽는다
+            raise
+        raise ExtractError("손상된 한글 문서라 읽지 못했습니다. (OSError)") from None      # 파일이 말하는 자리가 음수다
     if head.startswith(b"HWP Document File V"):
         raise LeftOut(OLD)
     raise ExtractError(UNKNOWN)
@@ -174,7 +180,11 @@ class _Page:
         if frame.kind == "object":
             lines = [line for line in frame.lines + self._rows(frame.cells) + frame.bottom if line.strip()]
             if lines:
-                self._place(parent, "\n".join(lines), frame.inline)
+                line = lines[0] if len(lines) == 1 and not frame.cells and frame.inline and parent.text is not None else ""
+                if line and "\n" not in line:
+                    parent.text.append(f" {line} ")      # 수식처럼 문장 안에 놓인 짧은 것
+                else:
+                    self._place(parent, "\n".join(lines), frame.inline)
             return
         text = "\n".join(line for line in frame.lines if line.strip())
         if not text:
@@ -299,7 +309,8 @@ class _Storage:
             self.entries.append((name, kind, left, right, child, start, size))
         if not self.entries:
             raise ExtractError(UNKNOWN)
-        self.mini_fat = array("I", self._join(self._chain(mini_fat, self.fat), self.length)[:self.length // 64 * 4])
+        mini = self._join(self._chain(mini_fat, self.fat), self.length)
+        self.mini_fat = array("I", mini[:min(len(mini), self.length // 64 * 4) // 4 * 4])
         self.mini: bytes | None = None
         self.root = self._under(0)
 
@@ -437,7 +448,7 @@ _CONTROL = re.compile(r"[\x01-\x09\x0b\x0c\x0e-\x17][\s\S]{0,7}|[\x00\x0a\x0d\x1
 _VISIBLE = re.compile(r"[\x20-\uffff]|[\x09][\s\S]{0,7}|[\x0a\x18-\x1f]|[\x01-\x08\x0b\x0c\x0e-\x17][\s\S]{0,7}")
 _EXTENDED = frozenset("\x01\x02\x03\x0b\x0c\x0e\x0f\x10\x11\x12\x15\x16\x17")
 _SPACES = {"\x09": "\t", "\x0a": "\n", "\x18": "-", "\x1e": " ", "\x1f": " "}
-DELETED = 0x11        # 영역 태그의 종류: 변경 추적에서 지운 곳. 공개 문서에는 없다
+DELETED = 0x11        # 영역 태그의 종류: 변경 추적에서 지운 곳. 공개 문서에 없어, 지운 글이 든 실제 문서와 그 PDF로 확인했다
 
 
 class _Level:
@@ -655,6 +666,9 @@ def _hwpx(file: BinaryIO, cancelled: Callable[[], bool]) -> tuple[str, str | Non
         names = archive.namelist()
         sections = _numbered(names, r"Contents/section(\d{1,5})\.xml")
         if not sections:
+            raise ExtractError(UNKNOWN)
+        # 한글이 쓰는 두 방식만 푼다. 다른 방식(LZMA)은 머리에 적힌 만큼 메모리를 먼저 잡는다
+        if any(part.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for part in archive.infolist()):
             raise ExtractError(UNKNOWN)
         if "META-INF/manifest.xml" in names and b"encryption-data" in _part(archive, "META-INF/manifest.xml", 1 << 20):
             preview = _part(archive, "Preview/PrvText.txt", BLOCK) if "Preview/PrvText.txt" in names else b""
