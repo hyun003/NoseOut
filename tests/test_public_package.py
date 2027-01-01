@@ -97,14 +97,16 @@ def test_build_stops_when_playback_files_are_missing_or_other_addons_slip_in(tmp
 
 
 def test_speech_parts_are_left_out_of_the_public_package(tmp_path, monkeypatch):
-    """공개용에는 받는 도구와 목록만 들어간다. 개인용에는 받아 둔 엔진과 모델을 옮긴다."""
+    """공개용에는 넣지 않는다(앱에서 받는다). 개인용에는 받아 둔 엔진과 모델을 옮긴다."""
     import json
 
     build = load("build_exe")
-    listed = json.loads((ROOT / "licenses" / "transcribe-download.json").read_text(encoding="utf-8"))
-    (tmp_path / "licenses").mkdir()
-    (tmp_path / "licenses" / "transcribe-download.json").write_text(json.dumps(listed), encoding="utf-8")
-    folder = tmp_path / "vendor" / "transcribe" / listed["engine"]["folder"]
+    assets = Path("src") / "noseout" / "assets"
+    listed = json.loads((ROOT / assets / "parts.json").read_text(encoding="utf-8"))
+    (tmp_path / assets).mkdir(parents=True)
+    (tmp_path / assets / "parts.json").write_text(json.dumps(listed), encoding="utf-8")
+    folder = tmp_path / listed["engine"]["folder"]
+    model = listed["model"]["files"][0]["file"]
     folder.mkdir(parents=True)
     (folder / "transcribe.dll").write_bytes(b"dll")
     monkeypatch.setattr(build, "ROOT", tmp_path)
@@ -113,13 +115,13 @@ def test_speech_parts_are_left_out_of_the_public_package(tmp_path, monkeypatch):
     build.copy_speech_parts(bundle, public=False)            # 모델이 없으면 엔진만 넣지 않는다
     assert not (bundle / "vendor").exists()
     (tmp_path / "models").mkdir()
-    (tmp_path / "models" / listed["model"]["file"]).write_bytes(b"model")
+    (tmp_path / "models" / model).write_bytes(b"model")
     build.copy_speech_parts(bundle, public=True)
     assert not (bundle / "vendor").exists() and not list((bundle / "models").iterdir())
     build.copy_speech_parts(bundle, public=False)
     assert (bundle / "vendor" / "transcribe" / folder.name / "transcribe.dll").read_bytes() == b"dll"
-    assert (bundle / "models" / listed["model"]["file"]).read_bytes() == b"model"
-    for part in (listed["engine"], listed["model"]):
+    assert (bundle / "models" / model).read_bytes() == b"model"
+    for part in (listed["ffmpeg"], listed["engine"], listed["model"]):
         assert part["url"].startswith("https://") and re.fullmatch(r"[0-9a-f]{64}", part["sha256"])
 
 

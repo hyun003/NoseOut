@@ -11,13 +11,14 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 from functools import cached_property
+from itertools import chain
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 import requests
 
 from . import code as code_files
-from . import crawler, extractors, image_sizing, media, ocr, original, prompts, reading, retries, scope, search_text
+from . import crawler, extractors, image_sizing, media, ocr, original, parts, prompts, reading, retries, scope, search_text
 from .engine import BadAnswer, Embedder, InputRejected, control
 from .original import Original
 from .retries import DOUBT_REST, ENGINE_DOUBT, ENGINE_SILENT, ENGINE_STOPPED, EngineUnstable  # noqa: F401 (시험이 여기서 가져간다)
@@ -225,6 +226,12 @@ def _plain(text: str, limit: int = 300) -> str:
     return text.encode("utf-8", "replace").decode("utf-8")[:limit]
 
 
+def unread_without_tool(db: sqlite3.Connection) -> list[tuple[int, str]]:
+    """FFmpeg가 없어 읽지 못한 영상과 녹음 (id, 경로). 버전이 바뀌어 다시 읽으려다 못 읽은 파일(done으로 남는다)도 들어간다."""
+    return db.execute("""SELECT id, path FROM files WHERE state IN ('failed', 'done') AND kind IN ('audio', 'video')
+                         AND detail LIKE '%' || ?""", (parts.NEEDED,)).fetchall()
+
+
 @dataclass
 class Chosen:
     """사용자가 AI에 읽기를 허락한 범위: 고른 폴더(제외 폴더를 뺀)와 '내용 분석'으로 하나씩 고른 파일."""
@@ -395,6 +402,7 @@ class Indexer:
             on_plan(report.planned, report.estimated)
         options = (report.results, progress, should_stop, checkpoint)
         report.stopped = (self._read_files(todo, *options)
+                          or self._read_files(self._tools_came(seen), *options)      # 읽는 사이에 FFmpeg를 받았다
                           or finish_long and self._read_files(self._long(seen), *options, to_end=True))
         if self._shared is None:
             read_last(self.job, progress, should_stop, checkpoint, finish_long)
@@ -596,14 +604,16 @@ class Indexer:
                 raise extractors.Stopped from None
             raise
 
-    def _tools_came(self, seen: set[str]) -> None:
-        """FFmpeg가 없어 읽지 못한 영상과 녹음은 FFmpeg가 생기면 처음 보는 파일처럼 읽는다."""
-        rows = [(file_id,) for file_id, path in self.store.db.execute(
-            "SELECT id, path FROM files WHERE state IN ('failed', 'done') AND detail LIKE ?", (f"%({media.NEEDED})%",))
-            if os.path.normcase(path) in seen]
-        if rows and media.ready():
-            self.store.db.executemany("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", rows)
-            self.store.commit()
+    def _tools_came(self, seen: set[str]) -> list[tuple]:
+        """FFmpeg가 없어 읽지 못한 영상과 녹음은 FFmpeg가 생기면 처음 보는 파일처럼 읽는다. 이번에 찾은 것만이고, 이미 분석한 파일은 그대로다.
+        색인을 시작할 때 보고, 나머지를 읽은 뒤에 또 본다: 그 사이에 받았으면 차례가 지나간 것을 지금 읽는다. 받기가 그보다 뒤에 끝나면 이
+        파일들은 이미 색인에 적혀 있어 App._part_ready가 찾는다. 그래서 언제 끝나든 빠지지 않는다. 다시 읽을 파일을 준다."""
+        again = {file_id for file_id, path in unread_without_tool(self.store.db) if os.path.normcase(path) in seen}
+        if not again or not media.usable():
+            return []
+        self.store.db.executemany("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", [(file_id,) for file_id in again])
+        self.store.commit()
+        return [row for _, row in self.waiting(seen) if row[0] in again]
 
     def _take_note(self, report: SyncReport) -> None:
         """앞 실행이 파일을 읽다가 통째로 죽었으면 그 파일을 맨 끝에 한 번 더 읽고, 또 죽으면 실패로 적는다(retries.py). 그 뒤 파일이
@@ -875,10 +885,17 @@ def read_last(job: retries.Job, progress: Callable[[int, int, str, str], None] |
     stopped = any(report.stopped for _, _, report in job.parts)
     files = [] if stopped else [(place, (file[1], key, file)) for key, (indexer, seen, _) in groups.items()
                                 for place, file in indexer.waiting(seen) if place.turn == retries.LAST]
-    for done, (_, key, file) in enumerate(job.in_turn(files), 1):
+
+    def came() -> Iterator[tuple]:
+        """맨 끝 차례에 읽던 영상과 녹음도 그 사이에 FFmpeg를 받았으면 빠뜨리지 않는다(_tools_came). 제 차례에 읽은 것은 여기서 다루지 않는다."""
+        for key, (indexer, *_) in groups.items():
+            turn = {os.path.normcase(file[1]) for _, (_, of, file) in files if of == key}
+            yield from (("", key, file) for file in indexer._tools_came(turn))
+
+    for done, (_, key, file) in enumerate(chain(job.in_turn(files), came()), 1):
         indexer, _, report = groups[key]
         try:
-            stopped = indexer.read_file(file, done, len(files), report.results, progress, should_stop, checkpoint, finish_long, last=True)
+            stopped = indexer.read_file(file, done, max(done, len(files)), report.results, progress, should_stop, checkpoint, finish_long, last=True)
         except retries.EnoughLaunches:
             job.gave_up = True
         job.gave_up = job.gave_up or job.doubtful()

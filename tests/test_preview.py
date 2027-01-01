@@ -4,6 +4,7 @@ import math
 import os
 import struct
 import subprocess
+import sys
 import threading
 import wave
 from dataclasses import dataclass, field
@@ -203,6 +204,125 @@ def test_late_results_keep_the_chosen_row_and_its_preview(window):
     assert window.preview.hit is None and not window.touched
 
 
+def answer(window, which: str, hits: list) -> None:
+    """이름이나 내용 검색의 답 하나가 왔다."""
+    (window.show_name_results if which == "이름" else window.show_results)(window.request, "얼룩말", hits)
+
+
+@pytest.fixture(params=["list", "grid"])
+def found_both(window, request):
+    """이름으로 6개, 내용으로 30개를 찾은 창. (창, 이름 결과, 내용 결과, 보고 있는 목록)"""
+    window.set_view(request.param)
+    names = [found_name(os.path.join("d", f"얼룩말 {i}.zip")) for i in range(6)]
+    contents = texts(30)
+    show(window, contents)
+    answer(window, "이름", names)
+    return window, names, contents, window.list if request.param == "list" else window.grid
+
+
+def choose(window, path: str) -> None:
+    window._select(next(i for i, hit in enumerate(window.hits) if hit.path == path))
+    window.pick()
+
+
+@pytest.mark.parametrize("order", [("이름", "내용"), ("내용", "이름")])
+@pytest.mark.parametrize("chosen", ["이름", "내용"])
+def test_the_same_search_again_keeps_the_chosen_row_in_any_order(found_both, chosen, order):
+    """분석이 끝나면 같은 검색을 다시 보낸다. 어느 답이 먼저 와도 고른 줄, 미리보기, 스크롤이 그대로다."""
+    window, names, contents, view = found_both
+    path = names[3].path if chosen == "이름" else contents[20].path
+    choose(window, path)
+    at = view.verticalScrollBar().value()
+    assert chosen == "이름" or at > 0
+    window.engine_is_ready("검색할 수 있는 파일 36개")
+    for which in order:
+        answer(window, which, [found_name(hit.path) for hit in names] if which == "이름" else texts(30))
+        assert window.touched and window.current_hit().path == path and window.preview.hit.path == path
+        assert view.verticalScrollBar().value() == at and len(window.hits) == 36
+
+
+@pytest.mark.parametrize("order", [("이름", "내용"), ("내용", "이름")])
+def test_a_row_is_let_go_only_when_both_answers_lack_it(found_both, order):
+    window, names, contents, _view = found_both
+    answers = {"이름": names[:3], "내용": contents[:5]}
+    choose(window, names[4].path)
+    window.engine_is_ready("검색할 수 있는 파일 36개")
+    answer(window, order[0], answers[order[0]])
+    assert window.current_hit() is names[4] and window.preview.hit is names[4]      # 나머지 답에 있을 수 있다
+    answer(window, order[1], answers[order[1]])
+    assert window.preview.hit is None and not window.touched and window.current_hit() is names[0] and len(window.hits) == 8
+
+
+@pytest.mark.parametrize("order", [("이름", "내용"), ("내용", "이름")])
+def test_a_file_found_by_name_stays_chosen_when_its_content_is_found(found_both, order):
+    """고른 파일이 이름 칸에서 내용 칸으로 옮겨 간다: 새로 찾은 내용을 보여 준다."""
+    window, names, contents, _view = found_both
+    choose(window, names[5].path)
+    read = Found(names[5].path, "doc", "chunk", 1.0, "«얼룩말»이", body="이제 읽은 얼룩말")
+    window.engine_is_ready("검색할 수 있는 파일 37개")
+    for which in order:
+        answer(window, which, names if which == "이름" else [*contents, read])
+        assert window.current_hit().path == read.path
+    assert window.preview.hit is read and window.preview.text.toPlainText() == "이제 읽은 얼룩말"
+
+
+def test_a_chosen_name_is_not_folded_away_by_content(window):
+    """내용 결과가 오면 이름 결과는 8개만 보인다. 그 뒤의 것을 골라 두었으면 접지 않는다."""
+    names = [found_name(os.path.join("d", f"얼룩말 {i:02}.zip")) for i in range(12)]
+    window.box.setText("얼룩말")
+    window.debounce.stop()
+    window._send()
+    answer(window, "이름", names)
+    choose(window, names[10].path)
+    answer(window, "내용", texts(3))
+    assert window.current_hit() is names[10] and window.preview.hit is names[10] and len(window.hits) == 15
+    window.engine_is_ready("검색할 수 있는 파일 15개")       # 펼친 것도 다시 접지 않는다
+    answer(window, "내용", texts(3))
+    answer(window, "이름", names)
+    assert window.current_hit() is names[10] and len(window.hits) == 15
+
+
+def test_more_row_stays_current_when_the_same_search_comes_again(window):
+    names = [found_name(os.path.join("d", f"얼룩말 {i:02}.zip")) for i in range(12)]
+    show(window, texts(3))
+    answer(window, "이름", names)
+    window.list.setCurrentItem(window.nav[app.NAME_PREVIEW])
+    window.pick()
+    window.engine_is_ready("검색할 수 있는 파일 15개")
+    for which in ("내용", "이름"):
+        answer(window, which, names if which == "이름" else texts(3))
+        assert window.list.currentItem().data(INDEX) == MORE
+    window.list.verticalScrollBar().setValue(60)
+    window.open_selected()                                  # 펼치면 처음부터 보인다
+    assert len(window.hits) == 15 and window.list.verticalScrollBar().value() == 0
+
+
+def test_scroll_stays_without_choosing_but_a_new_search_starts_at_the_top(found_both):
+    window, names, contents, view = found_both
+    bar = view.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    at = bar.value()
+    window.engine_is_ready("검색할 수 있는 파일 36개")
+    answer(window, "내용", contents)
+    answer(window, "이름", names)
+    assert at > 0 and bar.value() == at and not window.touched
+    window.box.setText("사자")
+    window.debounce.stop()
+    window._send()
+    window.show_results(window.request, "사자", contents)
+    assert bar.value() == 0
+
+
+def test_a_failed_search_again_keeps_what_was_chosen(found_both):
+    """다시 찾다가 실패한 것은 결과에서 빠진 것이 아니다."""
+    window, names, contents, _view = found_both
+    choose(window, contents[2].path)
+    window.engine_is_ready("검색할 수 있는 파일 36개")
+    window.show_error(window.request, "검색 엔진과 연결이 끊겼습니다.")
+    answer(window, "이름", names)
+    assert window.current_hit() is contents[2] and window.preview.hit is contents[2]
+
+
 def test_enter_means_the_first_result_until_one_is_chosen(window):
     """이름 결과가 먼저 오고 내용 결과가 그 위에 끼어들어도, 고르기 전에는 첫 줄이 Enter로 열리는 줄이다."""
     hits = texts(3)
@@ -255,6 +375,84 @@ def test_old_default_sizes_become_the_new_ones(window):
 
 
 # 읽기: 화면을 막지 않고, 마지막에 고른 것만
+
+
+FIRST_USE = """
+import sys, threading
+import PySide6.QtCore as core, PySide6.QtGui as gui
+from noseout import loading
+
+folder, size, answers = sys.argv[1], core.QSize(60, 60), []
+
+
+class Tool:                                    # ffmpeg 대신: 영상의 장면으로 그림 파일을 준다
+    def __init__(self, *_, **__):
+        self.process, self.stdout = self, open(folder + "/a.jpg", "rb")
+    def __enter__(self):
+        return self
+    def __exit__(self, *_):
+        self.stdout.close()
+    def finish(self):
+        pass
+
+
+class Frame:
+    def toImage(self):
+        return gui.QImage(200, 100, gui.QImage.Format.Format_RGB32)
+
+
+def read(*jobs):
+    loader = loading.Loader()
+    loader.ready.connect(lambda answer: answers.append((answer.job.what, answer.problem)), core.Qt.ConnectionType.DirectConnection)
+    for what, name in jobs:
+        loader.load(loading.Job(1, what, folder + "/" + name, size, words=["zebra"]))
+
+
+def frames():
+    reader = loading.FrameReader()
+    reader.ready.connect(lambda number, image: answers.append(("frame", image.isNull() or None)), core.Qt.ConnectionType.DirectConnection)
+    reader._next = (0, Frame(), size)
+    reader._read()
+
+
+def together(*work):
+    gate = threading.Barrier(len(work))
+    threads = [threading.Thread(target=lambda run=run: (gate.wait(), run())) for run in work]
+    [thread.start() for thread in threads]
+    [thread.join() for thread in threads]
+
+
+loading.media.find, loading.media._Tool = (lambda name: name), Tool
+"""
+EVERYTHING = ("picture", "a.jpg"), ("picture", "turned.jpg"), ("picture", "a.webp"), ("pdf", "a.pdf"), ("still", "a.jpg")
+
+
+def first_use(tmp_path, work: str) -> subprocess.CompletedProcess:
+    """형식을 아직 쓰지 않은 새 프로세스에서 돌린다. 죽는 것도 여기서는 결과다."""
+    image = Image.new("RGB", (300, 200), "red")
+    turned = Image.Exif()
+    turned[0x112] = 6
+    image.save(tmp_path / "a.jpg")
+    image.save(tmp_path / "turned.jpg", exif=turned)
+    image.save(tmp_path / "a.webp")
+    pdf(tmp_path / "a.pdf", ["zebra"])
+    return subprocess.run([sys.executable, "-c", FIRST_USE + work, str(tmp_path)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+                          env={**os.environ, "PYTHONPATH": str(Path(loading.__file__).parents[1]), "QT_QPA_PLATFORM": "offscreen", "PYTHONIOENCODING": "utf-8"})
+
+
+def test_two_threads_may_read_their_first_picture_together(tmp_path):
+    """PySide 6.12.0은 형식을 처음 쓸 때 만들고, 두 스레드가 함께 만들면 프로세스가 죽는다. 스레드를 자주 바꿔 매번 겹치게 한다."""
+    for _ in range(3):
+        run = first_use(tmp_path, f"sys.setswitchinterval(1e-6)\njobs = {EVERYTHING}\ntogether(lambda: read(*jobs), lambda: read(*jobs))\nprint(len(answers), [a for a in answers if a[1]])")
+        assert run.returncode == 0 and run.stdout.split() == [str(2 * len(EVERYTHING)), "[]"], f"{run.returncode & 0xFFFFFFFF:#x} {run.stdout} {run.stderr[-2000:]}"
+
+
+def test_reading_threads_find_every_qt_type_ready_made(tmp_path):
+    """미리보기 스레드에서 처음 만들어지는 형식이 있으면 loading.MADE_EARLY에 더한다."""
+    run = first_use(tmp_path, f"""before = [set(vars(module)) for module in (core, gui)]
+together(lambda: (read(*{EVERYTHING}), frames()))
+print(len(answers), [a for a in answers if a[1]], [sorted(set(vars(module)) - old) for module, old in zip((core, gui), before)])""")
+    assert run.stdout.strip() == f"{len(EVERYTHING) + 1} [] [[], []]", run.stdout + run.stderr[-2000:]
 
 
 def test_fast_moves_show_only_the_last_picture(window, tmp_path, monkeypatch):
@@ -524,6 +722,53 @@ def test_sound_starts_paused_at_the_first_moment_and_lets_go(window, tmp_path):
     renamed = tmp_path / "바꾼 이름.wav"
     os.rename(path, renamed)
     renamed.unlink()
+
+
+@pytest.mark.parametrize("order", [("이름", "내용"), ("내용", "이름")])
+def test_playing_goes_on_when_the_file_is_found_by_content_too(window, tmp_path, monkeypatch, order):
+    """이름으로 찾아 듣던 녹음의 분석이 끝났다: 재생과 재생 위치는 그대로, 시간 막대에 나온 순간과 문장이 생긴다."""
+    from PySide6.QtMultimedia import QMediaPlayer
+
+    path = tone(tmp_path / "얼룩말.wav", 20)
+    names = [found_name(path, "audio")]
+    window.box.setText("얼룩말")
+    window.debounce.stop()
+    window._send()
+    answer(window, "이름", names)
+    answer(window, "내용", texts(3))
+    choose(window, path)
+    view = window.preview.media
+    assert wait_for(lambda: view._ready, 10)
+    view.sound.setVolume(0)
+    view.go(5.0)
+    view.toggle()
+    assert wait_for(lambda: position(window) > 5.2, 10)
+    opened = []
+    monkeypatch.setattr(view, "open", lambda *a: opened.append(a))
+    heard = Found(path, "audio", "speech", 12.0, "«얼룩말»이 온다", moments=[Moment(12, 14, "speech")], info={"duration": "20"})
+    window.engine_is_ready("검색할 수 있는 파일 4개")
+    for which in order:
+        before = position(window)
+        answer(window, which, names if which == "이름" else [*texts(3), heard])
+        assert view.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        assert window.current_hit().path == path and position(window) >= before - 0.1
+    assert wait_for(lambda: [m.start for m in view.bar.moments] == [12], 10)
+    assert view.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+    assert not opened and window.preview.hit is heard and 5 < position(window) < 12 and view.bar.position > 5
+    window.escape()
+    assert view.player.source().isEmpty() and not view.used
+
+
+def test_an_untouched_recording_moves_to_the_new_moment(window, tmp_path):
+    """열어 두기만 했으면 새로 찾은 순간을 보여 준다."""
+    path = tone(tmp_path / "얼룩말.wav", 20)
+    show(window, [Found(path, "audio", info={"duration": "20"})])
+    window.move_selection(1)
+    view = window.preview.media
+    assert wait_for(lambda: view._ready, 10) and not view.used
+    window.show_results(window.request, "얼룩말", [Found(path, "audio", "speech", 12.0, moments=[Moment(12, 14, "speech")],
+                                                     info={"duration": "20"})])
+    assert wait_for(lambda: view._ready and abs(position(window) - 12) < 0.2, 10) and not view.used
 
 
 def test_video_shows_the_first_moment_and_lets_go_when_another_is_chosen(window, tmp_path):

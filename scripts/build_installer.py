@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -67,6 +68,15 @@ def check_bundle(bundle: Path) -> list[str]:
     return found
 
 
+def downloaded_parts() -> list[str]:
+    """앱이 받는 부품 가운데 제거할 때 지울 파일: "크기|SHA-256|경로". 앱과 같은 목록(assets/parts.json)에서 만든다.
+    removed_too는 이제 받지 않지만 예전 버전이 받아 두었을 수 있는 파일이다."""
+    listed = json.loads((ROOT / "src" / "noseout" / "assets" / "parts.json").read_text(encoding="utf-8"))
+    lines = [f"{file['bytes']}|{file['sha256']}|{part['folder']}/{file['file']}"
+             for part in listed.values() if isinstance(part, dict) for file in part["files"]] + listed["removed_too"]
+    return sorted((line.replace("/", "\\") for line in lines), key=lambda line: line.split("|")[2])
+
+
 def compile_installer(iscc: Path, bundle: Path, lines: list[str], output: Path, name: str, icon: Path,
                       compression: str = "lzma2/max", **defines: object) -> Path:
     """lines(file_list)에 적힌 것만 담은 설치 파일을 만들어 그 경로를 돌려준다. defines는 테스트가 바꾸는 값이다.
@@ -77,17 +87,20 @@ def compile_installer(iscc: Path, bundle: Path, lines: list[str], output: Path, 
     files = [line.split("|") for line in lines[1:]]
     listing, packing = output / f"{name}.list", output / f"{name}.files.iss"
     listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    removable = output / f"{name}.parts"
+    removable.write_text("\n".join(downloaded_parts()) + "\n", encoding="ascii")
     packing.write_text("".join(
         f'Source: "{{#BundleDir}}\\{path}"; DestDir: "{{app}}\\.setup\\new\\{path.rpartition("\\")[0]}"; Hash: "{digest}"; {{#PackFlags}}\n'
         for _, digest, path in files), encoding="utf-8-sig")
     values = {"AppVersion": version, "AppName": app, "BundleDir": bundle, "ListSource": listing, "FilesSource": packing,
-              "PayloadBytes": sum(int(size) for size, _, _ in files),
+              "PartsSource": removable, "PayloadBytes": sum(int(size) for size, _, _ in files),
               "OutputDir": output, "OutputName": name, "IconFile": icon, "Compression": compression, **defines}
     try:
         if subprocess.run([str(iscc), "/Qp", *(f"/D{key}={value}" for key, value in values.items()), str(SCRIPT)]).returncode:
             raise SystemExit("설치 파일을 만들지 못했습니다. 위에 적힌 파일이 목록을 만든 뒤에 바뀌었으면 공개용 폴더를 새로 만드세요.")
     finally:
         listing.unlink()
+        removable.unlink()
         packing.unlink()
     return output / f"{name}.exe"
 

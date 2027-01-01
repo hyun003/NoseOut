@@ -22,6 +22,7 @@ from typing import Callable
 
 import numpy as np
 
+from . import parts
 from . import transcribe_helper as helper
 from .engine import ROOT, _ServerJob
 from .extractors import Stopped
@@ -29,7 +30,7 @@ from .media import SAMPLE_RATE, find
 
 log = logging.getLogger("noseout")
 
-ENGINE_FOLDER = ROOT / "vendor" / "transcribe" / "transcribe-0.6.0-windows-x86_64-cpu"
+ENGINE_FOLDER = parts.PARTS["engine"].home(ROOT)
 MODEL_FILE = ROOT / "models" / helper.MODEL[0]
 MODEL_NAME = "koasr-nano-450m-v5.1.3 q8_0 transcribe.cpp-0.6.0"      # 색인에 적어 두는 이름
 THREADS = 4

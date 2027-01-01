@@ -7,8 +7,8 @@ import threading
 import pytest
 import requests
 
-from noseout import engine, media, retries, services
-from noseout.indexer import ENGINE_DOUBT, EngineUnstable, Indexer
+from noseout import engine, media, parts, retries, services
+from noseout.indexer import ENGINE_DOUBT, EngineUnstable, Indexer, unread_without_tool
 from noseout.store import IndexStore
 from test_engine_loss import LOST, REAL_FILES_KILL, Lab, LabEngine, index, pictures, run_out
 from test_index_isolation import states
@@ -160,9 +160,33 @@ def test_videos_wait_for_the_missing_program_and_are_then_read(tmp_path, monkeyp
     report, found = index(tmp_path, root, Lab())
     assert found == {"talk.mp3": "failed", "b.txt": "done"} and "isn't installed" in str(report.results)
     assert index(tmp_path, root, Lab())[0].results == {}
-    monkeypatch.setattr(media, "ready", lambda: True, raising=False)
+    monkeypatch.setattr(media, "usable", lambda: True)
     monkeypatch.setattr(media, "probe", lambda source, should_stop=None: asked.append(source) or (0.0, False, False))
     assert index(tmp_path, root, Lab())[1] == {"talk.mp3": "skipped", "b.txt": "done"} and len(asked) == 1
+
+
+def test_a_recording_in_the_last_turn_is_not_left_out_when_the_program_arrives_just_then(tmp_path, monkeypatch):
+    """전에 끊겨 맨 끝 차례가 된 녹음도, 그 차례에 읽는 사이에 FFmpeg를 받으면 같은 작업에서 읽는다. 제 차례에 읽은 녹음은 색인에 적힌 대로
+    남는다: 받기가 끝난 뒤 앱이 찾아(stats.unread_media) 제 차례부터 읽는다."""
+    root, asked, arrived = folder_with(tmp_path, {"early.mp3": "sound", "talk.mp3": "sound", "b.txt": LONG}), [], []
+
+    def probe(source, should_stop=None):
+        asked.append(source.path[-9:])
+        if not arrived:
+            if source.path.endswith("talk.mp3"):
+                arrived.append(True)                                   # 없다고 안 바로 뒤에 받기가 끝난다
+            raise media.ExtractError(f"ffprobe {parts.NO_TOOL}")
+        return 0.0, False, False
+    monkeypatch.setattr(media, "usable", lambda: bool(arrived))
+    monkeypatch.setattr(media, "probe", probe)
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        indexer = Indexer(store, Lab())
+        indexer.sync([root], should_stop=lambda: True)
+        retries.mark(store, store.file_at(str(root / "talk.mp3"))[1][0])
+        report = indexer.sync([root])
+        assert states(store) == {"early.mp3": "failed", "talk.mp3": "skipped", "b.txt": "done"} and not report.left
+        assert asked == ["early.mp3", "\\talk.mp3", "\\talk.mp3"]
+        assert [path for _, path in unread_without_tool(store.db)] == [str(root / "early.mp3")]
 
 
 # 멈추거나 끄는 중에는 보내지 않는다

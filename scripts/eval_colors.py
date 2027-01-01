@@ -10,6 +10,7 @@
 
     python scripts/eval_colors.py pairs --split tune --photos 폴더 --sheet 그림.png          만든 짝을 한 장에 모아 보기
     python scripts/eval_colors.py measure --split tune --photos 폴더 --out 결과.json         견주기만
+    python scripts/eval_colors.py measure --split tune --lines --out 결과.json              선 색만 다른 꺾은선 그래프 24쌍(위의 다섯 종류와 따로 센다)
     python scripts/eval_colors.py files --split tune --photos 폴더 --work 폴더 --out 결과.json    PDF, 영상, 사진 파일로 만들어 앱과 같은 순서로 찾기 (ffmpeg 필요)
 """
 
@@ -35,7 +36,6 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts")]
 from eval_captures import _crop, _player, _resize, _viewer  # noqa: E402
 from noseout import captures, matching, media  # noqa: E402
 
-KINDS = ("상태판", "그래프", "지도", "표", "사진")
 PAIRS = 10                     # 종류마다. 그린 것의 마지막 둘과, 바뀐 곳의 차이가 25보다 작은 사진은 연한 색끼리다
 CLEAR, PALE = 30.0, (10.0, 22.0)        # Lab에서의 색 차이
 COLORS = {
@@ -250,6 +250,10 @@ def pairs(split: str, photos: Path | None) -> list[dict]:
                 two = photo(image, random.Random(f"colors-{split}-{path.stem}"))
             if two is not None and sum(pair["kind"] == "사진" for pair in out) < PAIRS:
                 out.append(dict(name=f"사진 {path.stem}", kind="사진", pale=False, images=list(two)))
+    return _measured(out)
+
+
+def _measured(out: list[dict]) -> list[dict]:
     for pair in out:
         a, b = (np.asarray(image, np.float64) for image in pair["images"])
         differs = np.abs(a - b).max(2) > 8
@@ -258,6 +262,67 @@ def pairs(split: str, photos: Path | None) -> list[dict]:
         if pair["kind"] == "사진":
             pair["pale"] = pair["difference"] < 25
     return out
+
+
+def lines(split: str, count: int = 24) -> list[dict]:
+    """꺾은선 그래프에서 선 하나의 색만 다른 짝. 셋 가운데 둘은 선이 바탕과 회색으로 같은 밝기라, 회색의 무늬만 보면 선이 보이지 않는다."""
+    out = []
+    for number in range(count):
+        rng = random.Random(f"lines-{split}-{number}")
+        size, same = rng.choice([(1000, 640), (1280, 720), (1400, 900)]), number % 3 > 0
+        w, h = size
+        width = ((2, 3, 4, 6, 9, 12, 16, 22) if split == "tune" else (3, 5, 7, 10, 14, 18, 24, 8))[number % 8]
+        grounds = {"tune": [(76, 76, 76), (48, 52, 60), (120, 124, 130), (160, 164, 170)], "confirm": [(64, 70, 66), (92, 92, 100), (135, 130, 124), (150, 156, 150)]}[split]
+        ground = rng.choice(grounds + ([] if same else [(255, 255, 255), (20, 24, 30), (200, 204, 208)]))      # 아주 밝거나 어두우면 밝기가 같은 다른 색이 없다
+        while True:
+            marks = [tuple(int(v) for v in rgb(color)) for color in rng.sample(COLORS[split], 2)]
+            if same:
+                marks = [as_gray(color, gray(ground)) for color in marks]
+            if np.linalg.norm(lab(marks[0]) - lab(marks[1])) > CLEAR:
+                break
+        seed, two = rng.random(), []
+        for mark in marks:
+            image = Image.new("RGB", size, (250, 251, 255) if split == "tune" else ground)
+            (_beside if split == "tune" else _across)(ImageDraw.Draw(image), random.Random(seed), w, h, ground, mark, width)
+            two.append(image)
+        out.append(dict(name=f"선 {number} {width}px{' 같은 밝기' if same else ''}", kind="선 (바탕과 같은 밝기)" if same else "선", pale=False, images=two))
+    return _measured(out)
+
+
+def _beside(draw, rng, w, h, ground, mark, width):
+    """왼쪽에 이름과 막대, 오른쪽에 바탕색을 칠한 칸과 꺾은선 하나."""
+    ink = (24, 44, 80)
+    draw.text((40, 24), f"{rng.choice(WORDS)} {rng.choice(WORDS)} {rng.randint(2001, 2030)}", ink, font(36, True))
+    for i in range(8):
+        y = 110 + i * (h - 150) // 8
+        draw.text((40, y), f"{rng.choice(WORDS)} {rng.randint(1, 99)}", ink, font(20))
+        draw.text((w * .19, y), f"{rng.randint(1, 99)}%", ink, font(20))
+        draw.rectangle((w * .27, y + 2, w * .27 + rng.random() * w * .24, y + 22), fill=(106, 122, 172))
+        draw.line((40, y + 36, w * .51, y + 36), (130, 155, 184), 2)
+    x0, y0, x1, y1 = w * .54, 80, w * .96, h * .92
+    draw.rectangle((x0, y0, x1, y1), fill=ground)
+    count = rng.randint(5, 12)
+    draw.line([(x0 + 25 + (x1 - x0 - 50) * i / (count - 1), rng.uniform(y0 + 40, y1 - 40)) for i in range(count)], fill=mark, width=width, joint="curve")
+
+
+def _across(draw, rng, w, h, ground, mark, width):
+    """바탕 전체에 눈금과 매끄러운 선 셋. 가운데 하나의 색이 뜻이고, 반은 범례에도 그 색이 있다."""
+    ink = (236, 238, 240) if gray(ground) < 128 else (26, 28, 32)
+    faint = tuple(int(g + (i - g) * .22) for g, i in zip(ground, ink))
+    draw.text((50, 20), f"{rng.choice(WORDS)} / {rng.choice(WORDS)} {rng.randint(1, 12)}", ink, font(30, True))
+    for i in range(7):
+        y = 90 + i * (h - 170) // 6
+        draw.line((90, y, w - 40, y), faint, 1)
+        draw.text((36, y - 12), str(rng.randint(10, 990)), ink, font(17))
+    for i in range(9):
+        draw.text((90 + i * (w - 180) // 8, h - 62), f"{rng.choice(WORDS)}", ink, font(17))
+    xs = np.linspace(95, w - 50, 160)
+    for color, thick in ((faint, 4), (mark, width), (tuple(int(g + (i - g) * .6) for g, i in zip(ground, ink)), 3)):
+        wave = sum(rng.uniform(.2, 1) * np.sin(xs / w * rng.uniform(3, 17) + rng.uniform(0, 6)) for _ in range(3))
+        draw.line(list(zip(xs, h * rng.uniform(.4, .6) - wave * h * .11)), fill=color, width=thick, joint="curve")
+    if rng.random() < .5:
+        draw.rectangle((w - 210, 30, w - 186, 54), fill=mark)
+        draw.text((w - 176, 28), rng.choice(WORDS), ink, font(20))
 
 
 # 찍은 것처럼 바꾸기
@@ -313,7 +378,7 @@ def compare_pair(pair: dict) -> list[dict]:
 def summary(rows: list[dict]) -> dict:
     """모양이 확실하게 맞은(0.80 이상) 캡처에서 센다. 많이 잘려 모양이 덜 맞은 것은 색을 견주지 않는다."""
     table = {}
-    for kind in (*KINDS, *CHANGES, "모두"):
+    for kind in (*dict.fromkeys(row["kind"] for row in rows), *CHANGES, "모두"):
         some = [row for row in rows if kind in (row["kind"], row["change"], "모두")]
         shaped = [row for row in some if row["score"] >= matching.SURE]
         clear, pale = ([row for row in shaped if row["pale"] == wanted] for wanted in (False, True))
@@ -425,12 +490,13 @@ def main() -> None:
     parser.add_argument("what", choices=["pairs", "measure", "files"])
     parser.add_argument("--split", choices=["tune", "confirm"], default="tune")
     parser.add_argument("--photos", type=Path)
+    parser.add_argument("--lines", action="store_true", help="다섯 종류 대신 선 색만 다른 꺾은선 그래프로")
     parser.add_argument("--work", type=Path, help="files: 시험용 파일을 잠깐 만들 폴더")
     parser.add_argument("--sheet", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 4) // 2 - 1))
     options = parser.parse_args()
-    made = pairs(options.split, options.photos)
+    made = lines(options.split) if options.lines else pairs(options.split, options.photos)
     if options.what == "pairs":
         print(collections.Counter(pair["kind"] for pair in made))
         return sheet(made, options.sheet)

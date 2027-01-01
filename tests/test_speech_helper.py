@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from noseout import media, speech, transcribe_helper as helper
+from noseout import media, parts as listed, speech, transcribe_helper as helper
 from noseout.extractors import Stopped
 
 RATE = media.SAMPLE_RATE
@@ -212,11 +212,12 @@ def test_oversized_request_ends_the_helper():
 
 
 def test_pinned_files_match_the_download_list():
-    """앱이 여는 파일과 내려받기 스크립트가 받는 파일이 같은 것이어야 한다."""
-    listed = json.loads((Path(__file__).parents[1] / "licenses" / "transcribe-download.json").read_text(encoding="utf-8"))
-    assert {f["file"]: (f["bytes"], f["sha256"]) for f in listed["engine"]["libraries"]} == helper.LIBRARIES
-    assert (listed["model"]["file"], listed["model"]["bytes"], listed["model"]["sha256"]) == helper.MODEL
-    assert listed["engine"]["folder"] == speech.ENGINE_FOLDER.name and listed["engine"]["version"] == helper.ENGINE_VERSION
+    """도우미가 여는 파일과 앱이 받는 파일이 같은 것이어야 한다."""
+    engine, model = listed.PARTS["engine"], listed.PARTS["model"]
+    assert {f.name: (f.size, f.sha256) for f in engine.files if f.opened} == helper.LIBRARIES
+    assert [(f.name, f.size, f.sha256) for f in model.files] == [helper.MODEL] and model.sha256 == helper.MODEL[2]
+    assert engine.home(speech.ROOT) == speech.ENGINE_FOLDER and engine.version == helper.ENGINE_VERSION
+    assert model.home(speech.ROOT) == speech.MODEL_FILE.parent
 
 
 @pytest.mark.skipif(bool(speech.missing()), reason="speech engine not in vendor/transcribe and models")
