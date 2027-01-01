@@ -17,8 +17,9 @@ from typing import Callable
 import requests
 
 from . import code as code_files
-from . import crawler, extractors, media, ocr, prompts, reading, rules, scope, search_text
+from . import crawler, extractors, image_sizing, media, ocr, original, prompts, reading, scope, search_text
 from .engine import Embedder, InputRejected, control
+from .original import Original
 from .store import IndexStore, signed64
 from .workdir import working_folder
 
@@ -441,26 +442,21 @@ class Indexer:
     def _scope(self) -> "Chosen | None":
         return self._chosen() if self._chosen else self._given
 
-    def _ready(self, file_id: int, path: str, kind: str, again: bool) -> bool:
-        """파일을 열기 바로 앞의 확인. 지금 고른 범위 밖이면 False, 없어졌거나 링크·정션으로 바뀌었으면 OSError. 색인이 아는 파일과 달라졌으면
-        새로 적고 처음부터 읽는다. `again`(엔진이 끊겨 다시 읽는 중)이면 적지도 읽지도 않고 다음 색인에 맡긴다."""
-        chosen = self._scope()
-        if chosen and not chosen.allows(path):
-            return False
-        if not scope.readable_file(path):
-            raise OSError("파일이 없거나 링크·정션으로 바뀌었습니다")
-        now = os.stat(path, follow_symlinks=False)
+    def _find(self, file_id: int, path: str, kind: str, last: bool) -> Original:
+        """지금 그 자리에 있는 파일(original.py). 색인의 기록과 달라졌으면 새로 적고 처음부터 읽는다. 엔진이 끊겨 다시 읽는 중(`last`)이면 적지도 읽지도 않는다:
+        앞에서 끊긴 뒤에 바뀐 것이라 아직 저장하는 중일 수 있고, 다음 색인이 새 파일로 읽는다."""
+        now = original.look(path)
         known = self.store.db.execute("SELECT size, mtime, inode FROM files WHERE id = ?", (file_id,)).fetchone()
-        if known != (now.st_size, now.st_mtime, signed64(now.st_ino)):
-            if again:
-                raise OSError("읽는 사이 파일이 바뀌었습니다")
-            self.store.upsert_file(path, kind, now.st_size, now.st_mtime, now.st_ino, now.st_dev)
+        if known != (now.size, now.mtime, now.inode):
+            if last:
+                raise original.Changed("읽는 사이 파일이 바뀌었습니다")
+            self.store.upsert_file(path, kind, now.size, now.mtime, now.inode, now.device)
             self.store.commit()
-        return True
+        return now
 
     def _index(self, file_id: int, path: str, kind: str) -> str | None:
-        """한 파일(긴 파일은 한 단계)을 읽는다. 색인이 사용자 파일을 여는 길은 여기뿐이고, 엔진이 끊겨 다시 읽을 때도 _ready부터 다시 지난다.
-        지금 고른 범위 밖이면 읽지 않고 None.
+        """한 파일(긴 파일은 한 단계)을 읽는다. 지금 고른 범위 밖이면 읽지 않고 None. 사용자 파일은 여기서 찾은 Original로만 연다: 읽는 함수마다
+        열 때 다시 확인하고, 그 사이 바뀌었으면 이번에 넣은 것을 되돌린다. 엔진이 끊겨 다시 읽을 때도 처음부터 다시 찾는다.
 
         읽다가 엔진이 끊기면 새로 띄워 앱의 시험 자료를 보내 본다(_check_engine). 사용자의 다른 파일은 열지도 보내지도 않는다.
         - 시험 자료도 안 되면 엔진 탓이다: 오류를 내고 색인을 멈춘다. 파일은 pending으로 남는다.
@@ -468,18 +464,20 @@ class Indexer:
         그래도 파일 탓으로 확정하지는 않는다: 시험 자료만 되는 엔진이 있을 수 있다. info의 tries(끊긴 횟수)를 보고 나중에 다시 읽는다."""
         first: Exception | None = None             # 이번에 처음 끊긴 오류
         while True:
+            chosen = self._scope()
+            if chosen and not chosen.allows(path):
+                return None
             try:
-                if not self._ready(file_id, path, kind, again=first is not None):
-                    return None
+                source = self._find(file_id, path, kind, last=first is not None)
             except OSError as error:
                 return f"retry later: {error}"
-            size, mtime, state = self.store.db.execute("SELECT size, mtime, state FROM files WHERE id = ?", (file_id,)).fetchone()
+            state = self.store.db.execute("SELECT state FROM files WHERE id = ?", (file_id,)).fetchone()[0]
             info, step = self.store.info(file_id), None
             if state == "partial":
                 step = (int(info["read_to"]), min(int(info["read_to"]) + self._step(kind), int(info["read_end"])))
-            self._note.begin(self.store.path, path, size, mtime)
+            self._note.begin(self.store.path, path, source.size, source.mtime)
             try:
-                return self._read(file_id, path, kind, step)
+                return self._read(file_id, source, kind, step)
             except requests.RequestException as error:
                 if error is self._start_error or self._launch is None or self._should_stop():
                     raise
@@ -573,7 +571,7 @@ class Indexer:
         report.results[note["path"]] = self._give_up(file_id, step, "the app closed while reading this file")
         self.store.commit()
 
-    def _read(self, file_id: int, path: str, kind: str, step: tuple[int, int] | None) -> str:
+    def _read(self, file_id: int, source: Original, kind: str, step: tuple[int, int] | None) -> str:
         """실제로 읽는다. 실패하면 이번에 넣은 구간을 되돌린다(검색에 반쪽짜리 파일이 남지 않게)."""
         try:
             if step is None:
@@ -581,17 +579,17 @@ class Indexer:
                 # 지우고 새로 넣으므로, 실패하면 rollback으로 이전 구간이 그대로 돌아온다.
                 self.store.clear_content(file_id)
             if kind in ("image", "screenshot"):
-                return self._image(file_id, path, kind)
+                return self._image(file_id, source, kind)
             if kind == "pdf":
-                return self._pdf(file_id, path, step)
+                return self._pdf(file_id, source, step)
             if kind == "doc":
-                return self._doc(file_id, path, step)
+                return self._doc(file_id, source, step)
             if kind == "audio":
-                return self._audio(file_id, path)
+                return self._audio(file_id, source)
             if kind == "video":
-                return self._video(file_id, path)
+                return self._video(file_id, source)
             if kind == "code":
-                return self._code(file_id, path)
+                return self._code(file_id, source)
             self.store.finish(file_id, "skipped", f"{kind}: not handled")
             return "skipped"
         except Exception as error:  # noqa: BLE001
@@ -633,17 +631,20 @@ class Indexer:
         self.store.finish(file_id, state, reason, info)
         return f"{state}: {reason}"
 
-    def _image(self, file_id: int, path: str, kind: str) -> str:
-        info = extractors.image_info(path)
+    def _image(self, file_id: int, source: Original, kind: str) -> str:
         budget = SCREENSHOT_BUDGET if kind == "screenshot" else PHOTO_BUDGET
-        vector = self._ask("image", lambda e: e.embed_image(path, budget))
+        with source.open() as file:
+            info = extractors.image_info(file)
+            picture = image_sizing.prepare(file, budget)
+            screen = ocr.readable(file) if kind == "screenshot" else None
+        vector = self._ask("image", lambda e: e.embed_image(picture, budget))
         self.store.add_segment(file_id, "image", "image", vector=vector)
         details = {"width": str(info.width), "height": str(info.height)}
         if info.taken:
             details["taken"] = info.taken
         if kind == "screenshot":
             # 화면 속 글자는 키워드 검색용(에러 코드, 이름을 그대로 찾게). 뜻은 그림 벡터만 (원본과 같음)
-            text = ocr.text_of_image(path)
+            text = ocr.text_of_image(screen)
             if text:
                 self.store.add_segment(file_id, "ocr", "text", excerpt=search_text.excerpt(text), text=text)
             details["ocr_chars"] = str(len(text))
@@ -652,19 +653,20 @@ class Indexer:
         self.store.finish(file_id, "done", info=details)
         return "done"
 
-    def _pdf(self, file_id: int, path: str, step: tuple[int, int] | None) -> str:
+    def _pdf(self, file_id: int, source: Original, step: tuple[int, int] | None) -> str:
         """BIG_PDF_PAGES쪽 이하 PDF는 한 번에, 더 긴 PDF는 처음 PDF_STEP쪽을 읽고 partial로 남긴다."""
         with working_folder("pdf", self.store.path.parent) as render_to:
             start, stop = step or (0, PDF_STEP)
-            pages, total, title = extractors.pdf_pages(path, render_to, start, stop, cancelled=self._cancelled)
-            if step is None and PDF_STEP < total <= BIG_PDF_PAGES:   # 짧은 PDF: 나머지도 지금
-                pages += extractors.pdf_pages(path, render_to, PDF_STEP, total, cancelled=self._cancelled)[0]
+            with source.open() as file:
+                pages, total, title = extractors.pdf_pages(file, render_to, start, stop, cancelled=self._cancelled)
+                if step is None and PDF_STEP < total <= BIG_PDF_PAGES:   # 짧은 PDF: 나머지도 지금
+                    pages += extractors.pdf_pages(file, render_to, PDF_STEP, total, cancelled=self._cancelled)[0]
             if not pages and step is None:
                 self.store.finish(file_id, "skipped", "no pages")
                 return "skipped: no pages"
             end = min(total, extractors.MAX_PAGES)
             read_to = pages[-1].number if pages else end
-            title = title or Path(path).stem
+            title = title or Path(source.path).stem
             text_pages = [p for p in pages if p.image_path is None]
             worded = [p for p in text_pages if search_text.has_words(p.text)]
             vectors = self._embed_texts([prompts.document(p.text[: extractors.PAGE_TEXT_LIMIT], title) for p in worded])
@@ -691,10 +693,11 @@ class Indexer:
                                      f"{len(pages)} pages, {len(image_pages)} as images"
                                      + (f", {read_by_ocr} read by OCR" if read_by_ocr else ""))
 
-    def _doc(self, file_id: int, path: str, step: tuple[int, int] | None) -> str:
+    def _doc(self, file_id: int, source: Original, step: tuple[int, int] | None) -> str:
         """문서는 처음 DOC_STEP 청크를 읽고, 더 길면 partial로 남긴다. 청크는 매번 같은 규칙으로 자르므로
         다음 단계는 멈춘 자리에서 이어진다."""
-        text = extractors.read_text(path)
+        with source.open() as file:
+            text = extractors.read_text(file)
         pieces = extractors.chunks(text)
         if not pieces and step is None:
             self.store.finish(file_id, "skipped", "no text")
@@ -702,7 +705,7 @@ class Indexer:
         end = min(len(pieces), extractors.MAX_CHUNKS)
         start, stop = step or (0, DOC_STEP)
         stop = min(stop, end)
-        title = Path(path).stem
+        title = Path(source.path).stem
         worded = [i for i in range(start, stop) if search_text.has_words(pieces[i])]
         vectors = self._embed_texts([prompts.document(pieces[i], title) for i in worded])
         by_index = dict(zip(worded, vectors))
@@ -714,11 +717,11 @@ class Indexer:
         summary = f"{stop - start} chunks" + (f", {keyword_only} keywords only" if keyword_only else "")
         return self._finish_step(file_id, info, stop, end, f"chunks {start + 1}-{stop} of {end}", summary)
 
-    def _audio(self, file_id: int, path: str) -> str:
+    def _audio(self, file_id: int, source: Original) -> str:
         """30초 창마다 벡터 하나. 검색 결과는 그 창의 시작 초를 가리킨다."""
         with working_folder("audio", self.store.path.parent) as folder:
-            duration, has_audio, _ = media.probe(path, self._should_stop)
-            count, end = self._sound(file_id, path, folder, duration) if has_audio else (0, 0.0)
+            duration, has_audio, _ = media.probe(source, self._should_stop)
+            count, end = self._sound(file_id, source, folder, duration) if has_audio else (0, 0.0)
             if not count:
                 self.store.finish(file_id, "skipped", "silent or shorter than 2 s")
                 return "skipped: silent or too short"
@@ -726,14 +729,14 @@ class Indexer:
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}"})
             return f"done: {count} windows, {int(duration)} s"
 
-    def _video(self, file_id: int, path: str) -> str:
+    def _video(self, file_id: int, source: Original) -> str:
         """장면마다 프레임 하나(70토큰)와 소리 30초 창들. 검색 결과는 그 장면·구간의 시작 초를 가리킨다."""
         with working_folder("video", self.store.path.parent) as folder:
-            frames, duration, has_audio = media.keyframes(path, folder, should_stop=self._should_stop)
+            frames, duration, has_audio = media.keyframes(source, folder, should_stop=self._should_stop)
             for frame in frames:
                 self.store.add_segment(file_id, "frame", "image", loc=frame.start, loc_end=frame.end,
                                        vector=self._ask("image", lambda e: e.embed_image(frame.path, FRAME_BUDGET)))
-            sound = self._sound(file_id, path, folder, duration)[0] if has_audio else 0
+            sound = self._sound(file_id, source, folder, duration)[0] if has_audio else 0
             if not frames and not sound:
                 self.store.finish(file_id, "skipped", "no frames or sound")
                 return "skipped: no frames or sound"
@@ -741,19 +744,20 @@ class Indexer:
                                                      "sound_windows": str(sound)})
             return f"done: {len(frames)} frames, {sound} sound windows, {int(duration)} s"
 
-    def _sound(self, file_id: int, path: str, folder: Path, duration: float) -> tuple[int, float]:
+    def _sound(self, file_id: int, source: Original, folder: Path, duration: float) -> tuple[int, float]:
         """30초 창을 하나씩 만들어 벡터로 바꾸고 지운다. (창의 수, 마지막 창의 끝)"""
         count, end = 0, 0.0
-        for piece in media.audio_windows(path, folder, duration, should_stop=self._should_stop):
+        for piece in media.audio_windows(source, folder, duration, should_stop=self._should_stop):
             self.store.add_segment(file_id, "audio", "audio", loc=piece.start, loc_end=piece.end,
                                    vector=self._ask("audio", lambda e: e.embed_audio(piece.path)))
             count, end = count + 1, piece.end
         return count, end
 
-    def _code(self, file_id: int, path: str) -> str:
+    def _code(self, file_id: int, source: Original) -> str:
         """코드 파일의 줄 묶음(노트북은 셀 묶음)마다 벡터 하나. 제목은 저장소 기준 경로 (원본 Indexer.code).
         loc·loc_end는 묶음의 첫·마지막 줄(셀)이라 결과가 그 줄에서 열린다."""
-        found = code_files.read(path)
+        with source.open() as file:
+            found = code_files.read(file)
         if not found.pieces:
             self.store.finish(file_id, "skipped", "no code")
             return "skipped: no code"

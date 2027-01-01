@@ -1,0 +1,169 @@
+"""확인한 파일과 실제로 읽는 파일이 다를 수 없다. 확인을 마친 뒤, 읽기 바로 앞에서 그 자리를 바꾸고 엔진이 무엇을 받았는지로 판정한다
+(모델·ffmpeg 없이). 원래 파일은 ORANGE(어두운 그림, 작은 소리), 그 자리에 들어온 파일은 LEMON(밝은 그림, 큰 소리)이다."""
+
+import io
+import os
+import subprocess
+import sys
+import wave
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from noseout import media, ocr
+from noseout.indexer import Indexer
+from noseout.reading import ReadingNote
+from noseout.store import IndexStore
+from test_code_search import git
+from test_review_fixes import FakeEmbedder, wrap, write_text_pdf
+
+pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows 경로와 정션을 쓴다")
+KINDS = {"text": ".txt", "docx": ".docx", "pdf": ".pdf", "image": ".png", "screenshot": ".png", "recording": ".wav", "video": ".mp4", "code": ".py"}
+TOOL = """
+import sys
+args = sys.argv[1:]
+source = args[args.index("-i") + 1] if "-i" in args else args[-1]
+data = (sys.stdin.buffer if source == "fd:" else open(source, "rb")).read()
+new = b"LEMON" in data
+if "-show_entries" in args:
+    print("codec_type=audio\\nduration=9" + ("\\ncodec_type=video" if b"video" in data else ""))
+elif args[-1] == "-":
+    sys.stdout.buffer.write((b"\\x00\\x40" if new else b"\\x00\\x10") * 16000 * 9)
+else:
+    from PIL import Image
+    Image.new("L", (64, 48), 220 if new else 40).save(args[-1] % 1)
+"""
+
+
+def write(path: Path, kind: str, word: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    words = f"{word} maintenance report. " * (20 if word == "ORANGE" else 31)
+    if kind in ("image", "screenshot"):
+        from PIL import Image
+
+        Image.new("L", (400, 300) if word == "ORANGE" else (640, 360), 40 if word == "ORANGE" else 220).save(path)
+    elif kind == "pdf":
+        write_text_pdf(path, [wrap(words)], word)
+    elif kind == "docx":
+        import docx
+
+        document = docx.Document()
+        document.add_paragraph(words)
+        document.save(path)
+    elif kind == "code":
+        path.write_text(f"def {word}():\n    return '{word} total'\n" * (8 if word == "ORANGE" else 12), encoding="utf-8")
+    else:
+        path.write_text(f"{kind} {words}", encoding="utf-8")
+
+
+class Engine(FakeEmbedder):
+    """받은 것이 어느 파일의 내용인지 적는다."""
+
+    def __init__(self):
+        super().__init__()
+        self.got: list[str] = []
+
+    def embed_texts(self, texts):
+        self.got += [word for text in texts for word in ("ORANGE", "LEMON") if word in text]
+        return super().embed_texts(texts)
+
+    def embed_image(self, picture, budget=280):
+        from PIL import Image
+
+        with Image.open(io.BytesIO(picture) if isinstance(picture, bytes) else picture) as image:
+            self.got.append("LEMON" if np.asarray(image.convert("L")).mean() > 128 else "ORANGE")
+        return self._unit()
+
+    def embed_audio(self, path):
+        with wave.open(path) as sound:
+            self.got.append("LEMON" if np.frombuffer(sound.readframes(100), "<i2").max() > 8000 else "ORANGE")
+        return self._unit()
+
+
+def change(file: Path, kind: str, how: str) -> None:
+    """그 자리에 다른 파일이 들어온다. 크기와 시각까지 달라지는 것도, 시각이 같은 것도 있다."""
+    before = file.stat()
+    if how == "junction":                            # 상위 폴더가 다른 폴더를 가리킨다
+        elsewhere = file.parents[2] / "elsewhere"
+        write(elsewhere / file.name, kind, "LEMON")
+        file.parent.rename(file.parents[2] / "moved")
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(file.parent), str(elsewhere)], capture_output=True)
+        assert made.returncode == 0
+    elif how == "recreated":                         # 지우고 같은 이름으로 새로 만든다
+        file.unlink()
+        write(file, kind, "LEMON")
+        os.utime(file, ns=(before.st_atime_ns, before.st_mtime_ns))
+    else:
+        write(file, kind, "LEMON")
+
+
+@pytest.fixture
+def tools(monkeypatch):
+    """ffprobe·ffmpeg 자리에서 도는 작은 프로그램. 받은 파일에 무엇이 적혔는지에 따라 다른 소리와 장면을 낸다."""
+    real = subprocess.Popen
+    monkeypatch.setattr(media, "_tool", lambda name: name)
+    monkeypatch.setattr(media, "_takes_open_files", lambda tool: True, raising=False)
+    monkeypatch.setattr(media.subprocess, "Popen", lambda args, **options: real(
+        [sys.executable, "-c", TOOL, *args[1:]] if args[0] in ("ffprobe", "ffmpeg") else args, **options))
+    monkeypatch.setattr(ocr, "text_of_image", lambda source: "")
+
+
+def check(store, engine, file: Path) -> None:
+    """엔진이 받은 것은 모두 색인에 적힌 그 파일의 내용이다."""
+    size, state = store.db.execute("SELECT size, state FROM files").fetchone()
+    pieces = store.db.execute("SELECT count(*) FROM segments WHERE kind != 'name'").fetchone()[0]
+    if state == "done":
+        assert size == file.stat().st_size and not file.parent.is_junction() and engine.got and set(engine.got) == {"LEMON"}
+    else:
+        assert state == "pending" and not pieces and "LEMON" not in engine.got
+
+
+@pytest.mark.parametrize("how", ["junction", "recreated", "saved"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_what_is_read_is_what_was_checked(tmp_path, tools, kind, how):
+    if kind == "code" and git("init", "-q", cwd=tmp_path).returncode != 0:
+        pytest.skip("git init failed")
+    root = tmp_path / "chosen"
+    file = root / "sub" / (("Screenshot 1" if kind == "screenshot" else "plain") + KINDS[kind])
+    write(file, kind, "ORANGE")
+    changed = []
+
+    class Note(ReadingNote):                         # 확인을 모두 마치고 '지금 읽는 파일'을 적은 바로 뒤
+        def begin(self, *args):
+            super().begin(*args)
+            if not changed:
+                changed.append(change(file, kind, how))
+
+    engine = Engine()
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        report = Indexer(store, engine, code=kind == "code", note=Note()).sync([root])
+        assert changed and report.results[str(file)].startswith("retry later") and engine.got == []
+        check(store, engine, file)
+        Indexer(store, engine, code=kind == "code").sync([root])       # 다음 색인이 지금 모습대로 맞춘다
+        if how == "junction":
+            assert store.db.execute("SELECT count(*) FROM files").fetchone()[0] == 0 and engine.got == []
+        else:
+            check(store, engine, file)
+            assert store.db.execute("SELECT state FROM files").fetchone() == ("done",)
+
+
+@pytest.mark.parametrize("how", ["junction", "recreated", "saved"])
+@pytest.mark.parametrize("kind", ["recording", "video"])
+def test_recording_that_changes_between_two_looks_at_it(tmp_path, tools, monkeypatch, kind, how):
+    """길이를 잰 뒤 소리를 풀기 전: 프로그램을 띄울 때마다 새로 확인한다."""
+    file, changed, real = tmp_path / "chosen" / "sub" / f"plain{KINDS[kind]}", [], media.probe
+    write(file, kind, "ORANGE")
+
+    def probe(*args, **options):
+        answer = real(*args, **options)
+        if not changed:
+            changed.append(change(file, kind, how))
+        return answer
+
+    monkeypatch.setattr(media, "probe", probe)
+    engine = Engine()
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, engine).sync([tmp_path / "chosen"])
+        assert changed
+        check(store, engine, file)

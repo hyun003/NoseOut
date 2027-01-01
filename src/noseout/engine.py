@@ -241,9 +241,9 @@ class Embedder:
         """프롬프트가 이미 붙은 텍스트들 → (N, 768). 토큰 id로 보내므로 길이 상한이 여기서 정해진다."""
         return self._embed_or_reject(lambda: self._embed([self.tokens(text) for text in texts]), lambda: ["ok"])
 
-    def embed_image(self, path: str, budget: int = 280) -> np.ndarray:
-        png = image_sizing.prepare(path, budget)
-        return self._media(png, _probe_image)
+    def embed_image(self, source: "str | image_sizing.Prepared", budget: int = 280) -> np.ndarray:
+        """그림 파일, 또는 이미 줄여 둔 그림(image_sizing.prepare)."""
+        return self._media(image_sizing.prepare(source, budget), _probe_image)
 
     def embed_audio(self, path: str) -> np.ndarray:
         return self._media(_first_seconds(path, AUDIO_SECONDS), _probe_audio)

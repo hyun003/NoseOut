@@ -10,6 +10,7 @@ import pytest
 import requests
 
 from noseout import indexer, media, reading, services
+from noseout.extractors import name_of
 from noseout.indexer import DOC_STEP, ENGINE_DOUBT, EngineUnstable, Indexer
 from noseout.store import IndexStore
 from test_index_isolation import states
@@ -48,7 +49,7 @@ class LabEngine(FakeEmbedder):
         return super().embed_texts(texts)
 
     def embed_image(self, path, budget=280):
-        self._take("image", Path(path).name)
+        self._take("image", Path(name_of(path)).name)
         return super().embed_image(path, budget)
 
     def close(self):
@@ -428,7 +429,7 @@ def die_while_reading(tmp_path, root, name):
         from noseout.store import IndexStore
         from test_review_fixes import FakeEmbedder
         real = extractors.read_text
-        extractors.read_text = lambda path: os._exit(9) if path.endswith({name!r}) else real(path)
+        extractors.read_text = lambda file: os._exit(9) if file.name.endswith({name!r}) else real(file)
         Indexer(IndexStore({str(tmp_path / "index.sqlite")!r}), FakeEmbedder()).sync([{str(root)!r}])
     """
     assert subprocess.run([sys.executable, "-c", textwrap.dedent(code)], timeout=60).returncode == 9
