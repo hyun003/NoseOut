@@ -58,6 +58,44 @@ def test_long_cells_keep_their_lines_and_are_not_repeated(tmp_path):
     assert both(tmp_path, [[Table([[Cell([long, "끝"], rows=2), "1"], ["2"]])]]) == f"{long}\n끝\t1\n2"
 
 
+def seen(text: str) -> str:
+    """색인과 미리보기에 들어가는 글."""
+    return "\n".join(extractors.chunks(text))
+
+
+def test_empty_cells_show_which_column_a_value_is_in(tmp_path):
+    def table(*rows):
+        return seen(both(tmp_path, [[Table([["항목", "지난달 쓴 돈", "이번 달 쓴 돈"], *rows])]]))
+
+    assert table(["교통비", "", "삼만원"]) == "항목 | 지난달 쓴 돈 | 이번 달 쓴 돈\n교통비 | | 삼만원"
+    assert table(["교통비", "삼만원", ""]) == "항목 | 지난달 쓴 돈 | 이번 달 쓴 돈\n교통비 | 삼만원 |"
+    assert table(["교통비", "만원", "삼만원"]) == "항목 지난달 쓴 돈 이번 달 쓴 돈\n교통비 만원 삼만원"          # 빈 칸이 없으면 전과 같다
+    assert seen(both(tmp_path, [[Table([["연필", "", "구천원"], ["공책", "이천원", ""]])]])) == "연필 | | 구천원\n공책 | 이천원 |"
+
+
+def test_merged_cells_keep_the_columns_in_line(tmp_path):
+    rows = [[Cell("항목", rows=2), Cell("금액", columns=2), Cell("비고", rows=2)], ["지난달", "이번 달"], ["교통비", "", "삼만원", ""],
+            [Cell("식비", rows=2), "만원", "", "점심"], ["", "이만원", "저녁"], ["합계", Cell("육만원", columns=2), ""],
+            [Cell("위와 같이 신청하며 아래의 내용에 모두 동의합니다.", columns=4)]]
+    assert seen(both(tmp_path, [[Table(rows)]])) == (
+        "항목 | 금액 | 금액 | 비고\n항목 | 지난달 | 이번 달 | 비고\n교통비 | | 삼만원 |\n식비 | 만원 | | 점심\n식비 | | 이만원 | 저녁\n"
+        "합계 | 육만원 | 육만원 |\n위와 같이 신청하며 아래의 내용에 모두 동의합니다.")
+    # 위의 긴 글이 걸친 줄에서도 열이 맞는다
+    long = "가" * (hangul.LABEL + 1)
+    assert both(tmp_path, [[Table([[Cell(long, rows=2), "", "1"], ["2", ""]])]]) == f"{long} | | 1\n| 2 |"
+
+
+def test_empty_cells_for_looks_do_not_litter_the_text(tmp_path):
+    """모양을 내려고 비운 칸과 아직 쓰지 않은 서식에서는 |가 늘어서지 않는다."""
+    assert both(tmp_path, [[Table([["붙임 1", "", "행사 개요"]])], [Table([["", ""], ["", ""]])], "끝"]) == "붙임 1\t행사 개요\n\n끝"
+    assert both(tmp_path, [[Table([["성명", "", "연락처", ""], [Cell("주소", columns=2), Cell("", columns=2)], ["", "", "", ""]])]]) == \
+        "성명 | 연락처\n주소 |"
+    days = [["일", "월", "화", "수", "목", "금", "토"], ["", "", "", "1", "2", "3", "4"], ["5", "", "", "", "", "", ""]]
+    assert both(tmp_path, [[Table(days)]]) == "일 | 월 | 화 | 수 | 목 | 금 | 토\n| | | 1 | 2 | 3 | 4\n5 |"
+    grid = [["구분", *map(str, range(1, 25))], *[[f"{i}호기", *[""] * 24] for i in range(1, 9)]]
+    assert both(tmp_path, [[Table(grid)]]).split("\n")[1:] == [f"{i}호기 |" for i in range(1, 9)]
+
+
 def test_tables_and_boxes_inside_each_other(tmp_path):
     inner = Table([["안쪽 이름", "안쪽 값"]])
     assert both(tmp_path, [["상자 앞 문장", Part("box", ["상자 글", [inner]])], [Table([["바깥", [[inner]]]])]]) == \
@@ -120,6 +158,8 @@ def test_blocked_hwp_is_not_opened(tmp_path, flags, reason):
         hangul.read(str(write_hwp(tmp_path / "a.hwp", ["본문"], flags=flags)))
     text, note = hangul.read(str(write_hwp(tmp_path / "a.hwp", ["본문"], flags=flags, preview="<이름><값>\r\n머리 글\r\n")))
     assert (text, note) == ("이름\t값\n머리 글", hangul.PREVIEW[reason])
+    path = write_hwp(tmp_path / "a.hwp", ["본문"], flags=flags, preview="<항목><전월><금월>\r\n<교통비><><삼만원>\r\n<끝>")
+    assert hangul.read(str(path))[0] == "항목 | 전월 | 금월\n교통비 | | 삼만원\n끝"
 
 
 def test_locked_hwpx_is_not_opened(tmp_path):
@@ -273,6 +313,17 @@ def test_merged_cells_cannot_multiply_the_text(tmp_path, monkeypatch):
                    for i in range(3000))
     text, _, peak = measured(write_hwpx(tmp_path / "a.hwpx", xml=f'<s xmlns="u"><p><tbl>{rows}</tbl></p></s>'))
     assert len(text) < 500_000 and peak < 30 << 20
+
+
+def test_empty_cells_cannot_multiply_the_text(tmp_path):
+    """글 한 칸마다 줄과 열이 하나씩 느는 표, 모두 비운 표."""
+    cells = "".join(f'<tc><cellAddr rowAddr="{i}" colAddr="{i}"/><cellSpan rowSpan="9" colSpan="99999"/><subList><p><t>가</t></p></subList></tc>'
+                    for i in range(20_000))
+    text, _, peak = measured(write_hwpx(tmp_path / "a.hwpx", xml=f'<s xmlns="u"><p><tbl>{cells}</tbl></p></s>'))
+    assert text.count("가") >= 20_000 and len(text) < 500_000 and peak < 60 << 20
+    cells = "".join(f'<tc><cellAddr rowAddr="{i >> 6}" colAddr="{i & 63}"/></tc>' for i in range(60_000))
+    text, _, peak = measured(write_hwpx(tmp_path / "a.hwpx", xml=f'<s xmlns="u"><p><t>앞</t><tbl>{cells}</tbl></p></s>'))
+    assert text == "앞" and peak < 60 << 20
 
 
 def test_document_type_and_outside_things_are_refused(tmp_path):
