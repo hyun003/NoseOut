@@ -8,6 +8,7 @@ mtmd는 범위를 벗어난 이미지만 다시 줄이지만, 기준 구현(tran
 from __future__ import annotations
 
 import io
+from typing import BinaryIO
 
 from PIL import Image, ImageOps
 
@@ -35,17 +36,27 @@ def target_size(height: int, width: int, budget: int) -> tuple[int, int] | None:
     return target_h, target_w
 
 
-def prepare(path: str, budget: int) -> bytes:
-    """이미지를 RGB로 읽어 EXIF 방향을 적용하고 `budget`에 맞게 줄인 뒤 무손실 PNG 바이트로 돌려준다."""
+class Prepared(bytes):
+    """모델에 보낼 크기로 줄인 그림(PNG). 원본 파일은 이미 닫았고 `name`은 어느 파일의 것인지 알리는 데만 쓴다."""
+    name: str = ""
+
+
+def prepare(source: str | BinaryIO | Prepared, budget: int) -> Prepared:
+    """이미지(경로 또는 연 파일)를 RGB로 읽어 EXIF 방향을 적용하고 `budget`에 맞게 줄인 뒤 무손실 PNG 바이트로 돌려준다."""
+    if isinstance(source, Prepared):
+        return source
     if budget not in BUDGETS:
         raise ValueError(f"budget must be one of {BUDGETS}")
-    with Image.open(path) as image:
+    name = str(getattr(source, "name", source))
+    with Image.open(source) as image:
         image = ImageOps.exif_transpose(image).convert("RGB")
         size = target_size(image.height, image.width, budget)
         if size is None:
-            raise ValueError(f"image too thin to embed: {path}")
+            raise ValueError(f"image too thin to embed: {name}")
         if size != (image.height, image.width):
             image = image.resize((size[1], size[0]), Image.Resampling.BICUBIC)
         out = io.BytesIO()
         image.save(out, format="PNG", compress_level=1)
-        return out.getvalue()
+    picture = Prepared(out.getvalue())
+    picture.name = name
+    return picture

@@ -36,6 +36,8 @@ class CrawlResult:
 
 def root_problem(root: str | Path) -> str | None:
     """고른 폴더를 색인할 수 없는 이유, 없으면 None. crawl과 UI(폴더 고를 때)가 같은 검사를 쓴다."""
+    if not scope.storable(str(root)):
+        return f"cannot store the name of {scope.printable(str(root))}"
     root = Path(root)
     # 고른 폴더 자체가 링크·정션이면 다른 곳을 가리킬 수 있다: 따라가지 않는다
     try:
@@ -55,7 +57,9 @@ def file_problem(path: str | Path) -> str | None:
     """이름 결과에서 '내용 분석'으로 하나씩 고른 파일을 AI가 읽어도 되는지(2026-10-14). 그 파일만 승인하고 부모 폴더는 승인하지
     않는다. 폴더 색인과 같은 안전 규칙(링크·정션, 숨김, 비밀 파일, 시스템·개발 폴더, 클라우드 전용 파일, 지원 종류)을 쓴다.
     사용자 폴더 전체·드라이브 루트 바로 아래의 파일도 사용자가 그 파일을 직접 골랐으면 허용한다(폴더 전체 금지 규칙은 그대로).
-    돌려주는 값: None | missing | link | folder | hidden | secret | unsupported | system | developer | cloud"""
+    돌려주는 값: None | name | missing | link | folder | hidden | secret | unsupported | system | developer | cloud"""
+    if not scope.storable(str(path)):
+        return "name"
     path = Path(os.path.abspath(path))
     try:
         st = os.lstat(path)
@@ -175,7 +179,7 @@ def _visit(path: Path, st: os.stat_result, root: Path, in_project: bool, result:
         return
     if verdict != "index":
         return
-    if code and rules.extension(path.name) in ("ts", "mts") and rules.is_mpeg_ts(path):
+    if code and rules.extension(path.name) in ("ts", "mts") and not rules.is_placeholder(st) and rules.is_mpeg_ts(path):
         return  # 영상(MPEG-TS)이지 TypeScript가 아니다
     if not code and in_project and detail != "screenshot":
         result.skipped[str(path)] = "inside a code project"

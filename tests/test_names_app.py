@@ -320,7 +320,8 @@ def test_search_refresh_sees_only_committed_files(qt, tmp_path, test_data):
     writer = IndexStore(db)
     indexer = Indexer(writer, FakeEmbedder())
     writer.db.execute("BEGIN")
-    file_id = writer.upsert_file(str(root / "new.md"), "doc", 1, 1.0, 1, 1)
+    found = os.stat(root / "new.md")
+    file_id = writer.upsert_file(str(root / "new.md"), "doc", found.st_size, found.st_mtime, found.st_ino, found.st_dev)
     indexer._index(file_id, str(root / "new.md"), "doc")     # 아직 커밋하지 않음
     search.refresh()
     assert len(search.searcher.row_file) == before

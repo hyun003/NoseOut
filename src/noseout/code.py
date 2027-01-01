@@ -15,9 +15,10 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 from . import rules
-from .extractors import ExtractError, LeftOut
+from .extractors import ExtractError, LeftOut, name_of, opened
 
 PREFIX = "code:"        # 원본 CodeQuery.prefix: 이 접두사로 시작하는 검색만 코드 색인을 본다
 
@@ -52,10 +53,11 @@ class CodeFile:
     cells: int | None     # 노트북의 셀 수, 그 밖에는 None
 
 
-def read(path: str) -> CodeFile:
-    """파일 하나. 바이너리·비밀 키·생성된 코드·압축된 코드는 LeftOut(건너뜀)으로 알린다."""
-    with open(path, "rb") as f:
-        data = f.read(rules.MAX_NOTEBOOK_BYTES + 1)
+def read(source: str | BinaryIO) -> CodeFile:
+    """파일 하나(경로 또는 연 파일). 바이너리·비밀 키·생성된 코드·압축된 코드는 LeftOut(건너뜀)으로 알린다."""
+    with opened(source) as file:
+        data = file.read(rules.MAX_NOTEBOOK_BYTES + 1)
+    path = name_of(source)
     repo, title = place(path)
     if rules.extension(os.path.basename(path)) == "ipynb":
         cells = notebook_cells(data)

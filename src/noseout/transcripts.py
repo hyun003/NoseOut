@@ -2,7 +2,8 @@
 
 - 기존 색인은 다시 읽지 않는다: 상태가 'done'인 영상·녹음에 문장만 더한다.
 - 30초 이하 조각마다 문장과 어디까지 했는지를 한 트랜잭션으로 넣는다. 어디서 끊겨도 다음에 그 조각부터 이어진다.
-- 조각 앞에서마다 파일이 그대로인지 본다. 지워지거나 바뀌었으면 그만두고, 바뀐 파일은 색인이 다시 읽은 뒤 처음부터 받아쓴다.
+- 조각 앞에서마다, 그리고 문장을 넣기 직전과 다 했다고 적기 직전에 파일이 그대로인지 본다. 지워지거나 바뀌었으면 그만두고, 바뀐
+  파일은 색인이 다시 읽은 뒤 처음부터 받아쓴다.
 - 파일 탓에 안 되는 것은 실패로 적고 그 파일이 바뀔 때까지 다시 하지 않는다. 엔진 탓이면 아무 파일도 실패로 적지 않고 멈춘다.
 문장과 파일 이름은 로그에 남기지 않는다.
 """
@@ -10,7 +11,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -19,11 +19,12 @@ from typing import Callable
 import numpy as np
 import requests
 
-from . import media, prompts, rules, scope, search_text, speech
+from . import media, original, prompts, search_text, speech
 from .engine import InputRejected
 from .extractors import ExtractError, Stopped
 from .indexer import priority
-from .store import CURRENT_TRANSCRIPTS, IndexStore, signed64
+from .original import Original
+from .store import CURRENT_TRANSCRIPTS, IndexStore
 
 log = logging.getLogger("noseout")
 
@@ -103,9 +104,10 @@ def counts(store, allowed: Callable[[str], bool] = lambda path: True) -> dict:
 class _File:
     id: int
     path: str
+    source: Original | None = None                # 색인이 본 그 파일. 소리는 이것으로만 연다
     read_to: float = 0.0
     duration: float = 0.0
-    tail: list = field(default_factory=list)      # 앞 조각의 마지막 문장: 다음 조각에서 이어질 수 있다
+    tail: list = field(default_factory=list)      # 앞 조각의 마지막 문장 (통째로 한 단어처럼): 다음 조각에서 이어질 수 있다
     tail_line: int | None = None
     before: list = field(default_factory=list)    # 바로 앞 문장의 글 (되풀이 거르기)
     skips: int = 0
@@ -151,6 +153,12 @@ class Transcriber:
         if close:
             close()
 
+    def interrupt(self) -> None:
+        """다른 스레드에서, should_stop이 참이 된 뒤에 부른다. 글 엔진의 답을 기다리는 중이면 엔진을 닫아 바로 풀려나게 한다(소리 엔진은
+        기다리는 동안 should_stop을 스스로 본다). 받아쓰는 쪽은 엔진을 띄운 뒤에 should_stop을 다시 보고, 닫힌 엔진에서 난 오류는
+        중지로 다루므로 어느 순간에 불려도 된다."""
+        self._drop("text")
+
     # 파일 하나
 
     def _file(self, file: _File, number: int, total: int) -> str:
@@ -159,10 +167,11 @@ class Transcriber:
             if not self._unchanged(file):
                 return "later"
             known = self.store.transcript(file.id)
+            duration, has_audio, _ = media.probe(file.source, self._stop)      # 이어서 할 때도: 어떤 형식으로 열지 여기서 정해진다
             if known:
                 file.read_to, file.duration = known[1:]
+                self._recall(file)
             else:
-                duration, has_audio, _ = media.probe(file.path, self._stop)
                 self.store.begin_transcript(file.id, speech.MODEL_NAME, duration)
                 file.duration = duration
                 if not has_audio:
@@ -174,7 +183,8 @@ class Transcriber:
                     raise Stopped
                 if not self._unchanged(file):
                     return "later"
-                self._chunk(file, samples)
+                if not self._chunk(file, samples):
+                    return "later"
                 if file.skips >= SKIPS:
                     return self._finish(file, "failed", "the speech engine kept stopping on this file")
                 self._progress(Progress(number, total, file.path, file.read_to, file.duration))
@@ -190,6 +200,9 @@ class Transcriber:
             return "later"
 
     def _finish(self, file: _File, state: str, detail: str | None) -> str:
+        if not self._unchanged(file):                    # 마지막 조각을 받아쓰는 사이 지워졌거나 바뀌었다
+            self.store.db.rollback()
+            return "later"
         if self.store.transcript(file.id) is None:       # 길이도 읽지 못했다
             self.store.begin_transcript(file.id, speech.MODEL_NAME, file.duration)
         self.store.set_transcript(file.id, state, file.read_to, detail)
@@ -198,18 +211,22 @@ class Transcriber:
 
     def _unchanged(self, file: _File) -> bool:
         """색인이 본 그 파일인가. 링크가 되었거나, 지워졌거나, 바뀌었거나, 클라우드로 올라가 PC에 없으면 열지 않는다(내려받게 된다)."""
-        if not scope.readable_file(file.path):
+        try:
+            now = original.look(file.path)
+        except OSError:
             return False
-        now = os.stat(file.path, follow_symlinks=False)
         row = self.store.db.execute("SELECT size, mtime, inode FROM files WHERE id = ? AND path = ? AND state = 'done'",
                                     (file.id, file.path)).fetchone()
-        return row == (now.st_size, now.st_mtime, signed64(now.st_ino)) and not rules.is_placeholder(now)
+        if row != (now.size, now.mtime, now.inode):
+            return False
+        file.source = file.source or now
+        return True
 
     def _chunks(self, file: _File):
         """이어서 받아쓸 소리를 30초 이하 조각으로. 조용한 곳에서 자른다."""
         longest = int(speech.LONGEST * media.SAMPLE_RATE)
         rest = np.zeros(0, np.int16)
-        for section in media.sound(file.path, file.duration, file.read_to, self._stop):
+        for section in media.sound(file.source, file.duration, file.read_to, self._stop):
             rest = np.concatenate([rest, section])
             while len(rest) > longest:
                 cut = speech.first_cut(rest)
@@ -220,7 +237,8 @@ class Transcriber:
 
     # 조각 하나
 
-    def _chunk(self, file: _File, samples: np.ndarray) -> None:
+    def _chunk(self, file: _File, samples: np.ndarray) -> bool:
+        """받아써서 넣는다. 받아쓰는 사이 파일이 지워지거나 바뀌었으면 아무것도 넣지 않고 False."""
         start, length = file.read_to, len(samples) / media.SAMPLE_RATE
         words: list = []
         if not speech.is_silent(samples):
@@ -228,17 +246,29 @@ class Transcriber:
         words = [(start + a, start + min(b, length), text) for a, b, text in words if text.strip()]
         lines = self._lines(file, words)
         vectors = iter(self._vectors([line.text for line in lines if self._has_meaning(line.text)]))
-        added = [self.store.add_line(file.id, line.start, line.end, line.text,
-                                     next(vectors) if self._has_meaning(line.text) else None) for line in lines]
+        if not self._unchanged(file):
+            self.store.db.rollback()       # 이어 붙이려고 지운 앞 문장도 돌아온다
+            return False
+        for line in lines:
+            self.store.add_line(file.id, line.start, line.end, line.text, next(vectors) if self._has_meaning(line.text) else None)
         file.read_to = start + length
-        self.store.set_transcript(file.id, "partial", file.read_to)
-        self.store.commit()
         # 마지막 문장이 아직 끝나지 않았으면 다음 조각의 말과 이어 붙인다. 이어 붙이기 전에 앱이 꺼져도 지금 넣은 문장은 남는다.
         last = speech.sentences(words)[-1] if words else []
-        file.tail = last if last and lines and speech.to_line(last) == lines[-1] else []
-        file.tail_line = added[-1] if file.tail else None
-        if lines:
-            file.before = [lines[-1].text]
+        goes_on = bool(last and lines and speech.to_line(last) == lines[-1])
+        self.store.set_transcript(file.id, "partial", file.read_to, "open" if goes_on else "closed")
+        self.store.commit()
+        self._recall(file)
+        return True
+
+    def _recall(self, file: _File) -> None:
+        """앞 조각의 마지막 문장을 색인에서 읽는다. 이어서 할 때나 쭉 할 때나 같은 것을 보므로 어디서 멈췄든 결과가 같다."""
+        last = self.store.last_line(file.id)
+        file.tail, file.tail_line = [], None
+        if last:
+            line, start, stop, text, goes_on = last
+            file.before = [text]
+            if goes_on:
+                file.tail, file.tail_line = [(start, stop, text)], line
 
     def _lines(self, file: _File, words: list) -> list[speech.Line]:
         """이 조각의 문장들. 앞 조각의 마지막 문장이 이어지면 그 문장을 빼고 이어진 문장으로 바꾼다(같은 트랜잭션)."""
@@ -256,14 +286,17 @@ class Transcriber:
     # 엔진
 
     def _engine(self, name: str):
-        if name not in self._engines:
+        found = self._engines.get(name)          # 한 번만 찾는다: 그 사이 interrupt가 뺄 수 있다
+        if found is None:
             try:
-                self._engines[name] = self._launch[name]()
+                found = self._engines[name] = self._launch[name]()
             except Exception:
                 if self._stop():          # 띄우는 중에 중지했다
                     raise Stopped from None
                 raise
-        return self._engines[name]
+            if self._stop():              # 띄우는 사이에 중지했다: interrupt가 이미 지나가 이 엔진을 닫아 줄 것이 없다
+                raise Stopped
+        return found
 
     def _words(self, file: _File, samples: np.ndarray) -> list[tuple[float, float, str]]:
         """엔진이 죽으면 새로 띄워 한 번 더 해 본다. 또 죽으면 평범한 소리로 확인해, 엔진이 멀쩡하면 이 조각만 건너뛴다."""
@@ -273,6 +306,8 @@ class Transcriber:
             except speech.BadParts:
                 raise
             except speech.SpeechError as error:
+                if self._stop():
+                    raise Stopped from None
                 log.warning("the speech engine stopped: %s", error)
                 self._drop("speech")
         try:
@@ -281,6 +316,8 @@ class Transcriber:
         except speech.BadParts:
             raise
         except speech.SpeechError as error:
+            if self._stop():
+                raise Stopped from None
             raise EngineTrouble(str(error)) from error
         file.skips += 1
         return []
@@ -294,9 +331,12 @@ class Transcriber:
     def _embed(self, texts: list[str]) -> list:
         for last_try in (False, True):
             try:
-                self._background()
-                return list(self._engine("text").embed_texts(texts))
+                text_engine = self._engine("text")
+                self._background(text_engine)
+                return list(text_engine.embed_texts(texts))
             except InputRejected:
+                if self._stop():
+                    raise Stopped from None
                 # 글 하나가 거부되면 하나씩 보내 그 글만 벡터 없이 둔다(단어로는 찾는다)
                 return [None] if len(texts) == 1 else [vector for text in texts for vector in self._embed([text])]
             except requests.RequestException as error:
@@ -308,10 +348,10 @@ class Transcriber:
                 log.warning("the text engine stopped while adding a transcript; launching it again")
         raise AssertionError
 
-    def _background(self) -> None:
+    def _background(self, text_engine) -> None:
         """평범한 문장들의 평균 벡터를 한 번 만들어 색인에 적어 둔다. 검색은 이 벡터 하나만 읽는다."""
         if self.store.meta(BACKGROUND_KEY) is None:
-            vectors = self._engine("text").embed_texts([prompts.document(text) for text in BACKGROUND])
+            vectors = text_engine.embed_texts([prompts.document(text) for text in BACKGROUND])
             self.store.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
                                   (BACKGROUND_KEY, np.mean(vectors, axis=0).astype("<f4").tobytes().hex()))
 

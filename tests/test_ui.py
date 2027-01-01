@@ -390,7 +390,8 @@ def test_app_stop_button_reaches_busy_worker(qt, tmp_path, test_data, monkeypatc
         release.set()
         assert wait_for(lambda: summaries, 5)
         assert summaries[-1]["stopped"] and summaries[-1]["done"] < 4
-        assert "색인을 중지했습니다" in application.folders.state.text()
+        # 완료 신호는 색인 스레드에서 여기로 바로 오고, 화면 글은 화면 스레드가 다음 이벤트를 처리할 때 바뀐다
+        assert wait_for(lambda: "색인을 중지했습니다" in application.folders.state.text(), 5)
     finally:
         release.set()
         application.quit()
