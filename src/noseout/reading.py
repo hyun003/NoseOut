@@ -25,35 +25,62 @@ class ReadingNote:
     def __init__(self):
         self._lock = threading.Lock()
         self._now: tuple[Path, dict] | None = None
+        self._ahead: dict[str, tuple[Path, dict]] = {}       # 차례가 오기 전에 미리 푸는 사진들 (ahead.py)
         self._held = False
 
     def begin(self, index: Path, path: str, size: int, mtime: float) -> None:
         with self._lock:
             self._now = (location(index), {"path": path, "size": size, "mtime": mtime})
-            if not self._held:
-                self._write()
+            self._save()
 
     def end(self) -> None:
         with self._lock:
             now, self._now = self._now, None
             if now:
-                self._remove(now[0])
+                self._save(now[0])
+
+    def begin_ahead(self, index: Path, path: str, size: int, mtime: float) -> None:
+        """미리 읽는 스레드가 부른다. 여기서 앱이 죽으면 지금 차례인 파일만 탓하지 않게 함께 적는다: 다음 작업은 적힌 것을 모두 맨 끝에 하나씩
+        읽으므로 어느 것이 앱을 죽이는지 가려진다."""
+        with self._lock:
+            self._ahead[path] = (location(index), {"path": path, "size": size, "mtime": mtime})
+            self._save()
+
+    def end_ahead(self, path: str) -> None:
+        with self._lock:
+            file, _ = self._ahead.pop(path)
+            self._save(file)
+
+    def _save(self, file: Path | None = None) -> None:
+        """적을 것이 있으면 적고, 없으면 `file`을 지운다."""
+        if not self._reading():
+            if file:
+                self._remove(file)
+        elif not self._held:
+            self._write()
 
     def hold(self) -> None:
         """앱을 끄는 중(사용자의 종료, Windows 종료·로그오프): 여기서 프로세스가 끊겨도 파일 탓이 아니다."""
         with self._lock:
             self._held = True
-            if self._now:
-                self._remove(self._now[0])
+            for file in {file for file, _ in self._reading()}:
+                self._remove(file)
 
     def unfinished(self) -> None:
         """끄려고 충분히 기다렸는데도 그 파일에서 돌아오지 않았다: 다음에 같은 자리에서 멈추지 않게 남긴다."""
         with self._lock:
-            if self._now:
+            if self._reading():
                 self._write()
 
+    def _reading(self) -> list[tuple[Path, dict]]:
+        """지금 읽는 파일마다 한 번. 미리 풀던 사진의 차례가 왔으면 두 곳에 있다: 두 번 적으면 한 번 죽은 것이 두 번으로 세어진다."""
+        now = [self._now] if self._now else []
+        return now + [one for path, one in self._ahead.items() if not now or path != now[0][1]["path"]]
+
     def _write(self) -> None:
-        file, body = self._now
+        (file, body), *others = self._reading()
+        if others:
+            body = {**body, "ahead": [other for _, other in others]}
         try:
             file.write_text(json.dumps(body), encoding="utf-8")
         except OSError:
@@ -68,14 +95,17 @@ class ReadingNote:
 
 
 def take(index: Path) -> dict | None:
-    """앞 실행이 남긴 쪽지. 읽으면서 지운다."""
+    """앞 실행이 남긴 쪽지. 읽으면서 지운다. 미리 풀던 사진이 있었으면 "ahead"에 같은 모양으로 들어 있다."""
     file = location(index)
     try:
         body = json.loads(file.read_text(encoding="utf-8"))
-        note = {"path": str(body["path"]), "size": int(body["size"]), "mtime": float(body["mtime"])}
+        note, *others = [{"path": str(one["path"]), "size": int(one["size"]), "mtime": float(one["mtime"])}
+                         for one in (body, *body.get("ahead", ()))]
+        if others:
+            note["ahead"] = others
     except FileNotFoundError:
         return None
-    except (OSError, ValueError, KeyError, TypeError):      # 전원이 나가 반쯤 적힌 쪽지
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):      # 전원이 나가 반쯤 적힌 쪽지
         note = None
     ReadingNote._remove(file)
     return note

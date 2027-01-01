@@ -17,7 +17,7 @@ from typing import Callable
 import requests
 
 from . import code as code_files
-from . import crawler, extractors, hangul, image_sizing, media, ocr, original, parts, prompts, reading, retries, rules, scope, search_text
+from . import ahead, crawler, extractors, hangul, media, ocr, original, parts, prompts, reading, retries, rules, scope, search_text
 from .engine import BadAnswer, Embedder, InputRejected, control
 from .original import Original
 from .retries import DOUBT_REST, ENGINE_DOUBT, ENGINE_SILENT, ENGINE_STOPPED, EngineUnstable  # noqa: F401 (시험이 여기서 가져간다)
@@ -227,6 +227,10 @@ def _plain(text: str, limit: int = 300) -> str:
     return text.encode("utf-8", "replace").decode("utf-8")[:limit]
 
 
+def _budget(kind: str) -> int:
+    return SCREENSHOT_BUDGET if kind == "screenshot" else PHOTO_BUDGET
+
+
 def unread_without_tool(db: sqlite3.Connection) -> list[tuple[int, str]]:
     """FFmpeg가 없어 읽지 못한 영상과 녹음 (id, 경로). 버전이 바뀌어 다시 읽으려다 못 읽은 파일(done으로 남는다)도 들어간다."""
     return db.execute("""SELECT id, path FROM files WHERE state IN ('failed', 'done') AND kind IN ('audio', 'video')
@@ -288,6 +292,8 @@ class Indexer:
         self.job = job or retries.Job()
         self._start_error: Exception | None = None
         self._should_stop: Callable[[], bool] = lambda: False   # 이번 sync의 중지. ffmpeg처럼 오래 걸리는 단계가 도중에도 본다
+        self._room = ahead.Room()
+        self._ahead: ahead.Ahead | None = None                  # 다음 사진을 미리 읽는 중이면
 
     @property
     def embedder(self) -> Embedder:
@@ -462,9 +468,18 @@ class Indexer:
 
     def _read_files(self, files: list[tuple], results: dict[str, str], progress: Callable[[int, int, str, str], None] | None,
                     should_stop: Callable[[], bool] | None, checkpoint: Callable[[], None] | None, to_end: bool = False) -> bool:
-        """파일을 차례로 읽는다. 중지해서 남겼으면 True. `to_end`: 긴 파일을 끝까지."""
-        return any(self.read_file(file, done, len(files), results, progress, should_stop, checkpoint, to_end)
-                   for done, file in enumerate(files, 1))
+        """파일을 차례로 읽는다. 중지해서 남겼으면 True. `to_end`: 긴 파일을 끝까지. 다음 사진들은 미리 읽어 둔다(ahead.py)."""
+        self._ahead = ahead.Ahead(self._picture, lambda path: not (chosen := self._scope()) or chosen.allows(path),
+                                  should_stop or (lambda: False), self._cancelled, self._note, self.store.path)
+        try:
+            for done, file in enumerate(files, 1):
+                self._ahead.plan(file[0], files[done:done + ahead.AHEAD])
+                if self.read_file(file, done, len(files), results, progress, should_stop, checkpoint, to_end):
+                    return True
+            return False
+        finally:
+            self._ahead.close()
+            self._ahead = None
 
     def read_file(self, file: tuple, done: int, total: int, results: dict[str, str],
                   progress: Callable[[int, int, str, str], None] | None, should_stop: Callable[[], bool] | None,
@@ -644,17 +659,18 @@ class Indexer:
 
     def _take_note(self, report: SyncReport) -> None:
         """앞 실행이 파일을 읽다가 통째로 죽었으면 그 파일을 맨 끝에 한 번 더 읽고, 또 죽으면 실패로 적는다(retries.py). 그 뒤 파일이
-        바뀌었거나 다 읽은 파일이면 세지 않는다."""
+        바뀌었거나 다 읽은 파일이면 세지 않는다. 그때 미리 풀던 사진들도 같다: 맨 끝에서는 하나씩 읽으므로 앱을 죽이는 것만 또 죽는다."""
         note = reading.take(self.store.path)
-        row = note and self.store.db.execute("SELECT id, kind, size, mtime FROM files WHERE path = ?", (note["path"],)).fetchone()
-        if not row or row[2:] != (note["size"], note["mtime"]) or retries.now_at(self.store, row[0]) is None:
-            return
-        file_id, kind = row[:2]
-        crashes = retries.mark(self.store, file_id, crashes=1)
-        log.warning("the app ended while reading a file (%d)", crashes)
-        if crashes >= retries.CRASHES:
-            report.results[note["path"]] = self._give_up(file_id, self._next_step(file_id, kind), retries.APP_CLOSED, again=True)
-            self.store.commit()
+        for one in [note, *note.get("ahead", ())] if note else ():
+            row = self.store.db.execute("SELECT id, kind, size, mtime FROM files WHERE path = ?", (one["path"],)).fetchone()
+            if not row or row[2:] != (one["size"], one["mtime"]) or retries.now_at(self.store, row[0]) is None:
+                continue
+            file_id, kind = row[:2]
+            crashes = retries.mark(self.store, file_id, crashes=1)
+            log.warning("the app ended while reading a file (%d)", crashes)
+            if crashes >= retries.CRASHES:
+                report.results[one["path"]] = self._give_up(file_id, self._next_step(file_id, kind), retries.APP_CLOSED, again=True)
+                self.store.commit()
 
     def _read(self, file_id: int, source: Original, kind: str, step: tuple[int, int] | None) -> str:
         """실제로 읽는다. 실패하면 이번에 넣은 구간을 되돌린다(검색에 반쪽짜리 파일이 남지 않게)."""
@@ -717,20 +733,21 @@ class Indexer:
         """이번 단계에서 읽은 `start`+1..`read_to`의 이전 구간을 지운다. 끝까지 읽었으면 그 뒤에 남은 것도."""
         self.store.clear_content(file_id, start + 1 if start else 0, read_to if read_to < end else None)
 
+    def _picture(self, source: Original, kind: str, stopped: Callable[[], bool]) -> ahead.Picture:
+        """사진 하나를 열어 줄인다. 제 차례에도, 미리 읽는 스레드에서도 부른다: 색인과 엔진은 쓰지 않는다."""
+        return ahead.read(source, _budget(kind), kind == "screenshot", self._room, stopped)
+
     def _image(self, file_id: int, source: Original, kind: str) -> str:
-        budget = SCREENSHOT_BUDGET if kind == "screenshot" else PHOTO_BUDGET
-        with source.open() as file:
-            info = extractors.image_info(file)
-            picture = image_sizing.prepare(file, budget)
-            screen = ocr.readable(file) if kind == "screenshot" else None
-        vector = self._ask("image", lambda e: e.embed_image(picture, budget))
+        picture = self._ahead.take(file_id, source) if self._ahead else None
+        picture = picture or self._picture(source, kind, self._cancelled)
+        info, vector = picture.info, self._ask("image", lambda e: e.embed_image(picture.small, _budget(kind)))
         self.store.add_segment(file_id, "image", "image", vector=vector)
         details = {"width": str(info.width), "height": str(info.height)}
         if info.taken:
             details["shot"] = info.taken
         if kind == "screenshot":
             # 화면 속 글자는 키워드 검색용(에러 코드, 이름을 그대로 찾게). 뜻은 그림 벡터만 (원본과 같음)
-            text = ocr.text_of_image(screen)
+            text = ocr.text_of_image(picture.screen)
             if text:
                 self.store.add_segment(file_id, "ocr", "text", excerpt=search_text.excerpt(text), text=text)
             details["ocr_chars"] = str(len(text))
