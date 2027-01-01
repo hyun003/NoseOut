@@ -321,3 +321,11 @@ def test_choices_say_what_they_do(narrow):
     shown = "\n".join([*(one.text() for one in dialog.findChildren(QLabel)), *app.NAME_METHODS.values(), *services.FILE_PROBLEMS.values(),
                        *(say(problem) for say in (services.folder_message, services.name_folder_message) for problem in ("link or junction", "system folder", ""))])
     assert not re.search("정션|온디맨드|걷기|볼륨|MFT|USN|저널", shown)
+
+
+def test_starting_does_not_wait_for_the_settings_window(make_app):
+    """설정 창의 색을 입히는 수십 ms는 검색 창이 뜬 뒤에 쓴다. 그 전에 열어도 다 입힌 채로 보인다."""
+    one, _ = make_app(app.Settings(update_check="off"))
+    assert one.preferences.styleSheet() == ""
+    one.show_settings("general")
+    assert one.preferences.styleSheet() != "" and one.preferences.nav.width() > 60

@@ -62,6 +62,7 @@ THEMES = {"system": "시스템 설정 따르기", "light": "밝게", "dark": "�
 VIEWS = {"list": "목록", "grid": "그림 격자"}          # 검색 결과의 보기
 SMALL_SIZE, LARGE_SIZE = (560, 460), (960, 640)      # 검색 창의 기본 크기: 처음, 미리보기를 열었을 때
 OLD_SIZES = ([820, 540], [1180, 760])                # 창이 둘이던 때의 기본 크기: 사용자가 정한 크기가 아니다
+DRESS_MS = 300            # 검색 창을 띄우고 이만큼 뒤에 설정 창의 색을 입혀 둔다 (SettingsDialog.dress)
 SOON_SECONDS = 30.0       # 곧 읽을 파일이 있으면 이만큼까지 더 기다렸다 묻는다 (App._reading_soon)
 QUIET_SECONDS = 3.0       # 일이 끝나고 이만큼 조용해야 검색 창 아래에서 묻거나 알린다 (App._one_line)
 SETTLE_SECONDS = 0.5      # 창을 띄우거나 놓은 뒤 Windows가 자리를 다듬는 시간
@@ -1578,7 +1579,7 @@ class SearchWindow(QWidget):
 
     def _make_room(self) -> None:
         """첫 결과 하나가 온전히 보이고 아래 줄의 글이 잘리지 않을 만큼의 높이를 지킨다. 창이 그보다 작으면 모자란 만큼 커진다."""
-        if self.page.layout() is None:       # 창을 만드는 중이다
+        if not self.isVisible():             # 보일 때 한 번 한다 (showEvent)
             return
         self.views.setMinimumHeight(max(self._least, self._first_height()))
         need = max(self.page.layout().totalMinimumHeightForWidth(self.page.width()), 0)
@@ -1704,6 +1705,7 @@ class SearchWindow(QWidget):
 
     def showEvent(self, event):  # noqa: N802
         self._settled_at = time.monotonic() + SETTLE_SECONDS
+        self._make_room()
         super().showEvent(event)
         if "small" not in self.adjusted:
             self._note_placed()
@@ -2762,7 +2764,7 @@ class SettingsDialog(QDialog):
         tab_order(self)
         self.nav.currentRowChanged.connect(self._tab_changed)
         self.nav.setCurrentRow(0)
-        self.restyle()
+        self._dressed = False                # 색과 크기를 입히는 것은 보이기 전에 한다 (dress)
         self.resize(look.px(760), look.px(640))
         self.load(self.current())
 
@@ -2893,8 +2895,21 @@ class SettingsDialog(QDialog):
         self.licenses.raise_()
         self.licenses.activateWindow()
 
+    def dress(self) -> None:
+        """색과 글자 크기를 입힌다. 수십 ms가 걸려 앱을 켤 때 하지 않고, 검색 창이 뜬 바로 뒤(App.start)나 처음 열 때 한다."""
+        if not self._dressed:
+            self._dressed = True
+            self.restyle()
+
+    def setVisible(self, visible: bool) -> None:  # noqa: N802
+        if visible:
+            self.dress()
+        super().setVisible(visible)
+
     def restyle(self, *_args) -> None:
         """밝게·어둡게나 글자 크기가 바뀔 때."""
+        if not self._dressed:
+            return
         self.setStyleSheet(look.form_sheet(look.current()))
         metrics = QFontMetrics(look.font())
         self.nav.setFixedWidth(max(metrics.horizontalAdvance(name) for name in self.TABS.values()) + 2 * look.PAD + 16)
@@ -3635,6 +3650,7 @@ class App(QObject):
         if not (self.settings.start_in_tray and QSystemTrayIcon.isSystemTrayAvailable()) or self.setup is not None:
             self.window.summon()
             QTimer.singleShot(0, self.window.summon)  # 이벤트 루프가 시작된 뒤에도 전경 표시를 요청한다
+        QTimer.singleShot(DRESS_MS, self.preferences.dress)
         self.refresh_stats()
         if self.setup is not None:
             QTimer.singleShot(0, self.setup.show)  # 첫 실행: 폴더를 한 번에 고른다(모달 아님: 검색 창도 쓸 수 있다)

@@ -255,6 +255,7 @@ class Words(QLabel):
     LEAST = 120
 
     def __init__(self, text: str = ""):
+        self._measured: tuple[tuple[str, str] | None, int] = (None, 0)
         super().__init__(text)
         self.setTextFormat(Qt.TextFormat.PlainText)       # 이름에 든 < > 를 서식으로 읽지 않는다
         self.setWordWrap(True)
@@ -285,7 +286,16 @@ class Words(QLabel):
 
     def _too_long(self, width: int) -> bool:
         """낱말 사이에서만 접으면 `width`를 넘는 줄이 있는가."""
-        return bool(self.text()) and self.wordWrap() and self._lines(self._room(width), QTextOption.WrapMode.WordWrap)[1] > self._room(width) + 0.5
+        room = self._room(width)
+        return self.wordWrap() and self._longest() > room and self._lines(room, QTextOption.WrapMode.WordWrap)[1] > room + 0.5
+
+    def _longest(self) -> int:
+        """가장 긴 낱말의 폭. 배치하는 동안 폭마다 몇 번씩 묻는 값이라 적어 둔다: 대부분의 글은 이것만으로 접을 필요가 없는 줄 안다."""
+        now = self.text(), self.font().key()
+        if self._measured[0] != now:
+            metrics = QFontMetrics(self.font())
+            self._measured = now, max((metrics.horizontalAdvance(word) for word in now[0].split()), default=0)
+        return self._measured[1]
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         hint = super().minimumSizeHint()
