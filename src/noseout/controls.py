@@ -67,6 +67,17 @@ def say_changed(widget: QWidget) -> None:
     QAccessible.updateAccessibility(QAccessibleEvent(widget, QAccessible.Event.DescriptionChanged))
 
 
+def on_press(button: QPushButton, now: Callable[[], object], act: Callable[[object], object]) -> None:
+    """`button`을 누르면 `act(now())`를 부른다. 값은 누르기 시작한 순간의 것이다: 누르고 있는 동안 줄의 내용이 바뀌어도, 손을 뗄 때 바뀐 것이
+    실행되지 않는다. 하는 일이 그때그때 바뀌는 단추에 쓴다."""
+    held: list = []
+
+    def press() -> None:
+        held[:] = [now()]
+    button.pressed.connect(press)
+    button.clicked.connect(lambda: act(held.pop() if held else now()))
+
+
 class Check(QCheckBox):
     """네모 체크. Qt의 체크 상자 그대로이고 그리는 것만 다르다: Space로 누르고, 화면 읽기 프로그램은 체크 여부를 읽는다."""
 
@@ -136,11 +147,19 @@ class Switch(Check):
     def __init__(self, name: str = ""):
         super().__init__()
         self.setAccessibleName(name)
-        self.toggled.connect(self._tell)
-        self._tell(self.isChecked())
+        self._tell()
 
-    def _tell(self, on: bool) -> None:
-        self.setAccessibleDescription("켬" if on else "끔")
+    def checkStateSet(self) -> None:  # noqa: N802
+        """Qt가 상태를 바꿀 때마다 부른다. 신호를 막고 바꿔도(저장된 값을 보일 때) 불리므로 읽히는 말이 늘 지금 상태다."""
+        super().checkStateSet()
+        self._tell()
+
+    def nextCheckState(self) -> None:  # noqa: N802
+        super().nextCheckState()
+        self._tell()
+
+    def _tell(self) -> None:
+        self.setAccessibleDescription("켬" if self.isChecked() else "끔")
         say_changed(self)
 
     def _mark_width(self) -> int:

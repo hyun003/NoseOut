@@ -11,7 +11,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
 
 from . import look, pace, when_what
-from .controls import GoLine, words
+from .controls import GoLine, on_press, words
 
 EXAMPLES_UNTIL = 3        # 이만큼 찾아 보고 나면 예시를 보이지 않는다
 SMALL_JOB = 20            # 저절로 반영하는 작업은 이보다 많이 읽을 때만 알린다
@@ -83,7 +83,7 @@ class JobsLine(GoLine):
         self.setObjectName("jobs")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.button, self.doing = button, Doing()
-        button.clicked.connect(lambda: self.pressed.emit(self.doing.go))
+        on_press(button, lambda: self.doing.go, self.pressed.emit)
         self.hide()
 
     def show_doing(self, doing: Doing) -> None:
@@ -95,6 +95,9 @@ class JobsLine(GoLine):
             self.button.say(GO.get(doing.go, ""))
             self.button.setVisible(bool(doing.go))
             self.setVisible(bool(doing.text))
+
+
+GET_MORE = "이어서 받기"
 
 
 @dataclass(frozen=True)
@@ -111,21 +114,25 @@ def media_words(counts: dict[str, int], particle: str = "") -> str:
     return ", ".join(f"{name}{particle} {counts[kind]:,}개" for kind, name in (("video", "영상"), ("audio", "녹음")) if counts.get(kind))
 
 
-def parts_question(counts: dict[str, int], media: bool, speech: bool, later: Iterable[str], sizes: dict[str, str]) -> Ask:
-    """`counts`: 내용으로 찾는 폴더의 영상(video)과 녹음(audio)의 수. `media`, `speech`: 그 부품이 있다. `later`: [나중에]를 누른 묶음."""
+def parts_question(counts: dict[str, int], media: bool, speech: bool, later: Iterable[str], sizes: dict[str, str],
+                   begun: Iterable[str] = ()) -> Ask:
+    """`counts`: 내용으로 찾는 폴더의 영상(video)과 녹음(audio)의 수. `media`, `speech`: 그 부품이 있다. `later`: [나중에]를 누른 묶음.
+    `sizes`: 이제 받을 크기. `begun`: 받다가 멈춘 묶음. 남은 것만 이어 받는다."""
     what = media_words(counts, "이")
     if not what:
         return Ask()
-    if not media:
-        how = "장면으로도" if counts["video"] else "소리로도"
-        return Ask() if "media" in later else Ask("media", f"{what} 있습니다. {how} 찾으려면 {sizes['media']}를 받아야 합니다.")
-    if not speech and "speech" not in later:
-        return Ask("speech", f"{what} 있습니다. 말한 내용으로도 찾으려면 {sizes['speech']}를 받아야 합니다.")
-    return Ask()
+    key = "media" if not media else "speech"
+    if media and speech or key in later:
+        return Ask()
+    how = "말한 내용으로도" if media else "장면으로도" if counts["video"] else "소리로도"
+    return Ask(key, f"{what} 있습니다. {how} 찾으려면 {'남은 ' if key in begun else ''}{sizes[key]}를 받아야 합니다.", GET_MORE if key in begun else "받기")
 
 
 class AskLine(GoLine):
     """답을 기다리는 한 줄: 영상과 녹음의 부품을 받을지. [나중에]를 누르면 다시 묻지 않는다."""
+
+    wanted = Signal(str)          # [받기]를 눌렀다 (부품 묶음)
+    put_off = Signal(str)         # [나중에]를 눌렀다
 
     def __init__(self, source: QPushButton, later: QPushButton, get: QPushButton):
         super().__init__(source, later, get)
@@ -133,6 +140,8 @@ class AskLine(GoLine):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.later, self.source, self.get = later, source, get
         self.now = Ask()
+        on_press(get, lambda: self.now.key, self.wanted.emit)
+        on_press(later, lambda: self.now.key, self.put_off.emit)
         self._allowed = True
         self.hide()
 
@@ -170,7 +179,7 @@ class EmptyView(QWidget):
         self.button.setObjectName("plain")
         self.button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.button.setAutoDefault(True)
-        self.button.clicked.connect(lambda: self.pressed.emit(self.go))
+        on_press(self.button, lambda: self.go, self.pressed.emit)
         self.head = words("이렇게 찾아 보세요", sub=True)
         self.go = ""
         self.shown: list[str] = []

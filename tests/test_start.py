@@ -128,6 +128,8 @@ def test_parts_are_asked_for_only_when_there_is_something_to_read():
     after = start.parts_question({"video": 1, "audio": 1}, True, False, [], sizes)                            # 말한 내용은 그다음에 따로
     assert after.key == "speech" and "영상이 1개, 녹음이 1개" in after.text and "521MB" in after.text
     assert start.parts_question({"video": 1, "audio": 1}, True, True, [], sizes) == start.Ask()
+    more = start.parts_question({"video": 24, "audio": 0}, False, False, [], {"media": "80MB"}, ["media"])      # 받다 만 것이 있다
+    assert (more.text, more.get) == ("영상이 24개 있습니다. 장면으로도 찾으려면 남은 80MB를 받아야 합니다.", "이어서 받기")
     assert start.parts_question({"video": 1, "audio": 1}, True, False, ["speech"], sizes) == start.Ask()
 
 

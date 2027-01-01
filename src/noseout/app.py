@@ -35,7 +35,8 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QF
 from . import captures, code as code_files
 from . import (firstrun, hangul, hotkey, look, narrowing, opener, pace, parts, paths, prefs, rules, runtime_setup, scope, speech, start,
                stats, updates, when_line, when_what)
-from .controls import Flow, Fold, Link, Page, PathList, Pick, Row as SettingRow, Switch, UndoLine, button, buttons, fit_to_screen, heading, line, scrolling, words
+from .controls import (Flow, Fold, Link, Page, PathList, Pick, Row as SettingRow, Switch, UndoLine, button, buttons, fit_to_screen, heading, line,
+                       on_press, scrolling, words)
 from .loading import TOO_LONG, Job, Loader
 from .parts_panel import BUNDLES, PartsPanel, usable_ffmpeg
 from .preview import Preview, duration_of, start_thread
@@ -800,7 +801,7 @@ class Notice(QWidget):
         self.line.setWordWrap(True)
         self.button, self.where = LineButton("", ""), ""
         self.button.hide()
-        self.button.clicked.connect(lambda: self.pressed.emit(self.where))
+        on_press(self.button, lambda: self.where, self.pressed.emit)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(look.PAD, 7, look.PAD - 4, 7)
         layout.setSpacing(8)
@@ -2188,10 +2189,10 @@ class FoldersDialog(QWidget):
         self.log.setFixedHeight(look.px(140))
         self.log.setTabChangesFocus(True)
         self.start_button.clicked.connect(lambda: self.start_indexing.emit(self.folders()))
-        self.stop_button.clicked.connect(self._stop_clicked)
-        self.pause_button.clicked.connect(self._pause_clicked)
+        on_press(self.stop_button, lambda: self.speech != "idle", self._stop_clicked)
+        on_press(self.pause_button, lambda: (self.speech != "idle", self.paused), self._pause_clicked)
         self.parts_button.clicked.connect(self.open_parts)
-        self.name_pause_button.clicked.connect(self._name_pause_clicked)
+        on_press(self.name_pause_button, lambda: self.name_paused, self._name_pause_clicked)
         self.name_cancel_button.clicked.connect(self.name_cancel)
         self.name_rescan_button.clicked.connect(self.name_rescan)
 
@@ -2303,8 +2304,8 @@ class FoldersDialog(QWidget):
 
     # 파일 이름 모으기
 
-    def _name_pause_clicked(self) -> None:
-        if self.name_paused:
+    def _name_pause_clicked(self, paused: bool) -> None:
+        if paused:
             self.name_resume.emit()
         else:
             self.name_pause.emit()
@@ -2370,8 +2371,10 @@ class FoldersDialog(QWidget):
 
     # 읽기
 
-    def _stop_clicked(self) -> None:
-        if self.speech != "idle":
+    def _stop_clicked(self, speech: bool = False) -> None:
+        if speech != (self.speech != "idle"):
+            return                           # 누르는 사이에 다른 일로 바뀌었다
+        if speech:
             self.stop_speech.emit()
             return
         self.stop_requested = True
@@ -2380,7 +2383,9 @@ class FoldersDialog(QWidget):
         self.state.setText("읽던 파일까지 읽고 그만둡니다…")
         self.stop_indexing.emit()
 
-    def _pause_clicked(self) -> None:
+    def _pause_clicked(self, pressed: tuple[bool, bool]) -> None:
+        if pressed != (self.speech != "idle", self.paused):
+            return                           # 누르는 사이에 다른 일로 바뀌었다
         if self.speech != "idle":
             (self.resume_speech if self.paused else self.pause_speech).emit()
             return
@@ -2551,7 +2556,7 @@ class UpdateRow(SettingRow):
         self.layout().addLayout(below)
         self.layout().addWidget(self.checked)
         self.button.clicked.connect(self._check)
-        self.go.clicked.connect(self._go)
+        on_press(self.go, lambda: self.updates.found, self._go)
 
     def attach(self, source: updates.Updates) -> None:
         self.updates = source
@@ -2572,7 +2577,6 @@ class UpdateRow(SettingRow):
         if self.box.isChecked() != on:           # 검색 창의 줄에서 정했다
             self.box.blockSignals(True)
             self.box.setChecked(on)
-            self.box._tell(on)
             self.box.blockSignals(False)
             self.trouble(None)
         self.button.setEnabled(not self.updates.checking())
@@ -2593,8 +2597,8 @@ class UpdateRow(SettingRow):
         if self.updates is not None:
             self.updates.check_now()
 
-    def _go(self) -> None:
-        self._problem = (self.updates.found, self.updates.open_page(self.updates.found))
+    def _go(self, tag: str) -> None:
+        self._problem = (tag, self.updates.open_page(tag))
         self.refresh()
 
 
@@ -3158,8 +3162,8 @@ class App(QObject):
         self.folders.editor_changed.connect(self._save_editor)
         self.window.go.connect(self.go)
         self.window.searched.connect(self._searched)
-        self.window.ask.get.clicked.connect(self._get_parts)
-        self.window.ask.later.clicked.connect(self._parts_later)
+        self.window.ask.wanted.connect(self._get_parts)
+        self.window.ask.put_off.connect(self._parts_later)
         self.window.ask.source.clicked.connect(lambda: self.show_settings("parts"))
         self.preferences.parts.changed.connect(self._ask_parts)
         self.window.open_settings.connect(self.show_settings)
@@ -3603,9 +3607,10 @@ class App(QObject):
             self.setup.raise_()
             self.setup.activateWindow()
         elif where == "pause":
-            self.ai_job["pausing"] = True
-            self.indexing.request_pause()
-            self._update_jobs()
+            if self.index_active:            # 누르는 사이에 끝났으면 멈출 것이 없다: 다음 일이 멈춘 채 시작하지 않게
+                self.ai_job["pausing"] = True
+                self.indexing.request_pause()
+                self._update_jobs()
         elif where == "resume":
             self.ai_job.pop("pausing", None)
             self.indexing.resume()
@@ -3684,18 +3689,20 @@ class App(QObject):
         else:
             counts = self.last_stats.get("ai", {}).get("media") or {"video": 0, "audio": 0}
             ask = start.parts_question(counts, usable_ffmpeg(), not self.settings.transcribe or not self.speech_missing(),
-                                       self.settings.parts_later, {key: panel.size_text(key) for key in panel.cards})
+                                       self.settings.parts_later, {key: panel.size_text(key) for key in panel.cards},
+                                       [key for key in panel.cards if panel.begun(key)])
             if ask.key and (note := panel.notes.get(ask.key)):        # 받지 못했다
-                ask = replace(ask, text=note, get="다시 받기")
+                more = ask.get == start.GET_MORE
+                ask = replace(ask, text=f"{note} 남은 크기는 {panel.size_text(ask.key)}입니다." if more else note, get=ask.get if more else "다시 받기")
         self._ask = ask
         self._one_line()
 
-    def _get_parts(self) -> None:
-        self.preferences.parts.start(self.window.ask.now.key)
+    def _get_parts(self, key: str) -> None:
+        self.preferences.parts.start(key)
 
-    def _parts_later(self) -> None:
+    def _parts_later(self, key: str) -> None:
         """다시 묻지 않는다. 설정의 '영상·녹음'에서는 언제든 받을 수 있다."""
-        self._save_updates(keep=True, parts_later=sorted({*self.settings.parts_later, self.window.ask.now.key}))
+        self._save_updates(keep=True, parts_later=sorted({*self.settings.parts_later, key}))
         self._ask_parts()
         self.window.box.setFocus()
 

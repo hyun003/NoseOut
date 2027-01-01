@@ -593,7 +593,10 @@ def test_losing_the_network_while_receiving_says_so_and_goes_on(asked, home, sho
     shop.acts = [cut(200_000), status(500), status(500), status(500)]
     line.get.click()
     assert wait_for(lambda: one.preferences.parts.busy) and wait_for(lambda: not one.preferences.parts.busy, 20)
-    assert line.isVisible() and line.get.text() == "다시 받기" and line.text.text() == one.preferences.parts.notes["media"]
+    panel = one.preferences.parts
+    assert line.isVisible() and line.get.text() == "이어서 받기"           # 받다 만 것이 있다: 남은 만큼만 받는다
+    left = parts_panel.megabytes(parts.PARTS["ffmpeg"].size - parts.part_received(parts.PARTS["ffmpeg"], shop.root))
+    assert line.text.text() == f"{panel.notes['media']} 남은 크기는 {left}입니다."
     line.get.click()
     assert wait_for(lambda: not one.preferences.parts.busy and parts.state(parts.PARTS["ffmpeg"], shop.root) == parts.READY, 20)
     assert wait_for(lambda: line.now.key != "media")
@@ -665,6 +668,47 @@ def test_a_question_does_not_flash_between_two_jobs(lines, monkeypatch):
     assert lines(reading=False) == [] and lines(reading=True) == ["jobs"] and lines.app.settings.update_asks == 0
     assert lines(reading=False) == [] and wait_for(lambda: lines.app.window.update_line.isVisible(), 3)
     assert lines.app.settings.update_asks == 1
+
+
+def test_a_button_does_what_it_said_when_it_was_pressed(lines, monkeypatch):
+    """누르고 있는 동안 줄의 질문이나 일이 바뀌어도, 손을 뗄 때 바뀐 것을 하지 않는다."""
+    window, panel, got = lines.app.window, lines.app.preferences.parts, []
+    monkeypatch.setattr(panel, "start", got.append)
+    monkeypatch.setattr(lines.app, "_save_updates", lambda keep=False, **fields: got.append(fields) or True)
+    monkeypatch.setattr(lines.app, "_one_line", lambda: None)
+    ask, left = window.ask, Qt.MouseButton.LeftButton
+
+    def press(button, change):
+        QTest.mousePress(button, left)
+        change()
+        QTest.mouseRelease(button, left)
+        out, got[:] = list(got), []
+        return out
+    ask.allow(True)
+    for button, did in ((ask.get, ["media"]), (ask.later, [{"parts_later": ["media"]}])):
+        ask.show_ask(start.Ask("media", "영상이 3개 있습니다."))
+        QApplication.processEvents()
+        assert press(button, lambda: ask.show_ask(start.Ask("speech", "녹음이 3개 있습니다."))) == did
+    # 지금 하는 일의 단추
+    monkeypatch.setattr(lines.app, "go", got.append)
+    window.jobs.pressed.connect(got.append)
+    window.jobs.show_doing(start.Doing("5개 중 1개를 읽었습니다", "pause"))
+    QApplication.processEvents()
+    assert set(press(window.jobs.button, lambda: window.jobs.show_doing(start.Doing("읽지 못한 파일이 1개 있습니다", "status")))) == {"pause"}
+    # 알림과 빈자리의 단추
+    window.notice.setText("알림")
+    window.notice.offer("hotkey")
+    window.notice.show()
+    window.notice.pressed.connect(got.append)
+    QApplication.processEvents()
+    assert set(press(window.notice.button, lambda: window.notice.offer("folders"))) == {"hotkey"}
+
+
+def test_pausing_what_has_just_ended_does_not_hold_the_next_job(home):
+    """[잠시 멈춤]을 누르는 사이에 다 읽었다. 다음에 읽을 때 멈춘 채 시작하지 않는다."""
+    one = home(setup=False)
+    one.go("pause")
+    assert not one.ai_job.get("pausing") and not one.indexing._pause
 
 
 def test_the_query_gets_the_keys_when_a_line_goes_away(lines):

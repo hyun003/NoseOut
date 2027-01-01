@@ -132,7 +132,10 @@ def test_switches_say_on_and_off(qt):  # noqa: F811
         switch.setChecked(on)
         assert switch.accessibleDescription() == word and switch.accessibleName() == "바뀐 파일 저절로 읽기"
     switch.click()
-    assert switch.isChecked() and switch.isCheckable()
+    assert switch.isChecked() and switch.isCheckable() and switch.accessibleDescription() == "켬"
+    switch.blockSignals(True)                 # 저장된 값을 다시 보일 때는 신호를 막고 바꾼다
+    switch.setChecked(False)
+    assert switch.accessibleDescription() == "끔"
 
 
 def test_every_control_has_a_name(opened):

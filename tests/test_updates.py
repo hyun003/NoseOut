@@ -695,6 +695,22 @@ def test_ask_then_turn_on_then_tell(make_app, shop, tmp_path):
     assert not again.window.update_line.isVisible() and saved(make_app)["update_skipped"] == "v0.3.0"
 
 
+def test_what_was_pressed_is_done_even_if_a_newer_version_comes_meanwhile(make_app, tmp_path):
+    """[건너뛰기]와 [받으러 가기]를 누르고 있는 사이에 더 새 버전이 확인됐다: 누른 그 버전의 것을 한다."""
+    one = make_app(someone(tmp_path, update_check="on", update_latest="v0.3.0", update_tried=time.time()))
+    line, pages = one.window.update_line, []
+    one.updates.open_url = lambda url: pages.append(url) or True
+    one.window.show()
+    let(one, True)
+    for button, latest in ((line.go, "v0.3.1"), (line.skip, "v0.3.2")):
+        assert button.isVisible()
+        QTest.mousePress(button, Qt.MouseButton.LeftButton)
+        one.settings.update_latest = latest
+        one.updates.changed.emit()
+        QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
+    assert pages == [updates.page("v0.3.0")] and one.settings.update_skipped == "v0.3.1" and "0.3.2" in line.text.text()
+
+
 def test_closing_without_an_answer(make_app, tmp_path):
     window = make_app(someone(tmp_path)).window
     for expected in (True, True, False, False):

@@ -33,7 +33,7 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxyFactory, QNetw
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from . import fetch, runtime_setup
-from .controls import GoLine
+from .controls import GoLine, on_press
 
 log = logging.getLogger("noseout")
 
@@ -542,8 +542,8 @@ class UpdateLine(GoLine):
             one.setAutoDefault(True)         # Space뿐 아니라 Enter로도 누른다
         self.yes.clicked.connect(lambda: self._save(self.updates.turn(True)))
         self.no.clicked.connect(lambda: self._save(self.updates.turn(False)))
-        self.skip.clicked.connect(lambda: self._save(self.updates.skip(self._showing[1])))
-        self.go.clicked.connect(lambda: self._say(self.updates.open_page(self._showing[1])))
+        on_press(self.skip, lambda: self._showing[1], lambda tag: self._save(self.updates.skip(tag)))
+        on_press(self.go, lambda: self._showing[1], lambda tag: self._say(self.updates.open_page(tag)))
         self.hide()
 
     def attach(self, updates: Updates) -> None:

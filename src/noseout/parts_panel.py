@@ -17,7 +17,7 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget
 
 from . import look, media, opener, parts
-from .controls import Flow, heading, line, words
+from .controls import Flow, heading, line, on_press, words
 from .fetch import fetch
 
 log = logging.getLogger("noseout")
@@ -249,7 +249,7 @@ class PartsPanel(QWidget):
             layout.addWidget(card)
             card.get_button.clicked.connect(lambda _=False, key=key: self.start(key))
             card.cancel_button.clicked.connect(lambda _=False, key=key: self.cancel(key))
-            card.read_button.clicked.connect(lambda _=False: self.go.emit(self.next))
+            on_press(card.read_button, lambda: self.next, self.go.emit)
         layout.addStretch(1)
         self._hints = QGuiApplication.styleHints()
         self._hints.colorSchemeChanged.connect(self.restyle)
@@ -300,8 +300,8 @@ class PartsPanel(QWidget):
 
     def _ask_both(self) -> bool | None:
         """True: 함께, False: 이것만, None: 받지 않는다."""
-        size = {key: megabytes(sum(parts.PARTS[name].size for name in bundle.parts)) for key, bundle in BUNDLES.items()}
-        box = QMessageBox(QMessageBox.Icon.NoIcon, "말한 내용 찾기", f"말한 내용을 찾으려면 '영상·녹음 읽기'({size['media']})도 있어야 합니다. "
+        size = ("남은 " if self.begun("media") else "") + self.size_text("media")
+        box = QMessageBox(QMessageBox.Icon.NoIcon, "말한 내용 찾기", f"말한 내용을 찾으려면 '영상·녹음 읽기'({size})도 있어야 합니다. "
                           "함께 받을까요?", parent=self.window())
         both = box.addButton("함께 받기", QMessageBox.ButtonRole.AcceptRole)
         only = box.addButton("이것만 받기", QMessageBox.ButtonRole.ActionRole)
@@ -367,7 +367,16 @@ class PartsPanel(QWidget):
             self._show(key)
 
     def size_text(self, key: str) -> str:
-        return megabytes(sum(parts.PARTS[name].size for name in BUNDLES[key].parts))
+        """이제 받을 크기. 받아 둔 부품과 받다가 멈춘 만큼은 뺀다."""
+        missing = self._missing(key)
+        return megabytes(sum(part.size - parts.part_received(part, self.root) for part in missing or [parts.PARTS[name] for name in BUNDLES[key].parts]))
+
+    def begun(self, key: str) -> bool:
+        """받다가 멈췄다: 다시 누르면 이어 받는다."""
+        return any(parts.part_received(part, self.root) for part in self._missing(key))
+
+    def _missing(self, key: str) -> list[parts.Part]:
+        return [part for name in BUNDLES[key].parts if parts.state(part := parts.PARTS[name], self.root) != parts.READY]
 
     def progress_text(self, key: str) -> str:
         """받는 동안 검색 창에 보일 한 줄."""

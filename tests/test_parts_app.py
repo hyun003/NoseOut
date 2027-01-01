@@ -102,6 +102,7 @@ def test_a_failure_says_why_and_the_button_goes_on(panel, shop):
     assert wait_for(lambda: not panel.busy)
     state, note, buttons = words(panel, "media")
     assert state.startswith("받다가 멈춤") and "서버에 문제" in note and buttons == ["이어서 받기", "취소"]
+    assert panel.begun("media") and panel.size_text("media") == parts_panel.megabytes(parts.PARTS["ffmpeg"].size - 200_000)
     panel.cards["media"].get_button.click()
     assert wait_for(lambda: panel.arrived == ["media"]) and words(panel, "media") == ("사용 중", "", [])
     assert shop.asked[-1][1]["Range"] == "bytes=200000-"
@@ -119,6 +120,7 @@ def test_quitting_while_receiving_keeps_it_for_next_time(panel, shop):
         assert words(again, "media")[0].startswith("받다가 멈춤") and words(again, "media")[2] == ["이어서 받기", "취소"]
         again.cancel("media")                                     # 이어 받지 않겠다
         assert words(again, "media") == ("없음", "", ["받기"]) and not leftovers(shop)
+        assert not again.begun("media") and again.size_text("media") == parts_panel.megabytes(parts.PARTS["ffmpeg"].size)
     finally:
         again.close_down()
 
