@@ -170,6 +170,14 @@ def test_html_with_a_closed_head_reads_as_before(tmp_path):
     ("<head><template><template/>속</template>숨김</template><p>본문", "본문"),
     ("<head><title/>숨김</title><p>본문", "본문"),
     ("<head><template><template>속</head><body>본문", "본문"),                      # 닫지 않은 것이 본문까지 가리지 않는다
+    ("<head><template><body>가림</body></template></head><p>본문", "본문"),         # 그 안의 body는 본문이 아니다
+    ("<head><template></head><p>가림</p><script>코드</script></template><p>본문", "본문"),
+    ("<body><template>가림<script>코드</script></template>본문", "본문"),           # 본문에서도 보이지 않는다
+    ("<p>앞<template><p>가림<template>속</template>가림</template>뒤</template>끝", "앞 뒤 끝"),
+    ("<p>앞<template>닫지 않음<p>본문", "앞 닫지 않음 본문"),
+    ("<head><template><noscript>가림</template><p>본문", "본문"),
+    ("<head><noscript><template>가림</template>가림</noscript><p>본문", "본문"),
+    ("<div><template shadowrootmode=open><p>보임</p></template>본문</div>", "보임 본문"),
     ("<head><script src='a.js'/><title>제목</title></head><p>본문", "본문"),       # 닫는 태그가 없으면 나머지를 버리지 않는다
     ("<p>앞<script>x</script><script/>뒤", "앞 뒤"),
     ("<p>앞<svg><style/><text>그림 속</text></svg>뒤<style>x</style>", "앞 그림 속 뒤"),       # SVG에서는 정말 닫힌 태그다

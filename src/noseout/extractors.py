@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import threading
 import zipfile
 from contextlib import contextmanager
@@ -135,7 +136,7 @@ def _decode(raw: bytes, cut: bool = False) -> str:
 
 
 class _HTMLText(HTMLParser):
-    """본문 글자만 모은다. script·style·head 안은 건너뛴다. 앞에서부터 한 번 훑으므로 닫는 태그가 없는 큰 파일도
+    """본문 글자만 모은다. script·style·template·head 안은 건너뛴다. 앞에서부터 한 번 훑으므로 닫는 태그가 없는 큰 파일도
     선형 시간이다 (전에 쓰던 정규식 `<script>.*?</script>`는 닫는 태그가 없으면 이차 시간이 걸렸다).
     </head>는 생략할 수 있다(HTML 표준): 브라우저처럼 head에 올 수 없는 태그나 글자가 나오면 거기부터 본문이다."""
 
@@ -150,7 +151,8 @@ class _HTMLText(HTMLParser):
         self.parts: list[str] = []
         self.head = False
         self.hidden: str | None = None         # 내용을 버리는 태그 안
-        self.nested = 0                        # 버리는 template 안에 겹친 template
+        # 열린 template마다 (그 앞까지의 parts 수, hidden): 닫힐 때 여기로 되돌린다. 닫지 않은 것이 나머지 본문을 모두 가리지는 않는다
+        self.templates: list[tuple[int, str | None]] = []
         self.drawing = 0
         last = {m[1].lower(): m.start() for m in _CLOSE.finditer(source)}
         # 태그마다 마지막으로 닫는 자리 (getpos와 같은 줄 번호와 칸)
@@ -169,13 +171,14 @@ class _HTMLText(HTMLParser):
             super().handle_startendtag(tag, attrs)
 
     def handle_starttag(self, tag, attrs):
-        if self.head and (tag == "body" or tag not in self.HEAD and not self.hidden):
+        if self.head and not self._in_template() and (tag == "body" or tag not in self.HEAD and not self.hidden):
             self._end_head()
         self.drawing += tag in self.DRAWING
         if tag == "head":
             self.head = True
-        elif self.hidden == tag == "template":
-            self.nested += 1
+        elif tag == "template":
+            # shadowrootmode가 있으면 그 자리에 보이는 내용이다
+            self.templates.append((sys.maxsize if "shadowrootmode" in dict(attrs) else len(self.parts), self.hidden))
         elif tag in (self.IN_HEAD if self.head else self.SKIP):
             self.hidden = self.hidden or tag
         elif tag in self.BREAK:
@@ -185,11 +188,12 @@ class _HTMLText(HTMLParser):
         if tag in self.DRAWING:
             self.drawing = max(0, self.drawing - 1)
         if tag == self.hidden:
-            if self.nested:
-                self.nested -= 1
-            else:
-                self.hidden = None
-        elif tag == "head":
+            self.hidden = None
+        elif tag == "template":
+            if self.templates:
+                start, self.hidden = self.templates.pop()
+                del self.parts[start:]
+        elif tag == "head" and not self._in_template():
             self._end_head()
         elif tag in self.BREAK:
             self.parts.append("\n")
@@ -197,13 +201,20 @@ class _HTMLText(HTMLParser):
     def handle_data(self, data):
         if self.hidden:
             return
-        if self.head and data.strip():
+        if self.head and data.strip() and not self.templates:
             self.head = False
-        if not self.head:
+        if not self.head or self.templates:
             self.parts.append(data)
 
+    def _in_template(self) -> bool:
+        """뒤에서 닫히는 template 안인가."""
+        return bool(self.templates) and self.getpos() < self.closes.get("template", (0, 0))
+
     def _end_head(self) -> None:
-        self.head, self.hidden, self.nested = False, None, 0
+        self.head, self.hidden = False, None
+        if self.templates:             # head 안에서 닫지 않은 것
+            del self.parts[self.templates[0][0]:]
+            self.templates.clear()
 
 
 _CLOSE = re.compile(r"</(script|style|title|noscript|template)\b", re.IGNORECASE)
