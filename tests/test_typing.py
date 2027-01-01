@@ -410,14 +410,14 @@ class Steps:
         press(self.window.box, Qt.Key.Key_Return)
 
     def state(self) -> str:
-        """앞으로 일어날 일이 같으면 같은 글. 두 말은 서로 바꿔도 같다."""
+        """앞으로 일어날 일이 같으면 같은 글. 두 말은 서로 바꿔도 같고, 범위는 지금 것인지만 본다."""
         w = self.window
         state = repr((w.box.text(), w.text, w._asked, w.debounce.isActive(), w._hold.isActive(), w.content_state, shown(w),
                       w._found_for, w.list.currentRow(), w.touched, w.picked, w.expanded and w.preview.hit and w.preview.hit.path,
                       [hit.path for hit in w.name_hits + w.content_hits],
                       *([(request == w.request, text, scope) for request, text, scope in waiting]
                         for waiting in (self.names, self.contents))))
-        state = re.sub(r"\b\d+\b", lambda found: str(int(found[0]) - self.scope) if int(found[0]) > 99 else found[0], state)
+        state = re.sub(r"\b\d+\b", lambda found: found[0] if int(found[0]) < 100 else str(int(found[0]) == self.scope), state)
         return state if w.box.text() == "새벽" else re.sub("새벽|늘푸른", lambda found: {"새벽": "늘푸른"}.get(found[0], "새벽"), state)
 
 
