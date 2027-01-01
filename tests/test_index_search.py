@@ -59,7 +59,7 @@ def indexed(test_data, embedder, tmp_path_factory):
 
 def test_index_report(indexed, test_data):
     store, report, before = indexed
-    assert report.added == 28 and report.removed == 0   # 2단계 17 + 3단계 7 + 4단계 음성·영상 4
+    assert report.added == 29 and report.removed == 0   # 2단계 17 + 3단계 7 + 4단계 음성·영상 4 + 프로젝트 안의 문서 1
     results = {Path(p).relative_to(test_data).as_posix(): r for p, r in report.results.items()}
     assert results["pictures/app_icon.png"] == "skipped: small image 64x64"
     assert results["documents/lease_agreement.pdf"] == "done: 3 pages, 0 as images"
@@ -76,7 +76,7 @@ def test_index_report(indexed, test_data):
     assert by_name["facilities_manual.pdf"] == 120 and by_name["handbook.txt"] == 64 and by_name["사내_규정.txt"] == 54
     # 건너뛴 파일은 색인에 없다
     paths = [p for (p,) in store.db.execute("SELECT path FROM files")]
-    assert not any(x in p for p in paths for x in ("id_rsa", ".hidden", "node_modules", "NOTES.md", ".key"))
+    assert not any(x in p for p in paths for x in ("id_rsa", ".hidden", "node_modules", ".key"))
 
 
 def test_test_data_is_untouched(indexed, test_data):
