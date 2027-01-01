@@ -124,28 +124,54 @@ class _HTMLText(HTMLParser):
     IN_HEAD = {"title", "noscript", "template", *SKIP}                   # head 안에서 내용을 갖는 것. 그 내용은 보이지 않는다
     HEAD = {"html", "head", "base", "link", "meta", *IN_HEAD}
     BREAK = {"p", "div", "li", "br", "tr", "h1", "h2", "h3", "h4", "h5", "h6"}
+    DRAWING = {"svg", "math"}                                            # 이 안에서만 `<style/>`가 정말 닫힌 태그다
 
-    def __init__(self):
+    def __init__(self, source: str):
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self.head = False
         self.hidden: str | None = None         # 내용을 버리는 태그 안
+        self.nested = 0                        # 버리는 template 안에 겹친 template
+        self.drawing = 0
+        last = {m[1].lower(): m.start() for m in _CLOSE.finditer(source)}
+        # 태그마다 마지막으로 닫는 자리 (getpos와 같은 줄 번호와 칸)
+        self.closes = {tag: (source.count("\n", 0, at) + 1, at - source.rfind("\n", 0, at) - 1) for tag, at in last.items()}
+        self.feed(source)
+        self.close()
+
+    def handle_startendtag(self, tag, attrs):
+        """`<script/>`는 브라우저에서 닫힌 태그가 아니라 여는 태그다: 닫는 태그까지가 코드다. 뒤에 닫는 태그가 없으면 닫힌 것으로 본다
+        (브라우저와 달리 나머지 본문을 모두 버리지 않는다)."""
+        if tag in self.IN_HEAD and not self.drawing and self.getpos() < self.closes.get(tag, (0, 0)):
+            self.handle_starttag(tag, attrs)
+            if tag in self.SKIP:
+                self.set_cdata_mode(tag)
+        else:
+            super().handle_startendtag(tag, attrs)
 
     def handle_starttag(self, tag, attrs):
         if self.head and (tag == "body" or tag not in self.HEAD and not self.hidden):
-            self.head, self.hidden = False, None
+            self._end_head()
+        self.drawing += tag in self.DRAWING
         if tag == "head":
             self.head = True
+        elif self.hidden == tag == "template":
+            self.nested += 1
         elif tag in (self.IN_HEAD if self.head else self.SKIP):
             self.hidden = self.hidden or tag
         elif tag in self.BREAK:
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
+        if tag in self.DRAWING:
+            self.drawing = max(0, self.drawing - 1)
         if tag == self.hidden:
-            self.hidden = None
+            if self.nested:
+                self.nested -= 1
+            else:
+                self.hidden = None
         elif tag == "head":
-            self.head, self.hidden = False, None
+            self._end_head()
         elif tag in self.BREAK:
             self.parts.append("\n")
 
@@ -157,27 +183,15 @@ class _HTMLText(HTMLParser):
         if not self.head:
             self.parts.append(data)
 
+    def _end_head(self) -> None:
+        self.head, self.hidden, self.nested = False, None, 0
 
-_RAW_TAG = re.compile(r"<(/?)(script|style)\b[^<>]*>", re.IGNORECASE)
 
-
-def _open_raw_tags(source: str) -> str:
-    """`<script/>`는 브라우저에서 닫힌 태그가 아니다: 닫는 태그가 바로 이어지면 사이의 코드가 글로 나오지 않게 여는 태그로 바꾼다.
-    닫는 태그가 없으면 그대로 둔다(뒤의 본문을 모두 버리지 않는다)."""
-    tags = list(_RAW_TAG.finditer(source))
-    out, at = [], 0
-    for tag, after in zip(tags, tags[1:]):
-        if not tag[1] and tag[0].endswith("/>") and after[1] and after[2].lower() == tag[2].lower():
-            out += [source[at:tag.end() - 2], ">"]
-            at = tag.end()
-    return "".join(out) + source[at:] if out else source
+_CLOSE = re.compile(r"</(script|style|title|noscript|template)\b", re.IGNORECASE)
 
 
 def _html_text(source: str) -> str:
-    parser = _HTMLText()
-    parser.feed(_open_raw_tags(source))
-    parser.close()
-    return " ".join(parser.parts)
+    return " ".join(_HTMLText(source).parts)
 
 
 def _check_docx_size(path: str) -> None:

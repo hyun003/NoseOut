@@ -1,5 +1,7 @@
 """문서·PDF·이미지에서 내용 꺼내기 (모델 없이)."""
 
+import time
+
 import pytest
 
 from noseout import extractors
@@ -157,6 +159,36 @@ def test_html_with_a_closed_head_reads_as_before(tmp_path):
     path.write_text("<html><head><title>제목</title><style>코드</style></head><body><h1>하나</h1><p>둘 <b>셋</b></p>"
                     "<script>코드</script><ul><li>넷</ul></body></html>", encoding="utf-8")
     assert extractors.read_text(str(path)).split() == ["하나", "둘", "셋", "넷"]
+
+
+@pytest.mark.parametrize("source, text", [
+    ("<head><script/>숨김<script>foo</script></head><p>내용", "내용"),
+    ("<head><style/>숨김<style>bad</style></head><p>내용", "내용"),
+    ("<head><SCRIPT src='a>b.js' />숨김</script></head><p>내용", "내용"),
+    ("<body><p>앞<script src=a.js/>숨김 <p>숨김</p> 1<2 <script>foo</script><p>뒤", "앞 뒤"),
+    ("<head><template><template>속</template>숨김</template><p>본문", "본문"),
+    ("<head><template><template/>속</template>숨김</template><p>본문", "본문"),
+    ("<head><title/>숨김</title><p>본문", "본문"),
+    ("<head><template><template>속</head><body>본문", "본문"),                      # 닫지 않은 것이 본문까지 가리지 않는다
+    ("<head><script src='a.js'/><title>제목</title></head><p>본문", "본문"),       # 닫는 태그가 없으면 나머지를 버리지 않는다
+    ("<p>앞<script>x</script><script/>뒤", "앞 뒤"),
+    ("<p>앞<svg><style/><text>그림 속</text></svg>뒤<style>x</style>", "앞 그림 속 뒤"),       # SVG에서는 정말 닫힌 태그다
+])
+def test_html_reads_only_what_a_browser_shows(tmp_path, source, text):
+    page = tmp_path / "page.html"
+    page.write_text(source, encoding="utf-8")
+    assert extractors.read_text(str(page)).split() == text.split()
+
+
+@pytest.mark.parametrize("piece", ["<script/>", "<style/>가", "<template>", "<template/>", "</template>", "<svg>"])
+def test_broken_html_takes_linear_time(piece):
+    def seconds(count):
+        started = time.process_time()
+        extractors._html_text("<head>" + piece * count + "</script></style>")
+        return time.process_time() - started
+
+    seconds(100)
+    assert seconds(32_000) < 40 * max(seconds(2_000), 0.01)      # 16배 길어졌다
 
 
 def test_pdf_text_pages(test_data, tmp_path):
