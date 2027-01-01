@@ -53,6 +53,8 @@ Microsoft 공식 설치 안내: <https://learn.microsoft.com/cpp/windows/latest-
 - CUDA 런타임 13.4.49와 cuBLAS 13.7.0.27: NVIDIA CUDA 13.4.1 공식 재배포 패키지의 DLL과 해시가 일치한다.
   EULA 원문은 `licenses/NVIDIA-CUDA-13.4.1`에 있다. CUDA는 MIT/GPL로 재허가하지 않는다.
 - PyInstaller: 부트로더 예외를 포함하는 고지를 보존한다.
+- 한글 문서 읽기: 추가 패키지는 없다. 한글과컴퓨터 공개 문서의 조건에 따라 정해진 문구를 설정 창의 '일반' 탭, README, `사용법.txt`,
+  소스에 적는다(`licenses/Hancom-HWP/NOTICE.txt`). 이 문구를 지우지 않는다.
 
 NVIDIA 구성요소는 NoseOut의 별도 llama.cpp 엔진이 NVIDIA GPU에서 추론하는 용도로 사용한다. NVIDIA 파일의
 독립 상품 재배포, 고지 제거, 라이선스에서 금지한 역공학·변형·재허가는 허용되지 않는다(법률상 강행 권리는 별도).
