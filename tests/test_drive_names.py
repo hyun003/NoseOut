@@ -246,7 +246,7 @@ def test_analyze_button_adds_only_the_file_and_analyses_it(named_app, tmp_path, 
     assert _paths(base / "index.sqlite") == [str(inbox / "harbour_report.md")]
     assert not window.analyzable(hits["harbour_report.md"]) and window.analyzable(hits["harbour_sibling.md"])
     application.analyze_file(str(inbox / "harbour_tool.exe"))
-    assert "지원하지 않습니다" in window.status.text()
+    assert "이 종류는 내용을 읽지 못합니다" in window.status.text()
     assert app.Settings.load(base / "settings.json").extra_files == [str(inbox / "harbour_report.md")]
 
 
@@ -321,7 +321,7 @@ def test_first_run_setup_lists_folders_without_reading_them(qt, tmp_path, drive,
     monkeypatch.setattr(os, "scandir", lambda p=".": opened.append(p) or real_scandir(p))
     monkeypatch.setattr(os, "listdir", lambda p=".": opened.append(p) or real_listdir(p))
     candidates = app.setup_candidates()
-    assert [label for label, _ in candidates] == ["문서", "바탕 화면", "다운로드", "사진", "작업 폴더 (Projects)"]
+    assert [label for label, _ in candidates] == ["문서", "사진", "다운로드", "바탕 화면"]
     assert not any(str(me) in str(p) for p in opened)                       # 폴더 안을 열지 않았다
     monkeypatch.setattr(os, "scandir", real_scandir)
     monkeypatch.setattr(os, "listdir", real_listdir)
@@ -330,14 +330,16 @@ def test_first_run_setup_lists_folders_without_reading_them(qt, tmp_path, drive,
     application = app.App(qt, base, index_factory=FakeEmbedder, register_hotkey=False)
     try:
         assert application.setup is not None
-        application.setup.boxes[1][0].setChecked(False)                     # 바탕 화면은 빼고
-        application.setup.start_box.setChecked(False)
+        assert application.setup.chosen() == []           # 미리 고른 것이 없다
+        started = []
+        monkeypatch.setattr(application, "start_indexing", started.append)
+        for box, path in application.setup.boxes:
+            box.setChecked("Desktop" not in path)                           # 바탕 화면은 빼고
         application.setup.accept()
         settings = app.Settings.load(base / "settings.json")
-        assert settings.folders == [str(me / "Documents"), str(me / "Downloads"), str(me / "Pictures"),
-                                    str(me / "Projects")]
+        assert settings.folders == [str(me / "Documents"), str(me / "Pictures"), str(me / "Downloads")]
         assert settings.name_folders == [os.environ.get("SystemDrive", "C:") + "\\"]
-        assert not application.index_active                                # 분석 시작은 체크했을 때만
+        assert started == [settings.folders]                                # [시작]을 누르면 바로 읽는다
     finally:
         application.watch.shutdown()     # 실제 드라이브를 감시하지 않게 바로 닫는다 (start()를 부르지 않아 감시도 시작 전)
         application.quit()
@@ -356,7 +358,7 @@ def test_name_registration_note_does_not_hide_engine_problems(named_app, tmp_pat
         self.failed.emit(-1, "검색 엔진 파일(llama.cpp 또는 모델)을 찾지 못했습니다.")
 
     application, _ = named_app(start=failing, folders=[str(root)])
-    assert wait_for(lambda: "등록됨" in application.window.status.text(), 10)
+    assert wait_for(lambda: application.name_job["state"] == "done", 10)
     assert "검색 엔진 파일" in application.window.status.text()
     application._names_finished({"added": 1, "files": 2, "folders": 0})
-    assert application.window.status.text().count("등록됨") == 1
+    assert "검색 엔진 파일" in application.window.status.text()

@@ -1,4 +1,4 @@
-"""설정의 '영상·녹음' 탭과, 받은 뒤 이어서 분석하기. 컴퓨터 안의 작은 서버와 가짜 부품만 쓴다."""
+"""설정의 '영상·녹음'과, 받은 뒤 이어서 분석하기. 컴퓨터 안의 작은 서버와 가짜 부품만 쓴다."""
 
 import os
 import re
@@ -59,7 +59,7 @@ def panel(shop, monkeypatch):
 def words(panel, key):
     card = panel.cards[key]
     return card.state.text(), card.note.text() if card.note.isVisibleTo(card) else "", \
-        [b.text() for b in (card.get_button, card.cancel_button) if b.isVisibleTo(card)]
+        [b.text() for b in (card.get_button, card.cancel_button, card.read_button) if b.isVisibleTo(card)]
 
 
 def test_everything_to_know_is_shown_before_the_button_is_pressed(panel, shop):
@@ -102,6 +102,7 @@ def test_a_failure_says_why_and_the_button_goes_on(panel, shop):
     assert wait_for(lambda: not panel.busy)
     state, note, buttons = words(panel, "media")
     assert state.startswith("받다가 멈춤") and "서버에 문제" in note and buttons == ["이어서 받기", "취소"]
+    assert panel.begun("media") and panel.size_text("media") == parts_panel.megabytes(parts.PARTS["ffmpeg"].size - 200_000)
     panel.cards["media"].get_button.click()
     assert wait_for(lambda: panel.arrived == ["media"]) and words(panel, "media") == ("사용 중", "", [])
     assert shop.asked[-1][1]["Range"] == "bytes=200000-"
@@ -119,6 +120,7 @@ def test_quitting_while_receiving_keeps_it_for_next_time(panel, shop):
         assert words(again, "media")[0].startswith("받다가 멈춤") and words(again, "media")[2] == ["이어서 받기", "취소"]
         again.cancel("media")                                     # 이어 받지 않겠다
         assert words(again, "media") == ("없음", "", ["받기"]) and not leftovers(shop)
+        assert not again.begun("media") and again.size_text("media") == parts_panel.megabytes(parts.PARTS["ffmpeg"].size)
     finally:
         again.close_down()
 
@@ -132,7 +134,7 @@ def test_speech_asks_once_about_ffmpeg(panel, shop, answer, got):
     order = [path for path, _ in shop.asked]
     assert order == [f"/{name}" for key in got for name in parts_panel.BUNDLES[key].parts]     # 하나씩 차례로
     if answer is False:
-        assert words(panel, "speech")[0] == "받음" and "영상·녹음 분석" in words(panel, "speech")[1]
+        assert words(panel, "speech")[0] == "받음" and "영상·녹음 읽기" in words(panel, "speech")[1]
     elif answer:
         assert words(panel, "speech")[0] == words(panel, "media")[0] == "사용 중"
 
@@ -208,7 +210,7 @@ def test_the_keyboard_reaches_everything(panel, shop):
     panel.show()
     panel.activateWindow()
     assert wait_for(panel.isActiveWindow)
-    assert panel.widget().width() <= panel.viewport().width()     # 옆으로 밀지 않아도 된다
+    assert panel.minimumSizeHint().width() <= 420                 # 옆으로 밀지 않아도 된다
     cards = panel.cards
     cards["media"].get_button.setFocus()
     reached = set()
@@ -326,25 +328,25 @@ def test_only_what_was_missed_is_read_after_receiving(home, shop):
     assert before["메모.txt"][0] == "done" and before["강의.m4a"][0] == before["회의.mp3"][0] == "failed"
     log = application.folders.log.toPlainText()
     assert parts.NO_TOOL_SAID in log and "isn't installed" not in log
-    assert application.folders.parts_button.isVisibleTo(application.folders)
+    assert application.folders.parts_button.isVisibleTo(application.folders.working)
     application.folders.parts_button.click()                       # 안내가 나온 자리에서 바로 간다
     settings = application.preferences
-    assert settings.isVisible() and settings.tabs.currentWidget() is settings.parts
+    assert settings.isVisible() and settings.tab() == "media"
     first, second = Gate(), Gate()
     home.turns += [first, second]
     settings.parts.cards["media"].get_button.click()
     assert wait_for(first.reached.is_set)
-    assert wait_for(lambda: words(settings.parts, "media") == ("사용 중", "빠졌던 영상·녹음 2개를 이어서 분석하고 있습니다.", []))
-    assert not application.folders.parts_button.isVisibleTo(application.folders)
+    assert wait_for(lambda: words(settings.parts, "media") == ("사용 중", "읽지 못했던 영상·녹음 2개를 읽고 있습니다.", []))
+    assert not application.folders.parts_button.isVisibleTo(application.folders.working)
     first.open.set()
     assert wait_for(second.reached.is_set)
-    assert wait_for(lambda: words(settings.parts, "media")[1] == "빠졌던 영상·녹음 2개를 이어서 분석하고 있습니다. 1개를 마쳤습니다.")
+    assert wait_for(lambda: words(settings.parts, "media")[1] == "읽지 못했던 영상·녹음 2개를 읽고 있습니다. 1개를 마쳤습니다.")
     second.open.set()
     assert wait_for(lambda: {r[0] for r in rows(home).values()} == {"done"}, 30)
-    assert wait_for(lambda: words(settings.parts, "media")[1] == "빠졌던 영상·녹음 2개를 분석했습니다.")
+    assert wait_for(lambda: words(settings.parts, "media")[1] == "읽지 못했던 영상·녹음 2개를 읽었습니다.")
     settings.hide()
     application.show_settings("parts")                             # 다시 열어도 끝난 것으로 보인다
-    assert wait_for(lambda: False, 0.3) is False and words(settings.parts, "media")[1] == "빠졌던 영상·녹음 2개를 분석했습니다."
+    assert wait_for(lambda: False, 0.3) is False and words(settings.parts, "media")[1] == "읽지 못했던 영상·녹음 2개를 읽었습니다."
     assert sorted(home.read) == ["강의.m4a", "회의.mp3"] and rows(home)["메모.txt"] == before["메모.txt"]
 
 
@@ -355,14 +357,68 @@ def test_with_watching_off_the_user_is_told_how_to_start(home, shop):
     panel = application.preferences.parts
     panel.start("media")
     assert wait_for(lambda: words(panel, "media")[0] == "사용 중")
-    assert wait_for(lambda: "2개 있습니다" in words(panel, "media")[1] and "[색인 시작]을 누르면" in words(panel, "media")[1])
+    waiting, line = "읽지 못했던 영상·녹음 2개를 이제 읽을 수 있습니다.", application.window.jobs
+    assert wait_for(lambda: words(panel, "media") == ("사용 중", waiting, ["지금 읽기"]))
+    application.window.show()
+    assert wait_for(lambda: line.isVisible() and line.text.text() == waiting) and line.button.text() == "이어서 읽기"
+    application.show_settings("parts")                             # 설정 창이 열려 있으면 부품 아래에서만 말한다
+    assert words(panel, "media") == ("사용 중", waiting, ["지금 읽기"]) and panel.isVisible() and line.isHidden()
+    assert not wait_for(lambda: not line.isHidden(), 0.5)
+    application.preferences.close()
+    assert line.isVisible() and line.text.text() == waiting        # 닫으면 바로 검색 창에서
     assert not wait_for(lambda: home.read, 0.5)
-    index_now(application)
+    application.quit()
+    application = home(watch=False)                                # 껐다 켜도 알린다
+    panel = application.preferences.parts
+    assert wait_for(lambda: words(panel, "media") == ("사용 중", waiting, ["지금 읽기"]))
+    assert wait_for(lambda: application.window.jobs.text.text() == waiting) and not home.read
+    panel.cards["media"].read_button.click()
+    assert wait_for(lambda: not application.index_active and application.ai_job["state"] != "running", 30)
     assert sorted(home.read) == ["강의.m4a", "회의.mp3"] and rows(home)["메모.txt"] == done
-    assert wait_for(lambda: words(panel, "media")[1] == "빠졌던 영상·녹음 2개를 분석했습니다.")
+    assert wait_for(lambda: words(panel, "media")[1] == "읽지 못했던 영상·녹음 2개를 읽었습니다.")
     home.read.clear()
     index_now(application)                                         # 다시 눌러도 다시 읽지 않는다
     assert home.read == []
+
+
+def test_the_next_part_is_asked_for_once_after_everything_is_read(home, shop, monkeypatch):
+    """받은 바로 뒤, 그것으로 읽기를 시작하기 전의 잠깐에 다음 물음이 스쳐 지나가지 않는다. 다 읽고 조용해진 뒤 한 번만 묻는다."""
+    monkeypatch.setattr(app, "QUIET_SECONDS", 1.0)
+    application = home(watch=True, transcribe=True)
+    line, window, seen = application.window.ask, application.window, []
+    window.show()
+
+    def look():
+        now = (line.now.key, line.now.get) if line.isVisible() else None
+        if not seen or seen[-1][1] != now:
+            seen.append((time.monotonic(), now))
+        return now
+    index_now(application)
+    assert wait_for(lambda: look() == ("media", "받기"))
+    seen.clear()
+    line.get.click()
+    assert wait_for(lambda: (look() or "")[:1] == ("speech",), 30)
+    assert {row[0] for row in rows(home).values()} == {"done"} and sorted(home.read) == ["강의.m4a", "회의.mp3"]
+    ended = max(row[2] for row in rows(home).values())
+    assert time.time() - ended >= 0.9                              # 마지막 파일을 읽은 뒤 조용해진 다음이다
+    wait_for(lambda: look() and False, 1.5)
+    assert [now for _, now in seen if now and now[0] == "speech"] == [("speech", "받기")]
+
+
+def test_a_question_stays_while_a_small_job_goes_by(home, shop, monkeypatch):
+    """물음이 보이는 동안 파일 하나가 바뀌어 저절로 읽어도, 숨었다 다시 나오지 않는다."""
+    monkeypatch.setattr(app, "QUIET_SECONDS", 0.5)
+    application = home(watch=True)
+    line = application.window.ask
+    application.window.show()
+    index_now(application)
+    assert wait_for(line.isVisible)
+    hidden = []
+    (home.folder / "새 글.txt").write_text("새로 쓴 글", encoding="utf-8")
+    application.watch.batcher.add(str(home.folder / "새 글.txt"))
+    assert wait_for(lambda: hidden.append(line.isHidden()) or rows(home).get("새 글.txt", ("",))[0] == "done", 20)
+    wait_for(lambda: hidden.append(line.isHidden()), 0.8)
+    assert not any(hidden)
 
 
 @pytest.mark.parametrize("watch", [True, False])
@@ -382,14 +438,14 @@ def test_a_file_being_read_while_the_parts_arrive_is_not_left_out(home, shop, wa
     assert wait_for(lambda: len(rows(home)) == 3 and {r[0] for r in rows(home).values()} == {"done"}), rows(home)
     assert wait_for(lambda: not application.index_active and not len(application.watch.batcher))
     assert sorted(home.read) == ["강의.m4a", "회의.mp3"]             # 한 번씩만 읽었다
-    assert not application.folders.parts_button.isVisibleTo(application.folders)
-    assert wait_for(lambda: "개를 분석했습니다." in words(panel, "media")[1])
+    assert not application.folders.parts_button.isVisibleTo(application.folders.working)
+    assert wait_for(lambda: "개를 읽었습니다." in words(panel, "media")[1])
 
 
 @pytest.mark.skipif(crawler.GIT is None, reason="git not installed")
 @pytest.mark.parametrize("when", ["watching", "started", "running"])
 def test_what_git_ignores_by_now_is_not_read_after_receiving(home, shop, tmp_path, when):
-    """FFmpeg가 없어 빠진 뒤에 Git이 무시하게 된 녹음. 받은 것을 이어서 읽는 세 길(자동 반영, [색인 시작], 돌고 있는 색인)이 모두 무시 규칙을 지난다.
+    """FFmpeg가 없어 빠진 뒤에 Git이 무시하게 된 녹음. 받은 것을 이어서 읽는 세 길(저절로 읽기, [지금 읽기], 읽고 있는 작업)이 모두 무시 규칙을 지난다.
     규칙은 고른 폴더 위에 적는다: 거기는 감시하지 않아 받기 전에 다시 살피지 않는다."""
     subprocess.run([crawler.GIT, "init", "-q", str(tmp_path)], check=True, capture_output=True)
     (home.folder / "private").mkdir()
@@ -411,7 +467,7 @@ def test_what_git_ignores_by_now_is_not_read_after_receiving(home, shop, tmp_pat
         index_now(application)
     assert wait_for(lambda: {row[0] for row in rows(home).values()} == {"done"} and not application.index_active, 30), rows(home)
     assert "상담.m4a" not in home.read and "상담.m4a" not in rows(home) and {"강의.m4a", "회의.mp3"} <= set(home.read)
-    assert wait_for(lambda: "개를 분석했습니다." in words(panel, "media")[1]), words(panel, "media")
+    assert wait_for(lambda: "개를 읽었습니다." in words(panel, "media")[1]), words(panel, "media")
 
 
 def test_files_missed_by_an_earlier_index_are_read_in_the_one_that_is_running(home, shop):
@@ -438,7 +494,7 @@ def test_parts_that_do_not_work_are_not_tried_forever(home, shop, monkeypatch):
     application.preferences.parts.start("media")
     assert wait_for(lambda: tried and not application.index_active)
     assert not wait_for(lambda: len(tried) > 2, 3) and len(tried) == 2 and not home.turns and not home.read
-    assert wait_for(lambda: "[색인 시작]을 누르면" in words(application.preferences.parts, "media")[1])
+    assert wait_for(lambda: words(application.preferences.parts, "media")[2] == ["지금 읽기"])
 
 
 def test_files_that_could_not_be_read_are_told_apart(home, shop, monkeypatch):
@@ -454,8 +510,9 @@ def test_files_that_could_not_be_read_are_told_apart(home, shop, monkeypatch):
     monkeypatch.setattr(media, "probe", probe)
     panel = application.preferences.parts
     panel.start("media")
-    assert wait_for(lambda: words(panel, "media")[1] == "빠졌던 영상·녹음 2개 가운데 1개를 분석했습니다. 1개는 읽지 못했습니다. "
-                    "까닭은 '색인 현황'에 있습니다.")
+    assert wait_for(lambda: words(panel, "media")[1:] == ("읽지 못했던 영상·녹음 2개 가운데 1개를 읽었습니다. 1개는 읽지 못했습니다.", ["까닭 보기"]))
+    panel.cards["media"].read_button.click()
+    assert application.preferences.tab() == "status"
 
 
 def test_an_engine_cut_after_receiving_does_not_lose_the_files(home, shop, monkeypatch):
@@ -483,7 +540,7 @@ def test_an_engine_cut_after_receiving_does_not_lose_the_files(home, shop, monke
 
 
 def test_ffmpeg_that_is_too_old_is_called_old_and_replaced_by_the_received_one(home, shop, monkeypatch):
-    """이 PC에 있는 FFmpeg가 6.0보다 오래됐다: 없다거나 쓰는 중이라고 하지 않고, 받으면 받은 것으로 이어서 분석한다."""
+    """이 PC에 있는 FFmpeg가 6.0보다 오래됐다: 없다거나 쓰는 중이라고 하지 않고, 받으면 받은 것으로 이어서 읽는다."""
     run, made = subprocess.run, media.probe
     monkeypatch.setattr(media.programs, "find", lambda tool: f"C:/old/{tool}.exe")
     monkeypatch.setattr(media, "_takes_open_files", TAKES_OPEN_FILES)
@@ -502,13 +559,13 @@ def test_ffmpeg_that_is_too_old_is_called_old_and_replaced_by_the_received_one(h
     index_now(application)
     memo, log = rows(home)["메모.txt"], application.folders.log.toPlainText()
     assert parts.OLD_TOOL_SAID in log and parts.NO_TOOL_SAID not in log and "older than" not in log
-    assert application.folders.parts_button.isVisibleTo(application.folders) and not application.missed
+    assert application.folders.parts_button.isVisibleTo(application.folders.working) and not application.missed
     application.show_settings("parts")
     assert words(panel, "media")[0] == "오래됨" and "6.0보다 오래되어" in words(panel, "media")[1] and words(panel, "media")[2] == ["받기"]
     panel.start("media")
     assert wait_for(lambda: {r[0] for r in rows(home).values()} == {"done"}), rows(home)
-    assert wait_for(lambda: words(panel, "media") == ("사용 중", "빠졌던 영상·녹음 2개를 분석했습니다.", []))
-    assert not application.folders.parts_button.isVisibleTo(application.folders) and rows(home)["메모.txt"] == memo
+    assert wait_for(lambda: words(panel, "media") == ("사용 중", "읽지 못했던 영상·녹음 2개를 읽었습니다.", []))
+    assert not application.folders.parts_button.isVisibleTo(application.folders.working) and rows(home)["메모.txt"] == memo
 
 
 def test_the_status_tab_points_to_the_button(home):
@@ -520,15 +577,42 @@ def test_the_status_tab_points_to_the_button(home):
     settings.failures.setCurrentRow(0)
     assert parts.NO_TOOL_SAID in settings.failure_reason.text()
     settings.parts_button.click()
-    assert settings.tabs.currentWidget() is settings.parts
+    assert settings.tab() == "media"
 
 
-def test_first_setup_says_it_in_one_line_only_when_missing(qt, monkeypatch):
-    for usable, count in ((False, 1), (True, 0)):
-        monkeypatch.setattr(app, "usable_ffmpeg", lambda: usable)
-        dialog = app.SetupDialog([], "C:")
-        assert sum("영상·녹음에서 부품을" in label.text() for label in dialog.findChildren(QLabel)) == count
-        dialog.deleteLater()
+def test_a_changed_part_is_shown_as_soon_as_it_is_refused(panel, shop):
+    """쓰기 바로 전의 확인에서 걸리면, 열려 있는 설정 창이 바로 고쳐 보인다. 확인은 읽는 스레드에서 한다."""
+    shop.get()
+    panel.show()
+    assert wait_for(lambda: words(panel, "media")[0] == "사용 중")
+    path = parts.PARTS["ffmpeg"].home(shop.root) / "bin" / "ffmpeg.exe"
+    before = path.stat()
+    path.write_bytes(b"?" * before.st_size)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))    # 크기와 시각은 그대로라 화면은 아직 모른다
+    panel.refresh()
+    assert words(panel, "media")[0] == "사용 중"
+    reader = threading.Thread(target=lambda: parts.trusted(path, shop.root))
+    reader.start()
+    assert wait_for(lambda: words(panel, "media")[0] == "손상됨") and words(panel, "media")[2] == ["다시 받기"]
+    reader.join()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows의 파일 잠금")
+def test_a_part_in_use_is_read_again_soon_and_not_called_missing(home, shop):
+    """다른 프로그램이 FFmpeg를 쓰고 있다: 없다고 하지 않고, 파일을 실패로 적지 않고, 풀리면 읽는다."""
+    shop.get()
+    path = parts.PARTS["ffmpeg"].home(shop.root) / "bin" / "ffprobe.exe"
+    application = home(watch=False)
+    with open(path, "r+b"):                                        # 쓰려고 열어 둔 동안은 확인하려고 열 수 없다
+        index_now(application)
+        assert parts.BUSY_TOOL_SAID in application.folders.log.toPlainText()
+        assert parts.NO_TOOL_SAID not in application.folders.log.toPlainText()
+        assert not application.folders.parts_button.isVisibleTo(application.folders.working)
+        assert rows(home)["강의.m4a"][0] == rows(home)["회의.mp3"][0] == "pending"
+        assert wait_for(lambda: words(application.preferences.parts, "media")[0] == "지금은 쓸 수 없음")
+    index_now(application)
+    assert {r[0] for r in rows(home).values()} == {"done"}
+    assert wait_for(lambda: words(application.preferences.parts, "media")[0] == "사용 중")
 
 
 def test_received_speech_parts_start_only_when_turned_on(home, shop, monkeypatch):
@@ -558,12 +642,12 @@ def test_the_speech_card_says_what_is_going_on_now(home, shop):
     application.show_settings("parts")
     panel.start("speech")
     assert wait_for(lambda: gate.reached.is_set() and not panel.busy)
-    assert wait_for(lambda: words(panel, "speech") == ("사용 중", "다른 분석이 끝나면 말한 내용을 받아쓰기 시작합니다.", []))
+    assert wait_for(lambda: words(panel, "speech") == ("사용 중", "다른 파일을 다 읽으면 받아쓰기 시작합니다.", []))
     gate.open.set()
     assert wait_for(lambda: words(panel, "speech")[1] == "말한 내용을 받아쓰고 있습니다(1/2).")
-    assert wait_for(lambda: words(panel, "media")[1] == "빠졌던 영상·녹음 2개를 분석했습니다.")
+    assert wait_for(lambda: words(panel, "media")[1] == "읽지 못했던 영상·녹음 2개를 읽었습니다.")
     application.folders.pause_speech.emit()
-    assert wait_for(lambda: words(panel, "speech")[1] == "받아쓰기를 일시정지했습니다. '검색 범위'에서 이어할 수 있습니다.")
+    assert wait_for(lambda: words(panel, "speech")[1] == "받아쓰기를 잠시 멈췄습니다.")
     application.folders.resume_speech.emit()
     home.voices.hold.set()
     assert wait_for(lambda: words(panel, "speech")[1] == "영상·녹음 2개를 받아썼습니다.")
@@ -581,7 +665,7 @@ def test_the_speech_card_says_when_it_was_stopped(home, shop):
     panel.start("speech")
     assert wait_for(lambda: "받아쓰고 있습니다" in words(panel, "speech")[1])
     application.folders.stop_speech.emit()
-    assert wait_for(lambda: words(panel, "speech")[1] == "받아쓰기를 중지했습니다. 다음에 색인하거나 앱을 켤 때 이어서 합니다.")
+    assert wait_for(lambda: words(panel, "speech")[1] == "받아쓰기를 그만두었습니다. 다음에 켜거나 읽을 때 이어서 합니다.")
 
 
 def test_what_is_left_is_said_as_it_is(home, shop):
@@ -594,9 +678,9 @@ def test_what_is_left_is_said_as_it_is(home, shop):
     assert wait_for(first.reached.is_set)
     application.folders.stop_indexing.emit()
     first.open.set()
-    assert wait_for(lambda: words(panel, "media")[1] == "빠졌던 영상·녹음이 1개 있습니다. '검색 범위'에서 [색인 시작]을 누르면 분석합니다.")
+    assert wait_for(lambda: words(panel, "media")[1] == "읽지 못했던 영상·녹음 1개를 이제 읽을 수 있습니다.")
     index_now(application)
-    assert wait_for(lambda: words(panel, "media")[1] == "빠졌던 영상·녹음 2개를 분석했습니다.")
+    assert wait_for(lambda: words(panel, "media")[1] == "읽지 못했던 영상·녹음 2개를 읽었습니다.")
 
 
 def test_nothing_to_hear_is_not_called_waiting(home, shop):

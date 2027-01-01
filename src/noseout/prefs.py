@@ -228,9 +228,9 @@ class Startup:
         try:
             self.backend.set(ENTRY, self.command())
         except OSError as error:
-            raise StartupError(f"시작 항목을 등록하지 못했습니다: {error.strerror or error}") from error
+            raise StartupError(f"시작 프로그램에 넣지 못했습니다: {error.strerror or error}") from error
         if self.state() != "on":
-            raise StartupError("시작 항목을 등록했지만 다시 읽은 값이 다릅니다.")
+            raise StartupError("시작 프로그램에 넣었지만 다시 읽은 값이 다릅니다.")
 
     def disable(self) -> None:
         value = self.backend.get(ENTRY)

@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from functools import cache
 from pathlib import Path
 
@@ -27,7 +28,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QImage
 
 from . import code as code_files
-from . import captures, engine, names, narrowing, ntfs, ocr, parts, prompts, retries, rules, scope, speech, stats, transcripts, when_what
+from . import captures, engine, media, names, narrowing, ntfs, ocr, pace, parts, prompts, retries, rules, scope, speech, stats, transcripts, when_what
 from .crawler import root_problem
 from .indexer import Chosen, CODE_COMPONENTS, EngineUnstable, IncompatibleIndex, Indexer, read_last, version_problem
 from .reading import ReadingNote
@@ -40,7 +41,7 @@ log = logging.getLogger("noseout")
 # 검색 엔진을 띄우는 횟수의 상한. 검색에 한 번 성공하면 다시 0부터 센다: 가끔 죽는 엔진은 계속 살리고, 뜨지 못하거나 뜨자마자
 # 죽기를 되풀이하는 엔진은 그만 띄운다. 띄우기에 실패했을 때만 다음 시도 전에 쉰다(GPU 메모리가 비기를 기다린다).
 MAX_LAUNCHES = 3
-CAPTURE_ENGINE_MS = 60_000     # 캡처를 찾은 뒤 그림 분석 엔진을 켜 두는 시간. 이어서 또 붙여 넣으면 바로 쓴다
+CAPTURE_ENGINE_MS = 60_000     # 캡처를 찾은 뒤 그림을 읽는 엔진을 켜 두는 시간. 이어서 또 붙여 넣으면 바로 쓴다
 LAUNCH_WAIT = (2.0, 10.0)   # 첫 번째, 두 번째 실패 뒤에 쉬는 초
 
 
@@ -48,27 +49,37 @@ class EngineGaveUp(RuntimeError):
     """검색 엔진을 MAX_LAUNCHES번 띄워도 검색 한 번을 끝내지 못했다."""
 
 
+@contextmanager
+def giving_way(db: sqlite3.Connection, over: Callable[[], bool]) -> Iterator[None]:
+    """이 안에서 하는 조회는 `over`가 참이 되면 도중에도 그만둔다(sqlite3.OperationalError). 큰 목록에서 조회 하나가 오래 걸려도 기다리는 것이 없다."""
+    db.set_progress_handler(over, 20_000)
+    try:
+        yield
+    finally:
+        db.set_progress_handler(None, 0)
+
+
 def friendly(error: BaseException) -> str:
     """예외를 사용자용 한국어 안내로. traceback은 보여 주지 않는다(로그에만)."""
     if isinstance(error, IncompatibleIndex):
         name = "code.sqlite" if "code.sqlite" in str(error) else "index.sqlite"
-        what = "코드 색인" if name == "code.sqlite" else "이 색인"
-        return (f"{what}은 다른 모델·엔진으로 만들어져 함께 쓸 수 없습니다. 기존 색인은 그대로 두었습니다. "
-                f"설정 폴더의 {name}를 다른 곳으로 옮기거나 지운 뒤 다시 색인하세요.")
+        what = "코드에서 읽어 둔 내용" if name == "code.sqlite" else "읽어 둔 내용"
+        return (f"{what}은 다른 모델이나 엔진으로 만들어져 함께 쓸 수 없습니다. 그대로 두었습니다. "
+                f"설정 폴더의 {name}를 다른 곳으로 옮기거나 지운 뒤 다시 읽으세요.")
     if isinstance(error, FileNotFoundError) and str(getattr(error, "filename", "") or "").lower().endswith(
             ("llama-server.exe", ".gguf")):
         return "검색 엔진 파일(llama.cpp 또는 모델)을 찾지 못했습니다. vendor\\llama와 models 폴더를 확인하세요."
     if isinstance(error, EngineGaveUp):
         return "검색 엔진이 되풀이해서 멈춰 더 시작하지 않습니다. GPU 메모리나 엔진 파일을 확인한 뒤 NoseOut을 다시 시작하세요."
     if isinstance(error, EngineUnstable):
-        return ("분석 엔진이 되풀이해서 멈춰 분석을 중지했습니다. 남은 파일은 실패로 적지 않았습니다. GPU 메모리나 엔진 파일을 "
-                "확인한 뒤 '색인 시작'을 다시 누르면 이어서 읽습니다.")
+        return ("파일을 읽는 엔진이 되풀이해서 멈춰 읽기를 그만두었습니다. 남은 파일은 실패로 적지 않았습니다. GPU 메모리나 엔진 파일을 "
+                "확인한 뒤 '읽기 시작'을 다시 누르면 이어서 읽습니다.")
     if isinstance(error, engine.InputRejected):
         return "검색 엔진이 이 검색어를 처리하지 못했습니다. 다른 검색어로 찾아 보세요."
     if isinstance(error, (TimeoutError, RuntimeError)) and "llama-server" in str(error):
         return "검색 엔진을 시작하지 못했습니다. GPU 메모리나 엔진 파일을 확인한 뒤 다시 시도하세요."
     if isinstance(error, requests.RequestException):
-        return "검색 엔진과의 연결이 끊겼습니다. 다시 시도하세요. 색인하던 파일은 다음 색인 때 이어집니다."
+        return "검색 엔진과의 연결이 끊겼습니다. 다시 시도하세요. 읽던 파일은 다음에 이어서 읽습니다."
     if isinstance(error, ValueError) and ("refusing to index" in str(error) or "not a folder" in str(error)):
         return folder_message(str(error))
     return "예상하지 못한 오류가 났습니다. 자세한 내용은 설정 폴더의 app.log에 남겼습니다."
@@ -80,8 +91,8 @@ BROKEN_NAME = ("폴더 이름이나 그 위 폴더 이름에 깨진 글자가 �
 
 def said(reason: str) -> str:
     """색인에 적힌 실패 이유를 화면에 보일 말로. 사용자가 고칠 수 있는 것만 바꾼다."""
-    return next((text for mark, text in ((parts.NO_TOOL, parts.NO_TOOL_SAID), (parts.OLD_TOOL, parts.OLD_TOOL_SAID)) if reason.endswith(mark)),
-                reason)
+    marks = ((parts.NO_TOOL, parts.NO_TOOL_SAID), (parts.OLD_TOOL, parts.OLD_TOOL_SAID), (parts.BUSY_TOOL, parts.BUSY_TOOL_SAID))
+    return next((text for mark, text in marks if reason.endswith(mark)), reason)
 
 
 def folder_message(problem: str) -> str:
@@ -94,25 +105,17 @@ def folder_message(problem: str) -> str:
     if "system folder" in problem:
         return "Windows·프로그램·앱 데이터 폴더는 고를 수 없습니다."
     if "link or junction" in problem:
-        return "바로 가기(링크·정션) 폴더는 고를 수 없습니다. 실제 폴더를 골라 주세요."
+        return "다른 폴더로 이어 주기만 하는 연결 폴더는 고를 수 없습니다. 실제 폴더를 골라 주세요."
     if "not a folder" in problem:
         return "폴더가 없거나 열 수 없습니다."
     return "이 폴더는 고를 수 없습니다."
 
 
-def _duration(seconds: float) -> str:
-    if seconds < 90:
-        return f"{max(1, round(seconds))}초"
-    if seconds < 5400:
-        return f"{round(seconds / 60)}분"
-    return f"{seconds / 3600:.1f}시간"
-
-
 def name_folder_message(problem: str) -> str:
     if "link or junction" in problem:
-        return "바로 가기(링크·정션) 폴더는 고를 수 없습니다. 실제 폴더나 드라이브를 골라 주세요."
+        return "다른 폴더로 이어 주기만 하는 연결 폴더는 고를 수 없습니다. 실제 폴더나 드라이브를 골라 주세요."
     if "system folder" in problem:
-        return "Windows·프로그램·앱 데이터 폴더는 이름 검색 범위로도 고를 수 없습니다."
+        return "Windows·프로그램·앱 데이터 폴더는 이름으로만 찾는 곳으로도 고를 수 없습니다."
     return "폴더가 없거나 열 수 없습니다."
 
 
@@ -126,15 +129,15 @@ def check_name_folder(path: str) -> str | None:
 
 FILE_PROBLEMS = {
     "missing": "파일이 없습니다(옮겨졌거나 지워짐).",
-    "name": "파일이나 폴더 이름에 깨진 글자가 있어 분석할 수 없습니다. 파일 탐색기에서 이름을 바꾼 뒤 다시 해 보세요.",
-    "long": "경로가 260자를 넘어 분석할 수 없습니다. 상위 폴더 이름을 줄이거나 짧은 곳으로 옮기세요.",
-    "link": "링크·정션을 거친 파일은 분석하지 않습니다.",
-    "folder": "폴더는 통째로 분석에 추가할 수 없습니다. 검색 폴더로 추가하세요.",
-    "hidden": "숨김 파일은 분석하지 않습니다.", "secret": "키·비밀번호 파일은 분석하지 않습니다.",
-    "unsupported": "이 종류는 내용 분석을 지원하지 않습니다(문서·PDF·그림·음성·영상만).",
-    "system": "Windows·프로그램·앱 데이터 폴더의 파일은 분석하지 않습니다.",
-    "developer": "개발·숨김 폴더(node_modules, .venv 등) 안의 파일은 분석하지 않습니다.",
-    "cloud": "클라우드에만 있는 파일(OneDrive 온디맨드)은 내려받지 않으므로 분석하지 않습니다.",
+    "name": "파일이나 폴더 이름에 깨진 글자가 있어 읽을 수 없습니다. 파일 탐색기에서 이름을 바꾼 뒤 다시 해 보세요.",
+    "long": "경로가 260자를 넘어 읽을 수 없습니다. 상위 폴더 이름을 줄이거나 짧은 곳으로 옮기세요.",
+    "link": "다른 곳으로 이어 주는 연결을 거친 파일은 읽지 않습니다.",
+    "folder": "폴더는 통째로 고를 수 없습니다. 설정의 '폴더'에서 추가하세요.",
+    "hidden": "숨김 파일은 읽지 않습니다.", "secret": "키·비밀번호 파일은 읽지 않습니다.",
+    "unsupported": "이 종류는 내용을 읽지 못합니다(문서·PDF·그림·음성·영상만).",
+    "system": "Windows·프로그램·앱 데이터 폴더의 파일은 읽지 않습니다.",
+    "developer": "개발·숨김 폴더(node_modules, .venv 등) 안의 파일은 읽지 않습니다.",
+    "cloud": "인터넷(OneDrive 등)에만 있는 파일은 저절로 내려받지 않으므로 읽지 않습니다. 이 PC에 내려받은 뒤 다시 해 보세요.",
 }
 
 
@@ -156,6 +159,8 @@ class SearchService(QObject):
     refreshed = Signal(str)              # 색인 중 새로 읽은 뒤의 상태 문구 (검색을 다시 보내지 않는다)
     results = Signal(int, str, list)     # 요청 번호, 검색어, Hit 목록
     failed = Signal(int, str)            # 요청 번호(-1 = 시작 실패), 안내
+    paced = Signal(object)               # 이 PC의 빠르기 (measure)
+    probed = Signal(int, bool)           # 예시의 번호, 결과가 있는지 (probe)
 
     def __init__(self, db: Path, config: engine.ServerConfig | None = None, roots: list[str] | None = None,
                  exclusions: list[str] | None = None, code_db: Path | None = None,
@@ -170,6 +175,8 @@ class SearchService(QObject):
         self.incompatible: dict[str, str] = {}   # "main"/"code" → 사용자 안내 (엔진이 다른 색인은 검색에 쓰지 않는다)
         self.config = config or engine.ServerConfig(media_model=None)   # 검색은 텍스트 부분만(약 0.3 GB)
         self.latest = 0                  # 화면이 마지막으로 보낸 요청 번호 (오래된 요청은 건너뜀)
+        self.probing = -1                # 화면이 확인하려는 예시의 번호. 사람이 찾기 시작하면 바뀌어 확인이 물러난다
+        self._example_vectors: dict[str, object] = {}
         self.embedder: engine.Embedder | None = None
         self._launches = 0               # 마지막으로 검색에 성공한 뒤 엔진을 띄운 횟수
         self._engine_down = False        # 띄웠던 엔진이 끊겼다: 다음 검색 때 다시 띄운다
@@ -181,6 +188,17 @@ class SearchService(QObject):
         self.allowed_files: set[int] | None = None
         self.refresh_ms: list[float] = []   # 색인 중 다시 읽는 데 걸린 시간 (측정용)
         self.extra_files: set[str] = set()  # '내용 분석'으로 하나씩 고른 파일 (normcase)
+
+    @Slot()
+    def measure(self) -> None:
+        """이 PC의 빠르기를 잰다 (pace.probe). 엔진이 없으면 None."""
+        seconds = None
+        try:
+            if self.embedder is not None and not self._engine_down and not self._stop.is_set():
+                seconds = pace.probe(self.embedder)
+        except Exception:  # noqa: BLE001 - 걸리는 시간을 미리 알리지 못할 뿐이다
+            log.warning("the pace could not be measured", exc_info=True)
+        self.paced.emit(seconds)
 
     @Slot()
     def start(self) -> None:
@@ -278,9 +296,9 @@ class SearchService(QObject):
         if "main" in self.incompatible or "code" in self.incompatible:
             return " ".join(self.incompatible.values())
         if self.searcher is None and code:
-            return code.removeprefix(" · ") + " · 일반 파일 색인은 아직 없습니다"
+            return code.removeprefix(" · ") + " · 다른 파일은 아직 읽지 않았습니다"
         if self.searcher is None:
-            return "아직 색인이 없습니다. '검색 폴더'에서 폴더를 고르고 색인을 시작하세요."
+            return "아직 읽은 파일이 없습니다."
         files = sum(state == "done" and (self.allowed_files is None or file in self.allowed_files)
                     for file, state in self.store.db.execute("SELECT id, state FROM files"))
         return f"검색할 수 있는 파일 {files}개" + code
@@ -364,25 +382,60 @@ class SearchService(QObject):
             self.results.emit(request, text, [])
             return
         try:
-            vector = self._embed(request, prompts.query(text))
-            if vector is None:
-                return
-            hits = self.searcher.search(text, vector, kinds=kinds, limit=30, allowed_files=self.allowed_files)
-            if reading is not None and reading.rest:
-                vector = self._embed(request, prompts.query(reading.rest))
-                if vector is None:
-                    return
-                hits = self._within(reading, vector, kinds) + hits
-            self.results.emit(request, text, hits)
+            hits = self._hits(text, kinds, reading, lambda prompt: self._embed(request, prompt))
+            if hits is not None:
+                self.results.emit(request, text, hits)
         except Exception as error:  # noqa: BLE001
             log.exception("search failed")
             self.failed.emit(request, friendly(error))
 
-    def _within(self, reading: when_what.Reading, vector, kinds: set[str] | None) -> list:
+    def _hits(self, text: str, kinds: set[str] | None, reading: when_what.Reading | None, embed, limit: int = 30) -> list | None:
+        """`embed`: 글의 벡터. 그만둘 때는 None을 준다."""
+        vector = embed(prompts.query(text))
+        if vector is None:
+            return None
+        hits = self.searcher.search(text, vector, kinds=kinds, limit=limit, allowed_files=self.allowed_files)
+        if reading is not None and reading.rest:
+            vector = embed(prompts.query(reading.rest))
+            if vector is None:
+                return None
+            hits = self._within(reading, vector, kinds, limit) + hits
+        return hits
+
+    @Slot(int, str, object, object)
+    def probe(self, number: int, text: str, kinds: set[str] | None = None, reading: when_what.Reading | None = None) -> None:
+        """예시를 눌렀을 때 결과가 나오는지 search와 같은 길로 본다(examples.Examples). 사람이 찾기 시작했으면 답하지 않고 물러난다.
+        알 수 없으면 없다고 답한다: 엔진을 여기서 다시 띄우지는 않는다."""
+        def embed(prompt: str):
+            if number != self.probing:
+                return None
+            if prompt not in self._example_vectors:      # 글이 정해져 있어 한 번만 셈한다: 읽는 동안 다시 확인해도 엔진을 쓰지 않는다
+                self._example_vectors[prompt] = self.embedder.embed_texts([prompt])[0]
+            return self._example_vectors[prompt] if number == self.probing else None
+
+        if number != self.probing or self._stop.is_set():
+            return
+        found: list | None = []
+        if self.embedder is not None and not self._engine_down and self.searcher is not None:
+            try:
+                with giving_way(self.store.db, lambda: number != self.probing):
+                    found = self._hits(text, kinds, reading, embed, limit=1)
+            except Exception:  # noqa: BLE001 - 예시를 보이지 않을 뿐이다
+                if number == self.probing:
+                    log.warning("an example could not be checked", exc_info=True)
+        if found is not None and number == self.probing:
+            self.probed.emit(number, bool(found))
+
+    def _within(self, reading: when_what.Reading, vector, kinds: set[str] | None, limit: int = 30) -> list:
         """날짜와 종류에 맞는 파일 안에서 남은 말로 찾은 것. 여기서 난 오류로 전처럼 찾은 것까지 잃지 않는다."""
         try:
             allowed = narrowing.files(self.store, reading, self.allowed_files, self.db.with_name("names.sqlite"))
-            hits = self.searcher.search(reading.rest, vector, kinds=kinds, limit=30, allowed_files=allowed)
+            hits = self.searcher.search(reading.rest, vector, kinds=kinds, limit=limit, allowed_files=allowed)
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT:      # 확인을 그만두었다 (probe)
+                raise
+            log.exception("narrowed search failed")
+            return []
         except Exception:  # noqa: BLE001
             log.exception("narrowed search failed")
             return []
@@ -522,12 +575,12 @@ class CaptureService(QObject):
                 except captures.Stopped:
                     raise
                 except FileNotFoundError:
-                    lacking.append("그림 분석 모델이 없어 캡처의 글자가 든 PDF와 스크린샷만 찾았습니다.")
+                    lacking.append("그림을 읽는 모델이 없어 캡처의 글자가 든 PDF와 스크린샷만 찾았습니다.")
                 except Exception:  # noqa: BLE001
                     if over():
                         raise captures.Stopped from None
                     log.warning("capture: image engine failed", exc_info=True)
-                    lacking.append("그림 분석 엔진을 시작하지 못해 캡처의 글자가 든 PDF와 스크린샷만 찾았습니다.")
+                    lacking.append("그림을 읽는 엔진을 시작하지 못해 캡처의 글자가 든 PDF와 스크린샷만 찾았습니다.")
                 return None
 
             def allowed(path: str) -> bool:
@@ -542,7 +595,7 @@ class CaptureService(QObject):
                 if doing:
                     self.found.emit(request, hits, doing, False)
         if finder.skipped_videos:
-            lacking.append(captures.NO_FFMPEG)
+            lacking.append(captures.BUSY_FFMPEG if parts.busy(parts.PARTS["ffmpeg"]) else captures.NO_FFMPEG)
         self.found.emit(request, hits, " ".join(lacking), True)
 
     def _vector(self, image, over):
@@ -622,8 +675,10 @@ class NameService(QObject):
         self.exclusions: list[str] = []
         self.code_roots: list[str] = []
         self.name_roots: list[str] = []     # 이름만 검색하는 범위(드라이브 전체 등)
+        self.held: list[str] = []           # 뺐지만 아직 되돌릴 수 있는 범위: 지우지도 더 모으지도 않는다
         self._stop = threading.Event()      # 앱 종료
         self._cancel = threading.Event()    # 지금 전체 걷기만 중지 (다음 scan에서 처음부터 다시 맞춘다)
+        self._replaced = False              # 좁아진 범위로 곧 다시 맞춘다(replace): 그때까지 아무것도 모으지 않고, 걷기가 멈춘 것도 알리지 않는다
         self._control = threading.Condition()
         self._pause = False
         self.paused = False
@@ -646,6 +701,19 @@ class NameService(QObject):
         """화면에서 부른다: 지금 걷기를 폴더 경계에서 멈춘다. 이미 등록한 이름은 남는다(커밋 단위)."""
         self._cancel.set()
         self.resume()
+
+    def replace(self) -> None:
+        """화면에서 부른다: 걷는 곳이 범위에서 빠졌다. 지금 걷기를 멈추고, 이어서 오는 scan_with가 새 범위로 맞춘다. 그때까지는 먼저 온 확인도 하지
+        않는다: 뺀 뒤에 생긴 이름이 옛 범위로 들어온다. 잠시 멈춘 것은 멈춘 채로 둔다."""
+        self._replaced = True
+        if self.busy:
+            self._cancel.set()
+            with self._control:
+                self._control.notify_all()
+
+    def _over(self) -> bool:
+        """끄는 중이거나, 좁아진 범위로 곧 다시 맞춘다."""
+        return self._stop.is_set() or self._replaced
 
     def _should_stop(self) -> bool:
         """폴더 경계마다 불린다. 일시정지면 여기서 기다린다(걸은 자리를 잃지 않는다). 기다리는 동안 이름 검색은 다른
@@ -686,6 +754,8 @@ class NameService(QObject):
         self.busy = True
         try:
             report = work(self._open())
+            if self._replaced and report.stopped:
+                return
             self.finished.emit({"added": report.added, "changed": report.changed, "removed": report.removed,
                                 "unavailable": list(report.unavailable), "trouble": report.trouble,
                                 "seconds": report.seconds, "stopped": report.stopped, **self._open().counts()})
@@ -703,13 +773,15 @@ class NameService(QObject):
     @Slot(list, list, list, list, object)
     def scan_with(self, roots: list, exclusions: list, code_roots: list, name_roots: list, options: dict) -> None:
         """고른 범위 전체를 맞춘다(처음 등록, 앱 시작, 폴더·제외 목록 변경, '색인 시작', '다시 등록').
-        options: method(auto|ntfs|walk), prompt(이번에 UAC를 띄워도 되는가: 사용자가 누른 등록만), force(저장 상태를 무시하고 다시 등록).
+        options: method(auto|ntfs|walk), prompt(이번에 UAC를 띄워도 되는가: 사용자가 누른 등록만), force(저장 상태를 무시하고 다시 등록),
+        held(뺐지만 아직 되돌릴 수 있는 범위: names.NameIndex.set_scope).
         - walk: 기존처럼 폴더 순회. 검색·코드 폴더를 먼저, 이름 범위(드라이브 등)를 나중에 걷는다.
         - auto·ntfs: USN을 쓸 수 있는 볼륨은 저장한 위치부터 따라잡기만 하고(저장된 목록으로 바로 검색), 처음이거나 기록을 잃은
           볼륨만 다시 등록한다(ntfs + prompt면 MFT, 아니면 폴더 순회). 나머지(네트워크 등)는 폴더 순회. 일시정지·중지할 수 있다."""
         self.roots, self.exclusions = list(roots), list(exclusions)
-        self.code_roots, self.name_roots = list(code_roots), list(name_roots)
+        self.code_roots, self.name_roots, self.held = list(code_roots), list(name_roots), list(options.get("held", ()))
         self.method = options.get("method", self.method)
+        self._replaced = False
         self._cancel.clear()
 
         def work(index: names.NameIndex):
@@ -723,14 +795,14 @@ class NameService(QObject):
 
     def _walk(self, index: names.NameIndex, report, only: list[str] | None) -> None:
         index.scan(self.roots, self.exclusions, should_stop=self._should_stop, progress=self._progress,
-                   code_roots=self.code_roots, name_roots=self.name_roots, only=only, report=report)
+                   code_roots=self.code_roots, name_roots=self.name_roots, only=only, report=report, held=self.held)
 
     def _sync_all(self, index: names.NameIndex, prompt: bool, force: bool):
         started = time.perf_counter()
         report = names.ScanReport()
         self._stage = "checking"
         self.stage.emit("checking")
-        index.set_scope(self.roots, self.exclusions, self.code_roots, self.name_roots)
+        index.set_scope(self.roots, self.exclusions, self.code_roots, self.name_roots, self.held)
         self.dating.emit(not index.counts()["files"] or bool(index.undated()))       # 아래에서 폴더를 걸으며 채우기도 한다
         if self.method == "walk":
             for state in index.volume_states():
@@ -753,7 +825,7 @@ class NameService(QObject):
             if not report.stopped:
                 index.reveal(report, self._should_stop, self._progress)
             statuses = engine.statuses
-        report.trouble = index.db.execute("SELECT COUNT(*) FROM trouble").fetchone()[0]
+        report.trouble = index.counts()["trouble"]
         report.seconds = time.perf_counter() - started
         self._emit_method(index, statuses)
         self._undated = [] if report.stopped else index.undated()
@@ -765,12 +837,12 @@ class NameService(QObject):
     @Slot()
     def _fill_dates(self) -> None:
         """날짜를 모르는 파일의 날짜를 채운다. 드라이브 전체면 오래 걸리므로 조금씩 나눠, 그 사이에 온 변경을 먼저 반영한다."""
-        if self._stop.is_set() or self.index is None or not self._undated:
+        if self._over() or self.index is None or not self._undated:
             return
         until = time.perf_counter() + 0.5
         self.index.on_commit = None         # 이름은 그대로라 화면을 거듭 그리지 않는다. 다 채운 뒤 한 번 알린다
         try:
-            while self._undated and time.perf_counter() < until and not self._stop.is_set():
+            while self._undated and time.perf_counter() < until and not self._over():
                 folders, self._undated = self._undated[:50], self._undated[50:]
                 self.index.fill_dates(folders)
         except Exception:  # noqa: BLE001
@@ -809,24 +881,26 @@ class NameService(QObject):
     def poll(self) -> None:
         """실행 중 반영(앱 타이머가 약 1초마다, 등록 중이 아닐 때). 변경 기록을 잃은 볼륨은 그 범위만 폴더 순회로 다시 등록한다
         (자동으로 UAC를 띄우지 않는다)."""
-        if self.method == "walk" or self.index is None or self.busy or self._stop.is_set():
+        if self.method == "walk" or self.index is None or self.busy or self._over():
             return
         engine = self._engine(self.index)
         report = names.ScanReport()
         try:
-            lost = engine.poll(report, should_stop=self._stop.is_set)
+            lost = engine.poll(report, should_stop=self._over)
         except Exception:  # noqa: BLE001
             log.exception("USN poll failed")
             return
-        if lost and not self._stop.is_set():
-            self.scan_with(self.roots, self.exclusions, self.code_roots, self.name_roots, {"method": self.method})
+        if lost and not self._over():
+            self.scan_with(self.roots, self.exclusions, self.code_roots, self.name_roots, {"method": self.method, "held": self.held})
 
     @Slot(list, list)
     def apply(self, targets: list, rescans: list) -> None:
         """감시가 알려 준 변경만 맞춘다. 범위는 마지막 scan의 것."""
+        if self._over():
+            return
         if self.index is None:
-            self._open().set_scope(self.roots, self.exclusions, self.code_roots, self.name_roots)
-        self._run(lambda index: index.apply(list(targets), list(rescans), should_stop=self._stop.is_set))
+            self._open().set_scope(self.roots, self.exclusions, self.code_roots, self.name_roots, self.held)
+        self._run(lambda index: index.apply(list(targets), list(rescans), should_stop=self._over))
 
     @Slot(list)
     def rewritten(self, paths: list) -> None:
@@ -853,6 +927,7 @@ class NameSearchService(QObject):
     스레드(쓰기)와 따로 돌아 서로를 기다리지 않는다(WAL)."""
 
     results = Signal(int, str, list)   # 요청 번호, 검색어, NameHit 목록
+    probed = Signal(int, bool)         # 예시의 번호, 결과가 있는지 (probe)
 
     def __init__(self, db: Path, roots: list[str] | None = None, exclusions: list[str] | None = None):
         super().__init__()
@@ -861,20 +936,36 @@ class NameSearchService(QObject):
         self.roots = list(roots or [])
         self.exclusions = list(exclusions or [])
         self.latest = 0
+        self.probing = -1                # SearchService.probing과 같다
 
     @Slot(int, str, object, object)
     def search(self, request: int, text: str, kinds: set[str] | None = None, reading: when_what.Reading | None = None) -> None:
         """쓴 말이 그대로 이름에 든 것은 늘 전과 같다. `reading`이 있으면 그 날짜와 종류에 맞는 파일(NameHit.listed)을 뒤에 더한다."""
-        if request < self.latest:
+        if request >= self.latest:
+            self.results.emit(request, text, self._hits(text, kinds, reading))
+
+    @Slot(int, str, object, object)
+    def probe(self, number: int, text: str, kinds: set[str] | None = None, reading: when_what.Reading | None = None) -> None:
+        """예시를 눌렀을 때 결과가 나오는지 search와 같은 길로 본다 (SearchService.probe)."""
+        if number != self.probing:
             return
+        db = self.index.db if self.index is not None else None
+        with giving_way(db, lambda: number != self.probing) if db is not None else nullcontext():
+            found = bool(self._hits(text, kinds, reading, lambda: number != self.probing))
+        if number == self.probing:
+            self.probed.emit(number, found)
+
+    def _hits(self, text: str, kinds: set[str] | None, reading: when_what.Reading | None, over=None) -> list:
+        """`over`: 참이 되면 찾는 도중에도 그만둔다 (예시를 확인할 때)."""
         if code_files.query_text(text) is not None or not self.roots:
-            self.results.emit(request, text, [])   # 코드 검색은 코드 색인만 본다
-            return
+            return []                    # 코드 검색은 코드 색인만 본다
         try:
             if self.index is None:
                 self.index = names.NameIndex(self.db, readonly=True)
             hits = self.index.search(text, kinds=kinds, roots=self.roots, exclusions=self.exclusions)
         except Exception:  # noqa: BLE001
+            if over is not None and over():
+                return []
             # 이름 목록을 읽지 못해도 AI 검색은 계속된다. 다음 검색에서 다시 연다.
             log.exception("name search failed")
             self.shutdown()
@@ -883,8 +974,9 @@ class NameSearchService(QObject):
             try:
                 hits += narrowing.find_names(self.index, reading, kinds, self.roots, self.exclusions, self.db.with_name("index.sqlite"))
             except Exception:  # noqa: BLE001
-                log.exception("narrowed name search failed")
-        self.results.emit(request, text, hits)
+                if over is None or not over():
+                    log.exception("narrowed name search failed")
+        return hits
 
     @Slot(list, list)
     def set_scope(self, roots: list, exclusions: list) -> None:
@@ -903,6 +995,7 @@ class IndexService(QObject):
     finished = Signal(dict)                 # 요약
     failed = Signal(str)
     paused_changed = Signal(bool)
+    standing = Signal(object)               # 작업 하나의 진행 (pace.Standing). 몇 번에 나눠 읽어도 되돌아가지 않는다
     planned = Signal(int)                   # 읽을 파일 목록을 정했다(남은 분석 수를 색인에서 셀 수 있다)
     heard = Signal(object)                  # 받아쓰기 진행 (transcripts.Progress)
     transcribed = Signal(object, str)       # 받아쓰기가 끝나거나 멈췄다: transcripts.Report 또는 None(할 일 없음), 오류 안내
@@ -927,6 +1020,8 @@ class IndexService(QObject):
         self.exclusions: list[str] = []
         self._abort = threading.Event()     # 앱을 끄는 중: 지금 파일도 끝내지 않고 더 보내지 않는다
         self._job = retries.Job()           # 지금 작업. 엔진을 띄운 횟수와 끊긴 파일을 색인기 여럿이 함께 센다
+        self.probe: float | None = None     # 이 PC의 빠르기 (pace.probe). App이 재어 넣는다
+        self._tally = pace.Tally()          # 지금 작업의 진행
         self.note = ReadingNote()           # 지금 읽는 파일 (앱이 읽다가 죽으면 다음 색인이 그 파일을 맨 끝으로 미룬다)
         # 받아쓰기는 색인의 중지와 따로 멈춘다: 다른 작업에 자리를 내주는 것과 그만두는 것이 다르다
         self._speech_stop = threading.Event()
@@ -996,8 +1091,10 @@ class IndexService(QObject):
             if self._pause and not self._stop.is_set():
                 self.paused = True
                 self.paused_changed.emit(True)
+                since = time.monotonic()
                 while self._pause and not self._stop.is_set():
                     self._control.wait()
+                self._tally.skip(time.monotonic() - since)
                 self.paused = False
                 self.paused_changed.emit(False)
 
@@ -1017,8 +1114,10 @@ class IndexService(QObject):
     def _engine(self):
         """색인 엔진은 필요할 때만 띄운다. 자동 갱신 뒤 남겨 둔 엔진이 있으면 다시 쓴다(새로 띄우면 약 2초)."""
         if self._embedder is None:
-            self.status.emit("색인 엔진을 시작하는 중…")
+            self.status.emit("읽을 준비를 하는 중…")
+            since = time.monotonic()
             self._embedder = self._job.launch(self._factory)
+            self._tally.skip(time.monotonic() - since)
         return self._embedder
 
     def _close_engine(self) -> None:
@@ -1045,13 +1144,28 @@ class IndexService(QObject):
                 "left": [], "engine_trouble": False}      # 마쳤는데도 다 읽지 못한 파일(retries.Left), 엔진이 되풀이해서 멈췄는가
 
     def _options(self) -> dict:
-        return {"progress": lambda *a: self.progress.emit(*a), "should_stop": self._stop.is_set, "checkpoint": self._checkpoint}
+        return {"progress": self._progress, "should_stop": self._stop.is_set, "checkpoint": self._checkpoint}
+
+    def _progress(self, _done: int, _total: int, path: str, result: str) -> None:
+        """파일 하나를(긴 파일은 한 부분을) 읽었다. 색인기가 세는 수는 폴더와 차례마다 새로 시작하므로 쓰지 않는다."""
+        now = self._tally.step(path, result)
+        self.progress.emit(now.done, now.total, path, result)
+        self.standing.emit(now)
+
+    def _count(self, *_args) -> None:
+        """읽을 파일이 정해졌다. 부품이 없어 읽지 않을 영상과 녹음은 세지 않는다: 부품이 생기면 그때 다시 정한다."""
+        plan = self._job.parts[-1][2].plan
+        if any(file[1] in pace.MEDIA for file in plan) and not media.usable():
+            plan = [file for file in plan if file[1] not in pace.MEDIA]
+        self._tally.plan(plan)
+        self.standing.emit(self._tally.now())
 
     @contextmanager
     def _work(self, summary: dict) -> Iterator[Callable[[bool], Indexer]]:
         """사용자가 보는 작업 하나. 색인기를 주는 함수(코드 색인인가)를 준다. 나갈 때, 읽다가 끊긴 파일을 두 색인에서 모아 한 번 더 읽고 결과를 모은다.
         그래서 두 색인을 끝까지 열어 둔다."""
         self._job = retries.Job(asked=not summary["auto"])
+        self._tally = pace.Tally(self.probe)
         with ExitStack() as opened:
             yield cache(lambda code: self._indexer(opened.enter_context(IndexStore(self.code_db if code else self.db)), code))
             read_last(self._job, **self._options())
@@ -1125,10 +1239,11 @@ class IndexService(QObject):
             self.running = False
             self.paused = False
 
-    def _plan(self, count: int, seconds: float) -> None:
+    def _plan(self, count: int, _seconds: float) -> None:
+        self._count()
         self.planned.emit(count)
         if count:
-            self.status.emit(f"분석할 파일 {count}개 · 예상 약 {_duration(seconds)} (최근 파일·작은 문서부터)")
+            self.status.emit("최근 파일과 작은 문서부터 읽습니다…")
 
     @Slot(list)
     def run_files(self, paths: list) -> None:
@@ -1157,7 +1272,7 @@ class IndexService(QObject):
         usable = [r for r in roots if not root_problem(r)]
         summary["unavailable"] += [r for r in roots if r not in usable]
         mine = [t for t in targets if scope.allows(t, usable, self.exclusions)]   # 이 색인의 폴더 안 변경만
-        options = {"exclusions": list(self.exclusions), **self._options()}
+        options = {"exclusions": list(self.exclusions), "on_plan": self._count, **self._options()}
         for folder in rescans:
             if self._stop.is_set():
                 summary["stopped"] = True
@@ -1177,7 +1292,7 @@ class IndexService(QObject):
         chosen = {os.path.normcase(os.path.abspath(f)) for f in self.extra_files}
         touched = [t for t in targets if os.path.normcase(os.path.abspath(t)) in chosen]
         if touched and not indexer.code and not self._stop.is_set():
-            indexer.sync_files(touched, **self._options())
+            indexer.sync_files(touched, on_plan=self._count, **self._options())
 
     @Slot(list, list, list)
     def run_changes(self, roots: list, targets: list, rescans: list) -> None:
@@ -1234,10 +1349,11 @@ class IndexService(QObject):
                         report = self._transcriber.run()
         except speech.BadParts as error:
             log.warning("transcription parts were refused: %s", error)
-            problem = "받아쓰기에 쓰는 부품이 없거나 정해 둔 파일과 다릅니다. 설정 > 영상·녹음에서 다시 받으세요."
+            problem = ("다른 프로그램이 FFmpeg를 쓰고 있어 받아쓰지 못했습니다. 다음에 켜거나 읽을 때 이어서 합니다."
+                       if str(error).endswith(parts.BUSY_TOOL) else "받아쓰기에 쓰는 부품이 없거나 정해 둔 파일과 다릅니다. 다시 받아야 합니다.")
         except (speech.SpeechError, transcripts.EngineTrouble) as error:
             log.warning("transcription stopped: %s", error)
-            problem = "받아쓰기 엔진이 멈췄습니다. 다음에 앱을 켜거나 색인할 때 이어서 합니다."
+            problem = "받아쓰기 엔진이 멈췄습니다. 다음에 켜거나 읽을 때 이어서 합니다."
         except Exception as error:  # noqa: BLE001
             log.exception("transcription failed")
             problem = friendly(error)
