@@ -241,13 +241,11 @@ def known_folder(guid: str) -> str | None:
 def setup_candidates() -> list[tuple[str, str]]:
     """첫 실행 창에 보일 (이름, 경로): 문서, 사진, 다운로드, 바탕 화면. 있는지만 보고 안을 열지 않는다. 없거나, 고를 수 없는 곳(check_folder)이거나,
     앞의 것과 같은 곳이면 뺀다."""
-    out, seen = [], set()
+    out: list[tuple[str, str]] = []
     for label, guid in KNOWN_FOLDERS.items():
         path = known_folder(guid)
-        if not path or not os.path.isdir(path) or os.path.normcase(path) in seen or check_folder(path):
-            continue
-        seen.add(os.path.normcase(path))
-        out.append((label, os.path.normpath(path)))
+        if path and os.path.isdir(path) and not any(scope.same(path, other) for _, other in out) and not check_folder(path):
+            out.append((label, os.path.normpath(path)))
     return out
 
 

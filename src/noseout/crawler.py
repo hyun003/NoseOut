@@ -14,7 +14,7 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, NamedTuple
+from typing import Callable, Iterator, NamedTuple
 
 from . import programs, rules, scope
 
@@ -180,6 +180,19 @@ def _listed(folder: Path, result: CrawlResult):
 
 def _walk(folder: Path, root: Path, above: Place, result: CrawlResult, exclusions: list[str | Path],
           recursive: bool = True, code: bool = False) -> None:
+    """폴더와 그 아래를 이름 차례로, 깊은 곳부터 걷는다. 들어간 폴더를 쌓아 두고 걸으므로 아무리 깊어도 재귀 한도에 걸리지 않는다."""
+    open_folders = [_enter(folder, root, above, result, exclusions, recursive, code)]
+    while open_folders:
+        inner = next(open_folders[-1], None)
+        if inner is None:
+            open_folders.pop()
+        else:
+            open_folders.append(_enter(*inner, result, exclusions, True, code))
+
+
+def _enter(folder: Path, root: Path, above: Place, result: CrawlResult, exclusions: list[str | Path], recursive: bool,
+           code: bool) -> Iterator[tuple[Path, Path, Place]]:
+    """폴더 하나의 항목을 본다. 안쪽 폴더를 만나면 그 자리에서 (폴더, 고른 폴더, 상위 폴더의 자리)를 내고, 다 걸은 뒤 이어 간다."""
     if scope.excluded(folder, exclusions):
         result.skipped[str(folder)] = "excluded by user"
         return
@@ -207,52 +220,52 @@ def _walk(folder: Path, root: Path, above: Place, result: CrawlResult, exclusion
         except OSError:
             result.unreadable.add(entry.path)
             continue
-        _visit(Path(entry.path), st, root, place, result, exclusions, recursive, code)
+        path = Path(entry.path)
+        if _visit(path, st, root, place, result, code) and recursive:
+            yield path, root, place
 
 
-def _visit(path: Path, st: os.stat_result, root: Path, place: Place, result: CrawlResult,
-           exclusions: list[str | Path], recursive: bool = True, code: bool = False) -> None:
-    """폴더 항목 하나의 판정. 전체 걷기와 감시(바뀐 경로만 살피기)가 같은 규칙을 쓰도록 나눴다."""
+def _visit(path: Path, st: os.stat_result, root: Path, place: Place, result: CrawlResult, code: bool = False) -> bool:
+    """폴더 항목 하나의 판정. 전체 걷기와 감시(바뀐 경로만 살피기)가 같은 규칙을 쓰도록 나눴다. 들어가서 걸을 폴더이면 True."""
     if rules.is_link(st):
         result.skipped[str(path)] = "link"
-        return
+        return False
     if rules.is_hidden(path.name, st):
-        return  # 원본처럼 숨김은 보고하지 않고 지나간다
+        return False  # 원본처럼 숨김은 보고하지 않고 지나간다
     if stat.S_ISDIR(st.st_mode):
         # 고른 폴더 안에 시스템·앱 데이터 폴더가 있어도 들어가지 않는다
         reason = rules.folder_skip_reason(path) or rules.forbidden_root_reason(path) \
             or (rules.code_skip_reason(path) if code else None)
         if reason:
             result.skipped[str(path)] = reason
-        elif recursive:
-            _walk(path, root, place, result, exclusions, code=code)
-        return
+        return not reason
     verdict, detail = rules.classify_code(path.name) if code else rules.classify(path.name)
     if verdict == "skip":
         result.skipped[str(path)] = detail
-        return
+        return False
     if verdict != "index":
-        return
+        return False
     if code and rules.extension(path.name) in ("ts", "mts") and not rules.is_placeholder(st) and rules.is_mpeg_ts(path):
-        return  # 영상(MPEG-TS)이지 TypeScript가 아니다
+        return False  # 영상(MPEG-TS)이지 TypeScript가 아니다
     if not code and place.kind and detail != "screenshot" and (place.kind == BUILT or rules.is_project_file(path.name)):
         result.skipped[str(path)] = "built or vendored file" if place.kind == BUILT else "project file"
-        return
+        return False
     if rules.is_placeholder(st):
         result.skipped[str(path)] = "cloud-only file"
-        return
+        return False
     # Windows에서 DirEntry.stat()은 st_ino·st_dev를 0으로 준다: 색인할 파일만 os.stat으로 실제 file ID를 읽는다
     try:
         full = os.stat(path, follow_symlinks=False)
     except OSError:
         result.unreadable.add(str(path))
-        return
+        return False
     limit = rules.MAX_NOTEBOOK_BYTES if rules.extension(path.name) == "ipynb" else rules.MAX_CODE_BYTES
     if code and full.st_size > limit:
         result.skipped[str(path)] = "too big to be written by hand"
-        return
+        return False
     result.files.append(Found(str(path), detail, full.st_size, full.st_mtime, full.st_ino, full.st_dev,
                               str(root), place.project))
+    return False
 
 
 def crawl_targets(roots: list[str | Path], targets: list[str | Path],
@@ -314,11 +327,17 @@ def crawl_targets(roots: list[str | Path], targets: list[str | Path],
             continue
         if stat.S_ISDIR(st.st_mode) and not rules.is_link(st):
             whole.append(target)
-        _visit(target, st, root, place, result, exclusions, code=code)
+        if _visit(target, st, root, place, result, code):
+            _walk(target, root, place, result, exclusions, code=code)
     if not code:
         _drop_datasets(result, {str(r) for r in resolved_roots}, whole, exclusions)
     _leave_out_ignored(result, code)
     return result, covered
+
+
+def looks_like_dataset(paths: list[str]) -> bool:
+    """한 폴더에 바로 든 그림들이 기계가 만든 이름의 묶음인가."""
+    return len(paths) >= DATASET_MINIMUM and sum(rules.looks_machine_named(Path(path).stem) for path in paths) / len(paths) >= 0.7
 
 
 def _drop_datasets(result: CrawlResult, roots: set[str], whole: list[Path] | None = None,
@@ -344,11 +363,9 @@ def _drop_datasets(result: CrawlResult, roots: set[str], whole: list[Path] | Non
             everything = [f for f in listing.files if f.kind == kind]
         else:
             everything = files
-        if len(everything) >= DATASET_MINIMUM:
-            machine = sum(rules.looks_machine_named(Path(f.path).stem) for f in everything)
-            if machine / len(everything) >= 0.7:
-                drop.update(f.path for f in files)
-                result.skipped[folder] = f"looks like a dataset ({len(everything)} files)"
+        if looks_like_dataset([f.path for f in everything]):
+            drop.update(f.path for f in files)
+            result.skipped[folder] = f"looks like a dataset ({len(everything)} files)"
     result.files = [f for f in result.files if f.path not in drop]
 
 
@@ -517,6 +534,15 @@ class _Answer(NamedTuple):
     sure: bool = True        # 듣지 않는다는 판단이 확실한가
 
 
+def _outer_first(folder: str, known: Callable[[str], bool], least: int = 0) -> list[str]:
+    """`folder`의 상위 폴더 가운데 `least`보다 길고 아직 모르는(`known`) 것, 바깥부터. 상위 폴더의 답에서 제 답을 구하는 함수들이 이 차례로
+    먼저 답해 두면, 아주 깊은 폴더에서도 재귀 한도에 걸리지 않는다."""
+    above = []
+    while least < len(parent := os.path.dirname(folder)) < len(folder) and not known(parent):
+        above.append(folder := parent)
+    return above[::-1]
+
+
 class _GitRules:
     """찾은 파일을 Git이 무시하는가. 전체 걷기, 바뀐 경로만 살피기, 코드 색인이 모두 여기에 묻는다.
 
@@ -537,6 +563,8 @@ class _GitRules:
     def repos(self, folder: str) -> tuple[str, ...]:
         """`folder`가 든 저장소들, 가까운 것부터. 하위 모듈과 워크트리는 .git이 파일이다."""
         if folder not in self._repos:
+            for outer in _outer_first(folder, self._repos.__contains__):
+                self.repos(outer)
             parent = os.path.dirname(folder)
             above = self.repos(parent) if parent != folder else ()
             self._repos[folder] = (folder, *above) if os.path.exists(os.path.join(folder, ".git")) else above
@@ -649,6 +677,8 @@ class _GitRules:
             return answer
         key = folder, top, root
         if key not in self._folders:
+            for outer in _outer_first(folder, lambda one: (one, top, root) in self._folders, max(len(top), len(root))):
+                self._folders[outer, top, root] = self._caught(outer + os.sep, top, root)
             self._folders[key] = self._caught(folder + os.sep, top, root)
         return max(answer, self._folders[key])
 
@@ -663,6 +693,8 @@ class _GitRules:
         """`folder`의 파일에 쓰이는 `top`의 무시 규칙들: (규칙의 기준 폴더, 규칙이 적힌 파일). 파일이 None이면 어디 있는지 알 수 없다."""
         key = folder, top
         if key not in self._files:
+            for outer in _outer_first(folder, lambda one: (one, top) in self._files, len(top) - 1):
+                self._rule_files(outer, top)
             above = _private_rules(top) if len(folder) <= len(top) else self._rule_files(os.path.dirname(folder), top)
             own = os.path.join(folder, ".gitignore")
             self._files[key] = (*above, (folder, own)) if os.path.isfile(own) else above
@@ -704,6 +736,40 @@ def _small(file: str) -> bytes:
     if len(data) > MAX_RULES:
         raise ValueError(f"too long: {file}")
     return data
+
+
+class SureCount:
+    """걷는 동안 지금까지의 수. 읽을 것이 확실한 것만 센다: 다 걸은 뒤에 빠질 수도 있는 것(Git이 무시하는 파일, 기계가 만든 그림 묶음)은 넣지 않아
+    수가 줄지 않고, 마지막 수보다 크지도 않다."""
+
+    def __init__(self, root: str, waiting: set[str]):
+        """`root`: 고른 폴더(resolve한 것). `waiting`: 도구가 없어 지금은 읽지 않는 종류."""
+        self.root, self.waiting = root, waiting
+        self._git = _GitRules(code=False)
+        self._seen = self._many = 0
+        self._files: list[Found] | None = None
+        self._pictures: dict[tuple[str, str], list[str]] = defaultdict(list)       # 아직 다 보지 않은 폴더의 그림
+
+    def count(self, files: list[Found]) -> int:
+        """`files`: 걷는 동안의 CrawlResult.files. 다 걷고 빼기 시작하면 목록이 새것으로 바뀐다: 그 뒤로는 그대로 둔다."""
+        self._files = files if self._files is None else self._files
+        if files is not self._files:
+            return self._many
+        folder = ""
+        for file in files[self._seen:]:
+            folder = os.path.dirname(file.path)
+            if file.project or file.kind in self.waiting or self._git.repos(folder):
+                continue
+            if file.kind in ("image", "screenshot") and folder != self.root:
+                self._pictures[folder, file.kind].append(file.path)
+            else:
+                self._many += 1
+        self._seen = len(files)
+        # 깊은 곳부터 차례로 걷는다: 마지막 파일이 그 폴더 밖에 있으면 그 폴더는 다 본 것이다
+        for key in [key for key in self._pictures if folder and not scope.contains(key[0], folder)]:
+            pictures = self._pictures.pop(key)
+            self._many += 0 if looks_like_dataset(pictures) else len(pictures)
+        return self._many
 
 
 # git 없이 읽는 무시 규칙. Git을 그대로 흉내 내지 않고, Git이 무시할 수 있는 것을 빠뜨리지 않게 넉넉히 잡는다. 그 가운데 뜻이 분명한 줄에

@@ -106,10 +106,14 @@ class Ask:
     later: str = "나중에"
 
 
+def media_words(counts: dict[str, int], particle: str = "") -> str:
+    """영상(video)과 녹음(audio)의 수: "영상 2개, 녹음 1개". `particle`은 이름 뒤에 붙인다("영상이 2개, 녹음이 1개")."""
+    return ", ".join(f"{name}{particle} {counts[kind]:,}개" for kind, name in (("video", "영상"), ("audio", "녹음")) if counts.get(kind))
+
+
 def parts_question(counts: dict[str, int], media: bool, speech: bool, later: Iterable[str], sizes: dict[str, str]) -> Ask:
     """`counts`: 내용으로 찾는 폴더의 영상(video)과 녹음(audio)의 수. `media`, `speech`: 그 부품이 있다. `later`: [나중에]를 누른 묶음."""
-    what = " ".join(t for t in (f"영상이 {counts['video']:,}개" if counts["video"] else "", f"녹음이 {counts['audio']:,}개" if counts["audio"] else "") if t)
-    what = what.replace("개 녹음이", "개, 녹음이")
+    what = media_words(counts, "이")
     if not what:
         return Ask()
     if not media:

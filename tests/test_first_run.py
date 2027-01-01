@@ -4,6 +4,7 @@ import itertools
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -100,6 +101,17 @@ def test_missing_and_repeated_folders_are_left_out(home, monkeypatch):
     assert [label for label, _ in app.setup_candidates()] == ["문서", "바탕 화면"]
 
 
+def test_the_same_folder_written_another_way_is_one_row(home):
+    """Windows가 알려 준 경로 끝에 구분자가 붙어 있어도 같은 폴더다."""
+    fill(home.places["문서"], 2)
+    home.places["다운로드"] = str(home.places["문서"]) + "\\"
+    setup = home().setup
+    assert [one.label for one in setup.rows] == ["문서", "사진", "바탕 화면"]
+    row(setup, "문서").box.setChecked(True)
+    assert setup.add_folder(str(home.places["문서"]) + "\\") and len(setup.rows) == 3
+    assert wait_for(lambda: setup.total.text().startswith("모두 2개"))
+
+
 def test_the_counts_leave_out_what_will_not_be_read(home, monkeypatch):
     place = home.places["문서"]
     fill(place, 3)
@@ -108,9 +120,103 @@ def test_the_counts_leave_out_what_will_not_be_read(home, monkeypatch):
     (place / "node_modules").mkdir()
     fill(place / "node_modules", 5)
     found = firstrun.count(str(place), threading.Event())
-    assert (found.files, found.done, found.online) == (3, True, 0)
+    assert (found.files, found.done, found.online, found.waiting) == (3, True, 0, {"video": 1})
     monkeypatch.setattr(media, "usable", lambda: True)
-    assert firstrun.count(str(place), threading.Event()).files == 4
+    found = firstrun.count(str(place), threading.Event())
+    assert found.files == 4 and not found.waiting
+
+
+def test_videos_that_wait_for_a_part_are_told_apart(home):
+    """부품이 없어 지금 읽지 않는 영상과 녹음도 없는 것처럼 말하지 않는다."""
+    for name in ("여행.mp4", "회의.mp3", "강의.m4a"):
+        (home.places["사진"] / name).write_bytes(b"x")
+    setup = home().setup
+    one = row(setup, "사진")
+    one.box.setChecked(True)
+    assert wait_for(lambda: one.count is not None and one.count.done)
+    assert one.told.text() == "지금 읽을 파일이 없습니다\n영상 1개, 녹음 2개는 부품을 받으면"
+    assert setup.total.text() == "지금 읽을 파일이 없습니다.\n영상 1개, 녹음 2개는 부품을 받으면 읽습니다."
+    fill(home.places["문서"], 2)
+    row(setup, "문서").box.setChecked(True)
+    assert wait_for(lambda: setup.total.text().startswith("모두 2개 · ")) and setup.total.text().endswith("\n영상 1개, 녹음 2개는 부품을 받으면 읽습니다.")
+
+
+def test_the_number_only_grows_while_counting(home, monkeypatch):
+    """세는 동안의 수도 마지막 수와 같은 기준이다: 부품을 기다리는 영상, Git이 무시할 수 있는 파일, 기계가 만든 그림 묶음은 처음부터 넣지 않는다."""
+    place = home.places["문서"]
+    (place / "가 묶음").mkdir()
+    for i in range(crawler.DATASET_MINIMUM):
+        (place / "가 묶음" / f"{i:08}.jpg").touch()
+    (place / "나 저장소" / ".git").mkdir(parents=True)
+    (place / "나 저장소" / ".gitignore").write_text("*.txt\n", encoding="utf-8")
+    fill(place / "나 저장소", 70)
+    for i in range(90):
+        (place / f"다 {i}.mp4").touch()
+    (place / "라 사진").mkdir()
+    for i in range(70):
+        (place / "라 사진" / f"가족 {i}.jpg").touch()
+    fill(place, 150, "마")
+    ticks = itertools.count()
+    monkeypatch.setattr(crawler, "clock", lambda: next(ticks) * 10.0)        # 볼 때마다 알린다
+    told = []
+    found = firstrun.count(str(place), threading.Event(), lambda now: told.append(now.files))
+    assert found.files == 220 and found.waiting == {"video": 90}
+    assert told == sorted(told) and told[-1] <= 220 and len({*told} - {0}) > 1, told
+
+
+def test_reopening_keeps_the_choice_and_counts_again(home, monkeypatch):
+    """[나중에]나 X로 닫으면 세기를 그만둔다. 다시 열면 고른 것은 그대로이고 새로 센다."""
+    place = home.places["문서"]
+    fill(place, 1)
+    one = home()
+    setup = one.setup
+    row(setup, "문서").box.setChecked(True)
+    assert wait_for(lambda: setup.total.text().startswith("모두 1개"))
+    setup.close()
+    fill(place, 3)
+    one.go("folders")
+    assert setup.isVisible() and row(setup, "문서").box.isChecked() and wait_for(lambda: setup.total.text().startswith("모두 3개"))
+    # 세는 중에 닫았다
+    real = firstrun.count
+    monkeypatch.setattr(firstrun, "count", lambda folder, stop, tell: (tell(firstrun.Count(files=7)), stop.wait(20), real(folder, threading.Event(), tell))[-1])
+    row(setup, "사진").box.setChecked(True)
+    assert wait_for(lambda: row(setup, "사진").told.text() == "세는 중 · 7개")
+    setup.later_button.click()
+    monkeypatch.setattr(firstrun, "count", real)
+    one.go("folders")
+    assert wait_for(lambda: row(setup, "사진").told.text() == "읽을 파일이 없습니다" and setup.total.text().startswith("모두 3개"))
+
+
+def test_a_very_deep_folder_is_walked(home, monkeypatch):
+    """폴더를 아주 깊이 겹쳐도 세고 읽는다. 여기서는 긴 경로를 못 여는 PC에서도 되게 60겹으로 하고, 대신 재귀 한도를 낮춘다."""
+    place = deep = home.places["다운로드"] / "d"
+    place.mkdir()
+    (place / "requirements.txt").write_text("x", encoding="utf-8")        # Git 저장소가 아닌 프로젝트: .gitignore를 위에서부터 읽는다
+    (place / ".gitignore").write_text("*.log\n", encoding="utf-8")
+    for _ in range(45):
+        deep = deep / "x"
+        deep.mkdir()
+    (deep / "끝.txt").write_text("끝", encoding="utf-8")
+    limit, out = sys.getrecursionlimit(), []
+
+    def work():
+        try:
+            out.append([Path(found.path).name for found in crawler.crawl([place]).files])
+            out.append(firstrun.count(str(place), threading.Event()).files)
+            out.append([Path(found.path).name for found in crawler.crawl_targets([place], [place / "x"])[0].files])
+        except RecursionError as error:
+            out.append(error)
+    for git in (crawler.GIT, None):                                   # Git이 없는 PC에서는 규칙을 직접 읽는다
+        monkeypatch.setattr(crawler, "GIT", git)
+        out.clear()
+        thread = threading.Thread(target=work)
+        sys.setrecursionlimit(75)
+        try:
+            thread.start()
+            thread.join()
+        finally:
+            sys.setrecursionlimit(limit)
+        assert out == [["끝.txt"], 1, ["끝.txt"]]
 
 
 @pytest.mark.skipif(crawler.GIT is None or os.name != "nt", reason="git not installed, or not Windows file locks")
@@ -177,6 +283,28 @@ def test_a_folder_that_cannot_be_opened_says_so_in_its_row(home, monkeypatch):
     one = row(setup, "문서")
     one.box.setChecked(True)
     assert wait_for(lambda: one.told.text() == "이 폴더를 열 수 없습니다")
+    assert setup.total.text() == "폴더를 열 수 없어 다 세지 못했습니다."                  # 빈 폴더라고 하지 않는다
+
+
+def test_what_could_not_be_opened_inside_is_not_called_empty(home, monkeypatch):
+    place = home.places["문서"]
+    (place / "잠긴 곳").mkdir()
+    real = os.scandir
+
+    def scandir(path="."):
+        if os.path.basename(path) == "잠긴 곳":
+            raise PermissionError(13, "거부")
+        return real(path)
+    monkeypatch.setattr(os, "scandir", scandir)
+    setup = home().setup
+    one = row(setup, "문서")
+    one.box.setChecked(True)
+    assert wait_for(lambda: one.told.text() == "다 세지 못했습니다\n확인하지 못한 1개는 빼고")
+    assert setup.total.text() == "폴더를 열 수 없어 다 세지 못했습니다."
+    fill(place, 2)
+    one.box.setChecked(False)
+    one.box.setChecked(True)
+    assert wait_for(lambda: one.told.text() == "파일 2개\n확인하지 못한 1개는 빼고") and setup.total.text().endswith("확인하지 못한 곳은 빼고 셌습니다.")
 
 
 def test_a_hundred_thousand_files_do_not_block_the_window(home, monkeypatch):
@@ -192,13 +320,13 @@ def test_a_hundred_thousand_files_do_not_block_the_window(home, monkeypatch):
     monkeypatch.setattr(crawler, "crawl", crawl)
     setup = home().setup
     setup.set_probe(pace.FAST)
-    one, longest, before = row(setup, "문서"), 0.0, time.monotonic()
+    one, longest, before = row(setup, "문서"), 0.0, (began := time.monotonic())
     one.box.setChecked(True)
     while one.count is None or not one.count.done:
         QApplication.processEvents()
         now = time.monotonic()
         longest, before = max(longest, now - before), now
-        assert now - before < 20
+        assert now - began < 30
         time.sleep(0.001)
     assert longest < 0.3 and one.told.text().startswith("파일 100,000개 · 약 ")
 
@@ -214,6 +342,23 @@ def test_folders_inside_each_other_are_counted_once(home):
     assert setup.add_folder(str(inner)) and setup.add_folder(str(inner)) and len(setup.rows) == 5
     assert wait_for(lambda: setup.total.text().startswith("모두 5개"))
     assert all(each.box.isChecked() for each in setup.rows if each.path in (str(inner), str(home.places["문서"])))
+
+
+def test_a_folder_chosen_inside_one_that_is_left_out_is_added(home):
+    """바깥 폴더에서는 들어가지 않는 곳도 따로 고르면 읽는다. 합계는 실제로 읽을 수와 같다."""
+    place = home.places["문서"]
+    fill(place, 2)
+    for inner, many in (("node_modules", 4), ("안", 3)):
+        (place / inner / "더 안").mkdir(parents=True)
+        fill(place / inner, 1)
+        fill(place / inner / "더 안", many)
+    setup = home().setup
+    row(setup, "문서").box.setChecked(True)
+    folders = [str(place / "node_modules" / "더 안"), str(place / "안"), str(place / "안" / "더 안")]
+    assert all(setup.add_folder(folder) for folder in folders)
+    assert wait_for(lambda: all(each.count is not None and each.count.done for each in setup.rows if each.box.isChecked()))
+    assert setup.total.text().startswith("모두 10개 · ")
+    assert len({found.path for found in crawler.crawl([str(place), *folders]).files}) == 10
 
 
 def test_the_estimate_is_honest(home):

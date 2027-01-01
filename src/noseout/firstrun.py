@@ -1,41 +1,71 @@
 """첫 실행 창: 어느 폴더에서 찾을지 고른다. 미리 골라 두지 않고, 체크하기 전에는 그 폴더 안을 열지 않는다.
 
 체크하면 그 폴더를 바로 센다(Count). 색인과 같은 규칙으로 걸으므로(crawler.crawl) 실제로 읽을 파일만 나온다. 파일은 열지 않고 이름, 크기, 날짜만 본다.
-온라인 전용 파일은 내려받지 않고 빼서 따로 센다. 체크를 풀거나 창을 닫으면 그만둔다."""
+온라인 전용 파일은 내려받지 않고 빼서 따로 센다. 부품을 받아야 읽는 영상과 녹음, 열지 못한 곳도 따로 센다. 세는 동안의 수는 읽을 것이 확실한 것만 센
+것이라 늘기만 한다. 체크를 풀거나 창을 닫으면 그만두고, 창을 다시 열면 골라 둔 폴더를 새로 센다."""
 
 from __future__ import annotations
 
+import bisect
 import logging
 import os
 import threading
-from collections import Counter
-from dataclasses import dataclass, field
+from collections import defaultdict
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from . import crawler, look, media, pace, scope
+from . import crawler, look, media, pace, scope, start
 from .controls import Check, Flow, Page, fit_to_screen, heading, line, scrolling, words
 from .when_line import OneLine
 
 log = logging.getLogger("noseout")
 
 TELL_SECONDS = 0.3        # 세는 동안 지금까지의 수를 알리는 간격
+CLOSED = "이 폴더를 열 수 없습니다"
 
 
 @dataclass(frozen=True)
 class Count:
     """폴더 하나를 센 것. `done`이 아니면 지금까지 센 것이다."""
-    files: int = 0
+    files: int = 0                                                        # 지금 읽을 파일
     sizes: dict[str, tuple[int, int]] = field(default_factory=dict)      # 종류 → (파일 수, 크기의 합)
     online: int = 0                                                       # 온라인 전용이라 읽지 않는 파일
     done: bool = False
     problem: str = ""                                                     # 세지 못한 까닭
+    waiting: dict[str, int] = field(default_factory=dict)                # 부품을 받아야 읽는 영상(video)과 녹음(audio)
+    closed: int = 0                                                       # 열지 못해 세지 못한 곳
+    places: tuple[tuple[str, str, int, int], ...] = ()                    # (안의 폴더, 종류, 파일 수, 크기의 합), 폴더 차례 (_places)
 
     def seconds(self, probe: float) -> float:
         """종류마다 평균 크기로 셈한다: 파일마다 더한 것과 같다(상한이 걸리는 긴 문서는 조금 길게 나온다)."""
         return sum(many * pace.cost(kind, size // max(1, many), probe) for kind, (many, size) in self.sizes.items())
+
+    def without(self, folders: list[str]) -> Count:
+        """안의 `folders`(서로 겹치지 않는다)에 든 것을 뺀 수."""
+        left = {**self.sizes, **{kind: (many, 0) for kind, many in self.waiting.items()}}
+        for folder in folders:
+            low = _key(folder)
+            inner = low.rstrip("\\") + "\\"
+            for start, end in ((low, low), (inner, inner[:-1] + "]")):       # 그 폴더와, 그 아래의 폴더들
+                for place, kind, many, size in self.places[bisect.bisect_left(self.places, (start,)):]:
+                    if place != start and place >= end:
+                        break
+                    left[kind] = left[kind][0] - many, max(0, left[kind][1] - size)
+        return _sorted_out(left, set(self.waiting), online=self.online, closed=self.closed, done=self.done, problem=self.problem)
+
+
+def _key(folder: str) -> str:
+    return os.path.normcase(os.path.realpath(folder))
+
+
+def _sorted_out(many: dict[str, tuple[int, int]], waiting: set[str], **rest) -> Count:
+    """종류마다 (파일 수, 크기의 합)을 지금 읽을 것과 부품을 기다리는 것(`waiting`)으로 나눈다."""
+    now = {kind: one for kind, one in many.items() if one[0] and kind not in waiting}
+    return Count(sum(one[0] for one in now.values()), now, waiting={kind: many[kind][0] for kind in sorted(waiting, reverse=True) if many.get(kind, (0,))[0]}, **rest)
 
 
 def count(folder: str, stop: threading.Event, tell=lambda count: None) -> Count:
@@ -46,25 +76,28 @@ def count(folder: str, stop: threading.Event, tell=lambda count: None) -> Count:
         now = crawler.clock()
         if now - told[0] >= TELL_SECONDS:
             told[0] = now
-            tell(Count(files=len(found.files)))
+            tell(Count(files=sure.count(found.files)))
 
     told = [crawler.clock()]
+    waiting = set() if media.usable() else set(pace.MEDIA)       # 도구가 없으면 영상과 녹음은 읽지 않는다
+    sure = crawler.SureCount(str(Path(folder).resolve()), waiting)
     try:
         found = crawler.crawl([folder], watching=watching)
     except (OSError, ValueError):
         log.info("a folder could not be counted", exc_info=True)
-        return Count(done=True, problem="이 폴더를 열 수 없습니다")
-    root = os.path.normcase(os.path.realpath(folder))
+        return Count(done=True, problem=CLOSED)
+    root = _key(folder)
     if not found.files and any(os.path.normcase(path) == root for path in found.unreadable):
-        return Count(done=True, problem="이 폴더를 열 수 없습니다")
-    able = media.usable()       # 없으면 영상과 녹음은 읽지 않는다
-    many, size = Counter(), Counter()
+        return Count(done=True, problem=CLOSED)
+    places: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
+    many: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     for file in found.files:
-        if able or file.kind not in pace.MEDIA:
-            many[file.kind] += 1
-            size[file.kind] += file.size
-    return Count(sum(many.values()), {kind: (many[kind], size[kind]) for kind in many},
-                 sum(why == "cloud-only file" for why in found.skipped.values()), done=True)
+        for tally in (places[os.path.normcase(os.path.dirname(file.path)), file.kind], many[file.kind]):
+            tally[0] += 1
+            tally[1] += file.size
+    return replace(_sorted_out({kind: tuple(tally) for kind, tally in many.items()}, waiting, done=True, closed=len(found.unreadable),
+                               online=sum(why == "cloud-only file" for why in found.skipped.values())),
+                   places=tuple(sorted((*place, *tally) for place, tally in places.items())))
 
 
 class Counting(QObject):
@@ -162,12 +195,14 @@ class FolderRow(QWidget):
             text = f"세는 중 · {found.files:,}개" if found is not None and found.files else "세는 중"
         elif found.problem:
             text = found.problem
-        elif not found.files:
-            text = "읽을 파일이 없습니다"
         else:
-            text = f"파일 {found.files:,}개" + (f" · {pace.about(found.seconds(probe))}" if probe is not None else "")
-        if found is not None and found.done and found.online and self.box.isChecked():
-            text += f"\n온라인에만 있는 {found.online:,}개는 빼고"
+            if found.files:
+                text = f"파일 {found.files:,}개" + (f" · {pace.about(found.seconds(probe))}" if probe is not None else "")
+            else:
+                text = "다 세지 못했습니다" if found.closed else "지금 읽을 파일이 없습니다" if found.waiting else "읽을 파일이 없습니다"
+            text += f"\n온라인에만 있는 {found.online:,}개는 빼고" if found.online else ""
+            text += f"\n{start.media_words(found.waiting)}는 부품을 받으면" if found.waiting else ""
+            text += f"\n확인하지 못한 {found.closed:,}개는 빼고" if found.closed else ""
         self.told.setText(text)
         self.box.setAccessibleDescription(text.replace("\n", ", "))
 
@@ -201,7 +236,8 @@ class SetupDialog(QDialog):
         self._list.setSpacing(0)
         layout.addLayout(self._list)
         for label, path in candidates:
-            self._add(label, path)
+            if self._row(path) is None:
+                self._add(label, path)
         self.add_button = QPushButton("다른 폴더 고르기")
         self.add_button.setAutoDefault(False)
         self.problem = words()
@@ -248,12 +284,16 @@ class SetupDialog(QDialog):
         self._tell()
 
     def _add(self, label: str, path: str) -> FolderRow:
-        row = FolderRow(label, path)
+        row = FolderRow(label, os.path.normpath(path))
         row.box.toggled.connect(lambda on, row=row: self._toggled(row, on))
         self.rows.append(row)
         self._list.addWidget(row)
         self._list.addWidget(line())
         return row
+
+    def _row(self, path: str) -> FolderRow | None:
+        """그 폴더의 줄. 같은 폴더는 한 줄만 둔다."""
+        return next((row for row in self.rows if scope.same(row.path, path)), None)
 
     @property
     def boxes(self) -> list[tuple[Check, str]]:
@@ -269,8 +309,7 @@ class SetupDialog(QDialog):
         self.problem.setVisible(bool(problem))
         if problem:
             return False
-        row = next((row for row in self.rows if os.path.normcase(row.path) == os.path.normcase(path)), None)
-        row = row or self._add(os.path.basename(path) or path, path)
+        row = self._row(path) or self._add(os.path.basename(path) or path, path)
         row.box.setChecked(True)
         row.box.setFocus()
         return True
@@ -305,25 +344,44 @@ class SetupDialog(QDialog):
         for row in self.rows:
             row.show_count(self.probe)
         chosen = [row for row in self.rows if row.box.isChecked()]
-        # 고른 폴더가 겹치면 바깥 것만 센다: 안쪽 파일을 두 번 세지 않는다
-        outer = [row for row in chosen if not any(other is not row and scope.contains(other.path, row.path) for other in chosen)]
-        counts = [row.count for row in outer]
-        files = sum(one.files for one in counts if one is not None)
-        ready = all(one is not None and one.done for one in counts)
+        ready = all(row.count is not None and row.count.done for row in chosen)
+        counts = self._apart(chosen, ready)
+        files = sum(one.files for one in counts)
+        waiting = {kind: sum(one.waiting.get(kind, 0) for one in counts) for kind in ("video", "audio")}
+        closed = any(one.problem or one.closed for one in counts)
         self.ok_button.setEnabled(bool(chosen) or self.drive_box.isChecked())
         if not chosen:
             text = "폴더를 고르지 않으면 파일 이름으로만 찾습니다." if self.drive_box.isChecked() else "찾을 곳을 하나는 골라 주세요."
         elif not ready:
             text = (f"지금까지 {files:,}개 · " if files else "") + "세는 중입니다. 다 세지 않아도 시작할 수 있습니다."
-        elif not files:
-            text = "읽을 파일이 없습니다. 파일이 생기면 저절로 읽습니다."
-        elif self.probe is not None:
-            text = f"모두 {files:,}개 · {pace.about(sum(one.seconds(self.probe) for one in counts))}"
-        elif self.probing:
-            text = f"모두 {files:,}개 · 걸리는 시간을 셈하는 중"
+        elif files:
+            text = f"모두 {files:,}개 · "
+            if self.probe is not None:
+                text += pace.about(sum(one.seconds(self.probe) for one in counts))
+            else:
+                text += "걸리는 시간을 셈하는 중" if self.probing else "걸리는 시간은 시작하고 몇 분 뒤에 알려 드립니다."
+        elif closed:
+            text = "폴더를 열 수 없어 다 세지 못했습니다."
         else:
-            text = f"모두 {files:,}개 · 걸리는 시간은 시작하고 몇 분 뒤에 알려 드립니다."
+            text = "지금 읽을 파일이 없습니다." + ("" if any(waiting.values()) else " 파일이 생기면 저절로 읽습니다.")
+        if ready and any(waiting.values()):
+            text += f"\n{start.media_words(waiting)}는 부품을 받으면 읽습니다."
+        if ready and files and closed:
+            text += "\n확인하지 못한 곳은 빼고 셌습니다."
         self.total.setText(text)
+
+    @staticmethod
+    def _apart(chosen: list[FolderRow], ready: bool) -> list[Count]:
+        """고른 폴더마다 센 것을, 더해도 같은 파일을 두 번 세지 않게. 고른 폴더가 겹치면 바깥 폴더의 수에서 안쪽 폴더에 든 것을 뺀다. 바깥에서는
+        들어가지 않는 폴더(node_modules 등)도 따로 골랐으면 읽으므로, 안쪽 폴더의 수를 그대로 더해야 맞다. 세는 동안에는 바깥 것만 더한다."""
+        out = []
+        for row in chosen:
+            if row.count is None or not ready and any(other is not row and scope.contains(other.path, row.path) for other in chosen):
+                continue
+            inner = [other.path for other in chosen if other is not row and scope.contains(row.path, other.path)]
+            outermost = [path for path in inner if not any(path != other and scope.contains(other, path) for other in inner)]
+            out.append(row.count.without(outermost) if ready and outermost else row.count)
+        return out
 
     def restyle(self, *_args) -> None:
         self.setStyleSheet(look.form_sheet(look.current()))
@@ -332,6 +390,9 @@ class SetupDialog(QDialog):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        if not event.spontaneous():
+            for row in self.rows:            # 닫을 때 세기를 그만두었고, 그사이 파일이 늘거나 줄었을 수 있다
+                self._toggled(row, row.box.isChecked())
         self.restyle()
         fit_to_screen(self, (420, 360))
         QTimer.singleShot(0, lambda: self.rows and self.rows[0].box.setFocus())
