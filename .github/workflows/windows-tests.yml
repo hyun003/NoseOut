@@ -48,24 +48,8 @@ jobs:
       - name: Add Korean OCR to Windows
         if: matrix.group == 'ocr'
         shell: powershell
-        timeout-minutes: 25   # 9~17분 걸린다
-        run: |
-          $start = Get-Date
-          Add-WindowsCapability -Online -Name 'Language.OCR~~~ko-KR~0.0.1.0'
-          # 어디서 오래 걸렸는지: 설치 기록에서 10초 넘게 조용했던 곳의 앞뒤 줄
-          foreach ($log in "$env:windir\Logs\DISM\dism.log", "$env:windir\Logs\CBS\CBS.log") {
-            Write-Output "== $log"
-            $before = $start; $last = ''
-            $file = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite, Delete')   # 아직 쓰는 중일 수 있다
-            $reader = New-Object IO.StreamReader $file
-            while ($null -ne ($line = $reader.ReadLine())) {
-              if ($line -notmatch '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)') { continue }
-              $now = [datetime]$Matches[1]
-              if ($now -lt $start) { continue }
-              if (($now - $before).TotalSeconds -ge 10) { "$([int]($now - $before).TotalSeconds)s"; "  $last"; "  $line" }
-              $before = $now; $last = $line
-            }
-          }
+        timeout-minutes: 25   # 9~17분 걸린다. 대부분 Windows Update에서 내려받기를 기다리는 시간이다(CBS.log로 확인)
+        run: Add-WindowsCapability -Online -Name 'Language.OCR~~~ko-KR~0.0.1.0'
 
       - name: Install dependencies
         run: python -m pip install --disable-pip-version-check -r requirements.txt
