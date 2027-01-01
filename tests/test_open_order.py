@@ -11,7 +11,7 @@ from PySide6.QtTest import QTest
 from noseout import app
 from noseout.results import INDEX, MORE
 from test_preview import answer, choose, found_name, show, texts, window  # noqa: F401
-from test_ui import qt  # noqa: F401
+from test_ui import qt, wait_for  # noqa: F401
 
 WAYS = {
     "enter": lambda w: QTest.keyClick(w.box, Qt.Key.Key_Return),
@@ -60,6 +60,7 @@ def test_the_previous_file_does_not_open_after_new_words(window, used, way, sent
     WAYS[way](window)
     assert not used and window.text == "사자" and not window.debounce.isActive()       # 보내지 않은 검색이면 바로 보낸다
     window.show_name_results(window.request, "사자", [found_name(os.path.join("d", "사자.zip"))])
+    assert wait_for(lambda: len(window.hits) == 1, 2)
     WAYS[way](window)
     assert used == ["사자.zip"]
 
@@ -72,6 +73,7 @@ def test_a_file_picked_from_the_previous_list_does_not_hide_the_new_names(window
     QTest.keyClick(window.box, Qt.Key.Key_Down)
     assert window.preview.hit.path == os.path.join("d", "0.txt")
     window.show_name_results(window.request, "사자", [found_name(os.path.join("d", "사자.zip"))])
+    assert wait_for(lambda: len(window.hits) == 1, 2)
     assert window.content_state == "waiting" and window.preview.hit is None and window.picked is None
     QTest.keyClick(window.box, Qt.Key.Key_Return)
     assert used == ["사자.zip"]
