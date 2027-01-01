@@ -19,9 +19,12 @@ from PySide6.QtNetwork import QNetworkProxy  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from noseout import app, fetch, prefs, services, updates  # noqa: E402
+from noseout.results import INDEX, MORE_LISTED  # noqa: E402
 from parts_shop import Shop, qt, status  # noqa: E402,F401
+from test_names_app import name_hit  # noqa: E402
 from test_review_fixes import FakeEmbedder  # noqa: E402
 from test_scope_saving import locked  # noqa: E402
+from test_typing import compose  # noqa: E402
 from test_ui import FakeHit  # noqa: E402
 
 DAY = updates.DAY
@@ -1080,6 +1083,73 @@ def test_nothing_is_cut_in_the_smallest_window(results):
     line.go.click()
     check()
     assert len(set(seen)) == 4 and updates.page("v99999.99999.99999.99999") in seen[-1]
+
+
+def newer_came(one, tag="v0.3.0"):
+    one.updates.save(update_check="on", update_tried=time.time(), update_latest=tag)
+    one.updates.changed.emit()
+
+
+def test_the_line_does_not_disturb_the_syllable_being_typed(results):
+    """조합 중인 한글은 아직 text()에 없다. 줄이 나타나고 사라져도 그대로 이어 쓰고, 그 글자까지 찾는다."""
+    window = results.window
+    window.activateWindow()
+    window.box.setFocus()
+    compose(window, "고양", "이")
+    assert window.box.query().endswith("고양이")
+    typed, chosen = window.box.query(), window.list.currentRow()
+    for ok in (True, False, True):
+        window.update_line.allow(ok)
+        wait_for(lambda: False, 0.03)
+        assert window.update_line.isVisible() == ok and window.box.hasFocus()
+        assert window.box.query() == typed and window.list.currentRow() == chosen
+    compose(window, "이", "")
+    assert window.box.query() == typed and window.box.text().endswith("고양이")
+
+
+def test_the_line_keeps_the_row_that_shows_more(results):
+    """날짜와 종류를 알아들은 검색: 접어 둔 것을 펼치는 줄을 골라 둔 채로 줄이 나타나고 사라진다."""
+    window = results.window
+    window.resize(560, 300)
+    window.box.setText("지난달 계약서 PDF")
+    window._send()
+    assert window.when.isVisible() and window.when.reading is not None
+    named = [name_hit(f"C:\\docs\\계약{i}.pdf") for i in range(9)]
+    for hit in named:
+        hit.listed = True
+    window.show_name_results(window.request, window.text, named)
+    window.show_results(window.request, window.text, [FakeHit("C:\\docs\\다른.pdf", "pdf", "text", None, "계약서")])
+    more = next(item for item in window.nav if item.data(INDEX) == MORE_LISTED)
+    window.list.setCurrentItem(more)
+    window.touched = True
+    window.list.scrollToItem(more, window.list.ScrollHint.PositionAtBottom)
+    for ok in (True, False, True):
+        window.update_line.allow(ok)
+        wait_for(lambda: False, 0.03)
+        assert window.update_line.isVisible() == ok and window.when.isVisible()
+        assert window.list.currentItem() is more and whole(window.list)
+    window.open_selected()
+    assert window.listed_expanded and len(window.hits) == 10
+
+
+def test_the_note_under_the_list_and_the_line_fit_together(results):
+    """목록 아래의 안내 문구가 줄과 함께 나와도 가장 작은 창에서 둘 다 잘리지 않고, 사라지면 목록이 다시 넓어진다."""
+    window, line = results.window, results.window.update_line
+    window.resize(1, 1)
+    newer_came(results)
+    line.allow(True)
+    wait_for(lambda: False, 0.05)
+    window.status.setText("내용 검색을 쓸 수 없습니다. 검색 엔진이 끝나서 다시 시작하는 중입니다. 이름으로 찾기는 그대로 됩니다.")
+    wait_for(lambda: False, 0.05)
+    assert window.status.isVisible() and line.isVisible()
+    for text in (window.status, line.text):
+        assert text.height() >= text.heightForWidth(text.width())
+    assert window.status.geometry().bottom() < line.y() and line.geometry().bottom() < window.settings_button.parentWidget().y()
+    both = window.list.viewport().height()
+    window.status.quiet("")
+    line.allow(False)
+    wait_for(lambda: False, 0.05)
+    assert window.list.viewport().height() > both
 
 
 def test_answering_while_settings_are_open(make_app, tmp_path):

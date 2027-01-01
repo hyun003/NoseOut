@@ -1,0 +1,16 @@
+{
+ "note": "색인한 파일이 적을 때의 검색(scripts/eval_small.py). 글과 사진의 질문은 test_data.json과 holdout.json에서 긴 문서가 정답인 것을 빼고 쓴다. 여기에는 그 둘에 없는 영상·녹음 질문과, 어느 파일과도 관계없는 질문을 둔다. 점수를 보기 전에 정했다.",
+ "media": [
+  {"q": "촛불을 꽂은 생일 케이크", "expect": "test_data/media/clip_2026-08-30.mp4"},
+  {"q": "a sailboat on the water", "expect": "test_data/media/clip_2026-08-30.mp4"},
+  {"q": "black and white stripes", "expect": "test_data/media/clip_2026-08-30.mp4"},
+  {"q": "tips for falling asleep at night", "expect": "test_data/media/home_show_ep12.m4a"},
+  {"q": "trains are faster than flying", "expect": "test_data/media/home_show_ep12.m4a"},
+  {"q": "치과 예약을 잊지 말라는 음성", "expect": "test_data/media/음성메모_0917.m4a"}
+ ],
+ "unrelated": [
+  "환율이 오를 때 투자하는 법", "축구 결승전 승부차기", "how to tie a bow tie", "화성 탐사선이 보낸 소식", "기타로 처음 치는 노래",
+  "연말정산 서류 내는 곳", "medieval castle siege", "강아지 예방 주사", "a zebra in the savanna", "비행기 좌석 바꾸기", "수학 공식 증명",
+  "how vaccines are made"
+ ]
+}

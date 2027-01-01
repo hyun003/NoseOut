@@ -5,6 +5,7 @@
 실제 .index/는 쓰지 않는다.
 """
 
+import json
 import shutil
 from collections import Counter
 from pathlib import Path
@@ -20,6 +21,9 @@ from noseout.searcher import Searcher
 from noseout.store import DIM, IndexStore
 from test_review_fixes import LONG, FakeEmbedder, write_text_pdf
 from make_test_data import wrap  # noqa: E402  (test_review_fixes가 scripts/를 sys.path에 넣는다)
+
+
+ADDED = ["pdf.short_text", "doc.html.head", "doc.docx"]          # 형식 2에서 새로 생긴 구성요소: 옛 형식의 표에는 없다
 
 
 class CountingEmbedder(FakeEmbedder):
@@ -112,7 +116,8 @@ def test_current_index_reopens_without_any_work(folder, tmp_path):
 
 
 def test_stage4_index_is_accepted_without_reading_anything(folder, tmp_path):
-    """4단계 형식(지금 .index/의 색인과 같은 형식): 문서·이미지·음성·영상 조건이 모두 같다."""
+    """4단계 형식: 문서·이미지·음성·영상 조건이 모두 같다. 뒤에 생긴 구성요소에 해당하는 파일이 없으면 다시 읽지 않는다."""
+    (folder / "엘리베이터_점검_안내.pdf").unlink()       # 스캔이라도 OCR로 읽은 글이 짧으면 글자 적은 쪽으로 보고 한 번 다시 읽는다
     with build(folder, tmp_path / "i.sqlite") as store:
         store.db.execute("DELETE FROM meta WHERE key IN ('index_format', 'engine', 'components')")
         store.db.execute("UPDATE meta SET value = ? WHERE key = 'vector_source'", (LEGACY_STAGE4,))
@@ -121,7 +126,7 @@ def test_stage4_index_is_accepted_without_reading_anything(folder, tmp_path):
         embedder = CountingEmbedder()
         indexer = Indexer(store, embedder)
         assert indexer.versions.migrated_from == "stage4"
-        assert (indexer.versions.changed_components, indexer.versions.requeued) == ([], 0)
+        assert (indexer.versions.changed_components, indexer.versions.requeued) == (ADDED, 0)
         assert indexer.sync([folder]).results == {} and not embedder.calls
         assert vectors_by_file(store) == before
         assert store.meta("index_format") == INDEX_FORMAT
@@ -137,7 +142,7 @@ def test_stage2_3_index_rereads_only_what_changed(folder, tmp_path):
         indexer = Indexer(store, embedder)
         assert indexer.versions.migrated_from == "stage2-3"
         assert sorted(indexer.versions.changed_components) == [
-            "audio.vectors", "doc.html", "pdf.ocr", "screenshot.ocr", "video.vectors"]
+            "audio.vectors", "doc.docx", "doc.html", "doc.html.head", "pdf.ocr", "pdf.short_text", "screenshot.ocr", "video.vectors"]
         pending = sorted(Path(p).name for (p,) in store.db.execute("SELECT path FROM files WHERE state = 'pending'"))
         assert pending == ["Screenshot 2026-10-01 093000.png", "kickoff_meeting.html", "엘리베이터_점검_안내.pdf"]
         # 다시 읽기 전에도 이전 구간은 그대로 있어 검색된다
@@ -153,6 +158,109 @@ def test_stage2_3_index_rereads_only_what_changed(folder, tmp_path):
         after = vectors_by_file(store)
         assert all(after[name] == old_vectors[name] for name in untouched)   # 나머지 벡터는 그대로
         assert Searcher(store).search("CARD_DECLINED_51", None)              # 이제 OCR 키워드가 있다
+
+
+def old_components(store: IndexStore, *without: str) -> None:
+    """이 구성요소가 생기기 전에 만든 색인으로 되돌린다."""
+    kept = {name: version for name, version in current_components().items() if name not in without}
+    store.db.execute("UPDATE meta SET value = ? WHERE key = 'components'", (json.dumps(kept),))
+    store.db.commit()
+
+
+def test_only_html_without_text_is_read_again_for_the_open_head(folder, tmp_path, monkeypatch):
+    """전에는 </head>가 없는 HTML이 "no text"로 남았다. 그것만 다시 읽고 잘 읽힌 HTML과 다른 문서는 그대로 둔다."""
+    (folder / "open.html").write_text("<head><title>탭</title><p>감자조림 레시피</p>", encoding="utf-8")
+    (folder / "empty.txt").write_text(" ", encoding="utf-8")
+    with IndexStore(tmp_path / "i.sqlite") as store:
+        with monkeypatch.context() as old:
+            read = extractors.read_text
+            old.setattr(extractors, "read_text", lambda file: "" if file.name.endswith("open.html") else read(file))
+            Indexer(store, FakeEmbedder()).sync([folder])
+        old_components(store, "doc.html.head")
+        before = vectors_by_file(store)
+        indexer = Indexer(store, CountingEmbedder())
+        assert (indexer.versions.changed_components, indexer.versions.requeued) == (["doc.html.head"], 1)
+        assert [Path(p).name for p in indexer.sync([folder]).results] == ["open.html"]
+        after = vectors_by_file(store)
+        assert {name: after[name] for name in before} == before
+        assert [hit.path for hit in Searcher(store).search("감자조림", None)] == [str(folder / "open.html")]
+        assert Indexer(store, CountingEmbedder()).versions.requeued == 0       # 한 번만
+
+
+def without_short_text(store: IndexStore) -> None:
+    """글자 적은 쪽을 그림으로만 읽던 때의 색인으로: 글 구간이 없고 단어는 그림 구간에 있었다."""
+    pairs = store.db.execute("""SELECT i.id, t.id FROM segments i JOIN segments t ON t.file = i.file AND t.loc = i.loc
+                                WHERE i.kind = 'page_image' AND t.kind = 'page'""").fetchall()
+    store.db.executemany("UPDATE fts SET rowid = ? WHERE rowid = ?", pairs)
+    store.db.executemany("DELETE FROM segments WHERE id = ?", [(text,) for _, text in pairs])
+    old_components(store, "pdf.short_text")
+
+
+def test_only_pdfs_with_a_short_page_are_read_again_for_its_text(folder, tmp_path):
+    """전에는 글자가 조금 든 쪽을 그림으로만 읽었고, 쪽 번호라도 있으면 그림 속 글자를 읽지 않았다. 그런 쪽이 있는 PDF만 다시 읽고,
+    그 전에도 찾던 것은 그대로 나온다."""
+    (folder / "엘리베이터_점검_안내.pdf").unlink()       # 위와 같은 까닭
+    write_text_pdf(folder / "notice.pdf", [["Parking garage closed for repainting on Monday"]], "Notice")
+    write_text_pdf(folder / "number.pdf", [["- 3 -"]], "Number")
+    with build(folder, tmp_path / "i.sqlite") as store:
+        fresh = structure(store)
+        assert fresh["notice.pdf"] == ("done", {"name": 1, "page": 1, "page_image": 1}, 1)
+        without_short_text(store)
+        before = vectors_by_file(store)
+        indexer = Indexer(store, CountingEmbedder())
+        assert (indexer.versions.changed_components, indexer.versions.requeued) == (["pdf.short_text"], 2)
+        assert vectors_by_file(store) == before
+        assert [hit.path for hit in Searcher(store).search("repainting", None)] == [str(folder / "notice.pdf")]
+        assert {Path(p).name for p in indexer.sync([folder]).results} == {"notice.pdf", "number.pdf"}
+        assert structure(store) == fresh
+        assert Indexer(store, CountingEmbedder()).versions.requeued == 0
+
+
+@pytest.mark.parametrize("version", ["words5", "words5 whole1 ocr1"])
+def test_pdfs_read_by_an_earlier_rule_are_read_again(folder, tmp_path, version):
+    """이 브랜치의 앞선 판들: 머리글을 달리 가렸고, 그림이 대부분인 쪽도 글이 조금 있으면 그림 속 글자를 읽지 않았다."""
+    notice = "Parking garage closed for repainting on Monday"
+    write_text_pdf(folder / "long.pdf", [[notice], *([wrap(LONG)[0] * 3, *wrap(LONG)] for _ in range(60))], "Long")
+    write_text_pdf(folder / "plain.pdf", [wrap(LONG) for _ in range(61)], "Plain")
+    write_text_pdf(folder / "short.pdf", [[notice]], "Short")
+    with build(folder, tmp_path / "i.sqlite") as store:
+        components = {**current_components(), "pdf.short_text": version}
+        store.db.execute("UPDATE meta SET value = ? WHERE key = 'components'", (json.dumps(components),))
+        store.db.execute("UPDATE files SET state = 'done'")
+        store.commit()
+        scanned = "엘리베이터_점검_안내.pdf"      # 스캔에서 읽은 글자가 200자보다 적다
+        indexer = Indexer(store, CountingEmbedder())
+        assert {Path(p).name for p in indexer.sync([folder]).results} == {"long.pdf", "short.pdf", scanned}
+        assert Indexer(store, CountingEmbedder()).versions.requeued == 0
+
+
+def test_long_pdf_keeps_its_unread_part_while_it_is_read_again(tmp_path):
+    """버전이 바뀐 긴 PDF는 단계마다 읽은 쪽만 바꾼다. 중간에 꺼도 아직 다시 읽지 않은 뒷부분이 검색된다."""
+    def word(page):
+        return "zz" + "abcdefghij"[page // 10] + "abcdefghij"[page % 10]
+
+    root = tmp_path / "chosen"
+    root.mkdir()
+    write_text_pdf(root / "book.pdf", [[f"Chapter {n} tells of the lighthouse {word(n)} and the sea"] for n in range(1, 71)], "Book")
+    with IndexStore(tmp_path / "i.sqlite") as store:
+        Indexer(store, FakeEmbedder()).sync([root])
+        fresh = structure(store)
+        assert fresh["book.pdf"][1] == {"name": 1, "page": 70, "page_image": 70}
+        without_short_text(store)
+        indexer = Indexer(store, FakeEmbedder())
+        assert indexer.versions.requeued == 1
+        for read_to in (30, 60):
+            if read_to == 30:
+                indexer.sync([root], finish_long=False)
+            else:                                            # 한 단계만 더 읽고 멈춘다
+                stops = iter([False, True])
+                indexer.finish_long_files(should_stop=lambda: next(stops, True))
+            assert store.db.execute("SELECT detail FROM files").fetchone() == (f"read to {read_to} of 70",)
+            # 빠지거나 두 번 든 쪽이 없고, 다시 읽은 쪽에만 글 구간이 있다
+            assert structure(store)["book.pdf"] == ("partial", {"name": 1, "page": read_to, "page_image": 70}, 70)
+            assert all(len(Searcher(store).search(word(page), None)) == 1 for page in (1, 45, 70))
+        Indexer(store, FakeEmbedder()).sync([root])           # 다시 켰다: 이어서 끝낸다
+        assert structure(store) == fresh
 
 
 def test_stage2_index_with_zero_file_ids_rereads_everything(folder, tmp_path):
@@ -242,8 +350,9 @@ def test_legacy_table_matches_the_old_code():
     assert LEGACY_STAGE2_3 == ("embeddinggemma-2@bfcd298 q8_0 llama.cpp-b11461 photo140 shot280 page280 "
                                "chunk1800/200")
     assert LEGACY_STAGE4 == LEGACY_STAGE2_3 + " frame70/3s audio30/25s"
-    # 4단계와 현재의 문서·이미지·음성·영상 조건이 같다는 표의 주장
-    assert indexer_module.LEGACY_COMPONENTS[LEGACY_STAGE4] == current_components()
+    # 4단계와 현재의 문서·이미지·음성·영상 조건이 같다는 표의 주장 (4단계 뒤에 생긴 구성요소만 표에 없다)
+    now = {name: version for name, version in current_components().items() if name not in ADDED}
+    assert indexer_module.LEGACY_COMPONENTS[LEGACY_STAGE4] == now
 
 
 def test_cli_explains_an_incompatible_index(folder, tmp_path):

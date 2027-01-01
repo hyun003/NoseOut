@@ -12,9 +12,11 @@ CODE_WORD_WEIGHT, 결과마다 열 줄(focus)과 코드 문맥을 정한다. 일
 
 from __future__ import annotations
 
+import functools
 import json
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 
 import numpy as np
 
@@ -28,6 +30,10 @@ WORD_WEIGHT = 2.0
 # 코드의 단어는 어디에나 있다("app", "running"): 원본이 실제 코드 평가(2026-10-09, 27개 질의)로 정한 값. 코드 색인에만.
 CODE_WORD_WEIGHT = 1.0
 Z_GATE = 2.0
+# 눈금(평균과 표준편차)을 구할 구간이 이보다 적으면 평범한 글로 채워서도 잰다(Searcher._meaning). 구간 n개에서 나올 수 있는 가장 큰 z는 √(n−1)이라
+# 네 개까지는 아무리 잘 맞아도 Z_GATE를 넘지 못하고, 몇십 개까지도 잘 맞는 것 자신이 눈금을 벌려 놓는다(results/small-index.json).
+ENOUGH = 60
+ORDINARY = Path(__file__).parent / "assets" / "ordinary.npz"      # scripts/make_ordinary.py
 # 받아쓴 문장의 뜻 점수가 이 이상이어야 그 녹음을 찾은 것으로 본다. 한 시간 녹음이면 문장이 수백 개라 그중 가장 높은 값은 우연히도 커진다:
 # 두 시간 반 분량의 녹음을 함께 두고 문서를 찾는 질문 29개에서, 찾던 문서가 다섯 결과 밖으로 밀려나지 않는 가장 낮은 값(2027-01-01).
 # 따로 둔 질문 32개에서도 찾던 파일은 모두 남고, 찾던 것이 아닌 파일 하나가 밀려났다(results/transcripts-pc.json).
@@ -87,13 +93,23 @@ class Hit:
     context: list[tuple[int, str]] | None = None     # 코드: 보여 줄 (줄 번호, 줄)
     moments: list[Moment] = field(default_factory=list)     # 영상·녹음: 기준을 넘은 모든 구간 (시각 순)
     body: str | None = None                          # 문서·코드: 찾은 묶음의 원문 (미리보기)
+    named: bool = False                              # 파일 이름만 맞았다: 내용은 맞지 않았거나, 읽지 못했거나 아직 읽지 않았다
     sure: bool = True                                # 캡처로 찾기: 거짓이면 비슷할 뿐 같은 장면인지 확실하지 않다
+    listed: bool = False                             # 알아들은 날짜와 종류에 맞는 파일 안에서 찾았다 (NameHit.listed)
 
 
 # 한국어 검색어 끝의 조사. 문서 쪽은 접두어 검색("청구서*" → "청구서를")으로 맞추지만, 검색어에 조사가 붙으면
 # ("비용은") 조사 없는 문서 단어("비용")를 못 찾는다. 긴 것부터 떼고, 두 글자 이상 남을 때만 뗀다.
 KO_PARTICLES = ("에서는", "으로는", "에게서", "에서", "에게", "으로", "까지", "부터", "처럼", "보다", "은", "는", "이",
                 "가", "을", "를", "에", "의", "도", "와", "과", "로", "만")
+
+
+# 이 조사들은 낱말의 끝 글자이기도 하다: "고양이"는 고양에 '이'가 붙은 말일 수도, 그 자체가 한 낱말일 수도 있다
+NOUN_ENDINGS = frozenset("이가에의도와과로만")
+# 그런 낱말은 입력한 그대로(1)를 먼저 찾고, 조사를 뗀 말은 홀로 쓰였거나 조사나 '-이다'가 붙었을 때("고양", "고양의", "고양에서는", "고양입니다")
+# 보조로 본다. 다른 글자가 더 붙은 말("고양시")은 다른 낱말일 수 있어 그것만으로는 결과가 되지 않는다(0.5 미만).
+BARE, LONGER = 0.9, 0.4
+ENDINGS = ("", *saying.PARTICLES, *saying.DOUBLED, *saying.COPULA)
 
 
 def strip_particle(word: str) -> str:
@@ -113,6 +129,17 @@ def terms(text: str) -> list[str]:
         if len(word) >= 2 and word not in STOPWORDS and word not in seen:
             seen.add(word)
             out.append(word)
+    return out
+
+
+def doubtful(text: str) -> dict[str, str]:
+    """조사를 뗐지만 조사가 아닐 수도 있는 낱말: 뗀 꼴 → 입력한 그대로."""
+    typed = search_text.words(text)
+    out = {}
+    for word in typed:
+        stem = strip_particle(word)
+        if len(word) - len(stem) == 1 and word[-1] in NOUN_ENDINGS and stem not in typed:
+            out.setdefault(stem, word)
     return out
 
 
@@ -163,6 +190,13 @@ def spread(scores: np.ndarray, modality: np.ndarray,
         centered[mask] -= scores[counted].mean() if counted.sum() >= 20 else overall
     deviation = max(float(centered[scale].std()), 0.02)
     return centered, centered[scale].mean(), deviation
+
+
+@functools.cache
+def ordinary() -> np.ndarray:
+    """주제가 없는 평범한 글 ENOUGH개의 벡터."""
+    with np.load(ORDINARY) as saved:
+        return saved["vectors"].astype(np.float32)
 
 
 def join_moments(pieces: list[tuple[str, float, float]]) -> list[Moment]:
@@ -326,6 +360,12 @@ class Spoken:
         return out
 
 
+def spoken_words(text: str, prefix_last: bool, nouns: set[str]) -> list[saying.Word]:
+    """받아쓴 문장에서 찾을 단어. `nouns`: 조사가 붙은 말이 아니라 그 자체가 낱말인 것."""
+    return [replace(word, bare="") if word.forms[0] in nouns else word
+            for word in saying.query_words(text, STOPWORDS, strip_particle, NOUN_ENDINGS, prefix_last)]
+
+
 def with_speech(windows: list[tuple[str, float, float]], spoken: list[Moment]) -> list[Moment]:
     """장면·소리 창과 문장을 시각 순으로. 30초 소리 창 안에서 문장도 찾았으면 그 창은 뺀다: 문장이 더 정확한 자리를 안다."""
     left = [(kind, start, end) for kind, start, end in windows
@@ -420,9 +460,7 @@ class Searcher:
         z, centre = None, None
         best: dict[int, tuple[float, float, int]] = {}   # file → (z, cosine, row)
         if query_vector is not None and len(self.row_file):
-            scores = self._scores(np.asarray(query_vector, np.float32))
-            centered, mean, deviation = spread(scores, self.row_modality, self.row_sets_scale)
-            z, centre = (centered - mean) / deviation, (float(mean), deviation)
+            scores, z, centre = self._meaning(np.asarray(query_vector, np.float32))
             for row in np.argsort(-z):
                 file = int(self.row_file[row])
                 if file not in best and allowed(file):
@@ -432,13 +470,21 @@ class Searcher:
         name = code_files.identifier(text) if self.code else None
         # 코드의 이름("retry_with_backoff")은 쓴 그대로 붙은 한 구절로 찾는다 (원본 CodeLookup.phrase)
         pats = [code_files.phrase(name)] if name else patterns(words, prefix_last)
+        doubt = {} if name else {stem: typed for stem, typed in doubtful(text).items() if stem in words}
+        nouns = {typed for typed in doubt.values() if self._noun(typed)}
         for i, w in enumerate(words if not name else []):  # 어디에도 없는 단어는 더 긴 단어의 앞부분으로 (원본과 같음)
             if len(w) >= 3 and not pats[i].endswith("*") and not self._indexed(pats[i]):
                 pats[i] += "*"
         keyword: dict[int, tuple[int, int, str | None]] = {}   # file → (rank, segment, snippet)
         coverage: dict[int, float] = {}
+        ways = [[(pattern, 1.0)] for pattern in pats]       # 낱말마다 찾는 꼴과 그 몫
+        for i, w in enumerate(words):
+            if w in doubt:
+                ways[i] = [(f'"{doubt[w]}"*', 1.0)]
+                if doubt[w] not in nouns:
+                    ways[i] += [(" OR ".join([f'"{w}{end}"' for end in ENDINGS] + [f'"{w}{end}"*' for end in saying.OPEN_COPULA]), BARE), (f'"{w}"*', LONGER)]
         if pats:
-            query = " OR ".join(pats)
+            query = " OR ".join(pattern for way in ways for pattern, share in way if share != BARE)      # 홀로 쓰인 꼴은 LONGER가 덮는다
             # 파일마다 가장 잘 맞는 구간 하나로 순위를 매긴다. 구간 단위로 상위 N개를 자르면 페이지가 많은 PDF 하나가
             # 자리를 다 차지해 다른 파일이 후보에서 빠진다(Codex 검토). 종류 필터도 자르기 전에 SQL에서 건다.
             kind_filter, params = "", [query]
@@ -462,11 +508,15 @@ class Searcher:
                 keyword[file] = (len(keyword) + 1, segment, snippet)
             if keyword:
                 ids = ",".join(str(f) for f in keyword)
-                for p in pats:
-                    for (file,) in self.store.db.execute(
-                            f"""SELECT DISTINCT s.file FROM fts JOIN segments s ON s.id = fts.rowid
-                                WHERE fts MATCH ? AND s.file IN ({ids})""", (p,)):
-                        coverage[file] = coverage.get(file, 0) + 1 / len(pats)
+                for way in ways:
+                    found: dict[int, float] = {}
+                    for p, share in way:
+                        for (file,) in self.store.db.execute(
+                                f"""SELECT DISTINCT s.file FROM fts JOIN segments s ON s.id = fts.rowid
+                                    WHERE fts MATCH ? AND s.file IN ({ids})""", (p,)):
+                            found[file] = max(found.get(file, 0), share)
+                    for file, share in found.items():
+                        coverage[file] = coverage.get(file, 0) + share / len(ways)
 
         lookup = is_lookup(words) or name is not None
         word_weight = CODE_WORD_WEIGHT if self.code else WORD_WEIGHT
@@ -481,9 +531,9 @@ class Searcher:
             scored[f] = score
         heard, written, attached, spoken_pats = {}, scored, {}, []
         if len(self.spoken):
-            spoken_pats = patterns(words, prefix_last)
+            spoken_pats = [f'"{doubt[w]}"*' if doubt.get(w) in nouns else p for w, p in zip(words, patterns(words, prefix_last))]
             heard = self.spoken.search(None if centre is None else np.asarray(query_vector, np.float32),
-                                       centre or (0.0, 1.0), saying.query_words(text, STOPWORDS, strip_particle, prefix_last),
+                                       centre or (0.0, 1.0), spoken_words(text, prefix_last, nouns),
                                        (meaning_weight, words_weight), allowed)
             scored = dict(written)
             for f, found in heard.items():
@@ -542,6 +592,10 @@ class Searcher:
             hit = Hit(path, kind, score, semantic[0] if semantic else None, semantic[1] if semantic else None,
                       kw[0] if kw else None, seg_kind, segment_id, loc, snippet or stored,
                       json.loads(info) if info else {}, loc_end)
+            if seg_kind == "name":       # 이름이 가장 잘 맞았다. 내용도 맞았는가
+                hit.named = f not in heard and self.store.db.execute(
+                    """SELECT 1 FROM fts JOIN segments s ON s.id = fts.rowid
+                       WHERE fts MATCH ? AND s.file = ? AND s.kind != 'name' LIMIT 1""", (query, f)).fetchone() is None
             if kind in ("audio", "video"):
                 pieces = self._pieces(f, z, z_gate) if z is not None else []
                 hit.moments = join_moments(pieces)
@@ -625,6 +679,20 @@ class Searcher:
             return segment, None
         return segment, code_files.first_line([typed.lower()] if name else words, body, int(loc[0]))
 
+    def _meaning(self, query: np.ndarray) -> tuple[np.ndarray, np.ndarray, tuple[float, float]]:
+        """모든 벡터의 (코사인, z, 눈금). 눈금을 구할 구간이 ENOUGH개가 안 되면 평범한 글로 채운 눈금으로도 재어 높은 쪽을 쓴다:
+        전에 나오던 것은 모두 나오고, ENOUGH개부터는 점수가 그대로다."""
+        scores = self._scores(query)
+        centered, mean, deviation = spread(scores, self.row_modality, self.row_sets_scale)
+        z, scale = (centered - mean) / deviation, (float(mean), deviation)
+        lacking = max(0, ENOUGH - int(self.row_sets_scale.sum()))
+        if lacking:
+            filled, mean, deviation = spread(np.concatenate([scores, ordinary()[:lacking] @ query]),
+                                             np.concatenate([self.row_modality, np.full(lacking, "text")]),
+                                             np.concatenate([self.row_sets_scale, np.ones(lacking, bool)]))
+            z = np.maximum(z, (filled[:len(scores)] - mean) / deviation)
+        return scores, z, scale
+
     def _scores(self, query: np.ndarray) -> np.ndarray:
         """모든 벡터와의 코사인(모두 단위 길이). 원본처럼 블록씩 float32로 바꿔 곱한다: 10만 구간에서도 검색마다
         전체 float32 사본(300 MB)을 만들지 않는다."""
@@ -633,6 +701,15 @@ class Searcher:
             block = self.matrix[start:start + BLOCK_ROWS].astype(np.float32)
             scores[start:start + len(block)] = block @ query
         return scores
+
+    def _noun(self, typed: str) -> bool:
+        """받침 없이 끝난 이 말에 '가'나 '를'이 붙어 쓰인 적이 있는가. 조사 뒤에는 '가'와 '를'이 오지 않으므로, 있으면 끝 글자는 조사가 아니다
+        ("고양이가"는 있고 "계약이가"는 없다)."""
+        if not "가" <= typed[-1] <= "힣" or (ord(typed[-1]) - ord("가")) % 28:
+            return False
+        pattern = f'"{typed}가" OR "{typed}를"'
+        return self._indexed(pattern) or self.store.has_transcripts() and self.store.db.execute(
+            "SELECT 1 FROM lines_fts WHERE lines_fts MATCH ? LIMIT 1", (pattern,)).fetchone() is not None
 
     def _indexed(self, pattern: str) -> bool:
         return self.store.db.execute("SELECT 1 FROM fts WHERE fts MATCH ? LIMIT 1", (pattern,)).fetchone() is not None

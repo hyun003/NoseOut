@@ -90,7 +90,7 @@ class IndexStore:
                 device INTEGER NOT NULL,
                 state TEXT NOT NULL DEFAULT 'pending',   -- pending | partial | done | skipped | failed
                 detail TEXT,
-                info TEXT,                                -- JSON: width, height, taken, pages, chunks
+                info TEXT,                                -- JSON: width, height, shot(촬영한 때), pages, chunks
                 indexed_at REAL
             );
             CREATE INDEX files_inode ON files(device, inode);
@@ -226,11 +226,13 @@ class IndexStore:
         self.db.execute("INSERT INTO fts(rowid, name, body) VALUES(?, ?, ?)",
                         (segment, search_text.normalized(p.name), search_text.normalized(" ".join(p.parent.parts[-3:]))))
 
-    def clear_content(self, file_id: int) -> None:
-        """이름 구간만 남기고 내용 구간을 지운다(커밋하지 않음: 다시 읽기와 한 트랜잭션)."""
-        self.db.execute("DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file = ? AND kind != 'name')",
-                        (file_id,))
-        self.db.execute("DELETE FROM segments WHERE file = ? AND kind != 'name'", (file_id,))
+    def clear_content(self, file_id: int, first: int = 0, last: int | None = None) -> None:
+        """이름 구간만 남기고 내용 구간을 지운다(커밋하지 않음: 다시 읽기와 한 트랜잭션). `first`, `last`: 나눠 읽는 파일에서 이번에
+        새로 읽은 자리(쪽·청크 번호, 둘 다 포함). `last`가 없으면 끝까지."""
+        where = "file = ? AND kind != 'name' AND (loc IS NULL OR loc >= ?)" + ("" if last is None else " AND loc <= ?")
+        which = (file_id, first) if last is None else (file_id, first, last)
+        self.db.execute(f"DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE {where})", which)
+        self.db.execute(f"DELETE FROM segments WHERE {where}", which)
 
     def _delete_segments(self, file_id: int) -> None:
         self.db.execute("DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file = ?)", (file_id,))

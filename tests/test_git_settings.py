@@ -41,7 +41,7 @@ def test_repository_settings_do_not_run_programs(repo, tmp_path, where):
     subprocess.run([crawler.GIT, "-C", str(repo), "status"], capture_output=True)
     assert ran.exists()          # 이 설정은 진짜다: 막지 않으면 실행된다
     ran.unlink()
-    assert crawler.git_ignored(str(repo), ["a.log", "b.py"]) == {"a.log"}
+    assert set(crawler.git_ignored(str(repo), ["a.log", "b.py"])) == {"a.log"}
     assert not ran.exists()
 
 
@@ -49,7 +49,7 @@ def test_no_remote_is_contacted(repo, monkeypatch):
     seen = {}
     real = subprocess.run
     monkeypatch.setattr(crawler.subprocess, "run", lambda args, **k: seen.update(args=args, env=k["env"]) or real(args, **k))
-    assert crawler.git_ignored(str(repo), ["a.log"]) == {"a.log"}
+    assert set(crawler.git_ignored(str(repo), ["a.log"])) == {"a.log"}
     assert seen["env"]["GIT_NO_LAZY_FETCH"] == "1" and seen["env"]["GIT_ALLOW_PROTOCOL"] == "none"
     assert seen["args"].index("core.fsmonitor=false") < seen["args"].index("-C")
     assert f"core.hooksPath={os.devnull}" in seen["args"]
@@ -61,4 +61,4 @@ def test_users_own_ignore_rules_still_apply(repo, tmp_path, monkeypatch):
     config = tmp_path / "gitconfig"
     config.write_text(f'[core]\n\texcludesFile = "{(tmp_path / "ignore").as_posix()}"\n', encoding="utf-8")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
-    assert crawler.git_ignored(str(repo), ["a.log", "b.py", "c.tmp"]) == {"a.log", "c.tmp"}
+    assert set(crawler.git_ignored(str(repo), ["a.log", "b.py", "c.tmp"])) == {"a.log", "c.tmp"}

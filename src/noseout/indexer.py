@@ -18,7 +18,7 @@ from typing import Callable, Iterator
 import requests
 
 from . import code as code_files
-from . import crawler, extractors, image_sizing, media, ocr, original, parts, prompts, reading, retries, scope, search_text
+from . import crawler, extractors, hangul, image_sizing, media, ocr, original, parts, prompts, reading, retries, rules, scope, search_text
 from .engine import BadAnswer, Embedder, InputRejected, control
 from .original import Original
 from .retries import DOUBT_REST, ENGINE_DOUBT, ENGINE_SILENT, ENGINE_STOPPED, EngineUnstable  # noqa: F401 (시험이 여기서 가져간다)
@@ -48,6 +48,12 @@ INDEX_FORMAT = "2"
 ENGINE = "embeddinggemma-2@bfcd298 q8_0 llama.cpp-b11461"
 _HTML = "(lower(path) LIKE '%.html' OR lower(path) LIKE '%.htm')"
 _SCANNED_PDF = "kind = 'pdf' AND id IN (SELECT file FROM segments WHERE kind = 'page_image')"
+# 글자가 조금 든 쪽(200자 미만)이 있는 PDF. 그런 쪽은 전에 그림 벡터만 있었고, 쪽 번호나 머리글만 글자인 스캔은 그림 속 글자를 읽지 않았다.
+# 스캔에서 읽은 글자가 적은 쪽과 구별할 수 없어 그런 PDF도 든다. 글 구간도 있는 쪽은 그림이 대부분인데 그림 속 글자를 읽지 않았을 수 있다
+_SHORT_PAGES = f"""kind = 'pdf' AND (id IN (SELECT s.file FROM segments s JOIN fts t ON t.rowid = s.id
+                     WHERE s.kind = 'page_image' AND length(t.body) BETWEEN 1 AND {extractors.MIN_PAGE_TEXT - 1})
+                  OR id IN (SELECT i.file FROM segments i JOIN segments t ON t.file = i.file AND t.loc = i.loc
+                     WHERE i.kind = 'page_image' AND t.kind = 'page'))"""
 # 이름: (현재 버전, 그 구성요소가 바뀌면 다시 읽을 파일을 고르는 SQL 조건)
 COMPONENTS: dict[str, tuple[str, str]] = {
     "image.vectors": (f"photo{PHOTO_BUDGET}", "kind = 'image'"),
@@ -56,8 +62,13 @@ COMPONENTS: dict[str, tuple[str, str]] = {
     "pdf.vectors": (f"page{PAGE_BUDGET} text{extractors.PAGE_TEXT_LIMIT} render{extractors.RENDER_PIXELS}",
                     "kind = 'pdf'"),
     "pdf.ocr": ("winocr1", _SCANNED_PDF),
+    "pdf.short_text": (f"words{extractors.SHORT_PAGE_WORDS} near1 ocr2", _SHORT_PAGES),
     "doc.vectors": (f"chunk{extractors.CHUNK_SIZE}/{extractors.CHUNK_OVERLAP}", "kind = 'doc'"),
     "doc.html": ("htmlparser1", f"kind = 'doc' AND {_HTML}"),
+    # </head>가 없는 HTML의 본문 읽기. 전에는 글 전체가 빠져 "no text"였으므로 그것만 다시 읽는다(나머지의 추출은 그대로다)
+    "doc.html.head": ("optional1", f"kind = 'doc' AND {_HTML} AND state = 'skipped' AND detail = 'no text'"),
+    # 넣은 글(변경 추적), 콘텐츠 컨트롤과 글상자 안의 글, 각주, 머리말·꼬리말, 칸 안의 표, 표의 빈 칸. 색인만 보고는 그런 것이 있는 문서를 가려낼 수 없다
+    "doc.docx": ("whole2", "kind = 'doc' AND lower(path) LIKE '%.docx'"),
     "audio.vectors": (f"audio{media.AUDIO_WINDOW:g}/{media.AUDIO_HOP:g}s", "kind = 'audio'"),
     "video.vectors": (f"frame{FRAME_BUDGET}/{media.FRAME_INTERVAL:g}s audio{media.AUDIO_WINDOW:g}/{media.AUDIO_HOP:g}s",
                       "kind = 'video'"),
@@ -303,7 +314,7 @@ class Indexer:
         started = time.perf_counter()
         exclusions = exclusions or []
         self._given = Chosen(list(roots), exclusions)
-        found = crawler.crawl(roots, exclusions=exclusions, code=self.code)
+        found = crawler.crawl(roots, exclusions=exclusions, code=self.code, chosen=self._scope().folders)
         known: dict[str, tuple[int, int, float, int]] = {}
         for root in roots:
             for path, row in self.store.files_under(str(Path(root).resolve())).items():
@@ -397,8 +408,34 @@ class Indexer:
                           or finish_long and self._read_files(self._long(seen), *options, to_end=True))
         if self._shared is None:
             read_last(self.job, progress, should_stop, checkpoint, finish_long)
+        self._check_photo_dates(seen, checkpoint)
         report.seconds = time.perf_counter() - started
         return report
+
+    def _check_photo_dates(self, seen: set[str], checkpoint: Callable[[], None] | None) -> None:
+        """전에는 촬영한 때를 모르면 고친 때를 "taken"에 적었다. 둘을 색인만으로는 가릴 수 없어, 그런 사진은 파일의 머리만 다시 읽고 촬영한 때를
+        "shot"에 옮겨 적는다. 그림은 다시 분석하지 않는다(엔진을 부르지 않는다). 지금 읽지 못하는 사진은 그대로 두고 다음 색인 때 본다."""
+        old = [row for row in self.store.db.execute(
+            """SELECT id, path FROM files WHERE kind IN ('image', 'screenshot') AND state = 'done' AND info LIKE '%"taken"%'""")
+            if os.path.normcase(row[1]) in seen]
+        for at in range(0, len(old), 50):
+            if checkpoint:
+                checkpoint()
+            found = []
+            for file_id, path in old[at:at + 50]:
+                if self._should_stop():
+                    break
+                try:
+                    with self._find(file_id, path).open() as file:
+                        found.append((file_id, extractors.shot_at(file)))
+                except Exception as error:  # noqa: BLE001 - 날짜 하나 때문에 색인이 끝나지 못하면 안 된다
+                    log.info("photo date not checked: %s", type(error).__name__)
+            for file_id, shot in found:
+                info = {key: value for key, value in self.store.info(file_id).items() if key != "taken"} | ({"shot": shot} if shot else {})
+                self.store.db.execute("UPDATE files SET info = ? WHERE id = ?", (json.dumps(info, ensure_ascii=False), file_id))
+            self.store.commit()
+            if self._should_stop():
+                return
 
     def finish_long_files(self, scope: set[str] | None = None,
                           progress: Callable[[int, int, str, str], None] | None = None,
@@ -623,9 +660,10 @@ class Indexer:
     def _read(self, file_id: int, source: Original, kind: str, step: tuple[int, int] | None) -> str:
         """실제로 읽는다. 실패하면 이번에 넣은 구간을 되돌린다(검색에 반쪽짜리 파일이 남지 않게)."""
         try:
-            if step is None:
+            if kind not in ("pdf", "doc"):
                 # 버전이 바뀌어 다시 읽는 파일은 이전 구간을 아직 갖고 있다(check_versions가 남겨 둠). 같은 트랜잭션에서
-                # 지우고 새로 넣으므로, 실패하면 rollback으로 이전 구간이 그대로 돌아온다.
+                # 지우고 새로 넣으므로, 실패하면 rollback으로 이전 구간이 그대로 돌아온다. 나눠 읽는 PDF와 문서는 단계마다
+                # 읽은 자리만 바꾼다(_replace): 뒷부분을 다시 읽기 전에도 전에 찾던 것이 나온다.
                 self.store.clear_content(file_id)
             if kind in ("image", "screenshot"):
                 return self._image(file_id, source, kind)
@@ -676,6 +714,10 @@ class Indexer:
         self.store.finish(file_id, state, reason, info)
         return f"{state}: {reason}"
 
+    def _replace(self, file_id: int, start: int, read_to: int, end: int) -> None:
+        """이번 단계에서 읽은 `start`+1..`read_to`의 이전 구간을 지운다. 끝까지 읽었으면 그 뒤에 남은 것도."""
+        self.store.clear_content(file_id, start + 1 if start else 0, read_to if read_to < end else None)
+
     def _image(self, file_id: int, source: Original, kind: str) -> str:
         budget = SCREENSHOT_BUDGET if kind == "screenshot" else PHOTO_BUDGET
         with source.open() as file:
@@ -686,7 +728,7 @@ class Indexer:
         self.store.add_segment(file_id, "image", "image", vector=vector)
         details = {"width": str(info.width), "height": str(info.height)}
         if info.taken:
-            details["taken"] = info.taken
+            details["shot"] = info.taken
         if kind == "screenshot":
             # 화면 속 글자는 키워드 검색용(에러 코드, 이름을 그대로 찾게). 뜻은 그림 벡터만 (원본과 같음)
             text = ocr.text_of_image(screen)
@@ -707,6 +749,7 @@ class Indexer:
                 if step is None and PDF_STEP < total <= BIG_PDF_PAGES:   # 짧은 PDF: 나머지도 지금
                     pages += extractors.pdf_pages(file, render_to, PDF_STEP, total, cancelled=self._cancelled)[0]
             if not pages and step is None:
+                self.store.clear_content(file_id)
                 self.store.finish(file_id, "skipped", "no pages")
                 return "skipped: no pages"
             end = min(total, extractors.MAX_PAGES)
@@ -714,8 +757,11 @@ class Indexer:
             title = title or Path(source.path).stem
             text_pages = [p for p in pages if p.image_path is None]
             worded = [p for p in text_pages if search_text.has_words(p.text)]
-            vectors = self._embed_texts([prompts.document(p.text[: extractors.PAGE_TEXT_LIMIT], title) for p in worded])
-            by_page = {p.number: v for p, v in zip(worded, vectors)}
+            short = [p for p in pages if p.own]
+            texts = [(p.number, p.text[: extractors.PAGE_TEXT_LIMIT]) for p in worded] + [(p.number, p.own) for p in short]
+            vectors = self._embed_texts([prompts.document(text, title) for _, text in texts])
+            by_page = {number: v for (number, _), v in zip(texts, vectors)}
+            self._replace(file_id, start, read_to, end)
             for page in text_pages:
                 self.store.add_segment(file_id, "page", "text", loc=page.number, excerpt=search_text.excerpt(page.text),
                                        text=page.text, vector=by_page.get(page.number))
@@ -723,28 +769,42 @@ class Indexer:
             read_by_ocr = 0
             for page in image_pages:
                 vector = self._ask("image", lambda e: e.embed_image(page.image_path, PAGE_BUDGET))
-                # 스캔이나 그림이 대부분인 페이지: 글자는 OCR로 읽어 키워드 검색에만 (원본 macOS와 같음)
+                # 스캔이나 그림이 대부분인 페이지: 글자는 OCR로 읽어 키워드 검색에만 (원본 macOS와 같음). 글자가 조금 있어도
+                # 쪽 번호나 머리글뿐이거나 그림이 쪽의 절반을 넘으면 읽는다
                 words = page.text
-                if not words:
-                    words = ocr.text_of_image(page.image_path)
-                    read_by_ocr += bool(words)
-                self.store.add_segment(file_id, "page_image", "image", loc=page.number,
-                                       excerpt=search_text.excerpt(words) if words else None,
-                                       text=words, vector=vector)
+                if not page.own or page.pictured:
+                    seen = ocr.text_of_image(page.image_path)
+                    read_by_ocr += bool(seen)
+                    words = "\n".join(text for text in ((words, seen) if page.own else (seen, words)) if text)      # 발췌는 앞에서 딴다
+                excerpt = search_text.excerpt(words) if words else None
+                if page.own:                  # 글로도 찾는 쪽. 단어는 글 구간에만 둔다(같은 쪽이 두 번 세어지지 않게)
+                    self.store.add_segment(file_id, "page", "text", loc=page.number, excerpt=excerpt, text=words,
+                                           vector=by_page[page.number])
+                    words = None
+                self.store.add_segment(file_id, "page_image", "image", loc=page.number, excerpt=excerpt, text=words,
+                                       vector=vector)
             info = self.store.info(file_id) if step else {}
             info["pages"] = str(total)
             info["scanned_pages"] = str(int(info.get("scanned_pages", 0)) + len(image_pages))
             return self._finish_step(file_id, info, read_to, end, f"pages {start + 1}-{read_to} of {total}",
                                      f"{len(pages)} pages, {len(image_pages)} as images"
+                                     + (f" ({len(short)} also as text)" if short else "")
                                      + (f", {read_by_ocr} read by OCR" if read_by_ocr else ""))
 
     def _doc(self, file_id: int, source: Original, step: tuple[int, int] | None) -> str:
         """문서는 처음 DOC_STEP 청크를 읽고, 더 길면 partial로 남긴다. 청크는 매번 같은 규칙으로 자르므로
         다음 단계는 멈춘 자리에서 이어진다."""
+        note = None
         with source.open() as file:
-            text = extractors.read_text(file)
+            if rules.extension(source.path) in rules.HANGUL_EXTENSIONS:
+                text, note = hangul.read(file, self._should_stop)
+            elif rules.extension(source.path) == "docx":
+                text, note = extractors.docx_text(file, self._should_stop)
+            else:
+                text = extractors.read_text(file)
         pieces = extractors.chunks(text)
         if not pieces and step is None:
+            self.store.clear_content(file_id)
             self.store.finish(file_id, "skipped", "no text")
             return "skipped: no text"
         end = min(len(pieces), extractors.MAX_CHUNKS)
@@ -754,10 +814,13 @@ class Indexer:
         worded = [i for i in range(start, stop) if search_text.has_words(pieces[i])]
         vectors = self._embed_texts([prompts.document(pieces[i], title) for i in worded])
         by_index = dict(zip(worded, vectors))
+        self._replace(file_id, start, stop, end)
         for i in range(start, stop):
             self.store.add_segment(file_id, "chunk", "text", loc=i + 1, excerpt=search_text.excerpt(pieces[i]),
                                    text=pieces[i], vector=by_index.get(i))
         info = {"chunks": str(end), "chars": str(len(text))}
+        if note:
+            info["note"] = note          # 일부만 읽었다: 미리보기가 그 까닭을 보인다
         keyword_only = (stop - start) - len(worded)
         summary = f"{stop - start} chunks" + (f", {keyword_only} keywords only" if keyword_only else "")
         return self._finish_step(file_id, info, stop, end, f"chunks {start + 1}-{stop} of {end}", summary)
