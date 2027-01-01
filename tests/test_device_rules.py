@@ -472,3 +472,34 @@ def test_said_before_deciding_has_no_empty_name(pc, tmp_path):
     with chooser.launch(True):
         assert chooser.said() == "그래픽카드로 읽습니다."
     assert chooser.said() == "파일을 읽기 시작할 때 정합니다."
+
+
+# 목록
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows의 작업 개체")
+def test_listing_ends_with_the_app():
+    """목록을 묻는 사이 앱이 강제로 꺼진다: 묻던 프로세스도 함께 끝난다."""
+    code = ("import subprocess, sys\nfrom noseout import devices\nreal = subprocess.Popen\n"
+            "def hangs(args, **options):\n    made = real([sys.executable, '-c', 'import time; time.sleep(30)'], **{**options, 'cwd': None})\n"
+            "    print(made.pid, flush=True)\n    return made\n"
+            "devices.subprocess.Popen = hangs\nassign = devices.engine._ServerJob.assign\n"
+            "devices.engine._ServerJob.assign = lambda self, process: (assign(self, process), print('ready', flush=True))\ndevices.cards()\n")
+    source = os.path.dirname(os.path.dirname(engine.__file__))
+    app = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, env={**os.environ, "PYTHONPATH": source})
+    import ctypes
+
+    api = ctypes.WinDLL("kernel32")
+    api.OpenProcess.restype = ctypes.c_void_p
+    api.WaitForSingleObject.argtypes, api.CloseHandle.argtypes = (ctypes.c_void_p, ctypes.c_uint), (ctypes.c_void_p,)
+    handle = None
+    try:
+        handle = api.OpenProcess(0x100000, 0, int(app.stdout.readline()))       # SYNCHRONIZE
+        assert handle and app.stdout.readline().strip() == b"ready"
+        app.kill()
+        assert api.WaitForSingleObject(handle, 10_000) == 0
+    finally:
+        app.kill()
+        app.communicate()
+        if handle:
+            api.CloseHandle(handle)

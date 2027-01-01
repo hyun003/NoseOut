@@ -178,7 +178,7 @@ def cards(should_stop: Callable[[], bool] | None = None) -> list[Card]:
     """엔진에게 묻는다(0.2초쯤). 그래픽 드라이버를 이 프로세스에 불러오지 않는다: 드라이버가 죽어도 앱은 그대로다."""
     ours = engine.device_env("Vulkan")
     del ours["CUDA_VISIBLE_DEVICES"]        # 여기서는 CUDA도 보여야 한다
-    env = {**os.environ, **ours}
+    env, job = {**os.environ, **ours}, None
     try:
         asking = subprocess.Popen([str(engine.SERVER_EXE), "-v", "--list-devices"], cwd=engine.SERVER_EXE.parent, env=env,
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -186,16 +186,26 @@ def cards(should_stop: Callable[[], bool] | None = None) -> list[Card]:
     except OSError:
         log.warning("the graphics cards could not be listed", exc_info=True)
         return []
+    try:                                    # 드라이버가 멎어 답이 없을 때 앱이 강제로 꺼져도 함께 끝난다
+        job = engine._ServerJob() if os.name == "nt" else None
+        if job:
+            job.assign(asking)
+    except OSError:                         # 묻는 일이 벌써 끝났다
+        pass
     until = time.monotonic() + LIST_SECONDS
-    while True:
-        try:
-            return parse_cards(asking.communicate(timeout=0.25)[0].decode("utf-8", "replace"))
-        except subprocess.TimeoutExpired:
-            if time.monotonic() > until or should_stop and should_stop():
-                log.warning("listing the graphics cards was given up")
-                asking.kill()
-                asking.communicate()
-                return []
+    try:
+        while True:
+            try:
+                return parse_cards(asking.communicate(timeout=0.25)[0].decode("utf-8", "replace"))
+            except subprocess.TimeoutExpired:
+                if time.monotonic() > until or should_stop and should_stop():
+                    log.warning("listing the graphics cards was given up")
+                    asking.kill()
+                    asking.communicate()
+                    return []
+    finally:
+        if job:
+            job.close()
 
 
 def parse_cards(text: str) -> list[Card]:
