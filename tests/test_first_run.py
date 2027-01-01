@@ -1,0 +1,551 @@
+"""첫 실행: 폴더를 고르는 창과 그 바로 뒤의 검색 창. 가짜 폴더와 가짜 엔진만 쓴다."""
+
+import json
+import os
+import threading
+import time
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+
+pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
+
+from noseout import app, crawler, firstrun, media, pace, parts, parts_panel, prefs, services, start, stats  # noqa: E402
+from noseout.searcher import Hit  # noqa: E402
+from parts_shop import qt, shop  # noqa: E402,F401
+from test_review_fixes import FakeEmbedder  # noqa: E402
+
+
+def wait_for(condition, seconds=10):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        QApplication.processEvents()
+        if condition():
+            return True
+        time.sleep(0.005)
+    return condition()
+
+
+@pytest.fixture
+def home(qt, tmp_path, monkeypatch):  # noqa: F811
+    """문서, 사진, 다운로드, 바탕 화면이 있는 PC. 사진은 다른 드라이브로 옮겨 두었다."""
+    places = {"문서": tmp_path / "OneDrive" / "문서", "사진": tmp_path / "D" / "내 사진", "다운로드": tmp_path / "Downloads",
+              "바탕 화면": tmp_path / "Desktop"}
+    for place in places.values():
+        place.mkdir(parents=True)
+    monkeypatch.setattr(app, "known_folder", lambda guid: next((str(places[label]) for label, one in app.KNOWN_FOLDERS.items() if one == guid), None))
+    monkeypatch.setattr(app, "check_folder", lambda path: None)
+    monkeypatch.setattr(services.SearchService, "start", lambda self: self.ready.emit("아직 읽은 파일이 없습니다."))
+    monkeypatch.setattr(media, "usable", lambda: False)
+    monkeypatch.setattr(app, "usable_ffmpeg", lambda: False)
+    made = []
+
+    def launch(**options):
+        one = app.App(qt, tmp_path / "home", index_factory=options.pop("index_factory", FakeEmbedder), register_hotkey=False,
+                      startup=prefs.Startup(prefs.MemoryRun(), exe=""), **options)
+        if one.setup is not None:
+            one.setup.drive_box.setChecked(False)                # 이 PC의 드라이브를 걷지 않는다
+        made.append(one)
+        one.start()
+        if one.setup is not None:
+            assert wait_for(one.setup.isVisible)
+        return one
+    launch.places, launch.base, launch.settings = places, tmp_path / "home", tmp_path / "home" / "settings.json"
+    yield launch
+    for one in made:
+        one.quit()
+
+
+def fill(folder: Path, count: int, name: str = "글") -> None:
+    for i in range(count):
+        (folder / f"{name} {i}.txt").write_text(f"{i}번째 회의에서 정한 일정", encoding="utf-8")
+
+
+def row(setup, label):
+    return next(row for row in setup.rows if row.label == label)
+
+
+# 고르는 창
+
+
+def test_nothing_is_chosen_or_opened_before_the_user_chooses(home, monkeypatch):
+    for place in home.places.values():
+        fill(place, 2)
+    opened, real = [], os.scandir
+    monkeypatch.setattr(os, "scandir", lambda path=".": opened.append(str(path)) or real(path))
+    one = home()
+    setup = one.setup
+    assert setup.isVisible() and [(row.label, row.path) for row in setup.rows] == [(label, str(path)) for label, path in home.places.items()]
+    assert setup.chosen() == [] and not setup.ok_button.isEnabled()
+    assert not wait_for(lambda: False, 0.3) and not [path for path in opened if any(str(p) in path for p in home.places.values())]
+    row(setup, "문서").box.setChecked(True)
+    assert setup.ok_button.isEnabled()                            # 다 세기 전에도 시작할 수 있다
+    assert wait_for(lambda: "파일 2개" in row(setup, "문서").told.text())
+    touched = [path for path in opened if str(home.places["사진"]) in path]
+    assert not touched and not home.settings.exists()
+
+
+def test_missing_and_repeated_folders_are_left_out(home, monkeypatch):
+    home.places["사진"].rmdir()
+    home.places["다운로드"] = home.places["문서"]                  # 같은 곳으로 옮겨 두었다
+    assert [label for label, _ in app.setup_candidates()] == ["문서", "바탕 화면"]
+
+
+def test_the_counts_leave_out_what_will_not_be_read(home, monkeypatch):
+    place = home.places["문서"]
+    fill(place, 3)
+    (place / "설치.exe").write_bytes(b"x")
+    (place / "영상.mp4").write_bytes(b"x")                          # FFmpeg가 없어 지금은 읽지 않는다
+    (place / "node_modules").mkdir()
+    fill(place / "node_modules", 5)
+    found = firstrun.count(str(place), threading.Event())
+    assert (found.files, found.done, found.online) == (3, True, 0)
+    monkeypatch.setattr(media, "usable", lambda: True)
+    assert firstrun.count(str(place), threading.Event()).files == 4
+
+
+def test_unchecking_stops_at_once_and_late_answers_are_ignored(home, monkeypatch):
+    fill(home.places["문서"], 2)
+    started, stopped = threading.Event(), threading.Event()
+
+    def slow(folder, stop, tell=lambda found: None):
+        tell(firstrun.Count(files=41_000))
+        started.set()
+        stop.wait(20)
+        stopped.set()
+        raise crawler.Stopped
+    monkeypatch.setattr(firstrun, "count", slow)
+    setup = home().setup
+    one = row(setup, "문서")
+    one.box.setChecked(True)
+    assert started.wait(5) and wait_for(lambda: one.told.text() == "세는 중 · 41,000개")
+    assert "지금까지 41,000개" in setup.total.text() and "다 세지 않아도 시작할 수 있습니다" in setup.total.text()
+    began = time.monotonic()
+    one.box.setChecked(False)
+    assert stopped.wait(2) and time.monotonic() - began < 1
+    assert one.told.text() == "" and not wait_for(lambda: one.told.text(), 0.2)
+
+
+def test_closing_while_counting_does_not_wait(home, monkeypatch):
+    """답이 없는 드라이브를 세는 중에 닫고 앱을 끈다."""
+    stuck = threading.Event()
+    monkeypatch.setattr(firstrun, "count", lambda *a: stuck.wait(15) or firstrun.Count(done=True))
+    one = home()
+    for each in one.setup.rows:
+        each.box.setChecked(True)
+    began = time.monotonic()
+    one.setup.later_button.click()
+    assert time.monotonic() - began < 1 and not one.setup.isVisible()
+    one.quit()
+    assert time.monotonic() - began < 6
+    stuck.set()
+
+
+def test_a_folder_that_cannot_be_opened_says_so_in_its_row(home, monkeypatch):
+    home.places["다운로드"].rmdir()
+    found = firstrun.count(str(home.places["다운로드"]), threading.Event())           # 고르는 사이 없어졌다
+    assert found.done and found.problem == "이 폴더를 열 수 없습니다"
+    monkeypatch.setattr(crawler, "crawl", lambda *a, **k: (_ for _ in ()).throw(PermissionError(13, "거부")))
+    setup = home().setup
+    one = row(setup, "문서")
+    one.box.setChecked(True)
+    assert wait_for(lambda: one.told.text() == "이 폴더를 열 수 없습니다")
+
+
+def test_a_hundred_thousand_files_do_not_block_the_window(home, monkeypatch):
+    """폴더를 십만 개로 만드는 대신 걷는 함수가 십만 개를 천천히 내놓는다. 그동안 창은 계속 대답한다."""
+    def crawl(roots, watching=None, **options):
+        found = crawler.CrawlResult()
+        for i in range(100_000):
+            found.files.append(crawler.Found(f"D:\\x\\{i}.txt", "doc", 1000, 0.0, i, 0))
+            if i % 200 == 0:
+                watching(found)
+                time.sleep(0.002)
+        return found
+    monkeypatch.setattr(crawler, "crawl", crawl)
+    setup = home().setup
+    setup.set_probe(pace.FAST)
+    one, longest, before = row(setup, "문서"), 0.0, time.monotonic()
+    one.box.setChecked(True)
+    while one.count is None or not one.count.done:
+        QApplication.processEvents()
+        now = time.monotonic()
+        longest, before = max(longest, now - before), now
+        assert now - before < 20
+        time.sleep(0.001)
+    assert longest < 0.3 and one.told.text().startswith("파일 100,000개 · 약 ")
+
+
+def test_folders_inside_each_other_are_counted_once(home):
+    fill(home.places["문서"], 2)
+    inner = home.places["문서"] / "안"
+    inner.mkdir()
+    fill(inner, 3)
+    setup = home().setup
+    setup.set_probe(pace.FAST)
+    row(setup, "문서").box.setChecked(True)
+    assert setup.add_folder(str(inner)) and setup.add_folder(str(inner)) and len(setup.rows) == 5
+    assert wait_for(lambda: setup.total.text().startswith("모두 5개"))
+    assert all(each.box.isChecked() for each in setup.rows if each.path in (str(inner), str(home.places["문서"])))
+
+
+def test_the_estimate_is_honest(home):
+    fill(home.places["문서"], 2)
+    setup = home().setup
+    row(setup, "문서").box.setChecked(True)
+    assert wait_for(lambda: row(setup, "문서").count is not None and row(setup, "문서").count.done)
+    setup.probe, setup.probing = None, True
+    setup._tell()
+    assert "셈하는 중" in setup.total.text() and "분" not in row(setup, "문서").told.text()
+    setup.set_probe(None)                                         # 재지 못했다
+    assert "시작하고 몇 분 뒤에 알려 드립니다" in setup.total.text()
+    setup.set_probe(pace.FAST)
+    assert setup.total.text() == "모두 2개 · 1분 안쪽" and row(setup, "문서").told.text() == "파일 2개 · 1분 안쪽"
+
+
+def test_by_keyboard(home):
+    fill(home.places["사진"], 1)
+    setup = home().setup
+    setup.activateWindow()
+    setup.rows[0].box.setFocus()
+    reached = []
+    for _ in range(9):
+        reached.append(setup.focusWidget())
+        QTest.keyClick(setup.focusWidget(), Qt.Key.Key_Tab)
+    assert [each.box for each in setup.rows] == reached[:4] and {setup.add_button, setup.drive_box, setup.later_button} <= set(reached)
+    setup.rows[1].box.setFocus()
+    QTest.keyClick(setup.rows[1].box, Qt.Key.Key_Space)
+    assert setup.chosen() == [str(home.places["사진"])] and setup.rows[1].box.accessibleName().startswith("사진, ")
+    assert wait_for(lambda: "파일" in setup.rows[1].box.accessibleDescription() or "읽을 파일" in setup.rows[1].box.accessibleDescription())
+
+
+def test_only_folders_and_names_are_asked_here(home):
+    """부품과 새 버전은 여기서 묻지 않는다."""
+    setup = home().setup
+    text = " ".join(label.text() for label in setup.findChildren(QLabel))
+    assert "MB" not in text and "FFmpeg" not in text and "새 버전" not in text and setup.drive_box.text().endswith("파일 이름으로도 찾기")
+
+
+# 시작한 뒤
+
+
+def test_from_the_first_window_to_the_first_result(home):
+    fill(home.places["문서"], 30)
+    one = home()
+    row(one.setup, "문서").box.setChecked(True)
+    one.setup.ok_button.click()
+    window = one.window
+    assert window.isVisible() and not one.setup.isVisible() and one.index_active
+    assert one.settings.folders == [str(home.places["문서"])] and home.settings.exists()
+    assert wait_for(lambda: not one.index_active and one.last_stats.get("ai", {}).get("done") == 30)
+    assert wait_for(lambda: window.jobs.isHidden())               # 끝나면 조용히 사라진다
+    assert wait_for(lambda: window.empty.isVisible() and "회의에서 정한 일정" in [link.text() for link in window.empty.links])
+    link = next(link for link in window.empty.links if link.text() == "회의에서 정한 일정")
+    link.click()
+    assert window.box.text() == "회의에서 정한 일정" and window.box.hasFocus() or window.box.text() == "회의에서 정한 일정"
+    one.quit()
+    again = home()
+    assert again.setup is None and again.settings.searches == 1
+
+
+def test_what_was_typed_while_reading_is_answered_by_itself(home):
+    """시작하자마자 친 말: 아직 아무것도 읽지 않아 비어 있다가, 읽은 것이 생기면 다시 치지 않아도 나온다. 이미 나온 결과는 바꾸지 않는다."""
+    one = home()
+    window, asked = one.window, []
+    window.query.connect(lambda request, text: asked.append((request, text)))
+    window.engine_ready = True
+    window.box.setText("회의 일정")
+    assert wait_for(lambda: asked == [(window.request, "회의 일정")])
+    one._search_refreshed("검색할 수 있는 파일 1개")
+    assert len(asked) == 1                                         # 아직 답을 기다리는 중이다
+    window.show_results(window.request, "회의 일정", [])
+    one._search_refreshed("검색할 수 있는 파일 1개")
+    assert asked == [(window.request, "회의 일정")] * 2
+    window.show_results(window.request, "회의 일정", [Hit("C:\\x\\글.txt", "doc", 0.9, None, None, None, "s", 1, 0.0, "일정", {})])
+    one._search_refreshed("검색할 수 있는 파일 9개")
+    assert len(asked) == 2 and len(window.hits) == 1
+
+
+def test_the_last_count_is_not_told_after_reading_ends(home):
+    """작업이 끝난 바로 뒤에는 끝나기 전에 센 남은 수밖에 없다. 다시 셀 때까지 아무 말도 하지 않는다."""
+    fill(home.places["문서"], 30)
+    one = home()
+    row(one.setup, "문서").box.setChecked(True)
+    told, tell = [], one.window.jobs.show_doing
+    one.window.jobs.show_doing = lambda doing: (told.append(doing.text), tell(doing))
+    one.setup.ok_button.click()
+    assert wait_for(lambda: not one.index_active and not one._stats_busy and one.last_stats.get("ai", {}).get("done") == 30)
+    assert told and not [text for text in told if "아직" in text]
+
+
+def test_examples_go_away_after_a_few_searches(home):
+    fill(home.places["문서"], 2)
+    one = home()
+    row(one.setup, "문서").box.setChecked(True)
+    one.setup.ok_button.click()
+    assert wait_for(lambda: one.window.empty.isVisible() and one.window.empty.links)
+    for i in range(start.EXAMPLES_UNTIL):
+        one.window.box.setText(f"찾기 {i}")
+        assert wait_for(lambda: one.settings.searches == i + 1)
+        one.window.box.clear()
+        assert wait_for(lambda: one.window.text == "")
+    one.refresh_stats()
+    assert one.settings.searches == start.EXAMPLES_UNTIL and wait_for(lambda: not one.window.examples)
+    assert json.loads(home.settings.read_text(encoding="utf-8"))["searches"] == start.EXAMPLES_UNTIL
+
+
+def test_later_means_only_when_asked_for(home):
+    one = home()
+    one.setup.later_button.click()
+    window = one.window
+    window.summon()
+    assert home.settings.exists() and wait_for(lambda: window.empty.isVisible())
+    assert window.empty.text.text() == "찾을 폴더를 아직 고르지 않았습니다." and window.empty.button.text() == "폴더 고르기"
+    window.empty.button.click()
+    assert one.setup.isVisible()                                  # 첫 실행 창을 다시 연다
+    one.setup.later_button.click()
+    one.quit()
+    again = home()
+    again.window.summon()
+    assert again.setup is None and wait_for(lambda: again.window.empty.isVisible())      # 다시 켜도 먼저 묻지 않는다
+    again.window.empty.button.click()
+    row(again.setup, "문서").box.setChecked(True)
+    again.setup.ok_button.click()
+    assert again.settings.folders == [str(home.places["문서"])] and wait_for(lambda: not again.window.index_info.get("nothing"))
+
+
+def test_quitting_right_after_the_start_goes_on_next_time(home):
+    fill(home.places["문서"], 40)
+
+    class Slow(FakeEmbedder):
+        def embed_texts(self, texts):
+            time.sleep(0.05)
+            return super().embed_texts(texts)
+    one = home(index_factory=Slow)
+    row(one.setup, "문서").box.setChecked(True)
+    one.setup.ok_button.click()
+    began = time.monotonic()
+    one.quit()
+    assert time.monotonic() - began < 8
+    again = home()
+    assert again.setup is None and again.settings.folders == [str(home.places["문서"])]
+    assert wait_for(lambda: again.last_stats.get("ai", {}).get("done") == 40, 20)
+
+
+def test_old_settings_never_see_the_window(home):
+    """옛 버전이 쓴 파일: 첫 실행 창도, 예시도 나오지 않는다."""
+    home.base.mkdir()
+    home.settings.write_text(json.dumps({"folders": [str(home.places["문서"])], "hotkey": "Ctrl+Alt+K", "theme": "dark"}), encoding="utf-8")
+    fill(home.places["문서"], 1)
+    one = home()
+    assert one.setup is None and one.settings.searches == start.EXAMPLES_UNTIL and one.settings.theme == "dark"
+    assert wait_for(lambda: "아직 읽지 않은 폴더가 1개" in one.window.jobs.text.text())
+    one.window.jobs.button.click()                                # [이어서 읽기]
+    assert wait_for(lambda: one.last_stats.get("ai", {}).get("done") == 1)
+    assert not wait_for(lambda: one.window.examples, 0.2)
+
+
+def test_an_older_version_can_read_what_this_one_saves(tmp_path):
+    """새로 생긴 값은 더한 것뿐이다: 옛 버전은 모르는 이름을 지나치고, 있던 값의 꼴은 그대로다."""
+    path = tmp_path / "settings.json"
+    app.Settings(["D:\\docs"], searches=2, parts_later=["media"]).save(path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    old = {"folders": list, "hotkey": str, "exclusions": list, "watch": bool, "code_folders": list, "code_editor": str, "name_folders": list,
+           "extra_files": list, "name_method": str, "launch_at_login": bool, "start_in_tray": bool, "theme": str, "result_view": str,
+           "window_small": list, "window_large": list, "transcribe": bool, "update_check": str}
+    assert all(isinstance(data[name], kind) for name, kind in old.items())
+    for broken in ({"searches": "x"}, {"searches": -3}, {"parts_later": "media"}, {"parts_later": [1, "모르는 것", "speech"]}):
+        path.write_text(json.dumps({**data, **broken}), encoding="utf-8")
+        read = app.Settings.load(path)
+        assert read.folders == ["D:\\docs"] and isinstance(read.searches, int) and read.searches >= 0
+        assert all(isinstance(name, str) for name in read.parts_later)
+
+
+# 부품을 묻는 줄
+
+
+@pytest.fixture
+def asked(home, shop, monkeypatch):  # noqa: F811
+    """영상이 든 폴더를 고른 뒤. FFmpeg는 가짜 가게에서 받는다."""
+    monkeypatch.setattr(media, "ROOT", shop.root)
+    monkeypatch.setattr(media.programs, "find", lambda tool: None)
+    monkeypatch.setattr(app, "usable_ffmpeg", parts_panel.usable_ffmpeg)
+    monkeypatch.setattr(media, "_takes_open_files", lambda tool: True)
+    fill(home.places["사진"], 1)
+    for i in range(3):
+        (home.places["사진"] / f"가족 {i}.mp4").write_bytes(b"video")
+
+    def launch():
+        one = home()
+        panel = one.preferences.parts
+        panel.root = panel.receiver.root = shop.root
+        panel.receiver.fetcher = shop.fetch
+        panel.refresh()
+        return one
+    return launch
+
+
+def test_parts_are_asked_for_in_one_line_when_there_are_videos(asked, home, shop):  # noqa: F811
+    one = asked()
+    window = one.window
+    row(one.setup, "사진").box.setChecked(True)
+    one.setup.ok_button.click()
+    line = window.ask
+    assert wait_for(lambda: line.isVisible())
+    size = parts_panel.megabytes(parts.PARTS["ffmpeg"].size)
+    assert line.text.text() == f"영상이 3개 있습니다. 장면으로도 찾으려면 {size}를 받아야 합니다."
+    assert line.get.isVisible() and line.later.isVisible() and not window.update_line.isVisible() and not shop.asked
+    line.source.click()                                           # 받기 전에 출처와 라이선스를 본다
+    assert one.preferences.isVisible() and one.preferences.tab() == "media"
+    line.later.click()
+    assert not line.isVisible() and one.settings.parts_later == ["media"]
+    one.quit()
+    again = asked()
+    again.window.summon()
+    assert wait_for(lambda: again.last_stats.get("ai", {}).get("media", {}).get("video") == 3)
+    assert not wait_for(lambda: again.window.ask.isVisible(), 0.3)      # 다시 묻지 않는다
+    assert again.preferences.parts.cards["media"].get_button.isVisibleTo(again.preferences.parts)      # 설정에서는 언제든
+    assert not shop.asked
+
+
+def test_losing_the_network_while_receiving_says_so_and_goes_on(asked, home, shop):  # noqa: F811
+    from parts_shop import cut, status
+
+    one = asked()
+    row(one.setup, "사진").box.setChecked(True)
+    one.setup.ok_button.click()
+    line = one.window.ask
+    assert wait_for(lambda: line.isVisible())
+    shop.acts = [cut(200_000), status(500), status(500), status(500)]
+    line.get.click()
+    assert wait_for(lambda: one.preferences.parts.busy) and wait_for(lambda: not one.preferences.parts.busy, 20)
+    assert line.isVisible() and line.get.text() == "다시 받기" and line.text.text() == one.preferences.parts.notes["media"]
+    line.get.click()
+    assert wait_for(lambda: not one.preferences.parts.busy and parts.state(parts.PARTS["ffmpeg"], shop.root) == parts.READY, 20)
+    assert wait_for(lambda: line.now.key != "media")
+    assert any(request[1].get("Range") for request in shop.asked)       # 이어 받았다
+
+
+def test_the_new_version_line_waits_for_the_parts_line(asked, home, shop):  # noqa: F811
+    one = asked()
+    row(one.setup, "사진").box.setChecked(True)
+    one.setup.ok_button.click()
+    assert wait_for(lambda: one.window.ask.isVisible())
+    told = []
+    one.window.update_line.allow = told.append
+    one.window.ask.later.click()
+    assert one.window.ask.isHidden() and told == [True]
+
+
+# 빼고 되돌리기
+
+
+def scans(one):
+    """이름을 모을 범위로 넘긴 것들."""
+    seen = []
+    one.name_scan_with.connect(lambda folders, exclusions, code, names, options: seen.append((list(folders), list(code), list(names))))
+    return seen
+
+
+def test_removing_a_folder_can_be_undone_without_reading_again(home):
+    read = []
+
+    class Counting(FakeEmbedder):
+        def embed_texts(self, texts):
+            read.extend(texts)
+            return super().embed_texts(texts)
+    fill(home.places["문서"], 5)
+    fill(home.places["사진"], 1)
+    one = home(index_factory=Counting)
+    for label in ("문서", "사진"):
+        row(one.setup, label).box.setChecked(True)
+    one.setup.ok_button.click()
+    assert wait_for(lambda: not one.index_active and one.last_stats.get("ai", {}).get("done") == 6)
+    before, docs = len(read), str(home.places["문서"])
+    one.show_settings("folders")
+    section, seen = one.folders.included, scans(one)
+    section.list.setCurrentRow(0)
+    section.remove_button.click()
+    assert one.settings.folders == [str(home.places["사진"])] and section.undo.isVisible() and section.undo.text.text() == "문서 폴더를 뺐습니다."
+    assert seen[-1][0] == [str(home.places["사진"]), docs]          # 찾을 때는 빠지지만 이름은 아직 지우지 않는다
+    assert wait_for(lambda: docs not in one.name_search.roots)
+    section.undo.button.click()
+    assert one.settings.folders == [docs, str(home.places["사진"])] and not section.undo.isVisible()
+    assert wait_for(lambda: one.name_job["state"] not in ("checking", "running") and one.last_stats.get("ai", {}).get("done") == 6)
+    one.start_indexing(one.settings.folders)
+    assert wait_for(lambda: not one.index_active) and len(read) == before          # 다시 읽지 않았다
+    # 닫으면 그때 이름을 정리한다
+    section.list.setCurrentRow(0)
+    section.remove_button.click()
+    one.preferences.close_button.click()
+    assert seen[-1][0] == [str(home.places["사진"])] and not section.undo.isVisible()
+
+
+@pytest.mark.parametrize("part, field", [("coding", "code_folders"), ("naming", "name_folders"), ("excluded", "exclusions"), ("picked", "extra_files")])
+def test_other_lists_are_undone_the_same_way(home, part, field):
+    docs = home.places["문서"]
+    fill(docs, 2)
+    for name in ("가", "나", "다"):
+        (docs / name).mkdir()
+    values = [str(docs / "글 0.txt"), str(docs / "글 1.txt")] if field == "extra_files" else [str(docs / name) for name in ("가", "나", "다")]
+    base = {"folders": [str(docs)]} if field == "exclusions" else {}
+    app.Settings(**base, **{field: values}, update_check="off").save(home.settings)
+    one = home()
+    one.show_settings("code")
+    section = getattr(one.folders, part)
+    assert section.paths() == values
+    for _ in range(2):
+        section.list.setCurrentRow(0)
+        section.remove_button.click()
+    assert getattr(one.settings, field) == values[2:] and section.undo.isVisible() and "등 2개를 뺐습니다" in section.undo.text.text()
+    section.undo.button.click()
+    assert getattr(one.settings, field) == section.paths() == values
+    assert app.Settings.read(home.settings) == one.settings
+    section.list.setCurrentRow(1)
+    QTest.keyClick(section.list, Qt.Key.Key_Delete)                # 키보드로도
+    assert getattr(one.settings, field) == [values[0], *values[2:]] and section.undo.isVisible()
+
+
+def test_quitting_with_a_removed_folder_does_not_start_to_read_names_again(home):
+    fill(home.places["문서"], 3)
+    one = home()
+    row(one.setup, "문서").box.setChecked(True)
+    one.setup.ok_button.click()
+    assert wait_for(lambda: not one.index_active and one.name_job["state"] == "done")
+    one.show_settings("scope")
+    one.folders.included.list.setCurrentRow(0)
+    one.folders.included.take()
+    assert wait_for(lambda: one.name_job["state"] == "done")
+    asked = []
+    one.name_scan_with.connect(lambda *args: asked.append(args))
+    one.quit()
+    assert not asked and one.settings.folders == []
+
+
+@pytest.mark.parametrize("gone, what, text", [(["D:\\내 사진"], "폴더", "내 사진 폴더를 뺐습니다."), (["C:\\"], "폴더", "C 드라이브를 뺐습니다."),
+                                              (["D:\\a.txt"], "파일", "a.txt 파일을 뺐습니다."), (["D:\\가", "D:\\나"], "폴더", "나 폴더 등 2개를 뺐습니다.")])
+def test_what_was_removed_is_named(qt, gone, what, text):  # noqa: F811
+    section = app.PathSection("목록", "", "없음", None, app.button("빼기"), ["D:\\남는 것", *gone], what)
+    for _ in gone:
+        section.list.setCurrentRow(1)
+        section.take()
+    assert section.paths() == ["D:\\남는 것"] and section.undo.text.text() == text
+    section.changed.connect(section.show_paths)          # 앱처럼: 저장하고 목록을 다시 보인다
+    section.undo.button.click()
+    assert section.paths() == ["D:\\남는 것", *gone]
+
+
+def test_the_page_for_problems_gets_nothing_about_this_pc(home):
+    app.Settings(update_check="off").save(home.settings)
+    one, opened = home(), []
+    one.preferences.open_page = lambda url: opened.append(url) or True
+    one.preferences.issue_button.click()
+    assert opened == ["https://github.com/hyun003/NoseOut/issues"]
+    one.preferences.open_page = lambda url: False
+    one.preferences.issue_button.click()
+    assert app.ISSUES in one.preferences.about_problem.text() and not one.preferences.about_problem.isHidden()

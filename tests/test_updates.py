@@ -538,8 +538,8 @@ def test_no_connection_before_it_is_turned_on(make_app, shop, tmp_path, state):
             one.window.hide()
             one.window.show()
             wait_for(lambda: False, 0.1)
-        one.preferences.show()
-        one.preferences.apply_now()
+        one.show_settings("general")
+        one.preferences.close_button.click()
         one.updates.tick()
         wait_for(lambda: False, 0.2)
         one.quit()
@@ -616,7 +616,7 @@ def test_browser_that_does_not_open(make_app, tmp_path):
     one.updates.open_url = lambda url: False
     one.window.update_line.go.click()
     assert updates.page("v0.3.0") in one.window.update_line.text.text()
-    one.preferences.update_row.result.linkActivated.emit("page")
+    one.preferences.update_row.go.click()
     assert updates.page("v0.3.0") in one.preferences.update_row.result.text()
     one.settings.update_latest = ""
     assert one.updates.open_page() == ""                            # 번호가 없으면 아무것도 열지 않는다
@@ -626,28 +626,27 @@ def test_settings_tab(make_app, shop, tmp_path):
     one = make_app(someone(tmp_path), start=False)
     dialog, row = one.preferences, one.preferences.update_row
     one.show_settings("general")
-    assert not row.box.isChecked() and not dialog.pending() and "아직 없음" in row.note.text()
+    assert not row.box.isChecked() and not row.checked.isVisible()
     dialog.theme_box.setCurrentIndex(1)                             # 다른 것만 바꿔도 '아직 묻지 않음'은 그대로다
-    assert dialog.apply_now() and saved(make_app)["update_check"] == "ask" and not shop.asked
+    assert saved(make_app)["theme"] != "system" and saved(make_app)["update_check"] == "ask" and not shop.asked
     row.button.click()
     assert not row.button.isEnabled() and row.result.text() == "확인하는 중…"
     assert wait_for(row.button.isEnabled)
-    assert "새 버전 0.3.0이 나왔습니다" in row.result.text() and "받으러 가기" in row.result.text() and "아직 없음" not in row.note.text()
-    row.result.linkActivated.emit("page")
+    assert "새 버전 0.3.0이 나왔습니다" in row.result.text() and row.go.isVisible() and row.checked.isVisible()
+    row.go.click()
     assert one.opened == [updates.page("v0.3.0")]
     assert saved(make_app)["update_check"] == "ask" and not one.window.update_line.go.isVisible()
     row.box.setChecked(True)
-    assert dialog.pending() and dialog.apply_now() and saved(make_app)["update_check"] == "on"
+    assert saved(make_app)["update_check"] == "on"
     assert one.updates.news() == "0.3.0" and len(shop.asked) == 1   # 방금 확인했으니 또 묻지 않는다
-    dialog.confirm = lambda title, text: "새 버전 알리기: 켬 → 끔" in text
-    assert dialog.restore_defaults() and dialog.apply_now() and saved(make_app)["update_check"] == "off"
+    assert dialog.restore_defaults() and "새 버전 알리기" in dialog.general_undo.text.text() and saved(make_app)["update_check"] == "off"
 
 
 def test_answering_while_settings_are_open(make_app, tmp_path):
     one = make_app(someone(tmp_path))
     one.show_settings("general")
     one.window.update_line.yes.click()
-    assert one.preferences.update_row.box.isChecked() and not one.preferences.pending()
+    assert one.preferences.update_row.box.isChecked() and saved(make_app)["update_check"] == "on"
 
 
 def test_quitting_does_not_wait_for_the_server(make_app, shop, tmp_path):

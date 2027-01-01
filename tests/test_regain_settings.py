@@ -58,7 +58,7 @@ def act(lab, change):  # noqa: F811
     elif change in CHANGES:
         CHANGES[change][0](folders, lab)
     elif change == "theme":
-        lab.app.apply_preferences({**lab.app.preferences.values(), "theme": "light"})
+        lab.app.apply_preferences({"theme": "light"})
     elif change == "watch":
         folders.watch_box.setChecked(False)
         folders.watch_box.setChecked(True)
@@ -186,50 +186,25 @@ def test_damaged_file_is_replaced_after_exactly_its_content_is_kept(lost):
 # 사용자가 바꾼 것과 바꾸지 않은 것
 
 
-def test_input_that_is_not_applied_yet_survives(lost):
-    """설정 창에서 고르고 적용하기 전에 폴더를 추가한다: 손댄 입력은 남고, 손대지 않은 입력은 저장돼 있던 값이 된다."""
+def test_a_choice_that_could_not_be_saved_goes_back(lost):
+    """잠긴 동안 설정 창에서 고른 것은 저장할 수 없다: 칸을 되돌리고 그 자리에 까닭을 쓴다. 나중에 저절로 바뀌지 않는다."""
     dialog = lost.app.preferences
     dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("light"))
-    dialog.start_mode.setCurrentIndex(1)
-    dialog.start_mode.setCurrentIndex(0)
-    dialog.speech_box.setChecked(False)
-    dialog.speech_box.setChecked(True)              # 기본값으로 되돌렸어도 사용자가 고른 것이다(저장돼 있던 값은 끔)
+    assert dialog.values()["theme"] == "system" and "저장하지 못했습니다" in dialog.rows["theme"].problem.text()
     lost.unlock()
     act(lost, "add-folder")
-    values = dialog.values()
-    assert (values["theme"], values["transcribe"], values["result_view"]) == ("light", True, "grid")
-    assert dialog.pending() and dialog.apply_button.isEnabled()
-    assert app.Settings.read(lost.settings_path).theme == "dark"            # 아직 적용하지 않았다
-    dialog.apply_button.click()
-    now = app.Settings.read(lost.settings_path)
-    assert (now.theme, now.transcribe, now.result_view, now.start_in_tray) == ("light", True, "grid", False)
-    assert now.folders == [*lost.saved.folders, lost.dirs["fresh"]] and not dialog.pending()
+    assert dialog.values()["theme"] == lost.app.settings.theme == "dark"
+    assert app.Settings.read(lost.settings_path).theme == "dark"
 
 
-def test_apply_itself_brings_the_settings_back(lost):
+def test_a_choice_brings_the_settings_back(lost):
     dialog = lost.app.preferences
-    dialog.speech_box.setChecked(False)
-    dialog.speech_box.setChecked(True)
-    dialog.view_box.setCurrentIndex(dialog.view_box.findData("grid"))
-    dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("light"))
-    assert dialog.apply_button.isEnabled()
-    dialog.warn = lambda title, text: None
-    dialog.apply_button.click()                      # 아직 잠겨 있다: 입력은 그대로 남는다
-    assert dialog.values()["theme"] == "light" and dialog.pending()
     lost.unlock()
-    dialog.apply_button.click()
+    dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("light"))
     now = app.Settings.read(lost.settings_path)
-    assert (now.theme, now.result_view, now.transcribe, now.watch) == ("light", "grid", True, False)
-    assert now.folders == lost.saved.folders
-
-
-def test_cancelled_input_does_not_come_back(lost):
-    dialog = lost.app.preferences
-    dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("light"))
-    dialog.cancel_button.click()
-    lost.unlock()
-    act(lost, "add-folder")
-    assert dialog.values()["theme"] == "dark" and not dialog.pending()
+    assert (now.theme, now.result_view, now.transcribe, now.watch) == ("light", "grid", False, False)
+    assert now.folders == lost.saved.folders and dialog.rows["theme"].problem.isHidden()
+    assert (dialog.values()["result_view"], dialog.values()["transcribe"]) == ("grid", False)      # 되살린 값이 보인다
 
 
 @pytest.mark.parametrize("stored, chosen", [(True, [False]), (False, [False, True])])

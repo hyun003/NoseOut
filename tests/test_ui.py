@@ -126,7 +126,7 @@ def test_hotkey_parse():
 def test_hotkey_registration_failure_is_explained(qt):
     key = hotkey.GlobalHotkey(0, "Ctrl+Shift+Space", register=lambda *a: 0, unregister=lambda *a: 1)
     assert key.register() is False and not key.registered
-    assert "Ctrl+Shift+Space" in key.error and "등록하지 못했습니다" in key.error
+    assert "Ctrl+Shift+Space" in key.error and "쓸 수 없습니다" in key.error
 
 
 def test_hotkey_message_emits_pressed(qt):
@@ -178,7 +178,7 @@ def test_friendly_messages_hide_internals():
         services.friendly(RuntimeError("llama-server exited with 1")),
         services.friendly(KeyError("boom")),
     ]
-    assert "기존 색인은 그대로" in messages[0]
+    assert "그대로 두었습니다" in messages[0]
     assert "연결이 끊겼습니다" in messages[1]
     assert "엔진 파일" in messages[2]
     assert "시작하지 못했습니다" in messages[3]
@@ -219,7 +219,7 @@ def test_search_window_shows_results_and_ignores_stale_ones(qt):
     press(window.box, Qt.Key.Key_Down)
     assert window.current_hit() is hits[1]
     window.show_results(request, "해변 사진", [])
-    assert window.status.text() == "일치하는 파일 없음" and not window.open_button.isEnabled()
+    assert window.status.text() == "맞는 파일이 없습니다." and not window.open_button.isEnabled()
 
 
 def test_search_waits_for_the_engine(qt):
@@ -391,7 +391,7 @@ def test_app_stop_button_reaches_busy_worker(qt, tmp_path, test_data, monkeypatc
         assert wait_for(lambda: summaries, 5)
         assert summaries[-1]["stopped"] and summaries[-1]["done"] < 4
         # 완료 신호는 색인 스레드에서 여기로 바로 오고, 화면 글은 화면 스레드가 다음 이벤트를 처리할 때 바뀐다
-        assert wait_for(lambda: "색인을 중지했습니다" in application.folders.state.text(), 5)
+        assert wait_for(lambda: "읽기를 그만두었습니다" in application.folders.state.text(), 5)
     finally:
         release.set()
         application.quit()
@@ -416,10 +416,10 @@ def test_app_indexes_searches_and_quits_cleanly(qt, tmp_path, test_data):
     try:
         assert wait_for(lambda: application.window.engine_ready, 60), application.window.status.text()
         owned.append(application.search.embedder.process)
-        assert "아직 색인이 없습니다" in application.window.status.text()
+        assert "아직 읽은 파일이 없습니다" in application.window.status.text()
         assert application.folders.add_folder(str(folder))
         application.start_indexing(application.folders.folders())
-        assert wait_for(lambda: "색인을 마쳤습니다" in application.folders.state.text(), 120), \
+        assert wait_for(lambda: "다 읽었습니다" in application.folders.state.text(), 120), \
             application.folders.state.text()
         assert "새 파일 4" in application.folders.state.text()
         assert wait_for(lambda: "검색할 수 있는 파일 4개" in application.window.status.text(), 30)

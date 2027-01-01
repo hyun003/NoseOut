@@ -179,7 +179,7 @@ def test_changes_during_registration_are_not_lost(setup):
 @pytest.mark.parametrize("change, why", [
     (lambda j: j.purge(), "지워짐"),
     (lambda j: setattr(j, "journal_id", 8), "초기화"),
-    (lambda j: setattr(j, "guid", "\\\\?\\Volume{other}\\"), "볼륨이 바뀜"),
+    (lambda j: setattr(j, "guid", "\\\\?\\Volume{other}\\"), "드라이브가 바뀜"),
 ])
 def test_lost_journal_or_new_volume_registers_again(setup, change, why):
     root, journal, index, make, walks, _ = setup
@@ -537,7 +537,7 @@ def test_helper_denied_or_failed_falls_back_and_never_prompts_on_auto_start(setu
     engine, report, walk = make(helper=helper)
     engine.sync("ntfs", report, allow_prompt=False, walk=walk)        # 앱 시작·자동 실행: 요청하지 않는다
     assert helper.calls == 0 and walks == [[str(root)]]
-    assert "권한 요청 없이" in engine.statuses[str(root)].detail
+    assert "권한을 묻지 않고" in engine.statuses[str(root)].detail
     engine, report, walk = make(helper=helper)
     engine.sync("ntfs", report, allow_prompt=True, walk=walk, force=True)   # 사용자가 '다시 등록'
     assert helper.calls == 1 and len(walks) == 2
@@ -697,7 +697,7 @@ def test_app_method_choice_watch_and_polling(tmp_path, monkeypatch):
         application.start()
         assert wait_for(lambda: application.name_method_state.get("usn_roots"))
         assert helper.calls == 0                                       # 앱 시작: 빠른 NTFS여도 UAC를 띄우지 않는다
-        assert "권한 요청 없이" in application.folders.method_state.text()
+        assert "변경 기록으로 갱신" in application.folders.method_state.text()
         watch = application.watch
         assert os.path.normcase(str(root)) not in {os.path.normcase(r) for r in watch._watched()}   # 감시 핸들 없음
         # 실행 중 반영 (약 1초마다 변경 기록을 읽는다)
@@ -714,7 +714,7 @@ def test_app_method_choice_watch_and_polling(tmp_path, monkeypatch):
         # 사용자가 '다시 등록'을 누름: 빠른 NTFS라 이때만 관리자 도우미(UAC)
         application.folders.name_rescan_button.click()
         assert wait_for(lambda: helper.calls == 1)
-        assert wait_for(lambda: "MFT 목록" in application.folders.method_state.text())
+        assert wait_for(lambda: "드라이브의 파일 목록(관리자 권한)" in application.folders.method_state.text())
         # 폴더 순회로 바꾸면 볼륨 상태를 잊고 감시 핸들을 다시 연다
         application.folders.method_box.setCurrentIndex(application.folders.method_box.findData("walk"))
         assert app.Settings.load(base / "settings.json").name_method == "walk"
@@ -759,7 +759,7 @@ def test_registration_method_is_kept_per_root(tmp_path):
     _, shown = run([a, b])                                             # 범위 추가: 권한 요청 없이 폴더 순회
     assert helper.calls == 1 and walks == [[str(b)]]
     assert shown["mft_folder"] == ("mft", "") and shown["walk_folder"][0] == "walk"
-    assert "권한 요청 없이" in shown["walk_folder"][1]
+    assert "권한을 묻지 않고" in shown["walk_folder"][1]
     stored = index.volume_state(volume_root)["root_info"]
     assert {Path(k).name: v["by"] for k, v in stored.items()} == {"mft_folder": "mft", "walk_folder": "walk"}
     # 재실행: 다시 걷거나 도우미를 부르지 않고 범위별 방법을 그대로 보여 준다
@@ -812,11 +812,11 @@ def test_settings_show_each_root_with_its_own_method():
     dialog = app.FoldersDialog([])
     dialog.show_method_state({"method": "ntfs", "roots": {
         "C:\\data\\mft_folder": {"method": "usn", "detail": "", "registered_by": "mft", "unresolved": 0, "outside": 0},
-        "C:\\data\\walk_folder": {"method": "usn", "detail": "권한 요청 없이 폴더 순회로 등록함('다시 등록'을 누르면 MFT)",
+        "C:\\data\\walk_folder": {"method": "usn", "detail": "권한을 묻지 않고 폴더를 하나씩 걸어 모음('다시 모으기'를 누르면 빠르게)",
                                  "registered_by": "walk", "unresolved": 0, "outside": 0}}})
     lines = dialog.method_state.text().splitlines()
-    assert "C:\\data\\mft_folder: 변경 기록(USN)으로 갱신 · 등록: MFT 목록(관리자 도우미)" in lines
-    assert any(line.startswith("C:\\data\\walk_folder: 변경 기록(USN)으로 갱신 · 등록: 폴더 순회 · 권한 요청 없이")
+    assert "C:\\data\\mft_folder 변경 기록으로 갱신, 처음에는 드라이브의 파일 목록(관리자 권한)" in lines
+    assert any(line.startswith("C:\\data\\walk_folder 변경 기록으로 갱신, 처음에는 폴더 걷기, 권한을 묻지 않고")
                for line in lines)
     dialog.deleteLater()
 

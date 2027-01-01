@@ -288,7 +288,7 @@ def test_app_pause_button_and_resume_or_quit(qt, tmp_path, test_data, monkeypatc
         assert application.indexing._pause
         release.set()
         assert wait_for(lambda: application.folders.paused, 3)
-        assert application.folders.pause_button.text() == "이어하기" and not instances[0].closed
+        assert application.folders.pause_button.text() == "이어서 읽기" and not instances[0].closed
         if quit_paused:
             application.quit()
             assert not application.index_thread.isRunning() and instances[0].closed

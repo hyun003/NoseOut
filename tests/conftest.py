@@ -65,6 +65,18 @@ def no_real_update_check(monkeypatch):
     monkeypatch.setattr(updates, "ADDRESS", "https://127.0.0.1:9/")
 
 
+@pytest.fixture(autouse=True)
+def no_real_folders_or_text_size(monkeypatch):
+    """첫 실행 창이 이 PC의 문서와 사진 폴더를 보지 않고, 크기 시험이 이 PC의 텍스트 크기에 따라 달라지지 않게 한다. 쓰는 테스트는 자기 값을 준다."""
+    try:
+        from noseout import app, look
+    except ImportError:
+        return
+    monkeypatch.setattr(app, "known_folder", lambda guid: None)
+    monkeypatch.setattr(look, "read_text_scale", lambda: 1.0)
+    monkeypatch.setattr(look, "_scale", None)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def delete_leftover_widgets():
     """세션이 끝날 때 남은 최상위 Qt 위젯을 QApplication이 살아 있을 때 지운다. 부모 없는 대화상자가 Python 종료

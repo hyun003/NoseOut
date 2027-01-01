@@ -18,7 +18,7 @@ from PySide6.QtCore import QPoint, QSize, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFontMetrics, QImage, QPalette, QTextCursor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
-from noseout import app, extractors, loading, look, media, preview, results, rules  # noqa: E402
+from noseout import app, extractors, loading, look, media, preview, results, rules, start  # noqa: E402
 from noseout.results import INDEX, MORE, ROW  # noqa: E402
 from noseout.searcher import Moment, shown_at  # noqa: E402
 from test_ui import press, qt, wait_for  # noqa: E402,F401
@@ -336,10 +336,12 @@ def test_enter_means_the_first_result_until_one_is_chosen(window):
 
 
 def test_progress_line_is_shown_only_when_something_is_left(window):
-    window.set_jobs("이름 등록: 완료 · 남은 분석 0개", False)
-    assert window.jobs.isHidden() and window.jobs.text()
-    window.set_jobs("이름 등록: 진행 중", True)
-    assert not window.jobs.isHidden()
+    window.jobs.show_doing(start.Doing())
+    assert window.jobs.isHidden()
+    window.jobs.show_doing(start.Doing("3개 중 1개를 읽었습니다", "pause"))
+    assert not window.jobs.isHidden() and window.jobs.text.text() == "3개 중 1개를 읽었습니다" and window.jobs.button.text() == "잠시 멈춤"
+    window.jobs.show_doing(start.Doing("파일 이름을 모으는 중입니다"))
+    assert window.jobs.button.isHidden()
 
 
 def test_hiding_lets_go_and_next_time_is_small(window):

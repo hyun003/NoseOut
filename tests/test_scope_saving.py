@@ -49,7 +49,7 @@ class Lab:
         d = self.dirs
         self.extra = str(Path(d["drive"]) / "drive.txt")
         self.more = str(Path(d["fresh"]) / "fresh.txt")
-        self.saved = app.Settings(folders=[d["docs"]], exclusions=[d["hidden"]], code_folders=[d["code"]],
+        self.saved = app.Settings(update_check="off", folders=[d["docs"]], exclusions=[d["hidden"]], code_folders=[d["code"]],
                                   name_folders=[d["drive"]], extra_files=[self.extra], name_method=method)
         self.saved.save(self.settings_path)
         volume = os.path.splitdrive(str(tmp_path))[0] + "\\"
@@ -191,6 +191,8 @@ def test_first_setup_that_cannot_be_saved_is_not_applied(qt, tmp_path, monkeypat
         monkeypatch.setattr(application, "start_indexing", started.append)
         monkeypatch.setattr(application, "_scan_names", lambda **_: started.append("names"))
         application.setup.drive_box.setChecked(False)
+        assert application.setup.chosen() == [] and not application.setup.ok_button.isEnabled()      # 미리 고른 것이 없다
+        application.setup.rows[0].box.setChecked(True)
         real = app.Settings.save
 
         def full(self, path):
