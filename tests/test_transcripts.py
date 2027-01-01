@@ -371,6 +371,150 @@ def test_found_by_meaning_and_by_exact_words(library):
     assert finder.search("고장 봅시다", None) == []
 
 
+@pytest.fixture
+def talks(tmp_path):
+    """소리 창은 저마다 다른 녹음 셋. 이름으로 부른다."""
+    with build(tmp_path / "index.sqlite") as store:
+        files = [file for (file,) in store.db.execute("SELECT id FROM files WHERE kind = 'audio' ORDER BY path LIMIT 3")]
+
+        def order(text, seed):
+            by = {store.db.execute("SELECT path FROM files WHERE id = ?", (file,)).fetchone()[0]: name for file, name in zip(files, "가나다")}
+            return "".join(by[hit.path] for hit in Searcher(store).search(text, None if seed is None else vector(seed), limit=100) if hit.path in by)
+        yield store, files, order
+
+
+def test_recording_that_says_it_comes_before_one_that_only_means_it(talks):
+    store, (a, b, c), order = talks
+    speak(store, a, (5.0, 6.0, "완전 냉동.", near(vector(5), 1, .95)))
+    speak(store, b, (8.0, 12.0, "겨울에 빙판을 통과하면 소음이 납니다.", near(vector(5), 2, .3)))
+    assert order("빙판", 5)[:2] == "나가"
+    # 아무도 말하지 않은 단어면 뜻이 가까운 순서 그대로다
+    assert order("살얼음", 5)[0] == "가"
+    # 30초 소리 창이 비슷할 뿐인 녹음도, 다 받아썼는데 그 말이 없으면 위에 오지 않는다
+    store.add_segment(c, "audio", "audio", loc=0.0, loc_end=30.0, vector=vector(5))
+    speak(store, c, (1.0, 2.0, "다른 이야기입니다.", vector(8003)))
+    assert order("빙판", 5)[0] == "나"
+    # 아직 받아쓰는 중이면 나머지에서 말했을 수 있어 소리 창의 순위를 지킨다
+    store.set_transcript(c, "partial", 30.0)
+    store.commit()
+    assert order("빙판", 5)[0] == "다"
+
+
+def test_recordings_without_sentences_or_found_by_name_are_not_moved(talks):
+    store, (a, b, c), order = talks
+    for file in (a, c):
+        store.add_segment(file, "audio", "audio", loc=0.0, loc_end=30.0, vector=vector(5))
+    store._add_name_row(c, "빙판 소리.wav")
+    store.commit()
+    speak(store, b, (8.0, 12.0, "겨울에 빙판을 통과하면 소음이 납니다.", near(vector(5), 2, .3)))
+    speak(store, a)                                              # 다 받아썼지만 말이 없는 연주
+    speak(store, c, (1.0, 2.0, "다른 이야기입니다.", vector(8003)))    # 이름에 검색어가 있다
+    assert order("빙판", 5) == "다가나"
+
+
+def test_picture_in_a_video_keeps_its_place(talks):
+    store, (a, b, _), order = talks
+    store.db.execute("UPDATE files SET kind = 'video' WHERE id = ?", (a,))
+    store.add_segment(a, "frame", "image", loc=0.0, loc_end=3.0, vector=vector(5))
+    store.commit()
+    speak(store, a, (5.0, 6.0, "완전 냉동.", vector(8001)))
+    speak(store, b, (8.0, 12.0, "빙판을 통과합니다.", near(vector(5), 2, .3)))
+    assert order("빙판", 5)[:2] == "가나"
+
+
+@pytest.mark.parametrize("line", [vector(8001), near(vector(5), 1, .9)], ids=["sound", "sentence"])
+def test_video_whose_sound_is_closer_than_its_matching_picture_keeps_its_place(talks, line):
+    store, (a, b, _), order = talks
+    store.db.execute("UPDATE files SET kind = 'video' WHERE id = ?", (a,))
+    store.add_segment(a, "frame", "image", loc=15.0, loc_end=17.0, vector=near(vector(5), 3, .7))
+    store.add_segment(a, "audio", "audio", loc=0.0, loc_end=30.0, vector=near(vector(5), 4, .8))
+    store.commit()
+    speak(store, a, (5.0, 6.0, "한밤중 교통 정보", line))
+    alone = {hit.path: hit.score for hit in Searcher(store).search("빙판", vector(5), limit=100)}
+    speak(store, b, (8.0, 12.0, "빙판을 통과합니다.", near(vector(5), 2, .3)))
+    assert order("빙판", 5)[:2] == "가나"
+    path = store.db.execute("SELECT path FROM files WHERE id = ?", (a,)).fetchone()[0]
+    after = {hit.path: hit.score for hit in Searcher(store).search("빙판", vector(5), limit=100)}
+    assert after[path] == pytest.approx(alone[path], rel=1e-6)          # 다른 녹음이 그 말을 했다고 점수가 바뀌지 않는다
+
+
+SAYS = [        # (검색어, 검색어를 말한 문장, 말하지 않은 문장)
+    # 조사와 어미
+    ("API 문서", "그 API를 설명하는 문서를 썼어요.", "Apiary 문서만 봤어요."),
+    ("커피를 주문", "커피 주문하실래요?", "커피를 마셨다"),
+    ("커피 한 잔을 주문", "커피 한 잔 주문했습니다", "커피주문 했습니다"),
+    ("서울 시청 앞", "지금 서울 시청 앞이에요.", "서울 시청에서 앞서 말했듯이"),
+    # 띄어쓰기는 받아쓰기가 정한다
+    ("동성 결혼", "동성결혼 합법화 법안", "동성 친구의 이야기"),
+    ("동성결혼", "동성 결혼 합법화 법안", "동성 친구의 이야기"),
+    ("커피 주문", "커피주문 했습니다", "커피를 마셨다"),
+    ("커피주문", "커피 주문했습니다", "커피 한 잔 주문"),
+    ("지하철 출구 앞", "지하철출구앞", "지하철출구에서 만나요"),
+    ("커피 한 잔 주문", "커피한잔을주문했어요", "커피한잔을 마셨어요"),
+    ("이 침략은 드래군", "이침략은드래군 작전이라 불렸다", "저 침략은 달랐다"),
+    # 한 글자 단어도 모두 말해야 한다
+    ("커피 한 잔", "따뜻한 커피 한 잔을 마셨다", "커피 다섯 잔을 마셨다"),
+    ("커피 한 잔 주문", "커피 한 잔 주문 했습니다", "커피주문 했습니다"),
+    ("커피 한 잔 주문", "커피주문 한 잔 했습니다", "커피주문 다섯 잔 했습니다"),
+    ("커피 한 잔 주문", "커피 한잔 주문", "커피주문"),
+    # 단위
+    ("회의 자료 한 부", "회의자료 한부", "회의자료"),
+    ("열차 두 대 출발", "열차 두대가 출발", "열차출발"),
+    ("기차 한 대 도착", "기차 한 대가 도착", "기차 한국 도착"),
+    ("회의 2 시 시작", "회의 2시에 시작", "회의 12시에 시작"),
+    ("3만 원", "3만 원입니다", "3 원입니다"),
+    # 지명과 방향
+    ("서울 시청 앞", "서울시청앞에서 만나요", "서울시청"),
+    ("비상 출구 쪽", "비상출구쪽으로 가세요", "비상출구"),
+    ("한강 공원", "한강공원에서", "한 강사가 공원에서"),
+    # 숫자
+    ("버전 2 배포", "버전 2 배포", "버전배포"),
+    ("버전 2 배포", "버전2 배포했습니다", "버전 3 배포했습니다"),
+    ("버전 2 배포", "버전 2를 배포", "버전 2.1 배포"),
+    ("버전 2.1 배포", "버전 2.1을 배포", "버전 1.2 배포"),
+    ("버전 12 배포", "버전 12 배포", "버전 1 2 배포"),
+    ("3000원", "모두 3,000원입니다", "모두 13,000원입니다"),
+    # 영어
+    ("plan B review", "Plan B review is done", "planreview is done"),
+    ("plan B review", "planB review is done", "Plan A review is done"),
+    ("plan A review", "The plan A review", "The plan B review"),
+    ("A 그룹 결과", "A그룹 결과는", "B그룹 결과는"),
+    ("water fall", "the waterfall is loud", "the water is loud"),
+    ("waterfall", "the water fall is loud", "the watering is loud"),
+    ("design review", "We designed it and are reviewing it", "the designer left"),
+    # 한 글자 단어만 있는 검색어
+    ("눈 속", "눈속에서 놀았다", "눈썹 속눈썹"),
+    ("집 앞", "집 앞이야", "집안에 앞치마가"),
+    ("비", "비가 온다", "비행기가 온다"),
+    # 띄어 쓰면 다른 말
+    ("이사회", "이사회를 열었다", "이 사회는 달라졌다"),
+    ("전화기", "전화기가 울린다", "전화 기다릴게요"),
+    ("커피주문", "커피주문", "커피, 주문"),
+]
+
+
+@pytest.mark.parametrize("query, says, other", SAYS, ids=[f"{query} - {says}" for query, says, _ in SAYS])
+def test_which_sentences_say_the_words(talks, query, says, other):
+    store, (a, b, _), order = talks
+    speak(store, a, (1.0, 2.0, other, None))
+    speak(store, b, (1.0, 2.0, says, None))
+    assert order(query, None) == "나"
+
+
+def test_a_missing_letter_does_not_win_by_meaning(talks):
+    """QA에서 나온 것: 숫자가 빠진 문장이 정확한 문장과 같은 점수를 받아 뜻만으로 앞섰다."""
+    store, (a, b, _), order = talks
+    speak(store, a, (1.0, 2.0, "버전배포", near(vector(5), 1, .95)))
+    speak(store, b, (1.0, 2.0, "버전 2 배포", near(vector(5), 2, .1)))
+    assert order("버전 2 배포", 5)[:2] == "나가"
+
+
+def test_a_lone_digit_or_letter_is_not_searched_in_sentences(talks):
+    store, (a, *_), order = talks
+    speak(store, a, (1.0, 2.0, "버전 3 배포, plan B", None))
+    assert order("3", None) == order("B", None) == ""
+
+
 def test_sentence_time_replaces_the_sound_window_that_holds_it(library):
     store, file = library
     store.db.execute("DELETE FROM segments WHERE file = ? AND kind = 'audio'", (file,))

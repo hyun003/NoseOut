@@ -284,7 +284,7 @@
   ]
  },
  "documents_holdout": {
-  "note": "evals/holdout.json의 문서·그림 질문을 녹음 6개와 함께 찾았을 때 받아쓴 문장이 바꾼 것. 바뀐 질문은 '커피 한 잔'(사진 위에 커피를 말한 회의 녹음이 온다). recordings_in_five는 다섯 결과 안의 녹음 수(문장 없이, 있을 때)",
+  "note": "evals/holdout.json의 문서·그림 질문을 녹음 6개와 함께 찾았을 때 받아쓴 문장이 바꾼 것. 바뀐 질문은 '커피 한 잔'(사진 위에 커피를 말한 회의 녹음이 와서 사진은 두 번째). 다섯 결과에서 밀려난 하나는 찾던 파일이 아니다. recordings_in_five는 다섯 결과 안의 녹음 수(문장 없이, 있을 때)",
   "questions": 32,
   "first_changed": 1,
   "pushed_out_of_five": 1,

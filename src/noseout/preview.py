@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPl
 from . import look, stats
 from .loading import Answer, FrameReader, Job, Loader
 from .results import clock, find_words, paint_strip, spans
-from .searcher import Moment, shown_at
+from .searcher import Moment, look_at, shown_at
 from .sentences import SentenceList, utf16
 
 log = logging.getLogger("noseout")
@@ -748,9 +748,7 @@ class Preview(QWidget):
     def _play(self, hit, answer: Answer) -> None:
         moments = _moments(hit)
         duration = duration_of(hit)
-        start = shown_at(moments[0], duration) if moments else 0.0
-        if hit.segment == "speech" and hit.loc is not None:
-            start = float(hit.loc)          # 목록에 보인 그 문장부터
+        start = look_at(hit, duration)
         self.media.show_lines(answer.lines, self.words, answer.read_to, start)
         self.stack.setCurrentWidget(self.media)
         self.media.open(hit.path, hit.kind == "video", moments, duration, start)

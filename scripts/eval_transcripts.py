@@ -16,7 +16,9 @@
     python scripts/eval_transcripts.py transcribe --engine transcribe|whisper|llama --program 경로 --model 경로 --sounds 폴더 --out 결과.json
     python scripts/eval_transcripts.py score --sounds 폴더 결과.json ...
     python scripts/eval_transcripts.py find --sounds 폴더 --work 폴더 [--documents evals/test_data.json] 결과.json ...
+    python scripts/eval_transcripts.py rank --sounds 폴더 --work 폴더 --sets tune confirm 결과.json
 find는 제품의 색인·검색 코드와 엔진을 그대로 쓴다: 받아쓴 문장이 없는 색인(30초 소리 창만)과 있는 색인에서 같은 질문을 찾는다.
+rank는 녹음을 5분씩 잘라 서른 개 가까운 파일로 만들고, 검색어를 말한 녹음이 말하지 않은 녹음보다 위에 오는지 본다(evals/transcripts-rank.json).
 """
 
 from __future__ import annotations
@@ -517,6 +519,108 @@ def find(args) -> None:
     print(text)
 
 
+PIECE = 300      # rank에서 녹음 하나의 길이(초)
+
+
+def rank(args) -> None:
+    sys.path.insert(0, str(ROOT / "src"))
+    import shutil
+    from noseout import engine, prompts, searcher
+    from noseout.store import IndexStore
+    truth = json.loads((args.sounds / "truth.json").read_text(encoding="utf-8"))
+    run = json.loads(args.results.read_text(encoding="utf-8"))
+    questions = json.loads((ROOT / "evals" / "transcripts-rank.json").read_text(encoding="utf-8"))
+    questions["first30"] = json.loads((ROOT / "evals" / "transcripts.json").read_text(encoding="utf-8"))["queries"]
+    documents = [json.loads((ROOT / "evals" / name).read_text(encoding="utf-8")) for name in ("test_data.json", "holdout.json")]
+    folder = args.work / "나눈 녹음"
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def in_pieces(name: str, lines: list[dict]) -> dict[str, list[dict]]:
+        out: dict[str, list[dict]] = {}
+        for line in lines:
+            begin = line["start"] // PIECE * PIECE
+            out.setdefault(f"{name}_{int(begin // PIECE):02d}", []).append(
+                {**line, "start": line["start"] - begin, "end": line["end"] - begin})
+        return out
+
+    said, written = {}, {}
+    for name in truth:
+        if not truth[name] or name == HARD:
+            continue
+        said |= in_pieces(name, truth[name])
+        written |= in_pieces(name, run["files"][name]["lines"])
+        with wave.open(str(args.sounds / f"{name}.wav")) as source:
+            for n in range(1000):
+                frames = source.readframes(source.getframerate() * PIECE)
+                if not frames:
+                    break
+                if not (folder / f"{name}_{n:02d}.wav").exists():
+                    with wave.open(str(folder / f"{name}_{n:02d}.wav"), "wb") as piece:
+                        piece.setparams(source.getparams())
+                        piece.writeframes(frames)
+    where = {line["id"]: (name, line["start"], line["end"]) for name, lines in said.items() for line in lines}
+
+    def speakers(words: str) -> set[str]:
+        """정답 글에서 이 단어들을 한 문장에 말한 녹음."""
+        return {name for name, lines in said.items()
+                if any(all(plain(word) in plain(line["text"]) for word in words.split()) for line in lines)}
+
+    def media(hits: list) -> list[str]:
+        return [Path(hit.path).stem for hit in hits if hit.kind in ("audio", "video")]
+
+    report: dict = {"pieces": len(said), "sets": {}}
+    with engine.Embedder() as embedder:
+        plain_index = search_index([folder, *(ROOT / d["base"] for d in documents)], args.work, embedder)
+        index = args.work / "with-speech.sqlite"
+        shutil.copy2(plain_index, index)
+        report["lines"] = add_transcript(index, {**run, "files": {name: {"lines": lines} for name, lines in written.items()}}, embedder)
+        with IndexStore(plain_index) as before, IndexStore(index) as after:
+            old, new = searcher.Searcher(before), searcher.Searcher(after)
+            ask = lambda finder, text, limit=30: finder.search(      # noqa: E731
+                text, embedder.embed_texts([prompts.query(text)])[0], limit=limit)
+            for name in args.sets:
+                word = {"questions": 0, "speaker_first": 0, "target_in_five_recordings": 0}
+                meaning = {"questions": 0, "file_first": 0, "file_in_five": 0, "place_first": 0, "place_shown": 0}
+                wrong = []
+                for q in questions[name]:
+                    target, start, end = where[q["target"]]
+                    hits = ask(new, q["word"])
+                    right = bool(media(hits)) and media(hits)[0] in speakers(q["word"]) | {target}
+                    word["questions"] += 1
+                    word["speaker_first"] += right
+                    word["target_in_five_recordings"] += target in media(hits)[:5]
+                    if not right:
+                        wrong.append(q["word"])
+                    if q["meaning"] is None:
+                        continue
+                    hits = ask(new, q["meaning"])
+                    found = place(hits, target, start, end)
+                    first = found["rank"] == 1
+                    meaning["questions"] += 1
+                    meaning["file_first"] += first
+                    meaning["file_in_five"] += found["rank"] is not None and found["rank"] <= 5
+                    meaning["place_first"] += first and found["place"]
+                    meaning["place_shown"] += first and found["any"]
+                report["sets"][name] = {"word": word, "meaning": meaning, "word_wrong": wrong}
+            files = {"questions": 0, "first_changed": 0, "expected_first": [0, 0], "expected_in_five": [0, 0], "other_files_left_five": 0}
+            for d in documents:
+                for q in d["queries"]:
+                    tops = [[Path(hit.path).name for hit in ask(finder, q["q"], 5)] for finder in (old, new)]
+                    wanted = q.get("expect") or []
+                    wanted = {Path(name).name for name in ([wanted] if isinstance(wanted, str) else wanted)}
+                    files["questions"] += 1
+                    files["first_changed"] += tops[0][:1] != tops[1][:1]
+                    files["other_files_left_five"] += bool({name for name in tops[0] if not name.endswith(".wav")} - set(tops[1]))
+                    for n, top in enumerate(tops):
+                        files["expected_first"][n] += bool(wanted & set(top[:1]))
+                        files["expected_in_five"][n] += bool(wanted & set(top))
+            report["documents"] = files
+    text = json.dumps(report, ensure_ascii=False, indent=1)
+    if args.out:
+        args.out.write_text(text + "\n", encoding="utf-8")
+    print(text)
+
+
 def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -550,8 +654,14 @@ def main() -> None:
     one.add_argument("--rows", action="store_true", help="질문마다의 결과도")
     one.add_argument("--out", type=Path)
     one.add_argument("results", type=Path, nargs="*")
+    one = commands.add_parser("rank")
+    one.add_argument("--sounds", type=Path, required=True)
+    one.add_argument("--work", type=Path, required=True)
+    one.add_argument("--sets", nargs="+", default=["tune"], choices=("tune", "tune2", "confirm", "first30"))
+    one.add_argument("--out", type=Path)
+    one.add_argument("results", type=Path)
     args = parser.parse_args()
-    {"find": find, "sounds": make_sounds, "transcribe": transcribe, "score": compare}[args.command](args)
+    {"rank": rank, "find": find, "sounds": make_sounds, "transcribe": transcribe, "score": compare}[args.command](args)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,316 @@
+{
+ "note": "받아쓴 문장의 순위를 고치기 전(68be9bb)과 뒤. 검색어를 말한 녹음이 있으면, 말하지 않고 뜻만 비슷한 녹음을 그 아래로 내린다. 질문과 나눈 방법은 evals/transcripts-rank.json, 재는 방법은 scripts/eval_transcripts.py의 rank(녹음 6개 중 5개를 5분씩 자른 31개, 문장 991개)와 find(자르지 않은 녹음). tune과 tune2는 방법을 고르는 데 썼으므로 새 질문에서의 값은 confirm만이다(38개에서 38개). find의 32개 질문은 고치기 전 코드로도 다시 쟀다: 이 파일만 함께 색인해 전에 transcripts-pc.json에 적은 녹음 수(56, 58)와 다르다.",
+ "measured": "2027-01-01",
+ "rank": {
+  "before": {
+   "pieces": 31,
+   "sets": {
+    "tune": {
+     "word": {
+      "questions": 36,
+      "speaker_first": 32,
+      "target_in_five_recordings": 34
+     },
+     "meaning": {
+      "questions": 28,
+      "file_first": 17,
+      "file_in_five": 22,
+      "place_first": 17,
+      "place_shown": 17
+     },
+     "word_wrong": [
+      "실현 가능성",
+      "지폐",
+      "backlog",
+      "축제"
+     ]
+    },
+    "tune2": {
+     "word": {
+      "questions": 40,
+      "speaker_first": 33,
+      "target_in_five_recordings": 36
+     },
+     "meaning": {
+      "questions": 34,
+      "file_first": 21,
+      "file_in_five": 25,
+      "place_first": 19,
+      "place_shown": 21
+     },
+     "word_wrong": [
+      "마리화나",
+      "burn out",
+      "태풍",
+      "병가",
+      "small talk",
+      "동성 결혼",
+      "호수"
+     ]
+    },
+    "confirm": {
+     "word": {
+      "questions": 40,
+      "speaker_first": 38,
+      "target_in_five_recordings": 38
+     },
+     "meaning": {
+      "questions": 34,
+      "file_first": 15,
+      "file_in_five": 24,
+      "place_first": 14,
+      "place_shown": 15
+     },
+     "word_wrong": [
+      "story point",
+      "청와대"
+     ]
+    },
+    "first30": {
+     "word": {
+      "questions": 30,
+      "speaker_first": 28,
+      "target_in_five_recordings": 30
+     },
+     "meaning": {
+      "questions": 30,
+      "file_first": 16,
+      "file_in_five": 22,
+      "place_first": 13,
+      "place_shown": 15
+     },
+     "word_wrong": [
+      "security vulnerabilities",
+      "Black Friday"
+     ]
+    }
+   },
+   "lines": 991,
+   "documents": {
+    "questions": 61,
+    "first_changed": 1,
+    "expected_first": [
+     57,
+     56
+    ],
+    "expected_in_five": [
+     60,
+     60
+    ],
+    "other_files_left_five": 3
+   }
+  },
+  "after": {
+   "pieces": 31,
+   "sets": {
+    "tune": {
+     "word": {
+      "questions": 36,
+      "speaker_first": 33,
+      "target_in_five_recordings": 34
+     },
+     "meaning": {
+      "questions": 28,
+      "file_first": 17,
+      "file_in_five": 22,
+      "place_first": 17,
+      "place_shown": 17
+     },
+     "word_wrong": [
+      "실현 가능성",
+      "지폐",
+      "backlog"
+     ]
+    },
+    "tune2": {
+     "word": {
+      "questions": 40,
+      "speaker_first": 37,
+      "target_in_five_recordings": 38
+     },
+     "meaning": {
+      "questions": 34,
+      "file_first": 21,
+      "file_in_five": 25,
+      "place_first": 19,
+      "place_shown": 21
+     },
+     "word_wrong": [
+      "마리화나",
+      "병가",
+      "small talk"
+     ]
+    },
+    "confirm": {
+     "word": {
+      "questions": 40,
+      "speaker_first": 38,
+      "target_in_five_recordings": 38
+     },
+     "meaning": {
+      "questions": 34,
+      "file_first": 15,
+      "file_in_five": 24,
+      "place_first": 14,
+      "place_shown": 15
+     },
+     "word_wrong": [
+      "story point",
+      "청와대"
+     ]
+    },
+    "first30": {
+     "word": {
+      "questions": 30,
+      "speaker_first": 29,
+      "target_in_five_recordings": 30
+     },
+     "meaning": {
+      "questions": 30,
+      "file_first": 16,
+      "file_in_five": 22,
+      "place_first": 13,
+      "place_shown": 15
+     },
+     "word_wrong": [
+      "Black Friday"
+     ]
+    }
+   },
+   "lines": 991,
+   "documents": {
+    "questions": 61,
+    "first_changed": 0,
+    "expected_first": [
+     57,
+     57
+    ],
+    "expected_in_five": [
+     60,
+     60
+    ],
+    "other_files_left_five": 2
+   }
+  }
+ },
+ "find": {
+  "documents_29": {
+   "before": {
+    "word": {
+     "questions": 30,
+     "file_first": 30,
+     "place_first": 28,
+     "place_shown": 30,
+     "moments_median": 4.0
+    },
+    "meaning": {
+     "questions": 30,
+     "file_first": 28,
+     "place_first": 14,
+     "place_shown": 25,
+     "moments_median": 8.0
+    },
+    "documents": {
+     "questions": 29,
+     "first_changed": 1,
+     "pushed_out_of_five": 0,
+     "recordings_in_five": [
+      73,
+      74
+     ]
+    }
+   },
+   "after": {
+    "word": {
+     "questions": 30,
+     "file_first": 30,
+     "place_first": 28,
+     "place_shown": 30,
+     "moments_median": 4.0
+    },
+    "meaning": {
+     "questions": 30,
+     "file_first": 28,
+     "place_first": 14,
+     "place_shown": 25,
+     "moments_median": 8.0
+    },
+    "documents": {
+     "questions": 29,
+     "first_changed": 1,
+     "pushed_out_of_five": 0,
+     "recordings_in_five": [
+      73,
+      74
+     ]
+    }
+   }
+  },
+  "documents_32": {
+   "before": {
+    "word": {
+     "questions": 30,
+     "file_first": 30,
+     "place_first": 28,
+     "place_shown": 30,
+     "moments_median": 3.5
+    },
+    "meaning": {
+     "questions": 30,
+     "file_first": 22,
+     "place_first": 13,
+     "place_shown": 18,
+     "moments_median": 4.5
+    },
+    "documents": {
+     "questions": 32,
+     "first_changed": 1,
+     "pushed_out_of_five": 1,
+     "recordings_in_five": [
+      50,
+      52
+     ]
+    }
+   },
+   "after": {
+    "word": {
+     "questions": 30,
+     "file_first": 30,
+     "place_first": 28,
+     "place_shown": 30,
+     "moments_median": 3.5
+    },
+    "meaning": {
+     "questions": 30,
+     "file_first": 22,
+     "place_first": 13,
+     "place_shown": 18,
+     "moments_median": 4.5
+    },
+    "documents": {
+     "questions": 32,
+     "first_changed": 1,
+     "pushed_out_of_five": 0,
+     "recordings_in_five": [
+      50,
+      51
+     ]
+    }
+   }
+  }
+ },
+ "random_words": {
+  "note": "받아쓴 글에서 무작위로 고른 단어 300개(seed 20270104). 맨 위의 녹음이 그 단어를 말한 녹음인 수, 전체의 첫 결과가 문서·그림인 수. 정답이 받아쓴 글에서 나온 것이라 받아쓰기가 틀린 말은 세지 못한다",
+  "words": 300,
+  "speaker_first": [
+   195,
+   289
+  ],
+  "document_first": [
+   85,
+   118
+  ]
+ },
+ "coffee": "'커피 한 잔'을 찾으면 자르지 않은 녹음과 문서 32개 질문의 조건에서는 아직 '커피 다섯 잔'을 말한 회의가 사진 위에 온다(5.24와 5.06). 사진은 두 번째다. 그 말을 그대로 한 녹음이 없어 새 규칙이 적용되지 않는다. 전에 '하나가 밀려났다'고 적은 것은 다섯 결과의 끝에 있던, 찾던 것이 아닌 파일이었다.",
+ "rejected": "짧은 문장의 뜻 점수를 낮추는 방법(12~30자)은 다른 표현으로 찾은 비율이 떨어지거나 단어 질문이 나아지지 않아 쓰지 않았다."
+}

@@ -19,8 +19,8 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QLockFile, QObject, QRect, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import (QAction, QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence, QPainter, QPixmap,
-                           QShortcut)
+from PySide6.QtGui import (QAction, QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QImage, QKeySequence, QPainter,
+                           QPixmap, QShortcut)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
                                QKeySequenceEdit, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
@@ -32,8 +32,8 @@ from . import hotkey, look, opener, paths, prefs, rules, runtime_setup, scope, s
 from .loading import TOO_LONG, Job, Loader
 from .preview import Preview, duration_of, start_thread
 from .results import HEAD, INDEX, MORE, ROW, ResultList, Row, badge, find_words, marked
-from .searcher import shown_at, terms
-from .services import (IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
+from .searcher import look_at, shown_at, terms
+from .services import (CaptureService, IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
                        check_folder, check_name_folder)
 from .watcher import WatchService
 
@@ -43,7 +43,9 @@ KIND_LABELS = {"screenshot": "스크린샷", "image": "그림", "pdf": "PDF", "d
 NAME_PREVIEW = 8          # 내용 결과가 있을 때 이름 일치는 이만큼만 보이고 '더 보기'로 펼친다
 REFRESH_MS = 3000         # AI 색인 중 의미 검색 벡터를 다시 읽는 간격 (다시 읽기 시간은 docs/progress.md)
 SPEECH_REFRESH_MS = 20_000   # 받아쓰는 중 새 문장을 검색에 반영하는 간격
+SPEECH_WAIT_MS = 5000        # 앱을 켠 뒤 놓친 변경 확인을 기다렸다 받아쓰기를 시작하는 시간
 STATUS_LABELS = {"unavailable": "접근 불가", "unknown": "상태 미확인"}
+PLACEHOLDER = "찾고 싶은 것을 설명하거나 캡처를 붙여 넣으세요"
 THEMES = {"system": "시스템 설정 따르기", "light": "밝게", "dark": "어둡게"}
 VIEWS = {"list": "목록", "grid": "그림 격자"}          # 검색 결과의 보기
 SMALL_SIZE, LARGE_SIZE = (560, 460), (960, 640)      # 검색 창의 기본 크기: 처음, 미리보기를 열었을 때
@@ -289,7 +291,7 @@ def location(hit) -> str:
         return f"{int(hit.loc)}번째 셀"
     if hit.segment in ("page", "page_image"):
         return f"{int(hit.loc)}쪽"
-    if hit.segment in ("audio", "frame", "speech"):
+    if hit.segment in ("audio", "frame", "speech", "capture"):
         seconds = int(hit.loc)
         return f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}" if seconds >= 3600 \
             else f"{seconds // 60}:{seconds % 60:02d}"
@@ -302,7 +304,7 @@ def open_target(hit) -> tuple[int | None, float | None]:
     """(쪽, 초): opener.open_result에 넘길 값."""
     if hit.loc is not None and hit.segment in ("page", "page_image"):
         return int(hit.loc), None
-    if hit.loc is not None and hit.segment in ("audio", "frame", "speech"):
+    if hit.loc is not None and hit.segment in ("audio", "frame", "speech", "capture"):
         return None, float(hit.loc)
     return None, None
 
@@ -374,7 +376,7 @@ def thumb_key(hit, grid: bool = True) -> tuple[str, float] | None:
     if hit.kind in ("image", "screenshot"):
         return hit.path, 0.0
     if hit.kind == "video" and getattr(hit, "moments", None):
-        return hit.path, shown_at(hit.moments[0], duration_of(hit))
+        return hit.path, look_at(hit, duration_of(hit)) if hit.segment == "capture" else shown_at(hit.moments[0], duration_of(hit))
     return None
 
 
@@ -503,12 +505,137 @@ def search_words(text: str) -> list[str]:
     return [code.strip().removesuffix("()")] if code_files.identifier(code) else terms(code)
 
 
+def captured_place(hit) -> str:
+    """캡처로 찾은 결과의 자리: "32:10 외 1곳", "비슷한 쪽 · 18쪽"."""
+    where = location(hit)
+    if len(hit.moments) > 1:
+        where += f" 외 {len(hit.moments) - 1}곳"
+    alike = "" if hit.sure else {"capture": "비슷한 장면", "page": "비슷한 쪽"}.get(hit.segment, "비슷한 그림")
+    return " · ".join(t for t in (alike, where) if t)
+
+
+def picture_in(mime) -> QImage | str | None:
+    """붙여 넣거나 끌어다 놓은 것에서 찾을 그림. 없으면 None이고, 그때는 지금처럼 글자로 다룬다.
+
+    그림 파일은 경로로 준다. 글자와 그림이 함께 있으면 글자가 먼저다: 엑셀과 워드는 복사한 글자를 그림으로도 넣어 준다. 브라우저에서
+    끌어 온 그림에 붙는 주소는 글자로 치지 않는다. 인터넷 주소만 있으면 내려받지 않는다."""
+    explorer = any("Shell IDList Array" in name for name in mime.formats())
+    for url in mime.urls():
+        if url.host() and not explorer:        # 다른 컴퓨터의 파일은 탐색기에서 온 것만 연다
+            continue
+        if url.isLocalFile() and Path(url.toLocalFile()).suffix.lower().lstrip(".") in rules.IMAGE_EXTENSIONS:
+            return url.toLocalFile()
+    if not mime.hasImage():
+        return None
+    text = mime.text().strip() if mime.hasFormat("text/plain") else ""
+    if text and set(text.split()) - {form for url in mime.urls() for form in (url.toString(), bytes(url.toEncoded()).decode())}:
+        return None
+    image = mime.imageData()
+    image = image.toImage() if isinstance(image, QPixmap) else image
+    return image if isinstance(image, QImage) and not image.isNull() else None
+
+
+class QueryBox(QLineEdit):
+    """검색 칸. 그림을 붙여 넣거나 끌어다 놓으면 글자 대신 `picture`로 알린다."""
+
+    picture = Signal(object)
+    erased = Signal()                 # 빈 칸에서 Backspace
+
+    def keyPressEvent(self, event):  # noqa: N802
+        if event.matches(QKeySequence.StandardKey.Paste) and self.paste_picture():
+            return
+        if event.key() == Qt.Key.Key_Backspace and not self.text():
+            self.erased.emit()
+        super().keyPressEvent(event)
+
+    def paste_picture(self) -> bool:
+        source = picture_in(QGuiApplication.clipboard().mimeData())
+        if source is None:
+            return False
+        self.picture.emit(source)
+        return True
+
+    def contextMenuEvent(self, event):  # noqa: N802
+        menu = self.menu()
+        menu.exec(event.globalPos())
+        menu.deleteLater()
+
+    def menu(self) -> QMenu:
+        """Windows의 기본 메뉴. 클립보드에 그림이 있으면 '붙여넣기' 대신 '캡처 붙여 넣기'를 둔다."""
+        menu = self.createStandardContextMenu()
+        if picture_in(QGuiApplication.clipboard().mimeData()) is not None:
+            add = QAction("캡처 붙여 넣기", menu)
+            add.triggered.connect(self.paste_picture)
+            old = next((action for action in menu.actions() if action.objectName() == "edit-paste"), None)
+            menu.insertAction(old, add)
+            if old is not None:
+                menu.removeAction(old)
+        return menu
+
+    def dragEnterEvent(self, event):  # noqa: N802
+        event.acceptProposedAction() if picture_in(event.mimeData()) is not None else super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):  # noqa: N802
+        event.acceptProposedAction() if picture_in(event.mimeData()) is not None else super().dragMoveEvent(event)
+
+    def dropEvent(self, event):  # noqa: N802
+        source = picture_in(event.mimeData())
+        if source is None:
+            super().dropEvent(event)
+            return
+        event.acceptProposedAction()
+        self.picture.emit(source)
+
+
+class CaptureChip(QPushButton):
+    """검색 칸 앞의 캡처: 작은 그림과 ×. 누르면 지운다."""
+
+    def __init__(self):
+        super().__init__()
+        self.colors = look.LIGHT
+        self.image = QPixmap()
+        self.setAccessibleName("캡처 지우기")
+        self.setToolTip("캡처 지우기 (Backspace)")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.hide()
+
+    def show_image(self, image: QImage) -> None:
+        self.image = QPixmap.fromImage(image)
+        self.updateGeometry()
+        self.setVisible(not image.isNull())
+
+    def _picture(self) -> QSize:
+        return self.image.size().scaled(QSize(*look.CHIP), Qt.AspectRatioMode.KeepAspectRatio).expandedTo(QSize(8, 8)) \
+            if not self.image.isNull() else QSize(*look.CHIP)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(self._picture().width() + 26, look.CHIP[1])
+
+    minimumSizeHint = sizeHint
+
+    def paintEvent(self, _event):  # noqa: N802
+        painter = QPainter(self)
+        size = self._picture()
+        frame = QRect(1, (self.height() - size.height()) // 2, size.width(), size.height())
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawPixmap(frame, self.image)
+        painter.setPen(QColor(self.colors.line))
+        painter.drawRect(frame.adjusted(0, 0, -1, -1))
+        painter.setPen(QColor(self.colors.ink if self.underMouse() or self.hasFocus() else self.colors.sub))
+        x, y = frame.right() + 9, self.height() // 2
+        for up in (1, -1):
+            painter.drawLine(x, y - 4 * up, x + 8, y + 4 * up)
+        if self.hasFocus():
+            painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+
+
 def result_row(hit, both: bool, words: list[str]) -> Row:
     """결과를 목록 한 줄로. 영상·녹음은 나온 순간을 막대로, 나머지는 찾은 문장이나 폴더를 둘째 줄에 둔다. 말한 내용으로 찾은
     영상·녹음은 그 문장도 시각과 함께 보인다."""
     path = Path(hit.path)
     moments = getattr(hit, "moments", None) or None
-    where = f"{len(moments)}곳" if moments else place(hit)
+    captured = hit.segment == "capture" or not getattr(hit, "sure", True)
+    where = captured_place(hit) if captured else f"{len(moments)}곳" if moments else place(hit)
     detail, marks = "", None
     context = getattr(hit, "context", None)
     if context:
@@ -526,6 +653,8 @@ class SearchWindow(QWidget):
     """창 하나. 작게 시작하고, 사용자가 결과를 고르면 오른쪽에 미리보기를 붙여 넓어진다(expanded)."""
 
     query = Signal(int, str)          # 검색 서비스로 (AI 내용 검색)
+    capture_query = Signal(int, object)      # 캡처로 찾기: 붙여 넣은 그림(QImage)이나 그림 파일의 경로
+    superseded = Signal(int)          # 이 번호보다 앞선 요청은 화면에 쓰지 않는다: 오래 걸리는 캡처 찾기를 그만두게 한다
     name_query = Signal(int, str)     # 이름 검색 서비스로 (엔진과 무관하게 늘 보낸다)
     analyze = Signal(str)             # 이름 결과의 '내용 분석' (그 파일만)
     open_folders = Signal()
@@ -551,6 +680,8 @@ class SearchWindow(QWidget):
         self.items: list = []            # self.hits와 같은 순서의 목록 줄 (그룹 머리 줄 제외)
         self.nav: list = []              # ↑↓로 움직이는 줄: 결과 줄과 '더 보기' 줄
         self.text = ""
+        self.capture: QImage | str | None = None     # 찾는 캡처. 이것이 있는 동안 검색 칸은 비어 있다
+        self.capture_note = ""           # 캡처를 찾는 동안 하는 일, 끝난 뒤에는 찾지 못한 종류의 안내
         self.words: list[str] = []       # 노란색으로 표시할 단어
         self.expanded = False            # 미리보기가 열려 있다
         self.touched = False             # 사용자가 이 검색의 결과를 고른 적이 있다
@@ -565,10 +696,11 @@ class SearchWindow(QWidget):
         self._thumb_number = 0
 
         # 위: 검색 칸과 파일 수
-        self.box = QLineEdit()
+        self.chip = CaptureChip()
+        self.box = QueryBox()
         self.box.setObjectName("query")
-        self.box.setPlaceholderText("찾고 싶은 것을 설명해 보세요")
-        self.box.setToolTip("예: 해변의 강아지 사진, INV-4821, code: 재시도 대기")
+        self.box.setPlaceholderText(PLACEHOLDER)
+        self.box.setToolTip("예: 해변의 강아지 사진, INV-4821, code: 재시도 대기\n화면 캡처를 붙여 넣으면(Ctrl+V) 그 장면이 나온 영상, PDF, 사진을 찾습니다.")
         self.box.setAccessibleName("검색어")
         self.box.setClearButtonEnabled(True)
         self.count = QLabel()
@@ -578,6 +710,7 @@ class SearchWindow(QWidget):
         top_layout = QHBoxLayout(top)
         top_layout.setContentsMargins(look.PAD, 13, look.PAD, 13)
         top_layout.setSpacing(look.GAP)
+        top_layout.addWidget(self.chip)
         top_layout.addWidget(self.box, 1)
         top_layout.addWidget(self.count)
         self.notice = QLabel()
@@ -675,7 +808,11 @@ class SearchWindow(QWidget):
         self.debounce.setSingleShot(True)
         self.debounce.setInterval(250)
         self.debounce.timeout.connect(self._send)
-        self.box.textChanged.connect(lambda _: self.debounce.start())
+        self.box.textChanged.connect(self._typed)
+        self.box.picture.connect(self.set_capture)
+        self.box.erased.connect(self.clear_capture)
+        self.chip.clicked.connect(self.clear_capture)
+        self.setAcceptDrops(True)
         self.box.returnPressed.connect(self.open_selected)
         for view in (self.list, self.grid):
             view.itemActivated.connect(lambda *_: self.open_selected())
@@ -693,7 +830,7 @@ class SearchWindow(QWidget):
         self.settings_button.clicked.connect(self.open_settings)
         self.close_button.clicked.connect(self.close_preview)
         for keys, action in (("Ctrl+Return", self.reveal_selected), ("Ctrl+Enter", self.reveal_selected),
-                             ("Escape", self.escape), ("Ctrl+P", self.preview.media.toggle),
+                             ("Escape", self.escape), ("Ctrl+V", self.box.paste_picture), ("Ctrl+P", self.preview.media.toggle),
                              ("Alt+Right", lambda: self.preview.media.step(1)),
                              ("Alt+Left", lambda: self.preview.media.step(-1))):
             QShortcut(QKeySequence(keys), self, action)
@@ -716,7 +853,7 @@ class SearchWindow(QWidget):
         self.colors = look.current()
         self.page.setFont(look.font())
         self.page.setStyleSheet(look.sheet(self.colors))
-        for widget in (*self.foot_buttons, self.kind_filter, self.view_mode):
+        for widget in (*self.foot_buttons, self.kind_filter, self.view_mode, self.chip):
             widget.colors = self.colors
             widget.update()
         self.preview.paint_with(self.colors)
@@ -728,9 +865,103 @@ class SearchWindow(QWidget):
 
     # 검색
 
+    def _next_request(self) -> None:
+        self.request += 1
+        self.superseded.emit(self.request)
+
+    def _typed(self, text: str) -> None:
+        if text and self.capture is not None:       # 글로 찾기 시작했다
+            self._drop_capture()
+        self.debounce.start()
+
+    def set_capture(self, source) -> None:
+        """그림을 붙여 넣거나 끌어다 놓았다."""
+        self._drop_capture()
+        self.capture = source
+        self.box.blockSignals(True)
+        self.box.clear()
+        self.box.blockSignals(False)
+        self.box.setPlaceholderText("")
+        self.box.setAccessibleDescription("캡처한 그림으로 찾는 중입니다. 글자를 입력하면 캡처를 지웁니다.")
+        self.box.setFocus()
+        self._send()
+
+    def clear_capture(self) -> None:
+        if self.capture is not None:
+            self._drop_capture()
+            self.box.setFocus()
+            self._send()
+
+    def _drop_capture(self) -> None:
+        self._next_request()
+        self.capture, self.capture_note = None, ""
+        self.touched, self.picked = False, None
+        self.chip.show_image(QImage())
+        self.box.setPlaceholderText(PLACEHOLDER)
+        self.box.setAccessibleDescription("")
+
+    def show_capture(self, request: int, image: QImage) -> None:
+        if request == self.request and self.capture is not None:
+            self.chip.show_image(image)
+
+    def show_capture_results(self, request: int, hits: list, note: str, done: bool) -> None:
+        """찾는 동안 여러 번 온다. `note`: 지금 하는 일, 끝났으면 찾지 못한 종류의 안내."""
+        if request != self.request or self.capture is None:
+            return
+        self.shown_request = request
+        self.capture_note = note
+        self.content_state = "done" if done else "waiting"
+        if done or hits != self.content_hits:
+            self.content_hits = list(hits)
+            self._render("")
+        else:
+            self._say_capture()
+
+    def show_capture_error(self, request: int, message: str) -> None:
+        if request != self.request or self.capture is None:
+            return
+        if not self.chip.isVisibleTo(self):       # 그림을 읽지 못했다: 보여 줄 것도, 다시 찾을 것도 없다
+            self._drop_capture()
+        self.content_hits, self.content_state, self.content_error = [], "error", message
+        self._render("")
+        self.status.setText(message)
+
+    def _say_capture(self) -> None:
+        count = len(self.content_hits)
+        if self.content_state == "error":
+            self.status.setText(self.content_error)
+        elif self.content_state != "done":
+            self.status.setText((self.capture_note or "캡처를 여는 중") + "…" + (f" 지금까지 {count}개" if count else ""))
+        elif not count:
+            note = " ".join(t for t in (self.capture_note, content_note(self.index_info)) if t)
+            self.status.setText("이 캡처와 같은 장면이나 쪽을 찾지 못했습니다." + (f" {note}" if note else ""))
+        else:
+            sure = any(hit.sure for hit in self.content_hits)
+            text = f"결과 {count}개" if sure else f"비슷한 것 {count}개를 찾았습니다. 같은 장면인지는 확실하지 않습니다"
+            say = self.status.quiet if sure and not self.capture_note else self.status.setText
+            say(f"{text} · {self.capture_note}" if self.capture_note else text)
+
+    def dragEnterEvent(self, event):  # noqa: N802
+        if picture_in(event.mimeData()) is not None:
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):  # noqa: N802
+        source = picture_in(event.mimeData())
+        if source is not None:
+            event.acceptProposedAction()
+            self.set_capture(source)
+
     def _send(self) -> None:
         text = self.box.text().strip()
-        self.request += 1
+        self._next_request()
+        if self.capture is not None:
+            self.debounce.stop()
+            self.names_expanded = False
+            self.name_hits, self.content_hits, self.content_error, self.capture_note = [], [], "", ""
+            self.text, self.content_state = "", "waiting"
+            self._render("")
+            self.capture_query.emit(self.request, self.capture)
+            return
         self.names_expanded = False
         self.name_hits, self.content_hits, self.content_error = [], [], ""
         if text != self.text:            # 새 검색: 고른 것이 없는 상태로 돌아간다. 같은 검색을 다시 보내면 고른 줄을 지킨다
@@ -755,6 +986,8 @@ class SearchWindow(QWidget):
     def engine_is_ready(self, message: str) -> None:
         self.engine_ready = True
         self.engine_problem = None
+        if self.capture is not None:       # 캡처 찾기는 이 엔진을 기다리지 않는다
+            return
         self.status.setText(message)
         if self.box.text().strip():
             self._send()
@@ -822,7 +1055,9 @@ class SearchWindow(QWidget):
         name_count = len(names_shown) + hidden
         total = name_count + len(content)
         self.count.setText(f"파일 {total:,}개" if total else "")
-        if content and code is not None:
+        if self.capture is not None:
+            self._say_capture()
+        elif content and code is not None:
             self.status.quiet(f"코드 결과 {len(content)}개")
         elif content:
             self.status.quiet(f"이름 일치 {name_count}개 · 내용 결과 {len(content)}개" if name_count
@@ -1025,7 +1260,9 @@ class SearchWindow(QWidget):
         self._send()
 
     def invalidate_results(self) -> None:
-        self.request += 1
+        self._next_request()
+        if self.capture is not None:
+            self.debounce.start()        # 바뀐 범위로 다시 찾는다
         self.name_hits, self.content_state = [], "idle"
         self.touched, self.picked = False, None
         self.show_results(self.request, "", [])
@@ -1080,6 +1317,8 @@ class SearchWindow(QWidget):
         """내용 검색의 문제(엔진 시작 실패 -1, 버전이 다른 색인 등). 이름 결과는 그대로 둔다."""
         if request == -1 and not self.engine_ready:
             self.engine_problem = message
+        if self.capture is not None:
+            return
         if request == -1 or request >= self.request:
             if self.box.text().strip() and self.content_state in ("waiting", "error"):
                 self.content_state, self.content_error = "error", message
@@ -2103,6 +2342,7 @@ class App(QObject):
     search_reload = Signal()
     search_request = Signal(int, str, object)
     search_scope = Signal(list, list)
+    capture_request = Signal(int, object, object)
     run_changes = Signal(list, list, list)
     release_engine = Signal()
     search_code_scope = Signal(list)
@@ -2123,7 +2363,7 @@ class App(QObject):
 
     def __init__(self, qt_app: QApplication, base: Path, search_config=None, index_factory=None,
                  register_hotkey: bool = True, setup: bool = True, hotkey_backend=None, startup=None,
-                 name_backend: dict | None = None, speech_factory=None):
+                 name_backend: dict | None = None, speech_factory=None, capture_factory=None):
         """hotkey_backend: (RegisterHotKey, UnregisterHotKey) 대체(테스트). startup: prefs.Startup(테스트는 MemoryRun)."""
         super().__init__()
         self.qt = qt_app
@@ -2210,6 +2450,20 @@ class App(QObject):
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(REFRESH_MS)
         self._refresh_timer.timeout.connect(self.search_refresh)
+
+        # 캡처로 찾기: 몇 초 걸리므로 글로 찾는 스레드와 따로 돈다
+        self.capture_thread = QThread()
+        self.captures = CaptureService(self.db, self.settings.folders, self.settings.exclusions, capture_factory)
+        self.captures.extra_files = set(self.search.extra_files)
+        self.captures.moveToThread(self.capture_thread)
+        self.window.capture_query.connect(self._capture_query)
+        self.window.superseded.connect(self._superseded)
+        self.capture_request.connect(self.captures.find)
+        self.captures.picture.connect(self.window.show_capture)
+        self.captures.found.connect(self.window.show_capture_results)
+        self.captures.failed.connect(self.window.show_capture_error)
+        self.search_scope.connect(self.captures.set_scope)
+        self.search_extra.connect(self.captures.set_extra)
 
         # 빠른 이름 검색: 이름 목록(names.sqlite)을 쓰는 스레드와 읽는 스레드. 엔진·AI 색인 스레드와 따로 돈다.
         self.names_db = base / "names.sqlite"
@@ -2402,11 +2656,16 @@ class App(QObject):
         if not self.settings_lost:       # 설정을 읽지 못해 범위가 빈 것이면 맞추지 않는다: 등록해 둔 이름이 모두 지워진다
             self._scan_names()
         self.search_thread.start()
+        self.capture_thread.start()
         self.index_thread.start()
         self.tidy_index.emit()   # 색인 작업보다 먼저 큐에 들어간다
         self.watch.start()
         self.watch.reconcile()   # 앱이 꺼져 있던 동안 놓친 변경 확인 (이미 색인한 폴더만)
-        self._start_speech()
+        if len(self.watch.batcher):
+            # 놓친 변경 확인이 곧 시작되고, 끝나면 받아쓰기를 부른다. 지금 시작하면 엔진을 켜자마자 물러났다가 다시 켠다.
+            QTimer.singleShot(SPEECH_WAIT_MS, self._start_speech)      # 그 확인이 시작되지 않았을 때를 위해
+        else:
+            self._start_speech()
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray.show()
             hint = f"{self.settings.hotkey} 또는 트레이 아이콘으로 검색 창을 엽니다." if self.hotkey.registered \
@@ -2437,6 +2696,12 @@ class App(QObject):
     def _query(self, request: int, text: str) -> None:
         self.search.latest = request            # 서비스가 큐에 쌓인 오래된 요청을 건너뛰게
         self.search_request.emit(request, text, self.window.kind_filter.currentData())
+
+    def _capture_query(self, request: int, source) -> None:
+        self.capture_request.emit(request, source, self.window.kind_filter.currentData())
+
+    def _superseded(self, request: int) -> None:
+        self.captures.latest = request
 
     def _named(self) -> list[str]:
         """이름 목록의 범위: 검색 폴더, 코드 폴더(코드 프로젝트의 안전한 이름), 이름 검색 범위(드라이브 전체 등)."""
@@ -2571,7 +2836,7 @@ class App(QObject):
         # 간격을 다시 읽기 시간의 10배 이상으로 두어 막히는 시간이 색인 중 10%를 넘지 않게 한다.
         if self.search.refresh_ms:
             self._refresh_timer.setInterval(max(REFRESH_MS, int(self.search.refresh_ms[-1] * 10)))
-        if not self.window.box.text().strip():
+        if not self.window.box.text().strip() and self.window.capture is None:
             self.window.status.setText(f"색인 중 · {message}" if self.index_active else message)
 
     def _tray_activated(self, reason) -> None:
@@ -3050,6 +3315,7 @@ class App(QObject):
         self.indexing.request_stop()
         self.indexing.stop_transcripts()
         self.search.request_stop()
+        self.captures.request_stop()
         if self.indexing.running:
             # 지금 파일이 금방 끝나지 않으면 엔진을 끊어 되돌리고 끝낸다(파일마다 커밋하므로 이미 읽은 것은 남는다)
             deadline = 3000
@@ -3069,7 +3335,8 @@ class App(QObject):
             QMetaObject.invokeMethod(self.search, "shutdown", Qt.ConnectionType.BlockingQueuedConnection)
         self.search_thread.quit()
         self.search_thread.wait(10000)
-        for thread, service in ((self.name_thread, self.names), (self.name_search_thread, self.name_search)):
+        for thread, service in ((self.capture_thread, self.captures), (self.name_thread, self.names),
+                                (self.name_search_thread, self.name_search)):
             if thread.isRunning():
                 QMetaObject.invokeMethod(service, "shutdown", Qt.ConnectionType.BlockingQueuedConnection)
             thread.quit()
