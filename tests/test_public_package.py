@@ -139,6 +139,49 @@ def test_source_snapshot_leaves_out_internal_documents():
     assert [p.name for p in public_docs if link.search(p.read_text(encoding="utf-8"))] == []
 
 
+def test_source_archive_has_every_listed_source_and_ours(tmp_path, monkeypatch):
+    """나눠 줄 때 함께 둘 대응 소스 ZIP. 목록의 소스는 크기와 해시가 맞는 것만 담는다."""
+    import hashlib
+    import json
+    import zipfile
+
+    sources = load("build_sources")
+    listed = json.loads(sources.LISTING.read_text(encoding="utf-8"))["components"]
+    assert all(item["url"].startswith("https://") and re.fullmatch("[0-9a-f]{64}", item["sha256"]) for item in listed)
+    names = " ".join(item["file"] for item in listed)
+    assert all(part in names for part in ("qtbase-", "qtsvg-", "qtimageformats-", "qttranslations-", "qtmultimedia-", "pyside-setup-",
+                                          "ffmpeg-", "qt-ffmpeg-build/", "certifi-"))
+
+    origin = tmp_path / "주는 곳"
+    (origin / "안").mkdir(parents=True)
+    (origin / "안" / "a.tar.xz").write_bytes(b"source")
+    item = {"file": "안/a.tar.xz", "url": (origin / "안" / "a.tar.xz").as_uri(), "bytes": 6, "sha256": hashlib.sha256(b"source").hexdigest()}
+    version = (ROOT / "VERSION").read_text(encoding="ascii").strip()
+    listing = tmp_path / "목록.json"
+    listing.write_text(json.dumps({"archive": f"NoseOut-{version}-corresponding-sources.zip", "components": [item]}), encoding="utf-8")
+    monkeypatch.setattr(sources, "LISTING", listing)
+
+    def snapshot(command, check):
+        folder = Path(command[-1])
+        folder.mkdir(parents=True)
+        (folder / "LICENSE").write_text("MIT", encoding="utf-8")
+        (folder / "PUBLIC_SOURCE_MANIFEST.json").write_text('{"base_commit": "abc"}', encoding="utf-8")
+
+    monkeypatch.setattr(sources.subprocess, "run", snapshot)
+    archive = sources.build(tmp_path / "out", tmp_path / "cache")
+    with zipfile.ZipFile(archive) as zf:
+        found = {name.split("/", 1)[1]: zf.read(name) for name in zf.namelist()}
+    assert found["upstream/안/a.tar.xz"] == b"source" and found["NoseOut/LICENSE"] == b"MIT" and "README.md" in found
+    assert json.loads(found["SOURCE_MANIFEST.json"])["base_commit"] == "abc"
+    with pytest.raises(SystemExit, match="같은 이름"):
+        sources.build(tmp_path / "out", tmp_path / "cache")
+
+    (origin / "안" / "a.tar.xz").write_bytes(b"change")
+    with pytest.raises(SystemExit, match="해시"):
+        sources.build(tmp_path / "out2", tmp_path / "cache2")
+    assert not [path for path in (tmp_path / "cache2").rglob("*") if path.is_file()] and not list((tmp_path / "out2").iterdir())
+
+
 def test_first_run_batch_file_is_utf8_without_bom_and_ascii_comments():
     data = (ROOT / "scripts" / "first_run.bat").read_bytes()
     assert not data.startswith(b"\xef\xbb\xbf")

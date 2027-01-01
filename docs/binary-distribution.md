@@ -19,7 +19,7 @@
   않아도 재생은 된다. AV1은 그래픽 카드가 지원할 때만 그림이 나온다(이 FFmpeg에는 AV1 소프트웨어 디코더가 없다).
 - Microsoft VC++ 런타임 DLL은 ZIP에도 설치 파일에도 동봉하지 않는다. 설치 파일은 런타임이 없을 때 Microsoft의 공식 주소에서 설치본을 받아
   서명을 확인하고 실행한다. 아래의 1은 그때 끝난다. ZIP의 사용 순서는 **VC++ 설치 → `NoseOut.exe`(또는 `처음 실행.bat`)**이다.
-  1. Microsoft 공식 Visual C++ 2015–2022 x64 런타임(14.44 이상)을 설치한다.
+  1. Microsoft의 `Microsoft Visual C++ v14 Redistributable (x64)`(14.44 이상)를 설치한다. 전에 나온 것의 이름은 2015–2022다.
   2. `NoseOut.exe`를 실행한다. EXE는 NumPy를 불러오기 전에(`runtime_setup.py`) System32의 런타임 다섯 개와 버전을 확인하고,
      `runtime-setup.json`에 적힌 NumPy 별칭(`_internal/numpy.libs/msvcp140-*.dll`, 원본은 `msvcp140.dll`만)을 정식
      설치본에서 복사한다. 앱 폴더 밖 경로나 다른 이름은 거부하고, 이미 있는 별칭의 내용이 달라도 덮어쓰지 않는다.
@@ -76,7 +76,13 @@ NoseOut은 Qt 교체를 막는 서명·무결성 검사를 두지 않는다. 앱
 따로 놓이고 관리자 권한 없이 바꿀 수 있다. 덮어 설치하면 새 버전의 파일로 돌아가고 교체본은 이름 뒤에 `.이전`을 붙여 남기므로 다시 바꿔 넣으면 된다. FFmpeg DLL도 같은 이름의 호환 빌드로 교체할 수 있다. 다른 ABI로 변경하면 공개된 앱 소스로 다시 패키징할 수 있다.
 
 실행 파일 ZIP이나 설치 파일과 **같은 공개 배포 위치에서** 같은 버전의 `NoseOut-<버전>-corresponding-sources.zip`도 제공해야 한다
-(현재 묶음 이름은 `licenses/corresponding-sources.json`의 `archive`).
+(현재 묶음 이름은 `licenses/corresponding-sources.json`의 `archive`). 설치 파일을 만든 커밋에서 아래 명령으로 만든다. 공식 소스를 받아 크기와
+해시를 확인하고 그 커밋의 NoseOut 소스와 묶어 `.tmp/installer`에 둔다. 어디에도 올리지는 않는다.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\build_sources.py
+```
+
 그 묶음에는 사용한 Qt 6.12.0의 qtbase·qtsvg·qtimageformats·qttranslations·qtmultimedia 및 pyside-setup 공식 소스, FFmpeg 9.0.1
 공식 소스와 Qt가 그것을 빌드한 스크립트·옵션(`qt-ffmpeg-build`), certifi 소스·인증서,
 NoseOut 소스·빌드 도구·고정 의존성 목록과 파일별 해시가 들어간다. Qt 소스는 수정하지 않았다.
