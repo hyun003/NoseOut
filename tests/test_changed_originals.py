@@ -6,13 +6,14 @@ import os
 import subprocess
 import sys
 import wave
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from hangul_files import write_hwp, write_hwpx
-from noseout import media, ocr
+from noseout import crawler, media, ocr, original, rules
 from noseout.indexer import Indexer
 from noseout.reading import ReadingNote
 from noseout.store import IndexStore
@@ -171,3 +172,69 @@ def test_recording_that_changes_between_two_looks_at_it(tmp_path, tools, monkeyp
         Indexer(store, engine).sync([tmp_path / "chosen"])
         assert changed
         check(store, engine, file)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_file_saved_over_while_it_is_open_waits_for_the_next_index(tmp_path, tools, monkeypatch, kind):
+    """열어서 확인한 바로 뒤, 같은 파일에 바로 덮어쓴다: 새 내용을 옛 크기·시각으로 다 읽었다고 적지 않는다."""
+    if kind == "code" and git("init", "-q", cwd=tmp_path).returncode != 0:
+        pytest.skip("git init failed")
+    file = tmp_path / "chosen" / "sub" / (("Screenshot 1" if kind == "screenshot" else "plain") + KINDS[kind])
+    write(file, kind, "ORANGE")
+    changed, real = [], original.Original.open
+
+    @contextmanager
+    def opened(self):
+        with real(self) as handle:
+            if not changed:
+                changed.append(write(file, kind, "LEMON"))
+            yield handle
+
+    monkeypatch.setattr(original.Original, "open", opened)
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        report = Indexer(store, Engine(), code=kind == "code").sync([tmp_path / "chosen"])
+        assert changed and report.results[str(file)].startswith("retry later") and [Path(left.path) for left in report.left] == [file]
+        assert store.db.execute("SELECT state, (SELECT count(*) FROM segments WHERE kind != 'name') FROM files").fetchone() == ("pending", 0)
+        engine = Engine()
+        assert not Indexer(store, engine, code=kind == "code").sync([tmp_path / "chosen"]).left
+        check(store, engine, file)
+        assert store.db.execute("SELECT state FROM files").fetchone() == ("done",)
+
+
+def test_log_that_keeps_growing_is_read_once_per_index(tmp_path):
+    """읽을 때마다 뒤에 더 적히는 긴 글: 한 색인 안에서 처음부터 되풀이하지 않고 다음 색인에 맡긴다."""
+    file = tmp_path / "chosen" / "app.log.txt"
+    file.parent.mkdir()
+    file.write_text("\n\n".join(f"{n}. " + "pumps and valves were checked on site. " * 50 for n in range(100)), encoding="utf-8")
+    steps = []
+
+    def grow(done, total, path, result):
+        steps.append(result)
+        if len(steps) < 20:
+            with file.open("a", encoding="utf-8") as log:
+                log.write("one more line of the log\n" * 40)
+
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        report = Indexer(store, FakeEmbedder()).sync([file.parent], progress=grow)
+        assert [step.split(" of ")[0] for step in steps[:-1]] == ["partial: chunks 1-40"] and steps[-1].startswith("retry later") and report.left
+        assert not Indexer(store, FakeEmbedder()).sync([file.parent]).left
+        assert store.db.execute("SELECT state, detail, size FROM files").fetchone() == ("done", None, file.stat().st_size)
+
+
+def test_looking_for_videos_named_ts_follows_the_same_rules(tmp_path, monkeypatch):
+    """TypeScript인지 영상(MPEG-TS)인지 앞 600바이트로 가린다. 내용이 이 PC에 없는 파일(클라우드)은 열지 않고, 링크를 지나 다른 폴더의 파일을 읽지 않는다."""
+    import ctypes
+
+    root = tmp_path / "chosen"
+    (root / "code").mkdir(parents=True)
+    video = bytes([0x47] + [0] * 187) * 4
+    for name in ("here.ts", "cloud.ts"):
+        (root / "code" / name).write_bytes(video)
+    assert ctypes.windll.kernel32.SetFileAttributesW(str(root / "code" / "cloud.ts"), 0x1000)          # FILE_ATTRIBUTE_OFFLINE
+    looked, real = [], rules.is_mpeg_ts
+    monkeypatch.setattr(rules, "is_mpeg_ts", lambda path: looked.append(Path(path).name) or real(path))
+    found = crawler.crawl([root], code=True)
+    assert looked == ["here.ts"] and not found.files and found.skipped == {str(root / "code" / "cloud.ts"): "cloud-only file"}
+    assert not real(root / "code" / "cloud.ts") and real(root / "code" / "here.ts")
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(root / "link"), str(root / "code")], capture_output=True, check=True)
+    assert not real(root / "link" / "here.ts")

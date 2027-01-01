@@ -234,12 +234,15 @@ def deflate(data: bytes) -> bytes:
     return engine.compress(data) + engine.flush()
 
 
+def hwp_header(flags: int) -> bytes:
+    return b"HWP Document File".ljust(32, b"\0") + bytes([0, 0, 0, 5]) + struct.pack("<I", flags) + bytes(216)
+
+
 def write_hwp(path: Path, *sections: list, preview: str = "", flags: int = 1, raw: bytes | None = None) -> Path:
     """`flags`: 1 압축, 2 암호, 4 배포용, 0x10 DRM, 0x4000 변경 추적. `raw`: 첫 구역의 레코드를 그대로."""
-    header = b"HWP Document File".ljust(32, b"\0") + bytes([0, 0, 0, 5]) + struct.pack("<I", flags) + bytes(216)
     bodies = [section_records(paragraphs) for paragraphs in sections] if raw is None else [raw]
     body = {f"Section{i}": deflate(data) if flags & 1 else data for i, data in enumerate(bodies)}
-    streams = {"FileHeader": header, "BodyText": body}
+    streams = {"FileHeader": hwp_header(flags), "BodyText": body}
     if preview:
         streams["PrvText"] = preview.encode("utf-16-le")
     path.write_bytes(compound(streams))

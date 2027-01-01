@@ -116,7 +116,7 @@ def test_nothing_found_says_how_to_turn_it_off(window):
     assert window.status.text().startswith("일치하는 파일 없음") and "끄기" in window.status.text()
     assert "아직 일부" in window.status.text()          # 이름 목록의 날짜를 채우는 중
     window.set_dating(False)
-    window._render(window.text)
+    window._render()
     assert "아직 일부" not in window.status.text()
 
 

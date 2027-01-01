@@ -3,6 +3,7 @@
 import json
 import os
 import struct
+import sys
 import time
 import tracemalloc
 import zipfile
@@ -12,8 +13,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
 
-from hangul_files import (Cell, Equation, Field, Gone, Part, Picture, Table, compound, deflate, record, section_records,  # noqa: E402
-                          section_xml, write_hwp, write_hwpx)
+from hangul_files import (Cell, Equation, Field, Gone, Part, Picture, Table, compound, deflate, hwp_header, record,  # noqa: E402
+                          section_records, section_xml, write_hwp, write_hwpx)
 from noseout import extractors, hangul  # noqa: E402
 from noseout.extractors import ExtractError, LeftOut, Stopped  # noqa: E402
 from noseout.indexer import DOC_STEP, Indexer  # noqa: E402
@@ -94,6 +95,28 @@ def test_empty_cells_for_looks_do_not_litter_the_text(tmp_path):
     assert both(tmp_path, [[Table(days)]]) == "일 | 월 | 화 | 수 | 목 | 금 | 토\n| | | 1 | 2 | 3 | 4\n5 |"
     grid = [["구분", *map(str, range(1, 25))], *[[f"{i}호기", *[""] * 24] for i in range(1, 9)]]
     assert both(tmp_path, [[Table(grid)]]).split("\n")[1:] == [f"{i}호기 |" for i in range(1, 9)]
+
+
+def test_bars_people_wrote_stay(tmp_path):
+    """칸에 든 |는 글이다. |뿐인 줄도 빼지 않는다."""
+    assert both(tmp_path, [[Table([["|"]])], "끝"]) == "|\n끝"
+    assert both(tmp_path, [[Table([["이름", "기본액", "추가액"], ["|", "", ""], ["", "|", "|"], ["다", "", "사만원"]])]]) == \
+        "이름 | 기본액 | 추가액\n| |\n| | | |\n다 | | 사만원"
+    bars = Table([["가", "1"], ["|", "|"], ["|", ""]])
+    assert seen(both(tmp_path, [[Table([["앞", [[bars]], "", [[bars]], "뒤"], ["1", "2", "3", "4", ""]])]])) == \
+        "앞 |\n가 | 1\n| | |\n| |\n가 | 1\n| | |\n| |\n| 뒤\n1 | 2 | 3 | 4 |"
+
+
+@BOTH
+def test_a_table_too_big_to_show_its_empty_cells_says_so(tmp_path, monkeypatch, make):
+    """빈 칸이 정말 빠졌을 때만 알린다."""
+    monkeypatch.setattr(hangul, "MAX_GRID", 8)
+    head = ["항목", "전월", "금월"]
+    for rows, expected in (([head, ["교통비", "", "삼만원"], ["식비", "만원", "이만원"]], ("항목\t전월\t금월\n교통비\t삼만원\n식비\t만원\t이만원", hangul.WIDE)),
+                           ([head, ["교통비", "", "삼만원"]], ("항목 | 전월 | 금월\n교통비 | | 삼만원", None)),
+                           ([head, ["교통비", "만원", "삼만원"], ["식비", "만원", "이만원"]], ("항목\t전월\t금월\n교통비\t만원\t삼만원\n식비\t만원\t이만원", None)),
+                           ([["1", "", "가"], ["2", "", "나"], ["3", "", "다"]], ("1\t가\n2\t나\n3\t다", None))):       # 모양을 내려고 비운 열
+        assert hangul.read(str(make(tmp_path / "a", [[Table(rows)]]))) == expected
 
 
 def test_rows_of_a_table_inside_a_cell_stay_apart(tmp_path):
@@ -210,30 +233,74 @@ def test_old_and_unknown_files_say_why(tmp_path):
 
 
 def read_or_reason(path: Path) -> tuple[str, str | None]:
-    """글, 아니면 까닭. 다른 예외는 시험을 실패하게 한다."""
+    """글, 아니면 까닭. 다른 예외와 예상하지 못한 오류는 시험을 실패하게 한다."""
     try:
         return hangul.read(str(path))
     except ExtractError as error:
+        assert "예상하지 못한" not in str(error)
         return "", str(error)
+
+
+def steps(work) -> int:
+    """`work`를 하는 동안 글 읽기 코드가 돈 횟수(줄과 반복). 시간과 달리 PC가 바빠도 같다."""
+    count, tool, events = 0, sys.monitoring.PROFILER_ID, sys.monitoring.events
+    files = {hangul.__file__, extractors.__file__}
+
+    def seen(code, *_):
+        nonlocal count
+        if code.co_filename not in files:
+            return sys.monitoring.DISABLE
+        count += 1
+
+    sys.monitoring.use_tool_id(tool, "steps")
+    try:
+        for event in (events.LINE, events.JUMP):
+            sys.monitoring.register_callback(tool, event, seen)
+        sys.monitoring.set_events(tool, events.LINE | events.JUMP)
+        work()
+    finally:
+        sys.monitoring.set_events(tool, 0)
+        for event in (events.LINE, events.JUMP):
+            sys.monitoring.register_callback(tool, event, None)
+        sys.monitoring.free_tool_id(tool)
+        sys.monitoring.restart_events()
+    return count
 
 
 @BOTH
 def test_cut_anywhere(tmp_path, make):
-    path = make(tmp_path / "a", ["첫 문단", [Table([["이름", "값"]])], "끝" * 3000])
+    """파일을 어디서 잘라도, 저장 구조 안의 본문을 어디서 잘라도 잘린 것을 온전하다고 하지 않는다."""
+    body = ["첫 문단", [Table([["이름", "값"]])], "끝" * 3000]
+    path = make(tmp_path / "a", body)
     data = path.read_bytes()
     for size in range(0, len(data), max(1, len(data) // 97)):
         path.write_bytes(data[:size])
         text, reason = read_or_reason(path)
-        assert reason or text.endswith("끝" * 3000)          # 잘린 것을 온전하다고 하지 않는다
+        assert reason or text.endswith("끝" * 3000)
+    # 저장 구조는 온전하고 본문만 잘렸다: 읽은 데까지 넣고 그렇다고 알린다
+    body = ["첫 문단", [Table([["이름", "값"]])], *(f"문단 {i}" for i in range(40))]
+    whole = hangul.read(str(make(path, body)))[0]
+    inside = section_records(body) if make is write_hwp else section_xml(body).encode()
+    kept = 0
+    for size in range(0, len(inside), max(1, len(inside) // 197)):
+        text, reason = read_or_reason(write_hwp(path, raw=inside[:size], flags=0) if make is write_hwp else write_hwpx(path, xml=inside[:size]))
+        assert whole.startswith(text) and (reason or not text or whole.startswith(text.rstrip("\n") + "\n"))     # HWP는 레코드 사이에서 잘리면 알 수 없다
+        kept += bool(text) and reason == hangul.DAMAGED
+    assert kept > 100
 
 
 @BOTH
 def test_every_byte_changed(tmp_path, make):
-    path = make(tmp_path / "a", ["첫 문단", [Table([["이름", "값"]])]])
+    body = ["첫 문단", [Table([["이름", "값"]])], ["이름: ", Field("이름을 쓰세요")]]
+    path = make(tmp_path / "a", body)
     data = path.read_bytes()
     for at in range(0, len(data), max(1, len(data) // 400)):
         path.write_bytes(data[:at] + bytes([data[at] ^ 0xFF]) + data[at + 1:])
         read_or_reason(path)
+    inside = section_records(body) if make is write_hwp else section_xml(body).encode()
+    for at in range(0, len(inside), max(1, len(inside) // 400)):
+        changed = inside[:at] + bytes([inside[at] ^ 1]) + inside[at + 1:]
+        read_or_reason(write_hwp(path, raw=changed, flags=0) if make is write_hwp else write_hwpx(path, xml=changed))
 
 
 def test_damaged_body_keeps_what_was_read(tmp_path):
@@ -256,6 +323,19 @@ def test_lengths_that_lie(tmp_path):
     for lie in lies:
         text, _ = hangul.read(str(write_hwp(tmp_path / "a.hwp", raw=good + lie, flags=0x4000)))
         assert text.startswith("앞 문단") and len(text) < 100
+
+
+def test_lengths_that_lie_again_and_again(tmp_path):
+    """부풀린 길이가 되풀이돼도 만든 글이 파일에 있는 글보다 많아지지 않는다."""
+    lies = "Text:wstring:99999:" * 400
+    text, _ = hangul.read(str(write_hwp(tmp_path / "a.hwp", raw=section_records(["앞 문단"]) + record(91, 0, lies.encode("utf-16-le")))))
+    assert text.startswith("앞 문단") and len(text) < len(lies) + 10
+
+
+def test_guides_that_lie_do_not_fill_the_memory(tmp_path):
+    fields = [Field("Direction:wstring:99999:" * 1300, "쓴 글") for _ in range(3)]
+    text, _, peak = measured(write_hwp(tmp_path / "a.hwp", [fields]))
+    assert text == "쓴 글" * 3 and peak < 4 << 20        # 되풀이해 복사하면 39MB
 
 
 def test_storage_that_points_at_itself(tmp_path):
@@ -299,14 +379,37 @@ def test_body_that_unpacks_too_big_is_cut(tmp_path, monkeypatch, make):
 
 
 @BOTH
-def test_text_and_item_limits_keep_the_front(tmp_path, monkeypatch, make):
+def test_text_and_work_limits_keep_the_front(tmp_path, monkeypatch, make):
     path = make(tmp_path / "a", [f"문단 {i}" for i in range(20_000)])
     whole = hangul.read(str(path))[0]
-    for name, limit in (("MAX_CHARS", 5000), ("MAX_ITEMS", 9000)):
+    for name, limit in (("MAX_CHARS", 5000), ("MAX_WORK", 9000)):
         with monkeypatch.context() as patch:
             patch.setattr(hangul, name, limit)
             text, note = hangul.read(str(path))
         assert note == hangul.CUT and 1000 < len(text) < len(whole) / 2 and whole.startswith(text[:-10])
+
+
+@BOTH
+def test_a_long_paragraph_is_cut_with_a_reason(tmp_path, monkeypatch, make):
+    """한 문단이 글의 한도를 넘어도 잘렸다고 알린다."""
+    path = make(tmp_path / "a", ["앞", "가나다라" * 50_000])
+    monkeypatch.setattr(hangul, "MAX_CHARS", 150_000)
+    text, note = hangul.read(str(path))
+    assert text == ("앞\n" + "가나다라" * 50_000)[:150_001] and note == hangul.CUT
+
+
+def test_many_short_lines_do_not_fill_the_memory(tmp_path):
+    """한 문단의 아주 짧은 줄 수십만 개. 줄마다 글자 객체를 만들어 두지 않는다."""
+    count = 400_000
+    lines = "가\n" * count
+    text, note, peak = measured(write_hwpx(tmp_path / "a", xml=f'<s xmlns="u"><p><t>{lines}</t></p></s>'))
+    assert (text, note) == (lines[:-1], None) and peak < 14 << 20         # 줄마다 만들면 30MB가 넘는다
+    lines = "가 " * count
+    tracemalloc.start()
+    try:
+        assert len(extractors.chunks(lines)) > 400 and tracemalloc.get_traced_memory()[1] < 10 << 20
+    finally:
+        tracemalloc.stop()
 
 
 @BOTH
@@ -341,7 +444,7 @@ def test_merged_cells_cannot_multiply_the_text(tmp_path, monkeypatch):
 
 
 def test_empty_cells_cannot_multiply_the_text(tmp_path):
-    """글 한 칸마다 줄과 열이 하나씩 느는 표, 모두 비운 표."""
+    """글 한 칸마다 줄과 열이 하나씩 느는 표, 모두 비운 표, 칸마다 오른쪽 끝까지 합친 표."""
     cells = "".join(f'<tc><cellAddr rowAddr="{i}" colAddr="{i}"/><cellSpan rowSpan="9" colSpan="99999"/><subList><p><t>가</t></p></subList></tc>'
                     for i in range(20_000))
     text, _, peak = measured(write_hwpx(tmp_path / "a.hwpx", xml=f'<s xmlns="u"><p><tbl>{cells}</tbl></p></s>'))
@@ -349,6 +452,155 @@ def test_empty_cells_cannot_multiply_the_text(tmp_path):
     cells = "".join(f'<tc><cellAddr rowAddr="{i >> 6}" colAddr="{i & 63}"/></tc>' for i in range(60_000))
     text, _, peak = measured(write_hwpx(tmp_path / "a.hwpx", xml=f'<s xmlns="u"><p><t>앞</t><tbl>{cells}</tbl></p></s>'))
     assert text == "앞" and peak < 60 << 20
+    # 첫 표는 MAX_GRID를 넘어 빈 칸을 적지 않는다. 그 안쪽의 표는 합친 칸을 자리마다 한 번씩만 펼친다
+    for rows, columns in ((500, 500), (1, 1500)):
+        cells = "".join(f'<tc><cellAddr rowAddr="{i % rows}" colAddr="{i}"/><cellSpan rowSpan="9" colSpan="99999"/><p><t>{"가" if i % 2 else ""}</t></p></tc>'
+                        for i in range(columns))
+        path, read = write_hwpx(tmp_path / "a.hwpx", xml=f'<s xmlns="u"><p><tbl>{cells}</tbl></p></s>'), []
+        work = steps(lambda: read.append(hangul.read(str(path))))
+        text, note = read[0]
+        assert rows * columns <= hangul.MAX_GRID and note is None and columns // 2 <= text.count("가") and len(text) < 500_000
+        assert work < 10 * rows * columns + 300 * columns
+
+
+def wide(count: int) -> str:
+    """한 줄의 칸마다 오른쪽 끝까지 합쳤다고 하는 표."""
+    return "".join(f'<tc><cellAddr rowAddr="0" colAddr="{i}"/><cellSpan colSpan="99999"/><p><t>{"가" if i % 2 else ""}</t></p></tc>' for i in range(count))
+
+
+def crossed(count: int) -> str:
+    """첫 줄과 첫 열에만 칸이 있는 표."""
+    cell = '<tc><cellAddr rowAddr="{}" colAddr="{}"/><p><t>가</t></p></tc>'
+    return "".join(cell.format(0, i) for i in range(count)) + "".join(cell.format(i, 0) for i in range(1, count))
+
+
+@pytest.mark.parametrize("cells", [wide, crossed])
+def test_work_on_a_table_grows_with_its_cells(tmp_path, monkeypatch, cells):
+    """줄 수 × 열 수만큼 돌지 않는다. 빈 칸을 적는 표는 줄 수 × 열 수가 MAX_GRID까지라 첫 줄만 긴 것으로 본다."""
+    for grid in (1 << 18, 0) if cells is wide else (0,):
+        monkeypatch.setattr(hangul, "MAX_GRID", grid)
+        small, big = (steps(lambda: hangul.read(str(write_hwpx(tmp_path / "a", xml=f'<s xmlns="u"><p><tbl>{cells(count)}</tbl></p></s>'))))
+                      for count in (200, 400))
+        assert small > 1000 and big < small * 2.5
+
+
+def test_table_lines_work_grows_with_the_cells():
+    """DOCX의 표도 쓰는 함수: 한 줄만 긴 표, 끝까지 합친 긴 줄."""
+    def crossed(count):
+        return [["가"] * count, *[["나"] for _ in range(count)]]
+
+    def blank(count):
+        return [["가", *["", "다"] * (count // 2)], ["라"] * (count + 1), *[["나"] for _ in range(count)]]
+
+    for table in (crossed, blank):
+        small, big = (steps(lambda: extractors.table_lines(table(count))) for count in (300, 600))
+        assert small > 300 and big < small * 2.5
+    assert extractors.table_lines(crossed(3)) == ["가\t가\t가", "나", "나", "나"]
+    assert extractors.table_lines(blank(4)) == ["가 | | 다 | | 다", "라 | 라 | 라 | 라 | 라", "나", "나", "나", "나"]
+    assert extractors.table_lines([["가", *["나"] * 3000], ["", "다", *[None] * 2999]])[1] == "| 다"
+
+
+@pytest.mark.parametrize("grid", [1 << 18, 0])
+def test_stopping_while_a_table_is_put_together(tmp_path, monkeypatch, grid):
+    monkeypatch.setattr(hangul, "MAX_GRID", grid)
+    path = write_hwpx(tmp_path / "a", xml=f'<s xmlns="u"><p><tbl>{"".join(f"""<tc><cellAddr rowAddr="{i}" colAddr="{i % 9}"/><p><t>가</t></p></tc>"""
+                                                                         for i in range(9000))}</tbl></p></s>')
+    real, began = hangul._Page._rows, []
+    monkeypatch.setattr(hangul._Page, "_rows", lambda page, cells: began.append(1) or real(page, cells))
+    with pytest.raises(Stopped):
+        hangul.read(str(path), lambda: bool(began))
+
+
+def same_stream(path: Path, count: int, size: int) -> Path:
+    """구역 `count`개가 모두 압축이 아닌 덩어리 하나를 가리키는 HWP."""
+    names = {f"Section{i}": b"\xff" * (size if i == 0 else 64) for i in range(count)}
+    data = bytearray(compound({"FileHeader": hwp_header(1), "BodyText": names}))
+    at = [data.find((name + "\0").encode("utf-16-le")) for name in names]
+    for other in at[1:]:
+        data[other + 116:other + 124] = data[at[0] + 116:at[0] + 124]
+    path.write_bytes(data)
+    return path
+
+
+def test_sections_that_share_one_stream(tmp_path, monkeypatch):
+    """구역마다 같은 덩어리를 처음부터 다시 읽어도 읽는 양에 한도가 있고, 도중에 멈춘다."""
+    path = same_stream(tmp_path / "a.hwp", 300, 64 << 10)
+    real, reads = hangul._Storage._read, []
+    monkeypatch.setattr(hangul._Storage, "_read", lambda storage, number: reads.append(number) or real(storage, number))
+    with pytest.raises(Stopped):
+        hangul.read(str(path), lambda: len(reads) > 1000)
+    assert len(reads) < 20_000
+    reads.clear()
+    monkeypatch.setattr(hangul, "MAX_WORK", 4000, raising=False)
+    with pytest.raises(ExtractError):
+        hangul.read(str(path))
+    assert len(reads) < 20_000                     # 모두 읽으면 38,000개가 넘는다
+
+
+@pytest.mark.parametrize("where", ["missing", "not a stream"])
+def test_sections_that_are_missing(tmp_path, where):
+    """가운데 구역이 없으면 나머지만 넣고 그렇다고 알린다."""
+    first, last = section_records(["첫 구역"]), section_records(["셋째 구역"])
+    middle = {"Section1": {"a": first}} if where == "not a stream" else {}
+    (tmp_path / "a.hwp").write_bytes(compound({"FileHeader": hwp_header(0), "BodyText": {"Section0": first, **middle, "Section2": last}}))
+    assert hangul.read(str(tmp_path / "a.hwp")) == ("첫 구역\n셋째 구역", hangul.DAMAGED)
+    with zipfile.ZipFile(tmp_path / "a.hwpx", "w") as archive:
+        archive.writestr("Contents/section0.xml", section_xml(["첫 구역"]))
+        archive.writestr("Contents/section2.xml", section_xml(["셋째 구역"]))
+    assert hangul.read(str(tmp_path / "a.hwpx")) == ("첫 구역\n셋째 구역", hangul.DAMAGED)
+
+
+def test_fields_outside_a_paragraph(tmp_path):
+    """문단 밖의 필드 하나 때문에 나머지 글까지 못 읽지 않는다."""
+    field = '<fieldBegin><stringParam name="Direction">안내</stringParam></fieldBegin>'
+    for body in (f"{field}<fieldEnd/><p><t>나머지 글</t></p>", f"{field}<p><t>나머지 글</t><fieldEnd/></p>", f"<p>{field}<t>나머지 글</t></p><fieldEnd/>"):
+        assert hangul.read(str(write_hwpx(tmp_path / "a", xml=f'<s xmlns="u">{body}</s>'))) == ("나머지 글", None)
+
+
+@pytest.mark.parametrize("error, words", [(MemoryError(), "메모리가 모자라"), (TypeError("'NoneType' object is not subscriptable"), "예상하지 못한")])
+def test_reasons_are_in_korean(tmp_path, monkeypatch, error, words):
+    def broken(*_):
+        raise error
+
+    monkeypatch.setattr(hangul._Page, "start_paragraph", broken)
+    with pytest.raises(ExtractError) as raised:
+        hangul.read(str(write_hwp(tmp_path / "a.hwp", ["글"])))
+    assert words in str(raised.value) and "object" not in str(raised.value)
+
+
+def test_the_end_of_a_field_does_not_copy_the_text():
+    page = hangul._Page()
+    page.start_paragraph()
+    page.start_field("안내")
+    for _ in range(16):
+        page.write("가" * 50_000)
+    tracemalloc.start()
+    try:
+        page.end_field()
+        assert tracemalloc.get_traced_memory()[1] < 100_000         # 잇고 나서 견주면 1.6MB
+    finally:
+        tracemalloc.stop()
+    assert len(page.finish()) == 800_000
+
+
+@pytest.mark.parametrize("pieces, left", [(["안내"], ""), ([" ", "안", "내 ", "\t"], ""), ([" 안내문"], "안내문"), (["안", " 내"], "안 내"), (["안"], "안"), ([" "], "")])
+def test_only_the_whole_guide_is_left_out(pieces, left):
+    page = hangul._Page()
+    page.start_paragraph()
+    page.start_field(" 안내 ")
+    for piece in pieces:
+        page.write(piece)
+    page.end_field()
+    assert page.finish() == left
+
+
+def test_hidden_text_is_not_put_together(tmp_path, monkeypatch):
+    """숨은 곳의 덧말이 되풀이돼도 버릴 글을 만들지 않는다."""
+    real, made = hangul._Page.write, []
+    monkeypatch.setattr(hangul._Page, "write", lambda page, text: made.append(len(text)) or real(page, text))
+    body = f'<p><t>앞</t></p><hiddenComment><mainText>{"가" * 10_000}</mainText>{"<subText>나</subText>" * 50}</hiddenComment>'
+    assert hangul.read(str(write_hwpx(tmp_path / "a", xml=f'<s xmlns="u">{body}</s>'))) == ("앞", None)
+    assert sum(made) < 20_000
 
 
 def test_document_type_and_outside_things_are_refused(tmp_path):

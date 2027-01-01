@@ -3,13 +3,12 @@
 
 import random
 import threading
-from pathlib import Path
 
 import pytest
 import requests
 
-from noseout import engine, indexer, media, services
-from noseout.indexer import DOC_STEP, ENGINE_DOUBT, EngineUnstable, Indexer
+from noseout import engine, media, retries, services
+from noseout.indexer import ENGINE_DOUBT, EngineUnstable, Indexer
 from noseout.store import IndexStore
 from test_engine_loss import LOST, REAL_FILES_KILL, Lab, LabEngine, index, pictures, run_out
 from test_index_isolation import states
@@ -35,24 +34,25 @@ def runs(tmp_path, root, *kills):
 
 @pytest.mark.parametrize("count", [8, 20, 50])
 def test_outage_in_the_middle_of_long_files_costs_the_same_for_any_number_of_files(tmp_path, count):
-    """문서마다 앞부분은 읽히고 뒷부분에서만 끊긴다: 앞부분이 읽혔다고 이어서 끊긴 것을 잊지 않는다. 엔진이 돌아오면 바로 모두 읽는다."""
+    """문서마다 앞부분은 읽히고 뒷부분에서만 끊긴다: 앞부분이 읽혔다고 이어서 끊긴 것을 잊지 않는다. 엔진이 돌아오면 바로 모두 읽는다.
+    (하나 더 띄우는 것은 맨 끝 차례에서 엔진이 멀쩡한지 보려고)"""
     root = folder_with(tmp_path, {f"{n}.txt": f"{n} " + LATE for n in range(count)})
     found = runs(tmp_path, root, *[LATE_KILLS] * 3, GOOD)
-    assert [launched for launched, _ in found[:3]] == [ENGINE_DOUBT] * 3 and found[3] == (1, 0)
+    assert max(launched for launched, _ in found) <= ENGINE_DOUBT + 1 and found[3] == (1, 0)
 
 
 @pytest.mark.parametrize("count", [8, 50])
 def test_engine_back_after_a_long_outage_reads_everything_at_once(tmp_path, count):
     root = folder_with(tmp_path, {f"{n}.txt": f"{n} " + LONG for n in range(count)})
     found = runs(tmp_path, root, *[REAL_FILES_KILL] * 4, GOOD)
-    assert max(launched for launched, _ in found) <= ENGINE_DOUBT and found[-1] == (1, 0)
+    assert max(launched for launched, _ in found) <= ENGINE_DOUBT + 1 and found[-1] == (1, 0)
 
 
 def test_launches_are_limited_even_when_good_files_come_in_between(tmp_path):
-    """나쁜 파일과 정상 파일이 번갈아 온다: 정상이 읽힐 때마다 이어서 끊긴 수는 비지만, 다시 띄우는 것은 작업 하나에 정해진 만큼이다."""
+    """나쁜 파일과 정상 파일이 번갈아 온다: 정상이 읽힐 때마다 이어서 끊긴 수는 비지만, 띄우는 것은 작업 하나에 정해진 만큼이다."""
     root = folder_with(tmp_path, {f"{n:02}.txt": ("KILL " if n % 2 else "GOOD ") + LONG * (n // 10 + 1) for n in range(60)})
     found = runs(tmp_path, root, *[lambda part, content: "KILL" in content] * 12)
-    assert max(launched for launched, _ in found) <= 11
+    assert max(launched for launched, _ in found) <= retries.LAUNCHES
     assert [left for _, left in found][3:] == [30] * 9 and found[-1][0] <= ENGINE_DOUBT + 1
 
 
@@ -70,23 +70,15 @@ def test_one_job_shares_the_limit_between_its_indexes(tmp_path):
     for _ in range(4):
         before = len(lab.engines)
         service.run([str(texts)])
-        assert len(lab.engines) - before <= 11 + 2           # 색인기 셋 가운데 뒤의 둘은 많아야 한 번씩 더 띄운다
+        assert len(lab.engines) - before <= retries.LAUNCHES
 
 
 @pytest.mark.parametrize("seed", range(6))
-def test_random_losses_leave_little_behind(tmp_path, seed):
+def test_random_losses_leave_nothing_behind(tmp_path, seed):
     """입력의 3분의 1에서 끊기는 엔진으로 세 번, 그 뒤 멀쩡한 엔진으로 한 번."""
     root, chance = folder_with(tmp_path, {f"{n:02}.txt": f"{n} " + LONG for n in range(20)}), random.Random(seed)
     found = runs(tmp_path, root, *[lambda part, content: "technician" in content and chance.random() < 1 / 3] * 3, GOOD)
-    assert max(launched for launched, _ in found) <= 11 and found[-1][1] <= 2
-
-
-def test_blamed_files_are_read_at_once_when_one_of_them_turns_out_fine(tmp_path):
-    """정상 파일 셋이 장애 중에 세 번씩 세어져 쉬고 있다. 그 가운데 하나가 이제 읽혔으면 엔진 탓이었으므로 나머지도 하루를 기다리지 않는다."""
-    root = folder_with(tmp_path, {"a.txt": LONG, "b.txt": LONG * 2, "c.txt": LONG * 3})
-    runs(tmp_path, root, *[REAL_FILES_KILL] * 2)
-    runs(tmp_path, root, lambda part, content: "technician" in content and content.count("technician") > 15 * 9)
-    assert runs(tmp_path, root, GOOD)[0][1] == 0
+    assert max(launched for launched, _ in found) <= retries.LAUNCHES and found[-1][1] == 0
 
 
 # 무엇이 잘못됐든 같은 규칙
@@ -118,15 +110,12 @@ class Picky(Lab):
 
 @pytest.mark.parametrize("trouble", TROUBLES)
 def test_every_kind_of_engine_trouble_is_forgiven_later(tmp_path, trouble):
-    """며칠 이어진 장애 뒤에도, 파일을 바꾸지 않아도, 정상 파일은 다시 읽힌다. 그동안 정상 입력까지 그만두지 않는다."""
+    """몇 번을 끊겼든, 파일을 바꾸지 않아도, 정상 파일은 다시 읽힌다. 그동안 정상 입력까지 그만두지 않는다."""
     root = folder_with(tmp_path, {"a.txt": "HARD " + LONG, "b.txt": LONG * 2})
     for run in range(5):
         lab = Picky(lambda part, content: "HARD" in content, TROUBLES[trouble])
         assert index(tmp_path, root, lab)[1] == {"a.txt": "failed", "b.txt": "done"}
-        assert len(lab.engines) <= 3 and (run < 3 or not lab.engines)      # 세 번 센 뒤로는 하루를 쉰다
-    with IndexStore(tmp_path / "index.sqlite") as store:
-        store.db.execute("UPDATE files SET indexed_at = indexed_at - ?", (indexer.DOUBT_REST + 60,))
-        store.commit()
+        assert len(lab.engines) <= 3
     assert index(tmp_path, root, Lab())[1] == {"a.txt": "done", "b.txt": "done"}
 
 
@@ -229,3 +218,55 @@ def test_nothing_is_sent_after_stopping(tmp_path, how, moment):
     service.prepare()
     service.run([str(root)])                         # 다음에 이어서 읽는다
     assert done[-1]["done"] == 2 and not done[-1]["failed"]
+
+
+class Requests(engine.Embedder):
+    """진짜 임베더에서 서버만 뺀 것: 글을 토큰으로 바꾸고 나누어 보내는 것은 그대로다. 요청마다 `seen(몇 번째인가)`를 부른다."""
+
+    def __init__(self, seen=lambda number: None, short=0):
+        self.eos, self.seen, self.short, self.sent = 1, seen, short, []
+
+    def close(self):
+        pass
+
+    def _post(self, path, body, limit):
+        self.sent.append(path)
+        self.seen(len(self.sent))
+        if path == "/tokenize":
+            return {"tokens": [2] * 300}
+        rows = [{"index": n, "embedding": [1.0] + [0.0] * 767} for n in range(len(body["content"]))]
+        return rows[:len(rows) - self.short]
+
+
+@pytest.mark.parametrize("at", [1, 5, 8, 9])            # 토큰으로 바꾸는 요청 8개, 벡터를 만드는 요청 2개 가운데 몇 번째인가
+@pytest.mark.parametrize("how", ["stop", "quit"])
+def test_no_request_goes_out_after_quitting(tmp_path, how, at):
+    """글 하나를 토큰으로 바꾸고 나눠 보내느라 요청이 여럿이다. 끄기 시작하면 그 사이라도 다음 요청을 보내지 않고, 중지는 읽던 파일까지만 읽는다."""
+    root = folder_with(tmp_path, {"a.txt": LONG * 26, "b.txt": LONG * 60})
+    made, done = [], []
+
+    def seen(number):
+        if number == at:
+            (service.request_stop if how == "stop" else service.abort_engine)()
+
+    service = services.IndexService(tmp_path / "index.sqlite", embedder_factory=lambda: made.append(Requests(seen)) or made[-1])
+    service.finished.connect(done.append)
+    service.run([str(root)])
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        found = states(store)
+    assert len(made) == 1 and done[0]["stopped"] and len(made[0].sent) <= 10
+    if how == "quit":
+        assert len(made[0].sent) == at and set(found.values()) == {"pending"}
+    else:
+        assert found == {"a.txt": "done", "b.txt": "pending"}
+
+
+def test_an_answer_without_all_the_vectors_is_an_error(tmp_path):
+    """엔진이 성공이라고 답했지만 벡터가 모자란다: 벡터 없는 글을 다 읽었다고 적지 않는다."""
+    root = folder_with(tmp_path, {"a.txt": LONG * 26})
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        with pytest.raises((requests.RequestException, EngineUnstable)):       # 시험 자료의 답도 모자라다: 엔진 탓이다
+            Indexer(store, lambda: Requests(short=1)).sync([root])
+        assert states(store) == {"a.txt": "pending"}
+        Indexer(store, lambda: Requests()).sync([root])
+        assert store.db.execute("SELECT count(*), count(vec) FROM segments WHERE kind = 'chunk'").fetchone() == (8, 8)

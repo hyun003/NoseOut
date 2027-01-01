@@ -15,7 +15,10 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import ExitStack, contextmanager
+from functools import cache
 from pathlib import Path
 
 import requests
@@ -26,7 +29,7 @@ from PySide6.QtGui import QImage
 from . import code as code_files
 from . import captures, engine, names, narrowing, ntfs, ocr, prompts, retries, rules, scope, speech, stats, transcripts, when_what
 from .crawler import root_problem
-from .indexer import Chosen, CODE_COMPONENTS, EngineUnstable, IncompatibleIndex, Indexer, version_problem
+from .indexer import Chosen, CODE_COMPONENTS, EngineUnstable, IncompatibleIndex, Indexer, read_last, version_problem
 from .reading import ReadingNote
 from .searcher import Searcher
 from .store import IndexStore
@@ -891,7 +894,7 @@ class IndexService(QObject):
         self._paths: list[str] = []
         self.exclusions: list[str] = []
         self._abort = threading.Event()     # 앱을 끄는 중: 지금 파일도 끝내지 않는다
-        self._job = retries.Job()           # 지금 작업에서 엔진을 다시 띄운 횟수 (색인기 여럿이 함께 센다)
+        self._job = retries.Job()           # 지금 작업. 엔진을 띄운 횟수와 끊긴 파일을 색인기 여럿이 함께 센다
         self.note = ReadingNote()           # 지금 읽는 파일 (앱이 읽다가 죽으면 다음 색인이 그 파일을 맨 끝으로 미룬다)
         # 받아쓰기는 색인의 중지와 따로 멈춘다: 다른 작업에 자리를 내주는 것과 그만두는 것이 다르다
         self._speech_stop = threading.Event()
@@ -977,7 +980,7 @@ class IndexService(QObject):
         """색인 엔진은 필요할 때만 띄운다. 자동 갱신 뒤 남겨 둔 엔진이 있으면 다시 쓴다(새로 띄우면 약 2초)."""
         if self._embedder is None:
             self.status.emit("색인 엔진을 시작하는 중…")
-            self._embedder = self._factory()
+            self._embedder = self._job.launch(self._factory)
         return self._embedder
 
     def _close_engine(self) -> None:
@@ -1000,22 +1003,37 @@ class IndexService(QObject):
     @staticmethod
     def _summary(auto: bool = False) -> dict:
         return {"added": 0, "changed": 0, "removed": 0, "unchanged": 0, "done": 0, "failed": 0, "skipped": 0,
-                "stopped": False, "errors": [], "results": {}, "auto": auto, "unavailable": []}
+                "stopped": False, "errors": [], "results": {}, "auto": auto, "unavailable": [],
+                "left": [], "engine_trouble": False}      # 마쳤는데도 다 읽지 못한 파일(retries.Left), 엔진이 되풀이해서 멈췄는가
 
-    @staticmethod
-    def _add_report(summary: dict, report) -> None:
-        for key in ("added", "changed", "removed", "unchanged"):
-            summary[key] += getattr(report, key)
-        summary["stopped"] = summary["stopped"] or report.stopped
-        for path, result in report.results.items():
-            summary["results"][path] = result
-            state = result.split(":", 1)[0]
+    def _options(self) -> dict:
+        return {"progress": lambda *a: self.progress.emit(*a), "should_stop": self._stop.is_set, "checkpoint": self._checkpoint}
+
+    @contextmanager
+    def _work(self, summary: dict) -> Iterator[Callable[[bool], Indexer]]:
+        """사용자가 보는 작업 하나. 색인기를 주는 함수(코드 색인인가)를 준다. 나갈 때, 읽다가 끊긴 파일을 두 색인에서 모아 한 번 더 읽고 결과를 모은다.
+        그래서 두 색인을 끝까지 열어 둔다."""
+        self._job = retries.Job(asked=not summary["auto"])
+        with ExitStack() as opened:
+            yield cache(lambda code: self._indexer(opened.enter_context(IndexStore(self.code_db if code else self.db)), code))
+            read_last(self._job, **self._options())
+        for indexer, _, report in self._job.parts:
+            for key in ("added", "changed", "removed", "unchanged"):
+                summary[key] += getattr(report, key)
+            summary["stopped"] = summary["stopped"] or report.stopped
+            summary["results"].update(report.results)
+            summary["left"] += report.left
+            if indexer.code:
+                summary["code_done"] = summary.get("code_done", 0) + sum(r.startswith("done") for r in report.results.values())
+        summary["engine_trouble"] = self._job.gave_up
+        for path, result in summary["results"].items():
+            state, _, why = result.partition(":")
             if state in ("done", "partial"):
                 summary["done"] += 1
             elif state == "failed":
                 summary["failed"] += 1
-                summary["errors"].append(f"{Path(path).name}: {result.split(':', 1)[1].strip()}")
-            else:
+                summary["errors"].append(f"{Path(path).name}: {why.strip()}")
+            elif state == "skipped":           # 그 밖은 읽지 못하고 남은 것이라 left에 있다
                 summary["skipped"] += 1
 
     def _stopped_by_engine(self, error: BaseException) -> bool:
@@ -1024,7 +1042,7 @@ class IndexService(QObject):
 
     @Slot(list)
     def run(self, folders: list) -> None:
-        self.running, self._job = True, retries.Job()
+        self.running = True
         self._roots = list(folders)
         summary = self._summary()
         try:
@@ -1035,23 +1053,23 @@ class IndexService(QObject):
                     raise ValueError(root_problem(folder))
             self.status.emit("파일 목록을 살피는 중…")
             # 일반 색인 다음에 코드 색인 (코드 폴더가 있을 때만 code.sqlite를 만든다)
-            for db, roots, code in ((self.db, list(folders), False), (self.code_db, code_roots, True)):
-                if not roots or self._stop.is_set() and summary["stopped"]:
-                    continue
-                if code:
-                    self.status.emit("코드 파일 목록을 살피는 중…")
-                with IndexStore(db) as store:
-                    indexer = self._indexer(store, code)
-                    if indexer.versions.requeued:
-                        self.status.emit(f"설정이 바뀐 파일 {indexer.versions.requeued}개를 다시 읽습니다.")
-                    report = indexer.sync(roots, progress=lambda *a: self.progress.emit(*a),
-                                          should_stop=self._stop.is_set, checkpoint=self._checkpoint,
-                                          exclusions=list(self.exclusions), on_plan=self._plan)
-                self._add_report(summary, report)
-                if code:
-                    summary["code_done"] = sum(r.startswith("done") for r in report.results.values())
-            if self.extra_files and not self._stop.is_set():
-                self._files(list(self.extra_files), summary)
+            with self._work(summary) as indexer:
+                for roots, code in ((list(folders), False), (code_roots, True)):
+                    if not roots:
+                        continue
+                    if self._stop.is_set() and self._job.parts:
+                        summary["stopped"] = True
+                        continue
+                    if code:
+                        self.status.emit("코드 파일 목록을 살피는 중…")
+                    requeued = indexer(code).versions.requeued
+                    if requeued:
+                        self.status.emit(f"설정이 바뀐 파일 {requeued}개를 다시 읽습니다.")
+                    indexer(code).sync(roots, exclusions=list(self.exclusions), on_plan=self._plan, **self._options())
+                if self.extra_files and self._stop.is_set():
+                    summary["stopped"] = True
+                elif self.extra_files:
+                    indexer(False).sync_files(list(self.extra_files), on_plan=self._plan, **self._options())
             self.finished.emit(summary)
         except Exception as error:  # noqa: BLE001
             if self._stopped_by_engine(error):
@@ -1070,22 +1088,16 @@ class IndexService(QObject):
         if count:
             self.status.emit(f"분석할 파일 {count}개 · 예상 약 {_duration(seconds)} (최근 파일·작은 문서부터)")
 
-    def _files(self, paths: list, summary: dict) -> None:
-        with IndexStore(self.db) as store:
-            indexer = self._indexer(store)
-            self._add_report(summary, indexer.sync_files(paths, progress=lambda *a: self.progress.emit(*a),
-                                                         should_stop=self._stop.is_set, checkpoint=self._checkpoint,
-                                                         on_plan=self._plan))
-
     @Slot(list)
     def run_files(self, paths: list) -> None:
         """이름 결과에서 '내용 분석'을 고른 파일만 읽는다. 같은 색인 스레드라 다른 작업과 겹치지 않는다."""
-        self.running, self._job = True, retries.Job()
+        self.running = True
         self._paths = list(paths)
         summary = self._summary()
         summary["files"] = True
         try:
-            self._files(list(paths), summary)
+            with self._work(summary) as indexer:
+                indexer(False).sync_files(list(paths), on_plan=self._plan, **self._options())
             self.finished.emit(summary)
         except Exception as error:  # noqa: BLE001
             if self._stopped_by_engine(error):
@@ -1099,51 +1111,46 @@ class IndexService(QObject):
             self.running = False
             self.paused = False
 
-    def _changes(self, db: Path, roots: list, targets: list, rescans: list, code: bool, summary: dict) -> None:
+    def _changes(self, indexer: Indexer, roots: list, targets: list, rescans: list, summary: dict) -> None:
         usable = [r for r in roots if not root_problem(r)]
         summary["unavailable"] += [r for r in roots if r not in usable]
         mine = [t for t in targets if scope.allows(t, usable, self.exclusions)]   # 이 색인의 폴더 안 변경만
-        with IndexStore(db) as store:
-            indexer = self._indexer(store, code)
-            options = dict(progress=lambda *a: self.progress.emit(*a), should_stop=self._stop.is_set,
-                           checkpoint=self._checkpoint, exclusions=list(self.exclusions))
-            for folder in rescans:
-                if self._stop.is_set():
-                    summary["stopped"] = True
-                    return
-                if not store.files_under(str(Path(folder).resolve())) or not scope.allows(folder, usable,
-                                                                                        self.exclusions):
-                    continue
-                if any(scope.contains(folder, r) and scope.contains(r, folder) for r in usable):
-                    self.status.emit("놓친 변경이 있는지 확인하는 중…")
-                    self._add_report(summary, indexer.sync([folder], **options))
-                else:
-                    self._add_report(summary, indexer.sync_paths(usable, [folder], **options))
-            if mine and not self._stop.is_set():
-                self._add_report(summary, indexer.sync_paths(usable, mine, **options))
-            elif mine:
+        options = {"exclusions": list(self.exclusions), **self._options()}
+        for folder in rescans:
+            if self._stop.is_set():
                 summary["stopped"] = True
-            # '내용 분석'으로 고른 파일의 변경 (고른 폴더 밖이라 위에서 빠진다)
-            chosen = {os.path.normcase(os.path.abspath(f)) for f in self.extra_files}
-            touched = [t for t in targets if os.path.normcase(os.path.abspath(t)) in chosen]
-            if touched and not code and not self._stop.is_set():
-                self._add_report(summary, indexer.sync_files(touched, progress=options["progress"],
-                                                             should_stop=self._stop.is_set,
-                                                             checkpoint=self._checkpoint))
+                return
+            if not indexer.store.files_under(str(Path(folder).resolve())) or not scope.allows(folder, usable, self.exclusions):
+                continue
+            if any(scope.contains(folder, r) and scope.contains(r, folder) for r in usable):
+                self.status.emit("놓친 변경이 있는지 확인하는 중…")
+                indexer.sync([folder], **options)
+            else:
+                indexer.sync_paths(usable, [folder], **options)
+        if mine and not self._stop.is_set():
+            indexer.sync_paths(usable, mine, **options)
+        elif mine:
+            summary["stopped"] = True
+        # '내용 분석'으로 고른 파일의 변경 (고른 폴더 밖이라 위에서 빠진다)
+        chosen = {os.path.normcase(os.path.abspath(f)) for f in self.extra_files}
+        touched = [t for t in targets if os.path.normcase(os.path.abspath(t)) in chosen]
+        if touched and not indexer.code and not self._stop.is_set():
+            indexer.sync_files(touched, **self._options())
 
     @Slot(list, list, list)
     def run_changes(self, roots: list, targets: list, rescans: list) -> None:
         """감시가 알려 준 변경만 반영한다(6단계). 같은 색인 스레드에서 돌므로 수동 색인과 겹치지 않고, 일시정지·중지도
         같은 체크포인트를 쓴다. `rescans`(놓친 변경 확인)는 이미 색인한 폴더만 다시 살핀다: 처음 색인은 사용자가 시작한다.
         열 수 없는 고른 폴더는 건너뛰고 그 색인은 지우지 않는다. 엔진은 끄지 않고 남겨 다음 변경을 빨리 읽는다."""
-        self.running, self._job = True, retries.Job()
+        self.running = True
         self._roots = list(roots)
         summary = self._summary(auto=True)
         try:
             # 일반 색인과 코드 색인 각각: 아직 만든 적이 없는 색인은 자동 갱신이 만들지 않는다(처음 색인은 사용자가)
-            for db, folders, code in ((self.db, list(roots), False), (self.code_db, list(self.code_roots), True)):
-                if (folders or (not code and self.extra_files)) and db.exists():
-                    self._changes(db, folders, targets, rescans, code, summary)
+            with self._work(summary) as indexer:
+                for db, folders, code in ((self.db, list(roots), False), (self.code_db, list(self.code_roots), True)):
+                    if (folders or (not code and self.extra_files)) and db.exists():
+                        self._changes(indexer(code), folders, targets, rescans, summary)
             self.finished.emit(summary)
         except Exception as error:  # noqa: BLE001
             self._close_engine()      # 끊긴 엔진은 다시 쓰지 않는다

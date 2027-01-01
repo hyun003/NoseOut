@@ -6,14 +6,15 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import threading
 import zipfile
-from collections import Counter
+from bisect import bisect_left
 from contextlib import contextmanager
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import BinaryIO, Callable, Iterable, Iterator
+from typing import BinaryIO, Callable, Iterator
 
 from PIL import Image, ImageOps
 
@@ -31,8 +32,10 @@ CHUNK_OVERLAP = 200
 MAX_CHUNKS = 5000
 MAX_PAGES = 5000
 MIN_PAGE_TEXT = 200       # 이보다 글자가 적은 페이지는 그림으로 렌더링해 이미지 벡터를 만든다
-SHORT_PAGE_WORDS = 5      # 그런 쪽도 단어가 이만큼 있으면 글 벡터를 함께 만든다
-REPEATED_LINE = 3         # 이만큼의 쪽에 되풀이되는 줄은 머리글·바닥글로 보고 그때 세지 않는다
+SHORT_PAGE_WORDS = 5      # 그런 쪽도 단어가 이만큼 있으면 글 벡터를 함께 만든다. 머리글과 바닥글의 단어는 세지 않는다
+EDGE = 0.15               # 머리글과 바닥글은 쪽의 맨 위나 맨 아래 이만큼(높이의 비율) 안에 있고
+NEARBY = 4                # 앞뒤 이만큼의 쪽에서 같은 자리에 되풀이된다 (홀수 쪽과 짝수 쪽이 따로인 책도 든다)
+REPEATED = 3              # 그 쪽까지 이만큼의 쪽에 있어야 되풀이다
 _DIGITS = re.compile(r"\d+")
 PAGE_TEXT_LIMIT = 4000    # 페이지 텍스트 임베딩에 쓰는 앞부분
 RENDER_PIXELS = 1400      # 렌더링한 페이지의 긴 변
@@ -47,6 +50,7 @@ MAX_DOCX_XML_BYTES = 128 * 1024 * 1024
 # docx와 한글 문서의 크기 제한. 열은 Word의 한도인 63개, 표에서 읽는 글은 MAX_TEXT_BYTES와 같은 수까지다(색인하는 양인 900만 자를 덮는다).
 MAX_TABLE_COLUMNS = 63
 MAX_TABLE_CHARS = 32 * 1024 * 1024
+BLOCK = 1 << 16           # 긴 글은 이만큼씩 나눠 다룬다
 MAX_REPEATED_CELL = 20    # 가로로 합친 칸은 이보다 길면 열마다 되풀이하지 않는다
 
 
@@ -60,6 +64,41 @@ class Stopped(Exception):
 
 class LeftOut(ExtractError):
     """읽을 수는 있지만 색인하지 않기로 한 파일(코드 색인: 바이너리, 생성·압축된 코드, 개인 키). failed가 아니라 skipped."""
+
+
+class Full(Exception):
+    """한도에 걸렸다: 지금까지 읽은 것으로 끝낸다."""
+
+
+class Budget:
+    """파일 하나를 읽는 일의 양. 되풀이하는 자리는 모두 여기를 지나고, 한도와 중지는 여기서만 본다.
+    시간이 아니라 양으로 센다: 긴 문서는 나눠 색인하느라 여러 번 읽는데, PC가 바쁘다고 읽을 때마다 다른 자리에서 잘리면 조각이 어긋난다."""
+
+    LOOK = 4096          # 이만큼 일할 때마다(10ms쯤) 중지를 본다
+
+    def __init__(self, work: int, cancelled: Callable[[], bool] = lambda: False):
+        self.left = work
+        self.cancelled = cancelled
+        self.next_look = work - self.LOOK
+
+    def spend(self, amount: int = 1) -> None:
+        """새로 읽는 일. 다 썼으면 Full."""
+        self.left -= amount
+        if self.left < self.next_look:
+            self._look()
+            if self.left <= 0:
+                raise Full
+
+    def owe(self, amount: int = 0) -> None:
+        """이미 읽은 것을 짜는 일. 읽은 것을 잃지 않게 다 썼어도 끝내고, 그다음 읽기가 멈춘다."""
+        self.left -= amount
+        if self.left < self.next_look:
+            self._look()
+
+    def _look(self) -> None:
+        self.next_look = max(0, self.left - self.LOOK)
+        if self.cancelled():
+            raise Stopped
 
 
 @contextmanager
@@ -82,7 +121,7 @@ def name_of(source: str | BinaryIO) -> str:
 
 def chunks(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP, limit: int = MAX_CHUNKS) -> list[str]:
     """~size자 조각, 조금씩 겹치고 공백에서 끊는다 (원본 Extractors.chunks와 같은 규칙)."""
-    clean = re.sub(r"[ \t ]+", " ", text)
+    clean = _one_space(text)
     clean = re.sub(r"\n\s*\n\s*\n+", "\n\n", clean).strip()
     out: list[str] = []
     start = 0
@@ -107,7 +146,22 @@ def chunks(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP, limi
     return out
 
 
-def table_lines(rows: list[list[str | None]]) -> list[str]:
+def _one_space(text: str) -> str:
+    """이어진 공백을 하나로. 공백이 수천만 개여도 그만큼의 글자 객체를 한꺼번에 만들지 않게, 공백이 아닌 글자 앞에서 나눠 한다."""
+    out, at = [], 0
+    while at < len(text):
+        cut = _NO_SPACE.search(text, at + BLOCK)
+        end = cut.start() if cut else len(text)
+        out.append(_SPACES.sub(" ", text[at:end]))
+        at = end
+    return "".join(out)
+
+
+_SPACES = re.compile(r"[ \t ]+")
+_NO_SPACE = re.compile(r"[^ \t ]")
+
+
+def table_lines(rows: list[list[str | None]], owe: Callable[[int], None] = lambda amount: None) -> list[str]:
     """표의 줄마다 한 줄. 빈 칸이 있는 표는 칸 사이에 |를 넣어, 글만 보고도 값이 어느 열인지 알게 한다: 탭은 chunks에서 이어진 공백
     하나가 되어 빈 칸이 사라진다. 빈 칸이 없는 표는 탭으로만 잇는다.
 
@@ -115,38 +169,63 @@ def table_lines(rows: list[list[str | None]]) -> list[str]:
         교통비 | | 삼만원
 
     칸은 글, ""(빈 칸), None(왼쪽 칸과 합친 칸), " "(윗줄의 긴 글과 합친 칸)이다. 글이 없는 줄은 빼고, 줄 끝의 이어진 빈 칸은 하나만
-    적는다. 가로로 합친 칸은 |를 넣는 표에서만, 짧은 것만 열마다 되풀이한다: 머리줄과 값은 짧고, 서식의 제목과 주소는 길다."""
-    rows = _columns([row for row in rows if any(map(_filled, row))])
+    적는다. 가로로 합친 칸은 |를 넣는 표에서만, 짧은 것만 열마다 되풀이한다: 머리줄과 값은 짧고, 서식의 제목과 주소는 길다.
+
+    칸의 수에 비례해 일한다: 한 줄에만 칸이 많은 표에서도 줄 수 × 열 수만큼 돌지 않는다. `owe`: 한 일을 적는 곳(Budget.owe)."""
+    rows = [row for row in rows if any(map(_filled, row))]
+    if any("" in row for row in rows):
+        rows = _columns(rows, owe)              # 빈 칸이 없으면 합칠 열도 없다
     if not any("" in row for row in rows):
-        return [_tidy("\t".join(filter(_filled, row))) for row in rows]
+        return [tidy_lines("\t".join(filter(_filled, row)), owe) for row in _counted(rows, owe)]
     out = []
-    for row in rows:
+    for row in _counted(rows, owe):
         end = len(row)
         while row[end - 1] is not None and not _filled(row[end - 1]):
             end -= 1
-        while end == len(row) and len(row) > 1 and row[-1] is None:       # 끝까지 합친 칸은 한 번만
-            row = row[:-1]
-            end -= 1
-        cells: list[str] = []
-        for cell in row[:end]:
-            if cell is None and cells and len(cells[-1]) <= MAX_REPEATED_CELL:
-                cell = cells[-1]
-            cells.append(cell if _filled(cell) else "")
-        out.append(_tidy("|".join(f" {cell} " if cell else " " for cell in cells) + ("|" if "" in row[end:] else "")))
+        if end == len(row):                     # 끝까지 합친 칸은 한 번만
+            while end > 1 and row[end - 1] is None:
+                end -= 1
+            row = row[:end]
+        lines: list[str] = []
+        line: list[str] = []                    # 지금 줄
+        said, last = False, ""                  # 지금 줄에 글이 있는가, 왼쪽 칸
+        for number, cell in enumerate(row[:end]):
+            if cell is None and number and len(last) <= MAX_REPEATED_CELL:
+                cell = last
+            last = cell if _filled(cell) else ""
+            if number:
+                line.append("|")
+            if last.startswith("\n"):           # 안쪽 표의 줄은 따로 둔다. 그 앞뒤에 |만 남으면 뺀다: 칸에 든 |는 글이므로 남긴다
+                if said:
+                    lines.append("".join(line))
+                lines.append(last)
+                line, said = [], False
+            else:
+                line.append(f" {last} " if last else " ")
+                said = said or bool(last)
+        if said:
+            lines.append("".join(line) + ("|" if "" in row[end:] else ""))
+        out.append(tidy_lines("\n".join(lines), owe))
     return out
+
+
+def _counted(rows: list[list[str | None]], owe: Callable[[int], None]) -> Iterator[list[str | None]]:
+    for row in rows:
+        owe(1 + (len(row) >> 3))
+        yield row
 
 
 def _filled(cell: str | None) -> bool:
     return bool(cell) and not cell.isspace()
 
 
-def _columns(rows: list[list[str | None]]) -> list[list[str | None]]:
+def _columns(rows: list[list[str | None]], owe: Callable[[int], None]) -> list[list[str | None]]:
     """나눌 까닭이 없는 이웃한 열을 하나로 합친다: 글이 없는 열, 다른 줄의 칸 너비 때문에만 갈라진 열. 어느 줄에서든 둘 다 글이 있거나,
     줄에 따라 글이 왼쪽에도 오른쪽에도 있으면 다른 열이다. 이렇게 해야 모양을 내려고 나눈 칸이 빈 칸으로 보이지 않는다."""
     width = max(map(len, rows), default=0)
     texts: list[set[int]] = [set() for _ in range(width)]         # 열 → 글이 있는 줄, 빈 칸이 있는 줄
     blanks: list[set[int]] = [set() for _ in range(width)]
-    for number, row in enumerate(rows):
+    for number, row in enumerate(_counted(rows, owe)):
         for i, cell in enumerate(row):
             if cell:
                 texts[i].add(number)
@@ -161,17 +240,37 @@ def _columns(rows: list[list[str | None]]) -> list[list[str | None]]:
             text, blank = texts[i], blanks[i]
         else:
             text |= texts[i]
-            blank = (blank | blanks[i]) - text
+            blank -= texts[i]
+            blank |= blanks[i] - text
+    stops = [*starts[1:], width]
     out = []
-    for row in rows:
-        parts = [row[start:stop] for start, stop in zip(starts, [*starts[1:], width]) if start < len(row)]
+    for row in _counted(rows, owe):
+        parts = [row[start:stop] for start, stop in zip(starts[:bisect_left(starts, len(row))], stops)]
         out.append([next(filter(_filled, part), "" if "" in part and part[0] is not None else part[0]) for part in parts])
     return out
 
 
-def _tidy(line: str) -> str:
-    """칸 안에 줄이 여럿이면 표의 한 줄도 여러 줄이 된다: 줄마다 앞뒤 공백을 떼고 글이 없는 줄은 뺀다."""
-    return "\n".join(part for part in map(str.strip, line.split("\n")) if part.strip("| "))
+_LOOSE = re.compile(r"(?:\A|\n)\s|\s(?:\n|\Z)")      # 앞뒤에 공백이 있는 줄, 빈 줄
+
+
+def tidy_lines(text: str, owe: Callable[[int], None] = lambda amount: None) -> str:
+    """줄마다 앞뒤 공백을 떼고 빈 줄은 뺀다. 아주 짧은 줄이 수천만 개여도 그만큼의 글자 객체를
+    한꺼번에 만들지 않게 BLOCK글자쯤씩 나눠 하고, 이미 다듬은 글(안쪽 표의 줄)은 나누지 않는다."""
+    text = text.strip()
+    if "\n" not in text:
+        return text
+    out, at = [], 0
+    while at < len(text):
+        end = text.find("\n", at + BLOCK)
+        end = len(text) if end < 0 else end
+        owe(1 + (end - at >> 6))
+        part = text[at:end]
+        if _LOOSE.search(part):
+            part = "\n".join(line for line in map(str.strip, part.split("\n")) if line)
+        if part:
+            out.append(part)
+        at = end + 1
+    return "\n".join(out)
 
 
 def read_text(source: str | BinaryIO) -> str:
@@ -202,7 +301,7 @@ def _decode(raw: bytes, cut: bool = False) -> str:
 
 
 class _HTMLText(HTMLParser):
-    """본문 글자만 모은다. script·style·head 안은 건너뛴다. 앞에서부터 한 번 훑으므로 닫는 태그가 없는 큰 파일도
+    """본문 글자만 모은다. script·style·template·head 안은 건너뛴다. 앞에서부터 한 번 훑으므로 닫는 태그가 없는 큰 파일도
     선형 시간이다 (전에 쓰던 정규식 `<script>.*?</script>`는 닫는 태그가 없으면 이차 시간이 걸렸다).
     </head>는 생략할 수 있다(HTML 표준): 브라우저처럼 head에 올 수 없는 태그나 글자가 나오면 거기부터 본문이다."""
 
@@ -217,13 +316,16 @@ class _HTMLText(HTMLParser):
         self.parts: list[str] = []
         self.head = False
         self.hidden: str | None = None         # 내용을 버리는 태그 안
-        self.nested = 0                        # 버리는 template 안에 겹친 template
+        # 열린 template마다 (그 앞까지의 parts 수, hidden): 닫힐 때 여기로 되돌린다. 닫지 않은 것이 나머지 본문을 모두 가리지는 않는다
+        self.templates: list[tuple[int, str | None]] = []
         self.drawing = 0
         last = {m[1].lower(): m.start() for m in _CLOSE.finditer(source)}
         # 태그마다 마지막으로 닫는 자리 (getpos와 같은 줄 번호와 칸)
         self.closes = {tag: (source.count("\n", 0, at) + 1, at - source.rfind("\n", 0, at) - 1) for tag, at in last.items()}
         self.feed(source)
         self.close()
+        if self.head:                          # 본문이 없다
+            self._end_head()
 
     def handle_startendtag(self, tag, attrs):
         """`<script/>`는 브라우저에서 닫힌 태그가 아니라 여는 태그다: 닫는 태그까지가 코드다. 뒤에 닫는 태그가 없으면 닫힌 것으로 본다
@@ -236,13 +338,14 @@ class _HTMLText(HTMLParser):
             super().handle_startendtag(tag, attrs)
 
     def handle_starttag(self, tag, attrs):
-        if self.head and (tag == "body" or tag not in self.HEAD and not self.hidden):
+        if self.head and not self._in_template() and (tag == "body" or tag not in self.HEAD and not self.hidden):
             self._end_head()
         self.drawing += tag in self.DRAWING
         if tag == "head":
             self.head = True
-        elif self.hidden == tag == "template":
-            self.nested += 1
+        elif tag == "template":
+            # shadowrootmode가 있으면 그 자리에 보이는 내용이다
+            self.templates.append((sys.maxsize if "shadowrootmode" in dict(attrs) else len(self.parts), self.hidden))
         elif tag in (self.IN_HEAD if self.head else self.SKIP):
             self.hidden = self.hidden or tag
         elif tag in self.BREAK:
@@ -252,11 +355,12 @@ class _HTMLText(HTMLParser):
         if tag in self.DRAWING:
             self.drawing = max(0, self.drawing - 1)
         if tag == self.hidden:
-            if self.nested:
-                self.nested -= 1
-            else:
-                self.hidden = None
-        elif tag == "head":
+            self.hidden = None
+        elif tag == "template":
+            if self.templates:
+                start, self.hidden = self.templates.pop()
+                del self.parts[start:]
+        elif tag == "head" and not self._in_template():
             self._end_head()
         elif tag in self.BREAK:
             self.parts.append("\n")
@@ -264,13 +368,20 @@ class _HTMLText(HTMLParser):
     def handle_data(self, data):
         if self.hidden:
             return
-        if self.head and data.strip():
+        if self.head and data.strip() and not self.templates:
             self.head = False
-        if not self.head:
+        if not self.head or self.templates:
             self.parts.append(data)
 
+    def _in_template(self) -> bool:
+        """뒤에서 닫히는 template 안인가."""
+        return bool(self.templates) and self.getpos() < self.closes.get("template", (0, 0))
+
     def _end_head(self) -> None:
-        self.head, self.hidden, self.nested = False, None, 0
+        self.head, self.hidden = False, None
+        if self.templates:             # head 안에서 닫지 않은 것
+            del self.parts[self.templates[0][0]:]
+            self.templates.clear()
 
 
 _CLOSE = re.compile(r"</(script|style|title|noscript|template)\b", re.IGNORECASE)
@@ -320,26 +431,35 @@ class Page:
     number: int              # 1부터
     text: str
     image_path: str | None   # 글자가 적어 렌더링했을 때
+    parts: tuple[list[str], list[str], list[str]] = ((), (), ())     # 맨 위, 가운데, 맨 아래의 줄 (_parts)
+    # 렌더링한 쪽만:
+    pictured: bool = False   # 그림이 쪽의 절반을 넘는다: 글자가 있어도 그림 속 글자를 함께 읽는다
+    own: str = ""            # 글로도 찾을 글 (_own_text)
 
 
 def pdf_pages(source: str | BinaryIO, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
               cancelled: Callable[[], bool] = lambda: False) -> tuple[list[Page], int, str | None]:
-    """페이지 `start`..`stop`(0부터, stop 미포함)의 (페이지들, 전체 페이지 수, 문서 제목). 긴 PDF는 나눠 읽는다.
-    `cancelled`가 참이면 다음 쪽 앞에서 Stopped."""
+    """페이지 `start`..`stop`(0부터, stop 미포함)의 (페이지들, 전체 페이지 수, 문서 제목). 긴 PDF는 나눠 읽는다. 어떻게 나누어도
+    같은 결과가 되게, 머리글을 가릴 때는 앞뒤의 쪽도 본다. `cancelled`가 참이면 다음 쪽 앞에서 Stopped."""
     with _open_pdf(source) as pdf:
         with PDFIUM:
             total = len(pdf)
             title = (pdf.get_metadata_dict().get("Title") or "").strip() or None
-        return list(_each_page(pdf, range(start, min(total, stop, MAX_PAGES)), cancelled,
-                               lambda page, index: _read_page(page, index, render_to))), total, title
-
-
-def pdf_repeated_lines(source: str | BinaryIO, cancelled: Callable[[], bool] = lambda: False) -> set[str]:
-    """PDF 전체에서 되풀이되는 줄(repeated_lines). 글자만 읽고 그리지 않는다."""
-    with _open_pdf(source) as pdf:
-        with PDFIUM:
-            total = len(pdf)
-        return repeated_lines(_each_page(pdf, range(min(total, MAX_PAGES)), cancelled, lambda page, _: _page_text(page)))
+        stop = min(total, stop, MAX_PAGES)
+        pages = []
+        for index in range(start, stop):
+            if cancelled():
+                raise Stopped
+            with PDFIUM, _page(pdf, index) as page:
+                pages.append(_read_page(page, index, render_to))
+        short = [page for page in pages if page.image_path is not None and page.text]
+        if short:
+            parts = {page.number: page.parts for page in pages}
+            for index in (*range(max(0, start - NEARBY), start), *range(stop, min(total, stop + NEARBY))):
+                parts[index + 1] = _parts_at(pdf, index)
+            for page in short:
+                page.own = _own_text(page, parts)
+        return pages, total, title
 
 
 @contextmanager
@@ -361,61 +481,107 @@ def _open_pdf(source: str | BinaryIO) -> Iterator:
             pdf.close()
 
 
-def _each_page(pdf, numbers: range, cancelled: Callable[[], bool], read: Callable) -> Iterator:
-    for index in numbers:
-        if cancelled():
-            raise Stopped
-        with PDFIUM:
-            page = pdf[index]
-            try:
-                found = read(page, index)
-            finally:
-                page.close()
-        yield found
+@contextmanager
+def _page(pdf, index: int) -> Iterator:
+    page = pdf[index]
+    try:
+        yield page
+    finally:
+        page.close()
 
 
-def _lines(text: str) -> list[str]:
-    return [" ".join(line.split()) for line in text.splitlines()]
+def _read_page(page, index: int, render_to: Path) -> Page:
+    with _letters(page) as letters:
+        found = Page(index + 1, letters.get_text_bounded().replace("\r\n", "\n").strip(), None, _parts(page, letters))
+    if len(found.text) < MIN_PAGE_TEXT:
+        width, height = page.get_size()
+        bitmap = page.render(scale=RENDER_PIXELS / max(width, height))
+        render_to.mkdir(parents=True, exist_ok=True)
+        found.image_path = str(render_to / f"page-{index + 1}.png")
+        bitmap.to_pil().convert("RGB").save(found.image_path)
+        bitmap.close()
+        found.pictured = _pictured(page)
+    return found
 
 
-def repeated_lines(texts: Iterable[str]) -> set[str]:
-    """PDF의 쪽마다의 글에서 머리글·바닥글로 볼 줄: REPEATED_LINE쪽 이상에 나온다. 숫자는 달라도 같은 줄로 보고 0으로 적는다.
-    문서 전체를 보아야 한다: 나눠 읽는 묶음만 보면 마지막 몇 쪽의 머리글은 되풀이되지 않는 것처럼 보인다."""
-    seen = Counter(key for text in texts for key in {_DIGITS.sub("0", line) for line in _lines(text)})
-    return {line for line, count in seen.items() if count >= REPEATED_LINE}
-
-
-def own_words(pages: list[Page], repeated: set[str]) -> dict[int, str]:
-    """그림으로 읽는 쪽(MIN_PAGE_TEXT보다 글자가 적은 쪽) 가운데 뜻으로도 찾을 글이 있는 것: 쪽 번호 → 글. 머리글·바닥글(`repeated`)을
-    빼고도 단어가 SHORT_PAGE_WORDS개는 있어야 한다: 쪽 번호나 머리글만인 쪽의 벡터는 아무 질문에나 걸린다."""
-    out = {}
-    for page in pages:
-        if page.image_path is not None:
-            text = "\n".join(line for line in _lines(page.text) if line and _DIGITS.sub("0", line) not in repeated)
-            if sum(any(ch.isalpha() for ch in word) for word in search_text.words(text)) >= SHORT_PAGE_WORDS:
-                out[page.number] = text
-    return out
-
-
-def _page_text(page) -> str:
+@contextmanager
+def _letters(page) -> Iterator:
     textpage = page.get_textpage()
     try:
-        return textpage.get_text_bounded().replace("\r\n", "\n").strip()
+        yield textpage
     finally:
         textpage.close()
 
 
-def _read_page(page, index: int, render_to: Path) -> Page:
-    text = _page_text(page)
-    image_path = None
-    if len(text) < MIN_PAGE_TEXT:
-        width, height = page.get_size()
-        bitmap = page.render(scale=RENDER_PIXELS / max(width, height))
-        render_to.mkdir(parents=True, exist_ok=True)
-        image_path = str(render_to / f"page-{index + 1}.png")
-        bitmap.to_pil().convert("RGB").save(image_path)
-        bitmap.close()
-    return Page(index + 1, text, image_path)
+def _parts(page, letters) -> tuple[list[str], list[str], list[str]]:
+    """쪽의 맨 위 EDGE 안, 가운데, 맨 아래 EDGE 안의 줄들. 쪽을 돌려서 보이는 PDF는 보이는 대로의 위아래다."""
+    left, bottom, right, top = page.get_bbox()
+    turned = page.get_rotation() % 180 != 0
+    low, high = (left, right) if turned else (bottom, top)
+    edge = EDGE * (high - low)
+    lines = [(box[0], box[2]) if turned else (box[1], box[3]) for box in map(letters.get_rect, range(letters.count_rects()))]
+
+    def between(at: float) -> float:
+        """`at`에서 가장 가까운, 줄을 자르지 않는 자리. 걸친 줄은 가운데가 있는 쪽의 것이다."""
+        across = [line for line in lines if line[0] < at < line[1] and line[1] - line[0] < edge]
+        start, end = min((line[0] for line in across), default=at), max((line[1] for line in across), default=at)
+        return start if at < (start + end) / 2 else end
+
+    places = low, between(low + edge), between(high - edge), high
+    found = []
+    for start, end in zip(places, places[1:]):
+        text = letters.get_text_bounded(*((start, bottom, end, top) if turned else (left, start, right, end)))
+        found.append([" ".join(line.split()) for line in text.splitlines() if line.strip()])
+    return tuple(found if page.get_rotation() in (90, 180) else found[::-1])
+
+
+def _parts_at(pdf, index: int) -> tuple[list[str], list[str], list[str]]:
+    """앞뒤 쪽의 _parts. 그 쪽이 깨졌어도 읽는 쪽은 그대로 읽는다."""
+    import pypdfium2 as pdfium
+
+    try:
+        with PDFIUM, _page(pdf, index) as page, _letters(page) as letters:
+            return _parts(page, letters)
+    except pdfium.PdfiumError:
+        return [], [], []
+
+
+def _own_text(page: Page, parts: dict[int, tuple[list[str], list[str], list[str]]]) -> str:
+    """글자가 적어 그림으로 읽는 쪽에서 뜻으로도 찾을 글. 머리글과 바닥글을 빼고도 단어가 SHORT_PAGE_WORDS개는 있어야 한다: 쪽 번호나
+    머리글만인 쪽의 벡터는 아무 질문에나 걸린다."""
+    near = [number for number in range(page.number - NEARBY, page.number + NEARBY + 1) if number in parts]
+
+    def repeated(line: str, place: int) -> bool:
+        return sum(any(_same_line(line, other, number - page.number) for other in parts[number][place]) for number in near) >= REPEATED
+
+    text = "\n".join(line for place in range(3) for line in page.parts[place] if place == 1 or not repeated(line, place))
+    return text if sum(any(ch.isalpha() for ch in word) for word in search_text.words(text)) >= SHORT_PAGE_WORDS else ""
+
+
+def _same_line(line: str, other: str, ahead: int) -> bool:
+    """`ahead`쪽 뒤의 줄과 같은가. 숫자는 쪽 번호처럼 그만큼 커진 것만 달라도 된다: 금액이나 수량이 다른 줄은 다른 줄이다."""
+    return line == other or _DIGITS.split(line) == _DIGITS.split(other) and all(
+        a == b or len(a) < 7 and len(b) < 7 and int(b) - int(a) == ahead
+        for a, b in zip(_DIGITS.findall(line), _DIGITS.findall(other)))
+
+
+def _pictured(page) -> bool:
+    """그림이 쪽의 절반을 넘는가. 스캔은 조각으로 나뉘기도 해서 넓이를 더한다."""
+    import pypdfium2 as pdfium
+
+    left, bottom, right, top = page.get_bbox()
+    covered = 0.0
+    try:
+        for part in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
+            size = 1.0
+            while part is not None:         # 묶음(Form XObject) 안의 그림은 묶음의 크기까지 곱한다
+                shape = part.get_matrix()
+                size *= abs(shape.a * shape.d - shape.b * shape.c)
+                part = part.container
+            covered += size
+    except pdfium.PdfiumError:
+        return False                        # 그림의 자리를 읽지 못해도 쪽은 읽는다
+    return covered > (right - left) * (top - bottom) / 2
 
 
 # 이미지

@@ -86,6 +86,15 @@ def test_html_with_a_closed_head_reads_as_before(tmp_path):
     ("<head><template><template/>속</template>숨김</template><p>본문", "본문"),
     ("<head><title/>숨김</title><p>본문", "본문"),
     ("<head><template><template>속</head><body>본문", "본문"),                      # 닫지 않은 것이 본문까지 가리지 않는다
+    ("<head><template><body>가림</body></template></head><p>본문", "본문"),         # 그 안의 body는 본문이 아니다
+    ("<head><template></head><p>가림</p><script>코드</script></template><p>본문", "본문"),
+    ("<body><template>가림<script>코드</script></template>본문", "본문"),           # 본문에서도 보이지 않는다
+    ("<p>앞<template><p>가림<template>속</template>가림</template>뒤</template>끝", "앞 뒤 끝"),
+    ("<p>앞<template>닫지 않음<p>본문", "앞 닫지 않음 본문"),
+    ("<head><template><noscript>가림</template><p>본문", "본문"),
+    ("<head><template>가림", ""),
+    ("<head><noscript><template>가림</template>가림</noscript><p>본문", "본문"),
+    ("<div><template shadowrootmode=open><p>보임</p></template>본문</div>", "보임 본문"),
     ("<head><script src='a.js'/><title>제목</title></head><p>본문", "본문"),       # 닫는 태그가 없으면 나머지를 버리지 않는다
     ("<p>앞<script>x</script><script/>뒤", "앞 뒤"),
     ("<p>앞<svg><style/><text>그림 속</text></svg>뒤<style>x</style>", "앞 그림 속 뒤"),       # SVG에서는 정말 닫힌 태그다
@@ -115,20 +124,12 @@ def test_pdf_text_pages(test_data, tmp_path):
     assert "SECTION 7. PETS" in pages[1].text
 
 
-def page(number, text, drawn=True):
-    return extractors.Page(number, text, f"page-{number}.png" if drawn else None)
-
-
-def test_short_page_has_words_of_its_own():
-    """쪽 번호와 되풀이되는 머리글만으로는 글이 아니다. 숫자만 다른 머리글은 같은 줄이고, 그런 줄은 글에서 뺀다."""
-    head = "주식회사 한빛상사 2026년 사업 보고서 대외비 {}쪽"
-    pages = [page(1, head.format(1) + "\n지하 주차장 바닥을 3월에 다시 칠합니다"), page(2, head.format(2)),
-             page(3, head.format(3) + "\n" + "긴 글 " * 100, drawn=False), page(4, "- 4 -"), page(5, ""), page(6, "목차")]
-    own_words = lambda pages: extractors.own_words(pages, extractors.repeated_lines(p.text for p in pages))  # noqa: E731
-    assert own_words(pages) == {1: "지하 주차장 바닥을 3월에 다시 칠합니다"}
-    assert own_words([page(1, "1234 5678 90 11 12 13 14 15\n16 17 18")]) == {}
-    two = [page(n, "이번 주 토요일 오전에 물이 나오지 않습니다") for n in (1, 2)]       # 같은 안내문 두 장은 머리글이 아니다
-    assert set(own_words(two)) == {1, 2}
+@pytest.mark.parametrize("text, own", [
+    ("지하 주차장 바닥을 3월에\n다시 칠합니다", "지하 주차장 바닥을 3월에\n다시 칠합니다"),
+    ("- 4 -", ""), ("", ""), ("목차", ""), ("1234 5678 90 11 12 13 14 15\n16 17 18", "")])
+def test_short_page_has_words_of_its_own(text, own):
+    """쪽 번호나 제목만으로는 글이 아니다. 머리글은 tests/test_pdf_pages.py에서 본다."""
+    assert extractors._own_text(extractors.Page(1, text, "page-1.png", ([], text.splitlines(), [])), {}) == own
 
 
 def test_pdf_scanned_page_is_rendered(test_data, tmp_path):

@@ -241,7 +241,8 @@ def test_pause_long_file_does_not_repeat_committed_chunks(qt, tmp_path):
         assert len(locations) == len(set(locations)) == embedder.calls
 
 
-def test_changed_long_file_after_pause_restarts_only_that_file(tmp_path):
+def test_long_file_changed_during_a_pause_is_read_afresh_by_the_next_index(tmp_path):
+    """쉬는 사이 긴 파일을 바꿨다: 이 색인에서 처음부터 되풀이하지 않고 다음 색인이 새 내용만 남긴다."""
     root = tmp_path / "chosen"
     root.mkdir()
     path = long_text(root / "book.txt", 45)
@@ -253,7 +254,9 @@ def test_changed_long_file_after_pause_restarts_only_that_file(tmp_path):
             if len(boundaries) == 2:
                 path.write_text("changed book with a single fresh section", encoding="utf-8")
 
-        Indexer(store, FakeEmbedder()).sync([root], checkpoint=checkpoint)
+        report = Indexer(store, FakeEmbedder()).sync([root], checkpoint=checkpoint)
+        assert report.results[str(path)].startswith("retry later") and [left.path for left in report.left] == [str(path)]
+        assert not Indexer(store, FakeEmbedder()).sync([root]).left
         assert store.db.execute("SELECT COUNT(*) FROM segments WHERE kind='chunk'").fetchone()[0] == 1
         assert store.db.execute("SELECT state FROM files").fetchone()[0] == "done"
 
