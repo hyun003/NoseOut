@@ -78,12 +78,20 @@ class TimeBar(QWidget):
         self.moments: list[Moment] = []
         self.duration = 0.0
         self.position = 0.0
-        self.setFixedHeight(look.STRIP_WIDE + 28)
+        self._fit()
         self.setMinimumWidth(120)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setAccessibleName("시간 막대")
         self.setMouseTracking(True)
         self._labels: list[tuple[QRect, int]] = []
+
+    def _fit(self) -> None:
+        self.setFixedHeight(look.STRIP_WIDE + 10 + look.px(18))      # 막대 아래에 시각 한 줄
+
+    def paint_with(self, colors: look.Look) -> None:
+        self.colors = colors
+        self._fit()
+        self.update()
 
     def show_moments(self, moments: list[Moment], duration: float) -> None:
         self.moments, self.duration, self.position = list(moments), duration, 0.0
@@ -137,7 +145,7 @@ class TimeBar(QWidget):
             width = metrics.horizontalAdvance(moment_label(self.moments[index], self.duration)) + 4
             left, right = bounds[index]
             x = min(max(0, (left + right - width) // 2), max(0, self.width() - width))
-            rect = QRect(x, self.strip().bottom() + 6, width, 18)
+            rect = QRect(x, self.strip().bottom() + 6, width, look.px(18))
             if not any(rect.adjusted(-6, 0, 6, 0).intersects(other) for other, _ in placed):
                 placed.append((rect, index))
         return placed
@@ -200,7 +208,7 @@ class PlayButton(QAbstractButton):
         ink = QColor(self.colors.ink)
         if self.hasFocus():
             painter.setPen(ink)
-            painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+            look.frame(painter, self.rect())
         if self.playing:
             painter.fillRect(QRect(6, 5, 4, 12), ink)
             painter.fillRect(QRect(12, 5, 4, 12), ink)
@@ -493,9 +501,9 @@ class MediaView(QWidget):
             self.go(to)
 
     def paint_with(self, colors: look.Look) -> None:
-        self.bar.colors = self.play_button.colors = colors
+        self.play_button.colors = colors
+        self.bar.paint_with(colors)
         self.sentences.paint_with(colors)
-        self.bar.update()
         self.play_button.update()
 
 
@@ -653,9 +661,11 @@ class Preview(QWidget):
         self.colors = colors
         self.media.paint_with(colors)
         self.path.setFont(look.font())
-        self.place.setFont(look.font())
+        self.place.setFont(look.font(look.SMALL))
+        self.message.setFont(look.font())
+        self.path._fit()
         self.code.setFont(look.code_font())
-        self.text.setFont(look.font(14))
+        self.text.setFont(look.font())
         if self.hit is not None and self.stack.currentWidget() in (self.text, self.code):
             self._mark(self.stack.currentWidget())
 

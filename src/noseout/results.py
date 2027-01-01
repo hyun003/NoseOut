@@ -96,8 +96,8 @@ def paint_strip(painter: QPainter, rect: QRect, moments: list[Moment], duration:
     """시간 막대: 나온 구간을 실제 길이로 칠하고, 짧은 구간도 보이게 최소 폭을 둔다."""
     painter.fillRect(rect, QColor(colors.chosen_strip if chosen else colors.strip))
     if colors.strip_edge:
-        painter.setPen(QColor(colors.chosen_ink if chosen else colors.strip_edge))
-        painter.drawRect(rect.adjusted(0, 0, -1, -1))
+        painter.setPen(QColor(colors.chosen_line if chosen else colors.strip_edge))
+        look.frame(painter, rect)
     for start, end in spans(moments, duration, rect.width()):
         painter.fillRect(QRect(rect.x() + start, rect.y(), end - start, rect.height()), QColor(colors.found))
 
@@ -182,7 +182,7 @@ class _Delegate(QStyledItemDelegate):
             painter.drawPixmap(rect.topLeft(), cover(row.thumb, rect.size(), ratio))
             return
         painter.setPen(QColor(colors.chosen_line if chosen else colors.line))
-        painter.drawRect(rect.adjusted(0, 0, -1, -1))
+        look.frame(painter, rect)
         painter.setPen(QColor(colors.chosen_ink if chosen else colors.sub))
         painter.setFont(look.font(look.SMALL))
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, row.badge)
@@ -191,7 +191,7 @@ class _Delegate(QStyledItemDelegate):
 class _ListDelegate(_Delegate):
     def sizeHint(self, _option, index):  # noqa: N802
         row = index.data(ROW)
-        return QSize(100, look.HEAD if index.data(INDEX) < 0 else look.ROW_SAID if row is not None and row.at else look.ROW)
+        return QSize(100, look.row_height(look.HEAD if index.data(INDEX) < 0 else look.ROW_SAID if row is not None and row.at else look.ROW))
 
     def paint(self, painter, option, index):
         row, number, colors = index.data(ROW), index.data(INDEX), self.view.colors
@@ -253,7 +253,7 @@ class _ListDelegate(_Delegate):
 
 class _TileDelegate(_Delegate):
     def sizeHint(self, _option, _index):  # noqa: N802
-        return QSize(*look.TILE)
+        return QSize(*look.tile())
 
     def paint(self, painter, option, index):
         row, colors = index.data(ROW), self.view.colors
@@ -273,14 +273,14 @@ class _TileDelegate(_Delegate):
             paint_strip(painter, QRect(picture.x(), picture.bottom() - look.STRIP // 2 + 1, width, look.STRIP // 2),
                         row.moments, row.duration, colors, chosen)
         name, line = look.font(bold=True), look.font(look.SMALL)
-        first = QRect(picture.x(), picture.bottom() + 5, width, 18)
+        first = QRect(picture.x(), picture.bottom() + 5, width, look.tile_line())
         painter.setFont(name)
         painter.setPen(QColor(colors.chosen_ink if chosen else colors.ink))
         painter.drawText(first, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                          QFontMetrics(name).elidedText(row.title, Qt.TextElideMode.ElideMiddle, width))
         painter.setFont(line)
         painter.setPen(QColor(colors.chosen_ink if chosen else colors.sub))
-        painter.drawText(first.translated(0, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+        painter.drawText(first.translated(0, look.tile_line()), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                          QFontMetrics(line).elidedText(row.right or row.badge, Qt.TextElideMode.ElideRight, width))
         painter.restore()
 
@@ -300,6 +300,7 @@ class ResultList(QListWidget):
         super().__init__()
         self.colors = look.LIGHT
         self.touched = False
+        self._scale = look.text_scale()
         self.note = ""            # 비었을 때 그 자리에 보일 안내
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -309,7 +310,7 @@ class ResultList(QListWidget):
             self.setViewMode(QListWidget.ViewMode.IconMode)
             self.setResizeMode(QListWidget.ResizeMode.Adjust)
             self.setMovement(QListWidget.Movement.Static)
-            self.setGridSize(QSize(*look.TILE))
+            self.setGridSize(QSize(*look.tile()))
         self.setItemDelegate(_TileDelegate(self) if tiles else _ListDelegate(self))
         self.itemClicked.connect(lambda item: item.data(INDEX) != HEAD and self.picked.emit())
 
@@ -343,6 +344,11 @@ class ResultList(QListWidget):
 
     def paint_with(self, colors: look.Look, touched: bool) -> None:
         self.colors, self.touched = colors, touched
+        if self._scale != look.text_scale():         # Windows의 텍스트 크기가 바뀌었다: 줄의 높이를 다시 잰다
+            self._scale = look.text_scale()
+            if self.viewMode() == QListWidget.ViewMode.IconMode:
+                self.setGridSize(QSize(*look.tile()))
+            self.scheduleDelayedItemsLayout()
         self.viewport().update()
 
     def keyPressEvent(self, event):  # noqa: N802

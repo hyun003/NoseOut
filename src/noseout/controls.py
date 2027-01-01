@@ -1,0 +1,519 @@
+"""설정 창과 첫 실행 창에서 함께 쓰는 것: 켬·끔 단추, 체크, 접는 '고급', 되돌리기 줄, 화면에 맞추기. 색과 크기는 모두 look.py에서 온다."""
+
+from __future__ import annotations
+
+from typing import Callable, Iterable
+
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QAccessible, QAccessibleEvent, QColor, QFontMetrics, QPainter, QPen
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLayout, QLayoutItem, QListWidget, QPushButton, QScrollArea, QSizePolicy,
+                               QVBoxLayout, QWidget)
+
+from . import look
+
+
+# 화면이 낮거나 배율이 높아도 창이 화면 안에 들어가게 한다: 내용은 스크롤하고 아래 단추는 늘 보인다
+
+
+class Page(QWidget):
+    """스크롤 안의 내용. 자리가 모자랄 때만 스크롤하도록 가장 작은 높이를 알린다(기본값은 목록을 다 펼친 높이다)."""
+
+    def heightForWidth(self, width: int) -> int:
+        return self.layout().minimumHeightForWidth(width) if self.layout().hasHeightForWidth() else -1
+
+    def guard_wheel(self) -> None:
+        """스크롤하다가 고르기 상자 위를 지나도 값이 바뀌지 않게 한다."""
+        for box in self.findChildren(QComboBox):
+            box.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Type.Wheel:
+            event.ignore()      # 스크롤이 받는다
+            return True
+        return super().eventFilter(watched, event)
+
+
+def scrolling(page: Page) -> QScrollArea:
+    area = QScrollArea()
+    area.setFrameShape(QScrollArea.Shape.NoFrame)
+    area.setWidgetResizable(True)
+    area.setWidget(page)
+    area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    area.viewport().setAutoFillBackground(False)
+    page.setAutoFillBackground(False)       # setWidget이 켠다: 창 바탕이 그대로 보이게
+    page.guard_wheel()
+    return area
+
+
+def fit_to_screen(window: QWidget, least: tuple[int, int] = (0, 0)) -> None:
+    """이미 띄운 창을 제목 표시줄과 테두리까지 작업 영역 안에 넣는다. `least`: 이보다 작게 줄이지 못한다(화면이 더 작으면 화면만큼)."""
+    handle = window.windowHandle()
+    if handle is None or window.windowState() != Qt.WindowState.WindowNoState:
+        return
+    area = window.screen().availableGeometry().marginsRemoved(handle.frameMargins())
+    if any(least):
+        window.setMinimumSize(min(look.px(least[0]), area.width()), min(look.px(least[1]), area.height()))
+    now = window.geometry()
+    width, height = min(now.width(), area.width()), min(now.height(), area.height())
+    x = min(max(now.x(), area.x()), area.x() + area.width() - width)
+    y = min(max(now.y(), area.y()), area.y() + area.height() - height)
+    if QRect(x, y, width, height) != now:
+        window.setGeometry(x, y, width, height)
+
+
+def say_changed(widget: QWidget) -> None:
+    """화면 읽기 프로그램에 이름이나 설명이 바뀌었다고 알린다."""
+    QAccessible.updateAccessibility(QAccessibleEvent(widget, QAccessible.Event.DescriptionChanged))
+
+
+class Check(QCheckBox):
+    """네모 체크. Qt의 체크 상자 그대로이고 그리는 것만 다르다: Space로 누르고, 화면 읽기 프로그램은 체크 여부를 읽는다."""
+
+    SIDE = 16
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)      # 긴 이름은 뒤를 줄인다
+
+    def _side(self) -> int:
+        return look.px(self.SIDE)
+
+    def _gap(self) -> int:
+        return 9 if self.text() else 0
+
+    def _mark_width(self) -> int:
+        return self._side()
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        metrics = QFontMetrics(look.font())
+        return QSize(self._mark_width() + self._gap() + metrics.horizontalAdvance(self.text()) + 8, max(self._side(), metrics.height()) + 8)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(min(self.sizeHint().width(), look.px(120)), self.sizeHint().height())
+
+    def hitButton(self, pos: QPoint) -> bool:  # noqa: N802
+        return self.rect().contains(pos)
+
+    def _inks(self) -> tuple[look.Look, QColor, QColor]:
+        colors = look.current()
+        return colors, QColor(colors.ink if self.isEnabled() else colors.off), QColor(colors.edge if self.isEnabled() else colors.off)
+
+    def _focus(self, painter: QPainter, ink: QColor) -> None:
+        if self.hasFocus():
+            painter.setPen(QPen(ink, 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            look.frame(painter, self.rect())
+
+    def _write(self, painter: QPainter, x: int, ink: QColor) -> None:
+        painter.setFont(look.font())
+        painter.setPen(ink)
+        room = QRect(x, 0, self.width() - x - 3, self.height())
+        painter.drawText(room, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                         QFontMetrics(look.font()).elidedText(self.text(), Qt.TextElideMode.ElideRight, room.width()))
+
+    def paintEvent(self, _event):  # noqa: N802
+        painter = QPainter(self)
+        colors, ink, edge = self._inks()
+        side = self._side()
+        box = QRect(4, (self.height() - side) // 2, side, side)
+        on = self.isChecked()
+        painter.fillRect(box, QColor((colors.chosen if self.isEnabled() else colors.off) if on else colors.ground))
+        painter.setPen(QPen(ink if self.underMouse() and self.isEnabled() else edge, 1))
+        look.frame(painter, box)
+        if on:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(QColor(colors.chosen_ink if self.isEnabled() else colors.ground), max(1.6, side / 9)))
+            painter.drawPolyline([QPoint(box.x() + round(side * a), box.y() + round(side * b)) for a, b in ((.24, .52), (.43, .70), (.77, .32))])
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        self._write(painter, 4 + side + self._gap(), ink)
+        self._focus(painter, ink)
+
+
+class Switch(Check):
+    """바로 적용되는 켬·끔. 색과 모양만으로 알리지 않고 '켬', '끔'을 함께 쓴다. 체크 상자와 똑같이 움직이고 읽힌다."""
+
+    def __init__(self, name: str = ""):
+        super().__init__()
+        self.setAccessibleName(name)
+        self.toggled.connect(self._tell)
+        self._tell(self.isChecked())
+
+    def _tell(self, on: bool) -> None:
+        self.setAccessibleDescription("켬" if on else "끔")
+        say_changed(self)
+
+    def _mark_width(self) -> int:
+        return self._side() * 2 + 2
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        metrics = QFontMetrics(look.font())
+        return QSize(self._mark_width() + 9 + metrics.horizontalAdvance("켬") + 12, max(self._side(), metrics.height()) + 8)
+
+    minimumSizeHint = sizeHint
+
+    def paintEvent(self, _event):  # noqa: N802
+        painter = QPainter(self)
+        colors, ink, edge = self._inks()
+        side, on = self._side(), self.isChecked()
+        track = QRect(4, (self.height() - side) // 2, self._mark_width(), side)
+        painter.fillRect(track, QColor((colors.chosen if self.isEnabled() else colors.off) if on else colors.ground))
+        painter.setPen(QPen(ink if self.underMouse() and self.isEnabled() else edge, 1))      # 바탕과 가까운 어두운 화면에서도 테두리로 보인다
+        look.frame(painter, track)
+        knob = QRect(track.right() - side + 4 if on else track.x() + 3, track.y() + 3, side - 6, side - 6)
+        painter.fillRect(knob, QColor(colors.chosen_ink if on and self.isEnabled() else colors.ground if on else ink.name()))
+        painter.setFont(look.font())
+        painter.setPen(ink)
+        painter.drawText(QRect(track.right() + 9, 0, self.width(), self.height()), Qt.AlignmentFlag.AlignVCenter, "켬" if on else "끔")
+        self._focus(painter, ink)
+
+
+class Link(QPushButton):
+    """글자뿐인 단추. 밑줄로 누를 수 있다는 것을 알린다."""
+
+    def __init__(self, text: str, name: str = ""):
+        super().__init__(text)
+        self.setObjectName("link")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAutoDefault(False)
+        if name:
+            self.setAccessibleName(name)
+
+
+def line() -> QFrame:
+    """구역 안의 줄 사이."""
+    out = QFrame()
+    out.setObjectName("line")
+    out.setFixedHeight(1)
+    return out
+
+
+def words(text: str = "", sub: bool = False, name: str = "") -> QLabel:
+    """여러 줄로 접히는 글."""
+    out = QLabel(text)
+    out.setWordWrap(True)
+    if sub:
+        out.setObjectName("sub")
+    if name:
+        out.setAccessibleName(name)
+    return out
+
+
+def heading(text: str) -> QLabel:
+    out = QLabel(text)
+    out.setObjectName("title")
+    return out
+
+
+class Fold(QWidget):
+    """가끔 쓰는 것을 접어 둔다. 처음에는 접혀 있다."""
+
+    opened = Signal(bool)
+
+    def __init__(self, title: str = "고급"):
+        super().__init__()
+        self._title = title
+        self.button = QPushButton()
+        self.button.setObjectName("fold")
+        self.button.setCheckable(True)
+        self.button.setAutoDefault(False)
+        self.button.toggled.connect(self._toggled)
+        self.body = QWidget()
+        self.inside = QVBoxLayout(self.body)
+        self.inside.setContentsMargins(0, 4, 0, 0)
+        self.inside.setSpacing(look.GAP)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        layout.addWidget(line())
+        layout.addWidget(self.button)
+        layout.addWidget(self.body)
+        self._toggled(False)
+
+    def _toggled(self, on: bool) -> None:
+        self.button.setText(f"{'−' if on else '+'}  {self._title}")
+        self.button.setAccessibleName(f"{self._title} {'접기' if on else '펼치기'}")
+        self.body.setVisible(on)
+        self.opened.emit(on)
+
+    def unfold(self) -> None:
+        self.button.setChecked(True)
+
+
+class UndoLine(QWidget):
+    """방금 뺀 것을 그 자리에서 되돌린다. 되돌릴 수 있는 것은 마지막으로 뺀 것 하나이고, 설정 창을 닫으면 없어진다."""
+
+    def __init__(self):
+        super().__init__()
+        self._undo: Callable[[], None] | None = None
+        self._after: QWidget | None = None
+        self.text = words()
+        self.button = QPushButton("되돌리기")
+        self.button.setAutoDefault(False)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.text, 1)
+        layout.addWidget(self.button)
+        self.button.clicked.connect(self._clicked)
+        self.hide()
+
+    def offer(self, text: str, undo: Callable[[], None], after: QWidget | None = None) -> None:
+        """`after`: 되돌리고 나서 키보드의 자리가 갈 곳."""
+        self._undo, self._after = undo, after
+        self.text.setText(text)
+        self.button.setAccessibleName(f"되돌리기: {text}")
+        self.button.show()
+        self.show()
+
+    def tell(self, text: str) -> None:
+        """되돌릴 것 없이 알리기만 한다."""
+        self._undo = None
+        self.text.setText(text)
+        self.button.hide()
+        self.show()
+
+    def drop(self) -> None:
+        self._undo = None
+        self.hide()
+
+    def _clicked(self) -> None:
+        undo, after = self._undo, self._after
+        self.drop()
+        if after is not None:
+            after.setFocus()
+        if undo is not None:
+            undo()
+
+
+class GoLine(QWidget):
+    """한 줄의 안내와 그 자리에서 누르는 단추들."""
+
+    def __init__(self, *buttons: QPushButton):
+        super().__init__()
+        self.text = words()
+        self.text.setTextFormat(Qt.TextFormat.PlainText)
+        layout = self.row = QVBoxLayout(self)
+        layout.setContentsMargins(look.PAD, 5, look.PAD - 4, 5)
+        layout.addLayout(Flow(self.text, *buttons, lead=230))
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+
+    def event(self, event) -> bool:
+        """글이 여러 줄이 되면 그만큼 자리를 지킨다: 창이 낮아도 글의 끝이 잘리지 않는다."""
+        done = super().event(event)
+        if event.type() in (event.Type.Resize, event.Type.LayoutRequest):
+            self.setMinimumHeight(self.layout().heightForWidth(self.width()))
+        return done
+
+
+class Pick(QComboBox):
+    """고르기 칸. 스타일시트를 걸면 화살표가 사라져 직접 그린다. 움직임과 읽히는 말은 Qt의 고르기 칸 그대로다."""
+
+    def __init__(self, name: str, choices: Iterable[tuple[str, object]] = ()):
+        super().__init__()
+        self.setAccessibleName(name)
+        for label, value in choices:
+            self.addItem(label, value)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        metrics = QFontMetrics(look.font())
+        widest = max((metrics.horizontalAdvance(self.itemText(i)) for i in range(self.count())), default=0)
+        return QSize(widest + look.px(8) + 34, metrics.height() + 12)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(min(self.sizeHint().width(), look.px(120)), self.sizeHint().height())
+
+    def paintEvent(self, _event):  # noqa: N802
+        painter, colors = QPainter(self), look.current()
+        ink = QColor(colors.ink if self.isEnabled() else colors.off)
+        painter.fillRect(self.rect(), QColor(colors.hover if self.underMouse() and self.isEnabled() else colors.ground))
+        painter.setPen(QPen(ink if self.hasFocus() else QColor(colors.edge if self.isEnabled() else colors.off), 1))
+        look.frame(painter, self.rect())
+        if self.hasFocus():
+            look.frame(painter, self.rect().adjusted(1, 1, -1, -1))
+        painter.setFont(look.font())
+        painter.setPen(ink)
+        room = self.rect().adjusted(9, 0, -24, 0)
+        painter.drawText(room, Qt.AlignmentFlag.AlignVCenter, QFontMetrics(look.font()).elidedText(self.currentText(), Qt.TextElideMode.ElideRight, room.width()))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        x, y = self.width() - 18, self.height() // 2 - 2
+        painter.drawPolyline([QPoint(x, y), QPoint(x + 4, y + 4), QPoint(x + 8, y)])
+
+
+class PathList(QListWidget):
+    """폴더나 파일의 목록. 든 만큼 높아지고 MOST줄이 넘으면 안에서 스크롤한다. 긴 경로는 가운데를 줄이고, 비었으면 그렇다고 쓴다."""
+
+    MOST = 6
+    remove = Signal()           # Delete 키
+
+    def __init__(self, name: str, nothing: str):
+        super().__init__()
+        self.setAccessibleName(name)
+        self.nothing = nothing
+        self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setUniformItemSizes(True)
+        for signal in (self.model().rowsInserted, self.model().rowsRemoved, self.model().modelReset):
+            signal.connect(self.fit)
+        self.fit()
+
+    def paths(self) -> list[str]:
+        return [self.item(i).text() for i in range(self.count())]
+
+    def show_paths(self, paths: Iterable[str]) -> None:
+        chosen = self.currentItem().text() if self.currentItem() is not None else None
+        self.clear()
+        for path in paths:
+            self.add(path)
+            if path == chosen:
+                self.setCurrentRow(self.count() - 1)
+
+    def add(self, path: str) -> None:
+        self.addItem(path)
+        self.item(self.count() - 1).setToolTip(path)
+
+    def fit(self, *_args) -> None:
+        row = max(self.sizeHintForRow(0), QFontMetrics(look.font()).height() + 8)
+        self.setFixedHeight(row * min(max(self.count(), 1), self.MOST) + 2)
+        self.setAccessibleDescription("" if self.count() else self.nothing)
+        self.viewport().update()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.fit()               # 보이기 전에는 스타일시트의 글자 크기와 간격을 모른다
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_Delete:
+            self.remove.emit()
+        else:
+            super().keyPressEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        if not self.count():
+            painter = QPainter(self.viewport())
+            painter.setFont(look.font())
+            painter.setPen(QColor(look.current().sub))
+            painter.drawText(self.viewport().rect().adjusted(6, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter, self.nothing)
+
+
+class Flow(QLayout):
+    """단추들을 왼쪽부터 놓고, 자리가 모자라면 다음 줄로 넘긴다(큰 글자, 좁은 창). `lead`가 있으면 첫째 것이 남는 폭을 모두 쓰고 나머지는 오른쪽에
+    붙는다. 그렇게 했을 때 첫째 것이 `lead`보다 좁아지면 첫째 것만 한 줄에 두고 나머지를 그 아래에 놓는다."""
+
+    def __init__(self, *items: QWidget, lead: int = 0):
+        super().__init__()
+        self._items: list[QLayoutItem] = []
+        self.lead = lead
+        self.setSpacing(8)
+        self.setContentsMargins(0, 0, 0, 0)
+        for item in items:
+            self.addWidget(item)
+
+    def addItem(self, item: QLayoutItem) -> None:  # noqa: N802
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, at: int) -> QLayoutItem | None:  # noqa: N802
+        return self._items[at] if 0 <= at < len(self._items) else None
+
+    def takeAt(self, at: int) -> QLayoutItem | None:  # noqa: N802
+        return self._items.pop(at) if 0 <= at < len(self._items) else None
+
+    def expandingDirections(self) -> Qt.Orientation:  # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._place(QRect(0, 0, width, 0), False)
+
+    def setGeometry(self, room: QRect) -> None:  # noqa: N802
+        super().setGeometry(room)
+        self._place(room, True)
+
+    def _shown(self) -> list[QLayoutItem]:
+        return [item for item in self._items if not item.isEmpty()]
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        hints = [item.sizeHint() for item in self._shown()]
+        return QSize(sum(hint.width() for hint in hints) + 8 * max(0, len(hints) - 1), max((hint.height() for hint in hints), default=0))
+
+    def minimumSize(self) -> QSize:  # noqa: N802
+        least = [item.minimumSize() for item in self._shown()]
+        return QSize(max((one.width() for one in least), default=0), max((one.height() for one in least), default=0))
+
+    def _place(self, room: QRect, move: bool) -> int:
+        items, y = self._shown(), room.y()
+        if self.lead and items:
+            first, rest = items[0], items[1:]
+            beside = sum(item.sizeHint().width() + 8 for item in rest)
+            left = room.width() - beside
+            together = not rest or left >= min(look.px(self.lead), first.sizeHint().width())
+            width = left if together else room.width()
+            tall = first.heightForWidth(width) if first.hasHeightForWidth() else first.sizeHint().height()
+            if together:
+                tall = max(tall, max((item.sizeHint().height() for item in rest), default=0))
+            if move:
+                first.setGeometry(QRect(room.x(), y, width, tall))
+            if together:
+                x = room.x() + left + 8
+                for item in rest:
+                    hint = item.sizeHint()
+                    if move:
+                        item.setGeometry(QRect(QPoint(x, y + (tall - hint.height()) // 2), hint))
+                    x += hint.width() + 8
+                return tall
+            y += tall + 6
+            items = rest
+        x, row = room.x(), 0
+        for item in items:
+            hint = item.sizeHint()
+            width = min(hint.width(), room.width())
+            if x > room.x() and x + width > room.x() + room.width():
+                x, y, row = room.x(), y + row + 6, 0
+            if move:
+                item.setGeometry(QRect(x, y, width, hint.height()))
+            x, row = x + width + 8, max(row, hint.height())
+        return y + row - room.y()
+
+
+class Row(QWidget):
+    """설정 한 줄: 왼쪽에 이름, 오른쪽에 고르는 것, 아래에 한 줄 설명과 안 된 까닭."""
+
+    def __init__(self, title: str, *controls: QWidget, note: QLabel | str = ""):
+        super().__init__()
+        self.title = words(title)
+        self.note = note if isinstance(note, QLabel) else words(note, sub=True)
+        self.note.setVisible(bool(self.note.text()))
+        self.problem = words()
+        self.problem.hide()
+        top = Flow(self.title, *controls, lead=150)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 7, 0, 7)
+        layout.setSpacing(3)
+        layout.addLayout(top)
+        layout.addWidget(self.note)
+        layout.addWidget(self.problem)
+
+    def say(self, text: str) -> None:
+        self.note.setText(text)
+        self.note.setVisible(bool(text))
+
+    def trouble(self, text: str | None) -> None:
+        """바꾸지 못했다. 값은 이미 되돌렸고, 까닭을 그 자리에 쓴다."""
+        self.problem.setText(text or "")
+        self.problem.setVisible(bool(text))
+
+
+def buttons(*items: QWidget) -> Flow:
+    return Flow(*items)
+
+
+def button(text: str, name: str = "") -> QPushButton:
+    out = QPushButton(text)
+    out.setAutoDefault(False)
+    if name:
+        out.setAccessibleName(name)
+    return out
