@@ -1,8 +1,8 @@
 """따로 받는 부품(FFmpeg, 받아쓰기 엔진과 모델): 목록, 상태, 확인, 꺼내서 제자리에 놓기. 내려받기는 fetch.py, 화면은 parts_panel.py.
 
 - 무엇을 어디서 받는지는 assets/parts.json에만 적는다. 받아쓰기 도우미와 설치 파일을 만드는 도구도 그 파일을 읽는다.
-- 받는 자리는 앱 폴더 바로 아래의 임시 폴더다. 이름은 `.ffmpeg-download-`나 `.transcribe-download-` 뒤에 받을 파일의 SHA-256
-  앞 32자다. 이름이 늘 같아 끊긴 곳부터 이어 받고, 제거 프로그램이 지우는 이름의 틀(installer/noseout.iss)과도 맞는다.
+- 받는 자리는 앱 폴더 바로 아래의 임시 폴더다(stash.py). 이름은 `.ffmpeg-download-`나 `.transcribe-download-` 뒤에 받을 파일의 SHA-256
+  앞 32자다. 그 이름의 폴더가 앱의 것인지 확인되지 않으면 그대로 두고, 앞 24자가 같은 새 이름을 쓴다. 앱이 만든 것이 확인된 파일만 이어 받거나 지운다.
 - 크기와 SHA-256이 모두 맞는 파일만, **비어 있는 자리에만** 놓는다. 그 자리에 내용이 다른 파일이 있으면 누구의 것인지 알 수 없으므로 바꾸거나 지우지
   않고 알린다. 확인한 뒤에 생긴 파일도 같다(_move). 폴더를 다른 곳으로 이어 두어도 이 규칙만으로 그곳의 파일이 그대로 남는다.
 - 그래서 새 버전의 부품은 경로가 달라야 한다(tests/test_parts.py가 parts.json을 확인한다).
@@ -21,12 +21,15 @@ import os
 import re
 import shutil
 import tarfile
+import tempfile
 import threading
 import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator
+
+from .stash import DOWNLOAD, IN_USE, Stash, is_link, number, single
 
 log = logging.getLogger("noseout")
 
@@ -52,11 +55,11 @@ class Stopped(Exception):
 
 
 class Trouble(Exception):
-    """받지 못한 까닭과 할 일(화면에 그대로 보이는 글). `kind`는 테스트와 로그용."""
+    """받지 못한 까닭과 할 일(화면에 그대로 보이는 글). `kind`는 테스트와 로그용. `folder`: 사용자가 열어 볼 폴더(화면의 [폴더 열기])."""
 
-    def __init__(self, kind: str, text: str):
+    def __init__(self, kind: str, text: str, folder: Path | None = None):
         super().__init__(text)
-        self.kind, self.text = kind, text
+        self.kind, self.text, self.folder = kind, text, folder
 
 
 @dataclass(frozen=True)
@@ -82,6 +85,7 @@ class Part:
     folder: str            # 앱 폴더에서 본 자리
     inside: str | None     # 압축 파일 안의 맨 위 폴더. None이면 받은 파일이 곧 부품이다
     temporary: str
+    begins: bytes          # 받을 파일의 처음 몇 바이트. 예전 버전이 받다 만 것을 알아본다
     license: str
     license_page: str
     license_file: str | None
@@ -102,7 +106,8 @@ class Part:
 def read_list(path: Path = LIST) -> dict[str, Part]:
     listed = json.loads(path.read_text(encoding="utf-8"))
     return {key: Part(key=key, name=p["name"], version=p["version"], url=p["url"], size=p["bytes"], sha256=p["sha256"],
-                      folder=p["folder"], inside=p["inside"], temporary=p["temporary"], license=p["license"],
+                      folder=p["folder"], inside=p["inside"], temporary=p["temporary"],
+                      begins=bytes.fromhex(p["begins"]), license=p["license"],
                       license_page=p["license_page"], license_file=p["license_file"], source=p["source"],
                       files=tuple(File(f["file"], f["bytes"], f["sha256"]) for f in p["files"]))
             for key, p in listed.items() if isinstance(p, dict)}
@@ -114,19 +119,20 @@ PARTS = read_list()
 # 상태와 확인
 
 
-_known: dict[str, tuple[tuple[int, int], bool]] = {}      # 경로 → (크기와 고친 시각, 내용이 맞았는가). 파일이 바뀌면 다시 본다
+_known: dict[str, tuple[tuple, bool]] = {}      # 경로 → (그 파일의 모습, 내용이 맞았는가). 파일이 바뀌면 다시 본다
 _known_lock = threading.Lock()
 
 
-def _stamp(path: Path) -> tuple[int, int] | None:
+def _stamp(path: Path) -> tuple | None:
+    """크기, 고친 시각, 파일의 번호와 만든 시각. 크기와 시각이 같은 다른 파일로 바꿔 놓아도 번호가 다르다."""
     try:
         about = os.stat(path)
     except OSError:
         return None
-    return about.st_size, about.st_mtime_ns
+    return about.st_size, about.st_mtime_ns, about.st_ino, getattr(about, "st_birthtime_ns", 0)
 
 
-def _remembered(path: Path, stamp: tuple[int, int]) -> bool | None:
+def _remembered(path: Path, stamp: tuple) -> bool | None:
     with _known_lock:
         seen = _known.get(os.path.normcase(path))
     return seen[1] if seen and seen[0] == stamp else None
@@ -148,20 +154,48 @@ def digest(path: Path, stop: Callable[[], object] = lambda: None) -> str:
     return sha.hexdigest()
 
 
-def intact(path: Path, file: File, stop: Callable[[], object] = lambda: None) -> bool:
-    """내용까지 확인한다. 한 번 확인한 파일은 크기와 고친 시각이 그대로면 다시 읽지 않는다."""
+RIGHT, OTHER, FOLDER, GONE, BUSY, DENIED, BLOCKED, UNREADABLE = "right", "other", "folder", "gone", "busy", "denied", "blocked", "unreadable"
+IN_USE_CODES, VIRUS_CODES = (32, 33), (225, 226)      # 공유 위반과 잠금 위반, 백신이 바이러스라고 막음
+
+
+def _code(error: OSError) -> int | None:
+    """Windows의 오류 번호. open()은 번호를 알려 주지 않으므로(C 런타임의 errno만 준다) 그 파일을 한 번 더 열어 물어본다."""
+    code = getattr(error, "winerror", None)
+    if code is None and os.name == "nt" and isinstance(error.filename, str) and os.path.isfile(error.filename):
+        try:
+            os.close(_open_unchangeable(error.filename, 0, shared=0x7))
+        except OSError as again:
+            return getattr(again, "winerror", None)
+    return code
+
+
+def examine(path: Path, file: File, stop: Callable[[], object] = lambda: None) -> str:
+    """내용까지 본다. RIGHT, 내용이 다름, 같은 이름의 폴더, 없음(끊긴 연결도), 다른 프로그램이 쓰는 중, 읽을 권한이 없음, 백신이 막음, 그 밖.
+    맞았던 파일은 그대로면 다시 읽지 않는다. 틀렸던 것은 고쳤을 수 있으므로 늘 다시 읽는다."""
+    if os.path.isdir(path):
+        return FOLDER
     stamp = _stamp(path)
-    if stamp is None or stamp[0] != file.size:
-        return False
-    if (seen := _remembered(path, stamp)) is not None:
-        return seen
+    if stamp is None:
+        return UNREADABLE if os.path.lexists(path) and not is_link(path) else GONE
+    if stamp[0] != file.size:
+        return OTHER
+    if _remembered(path, stamp):
+        return RIGHT
     try:
         right = digest(path, stop) == file.sha256
-    except OSError:                        # 백신이 막았거나 지금 읽을 수 없다: 맞다고 하지 않고, 다음에 다시 본다
-        return False
+    except FileNotFoundError:
+        return GONE
+    except OSError as error:               # 맞다고도 틀리다고도 하지 않고, 다음에 다시 본다
+        code = _code(error)
+        return BUSY if code in IN_USE_CODES else BLOCKED if code in VIRUS_CODES else DENIED if code == 5 else \
+            (BUSY if os.name == "nt" else DENIED) if isinstance(error, PermissionError) else UNREADABLE      # 다시 여니 열린다: 잠깐 쓰는 중이었다
     with _known_lock:
         _known[os.path.normcase(path)] = (stamp, right)
-    return right
+    return RIGHT if right else OTHER
+
+
+def intact(path: Path, file: File, stop: Callable[[], object] = lambda: None) -> bool:
+    return examine(path, file, stop) == RIGHT
 
 
 def strangers(part: Part, root: Path) -> list[str]:
@@ -232,7 +266,7 @@ def _hold(path: Path, file: File) -> bool:
         source = open(path, "rb", opener=_open_unchangeable)
     except OSError as error:
         log.warning("a received program could not be opened for checking")
-        if getattr(error, "winerror", None) in (32, 33) and key not in _taken:      # 공유 위반, 잠금 위반
+        if getattr(error, "winerror", None) in IN_USE_CODES and key not in _taken:
             _taken.add(key)
             _tell()
         return False
@@ -255,8 +289,8 @@ def _hold(path: Path, file: File) -> bool:
     return right
 
 
-def _open_unchangeable(path: str, flags: int) -> int:
-    """읽기로 열고, 닫을 때까지 다른 프로그램에는 읽기와 실행만 허락한다."""
+def _open_unchangeable(path: str, flags: int, shared: int = 0x1) -> int:
+    """읽기로 열고, 닫을 때까지 다른 프로그램에는 읽기와 실행만 허락한다(`shared`=FILE_SHARE_READ)."""
     if os.name != "nt":
         return os.open(path, flags)
     import ctypes
@@ -267,16 +301,33 @@ def _open_unchangeable(path: str, flags: int) -> int:
     k.CreateFileW.restype = wintypes.HANDLE
     k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
                               wintypes.HANDLE]
-    handle = k.CreateFileW(path, 0x80000000, 0x1, None, 3, 0x80, None)      # GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING
+    handle = k.CreateFileW(path, 0x80000000, shared, None, 3, 0x80, None)      # GENERIC_READ, OPEN_EXISTING
     if handle == wintypes.HANDLE(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
     return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT)
 
 
+def _names(part: Part, root: Path) -> Iterator[Path]:
+    """임시 폴더로 쓸 이름들: 늘 같은 이름 하나와, 그것을 쓸 수 없을 때의 새 이름들."""
+    yield part.stash(root)
+    while True:
+        yield root / f"{part.temporary}{part.sha256[:24]}{os.urandom(4).hex()}"
+
+
+def _stashes(part: Part, root: Path, deep: bool = False) -> list[Stash]:
+    """이 부품을 받던, 앱의 것이 확인된 임시 폴더. `deep`: 예전 버전이 꺼내 둔 파일까지 읽어 확인한다."""
+    start = f"{part.temporary}{part.sha256[:24]}"
+    try:
+        names = sorted(name for name in os.listdir(root) if name.startswith(start) and TEMPORARY.fullmatch(name))
+    except OSError:
+        return []
+    found = (Stash.find(root / name, part.sha256, lambda folder: _proven(folder, deep)) for name in names)
+    return [stash for stash in found if stash]
+
+
 def part_received(part: Part, root: Path) -> int:
-    """받다가 멈춘 양(바이트)."""
-    about = _stamp(part.stash(root) / "download")
-    return min(about[0], part.size) if about else 0
+    """받다가 멈춘 양(바이트). 이어 받을 수 있는 것만 센다."""
+    return min(max((stash.size(DOWNLOAD) for stash in _stashes(part, root) if stash.usable()), default=0), part.size)
 
 
 # 받기
@@ -293,56 +344,63 @@ def get(part: Part, root: Path, fetch: Callable, stop: Callable[[], object] = la
         discard(part, root)
         return
     if odd := strangers(part, root):
-        raise Trouble("strangers", f"받아쓰기 폴더에 이 앱의 것이 아닌 파일이 있어 쓸 수 없습니다: {', '.join(odd[:3])}. "
-                      f"{part.home(root)} 폴더에서 그 파일을 옮긴 뒤 다시 누르세요.")
+        raise _strangers(part, root, odd)
     _empty_places(part, root, stop)        # 놓을 수 없는 것은 받기 전에 알린다
     _sweep(root)
     try:
         with _alone(part, root) as stash:
             # 기다리는 사이에 다른 NoseOut이 받아 놓았을 수 있다
             if state(part, root, lambda path, file: intact(path, file, stop)) != READY:
-                download = stash / "download"
-                resumed = part_received(part, root) > 0
-                _receive(part, root, download, fetch, stop, say)
-                if resumed and digest(download, stop) != part.sha256:
-                    download.unlink()          # 이어 붙인 것이 틀렸다: 처음부터 한 번 더
-                    _receive(part, root, download, fetch, stop, say)
+                _receive(part, root, stash, fetch, stop, say)
                 say("checking", part.size)
-                _check(part, download, stop)
-                _put(part, root, stash, download, stop)
+                _check(part, stash, stop)
+                _put(part, root, stash, stop)
     except OSError as error:
         raise explain(error, root) from error
     discard(part, root)
 
 
-def _receive(part: Part, root: Path, download: Path, fetch: Callable, stop: Callable[[], object], say) -> None:
-    have = part_received(part, root)
+def _receive(part: Part, root: Path, stash: Stash, fetch: Callable, stop: Callable[[], object], say) -> None:
+    if not stash.owns(DOWNLOAD):
+        stash.create(DOWNLOAD).close()
+    with stash.held(DOWNLOAD) as download:       # 받는 동안 이 이름이 다른 파일이 되지 않는다
+        resumed = os.path.getsize(download) > 0
+        _fetch(part, root, download, fetch, stop, say)
+        if resumed and digest(download, stop) != part.sha256:
+            os.truncate(download, 0)             # 이어 붙인 것이 틀렸다: 처음부터 한 번 더
+            _fetch(part, root, download, fetch, stop, say)
+
+
+def _fetch(part: Part, root: Path, download: Path, fetch: Callable, stop: Callable[[], object], say) -> None:
+    size = os.path.getsize(download)
+    have = min(size, part.size)
     need = part.size - have + (part.unpacked if part.inside else 0) + SPARE
     free = shutil.disk_usage(root).free
     if free < need:
         raise _full(root, need - free)
-    if have < part.size or download.stat().st_size != part.size:
+    if size != part.size:
         say("receiving", have)
         fetch(part.url, download, part.size, stop, lambda received: say("receiving", received))
 
 
-def _check(part: Part, download: Path, stop: Callable[[], object]) -> None:
-    if download.stat().st_size != part.size or digest(download, stop) != part.sha256:
-        download.unlink()
+def _check(part: Part, stash: Stash, stop: Callable[[], object]) -> None:
+    download = stash.folder / DOWNLOAD
+    if os.path.getsize(download) != part.size or digest(download, stop) != part.sha256:
+        stash.remove(DOWNLOAD)
         log.warning("a downloaded part (%s) did not match the list and was deleted", part.key)
         raise Trouble("different", "받은 파일이 정해 둔 것과 달라 지웠습니다. 다시 누르세요. 되풀이되면 보안 프로그램이나 회사·학교의 "
                       "인터넷이 파일을 바꾸는 것일 수 있으니 다른 인터넷에서 받아 보세요.")
 
 
-def unpack(part: Part, archive: Path, into: Path, stop: Callable[[], object] = lambda: None) -> None:
-    """목록에 있는 파일만 꺼낸다. 하나라도 없거나 크기나 내용이 다르면 그만둔다."""
+def unpack(part: Part, archive: Path, create: Callable[[str], BinaryIO], stop: Callable[[], object] = lambda: None) -> None:
+    """목록에 있는 파일만 꺼낸다. `create(이름)`이 새 파일을 만든다. 하나라도 없거나 크기나 내용이 다르면 그만둔다."""
     wanted = {f"{part.inside}/{f.name}": f for f in part.files}
     try:
         if zipfile.is_zipfile(archive):
             with zipfile.ZipFile(archive) as packed:
                 for name, file in list(wanted.items()):
                     with packed.open(name) as source:
-                        _write(source, into / file.name, file, stop)
+                        _write(source, create(file.name), file, stop)
                     del wanted[name]
         else:
             with tarfile.open(archive, "r:gz") as packed:
@@ -350,7 +408,7 @@ def unpack(part: Part, archive: Path, into: Path, stop: Callable[[], object] = l
                     if stop():
                         raise Stopped
                     if (file := wanted.get(member.name)) and member.isreg():
-                        _write(packed.extractfile(member), into / file.name, file, stop)
+                        _write(packed.extractfile(member), create(file.name), file, stop)
                         del wanted[member.name]
     except (KeyError, zipfile.BadZipFile, tarfile.TarError, EOFError) as error:
         raise _odd_archive(part) from error
@@ -363,10 +421,9 @@ def _odd_archive(part: Part) -> Trouble:
     return Trouble("archive", "받은 파일에서 필요한 것을 꺼내지 못했습니다. NoseOut을 새 버전으로 바꾼 뒤 다시 해 보세요.")
 
 
-def _write(source: BinaryIO, target: Path, file: File, stop: Callable[[], object]) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
+def _write(source: BinaryIO, out: BinaryIO, file: File, stop: Callable[[], object]) -> None:
     sha, left = hashlib.sha256(), file.size
-    with source, open(target, "wb") as out:
+    with source, out:
         while block := source.read(min(BLOCK, left + 1)):
             if stop():
                 raise Stopped
@@ -386,57 +443,88 @@ def _settle(out: BinaryIO) -> None:
     os.fsync(out.fileno())
 
 
-def _empty_places(part: Part, root: Path, stop: Callable[[], object]) -> list[File]:
-    """아직 놓지 않은 파일. 그 자리에 앱이 받은 것이라고 확인되지 않은 것이 있으면 Trouble. 라이선스 글은 달라도 그대로 두고 넘어간다."""
-    empty, other = [], []
+def _places(part: Part, root: Path) -> Iterator[tuple[File, Path, Path | None]]:
+    """파일마다 놓을 자리와, 그리로 가는 길을 막은 것(폴더가 아닌 파일이나 끊긴 연결)."""
     for file in part.files:
-        for folder in reversed(Path(part.folder, file.name).parents):
-            if os.path.lexists(root / folder) and not os.path.isdir(root / folder):
-                raise _no_folder(root / folder)
-        target = part.home(root) / file.name
-        if not os.path.lexists(target):
+        above = [root / folder for folder in reversed(Path(part.folder, file.name).parents)]
+        yield file, part.home(root) / file.name, next((a for a in above if os.path.lexists(a) and not os.path.isdir(a)), None)
+
+
+def _empty_places(part: Part, root: Path, stop: Callable[[], object]) -> list[File]:
+    """아직 놓지 않은 파일. 그 자리에 앱이 받은 것이라고 확인되지 않은 것이 있으면 Trouble. 라이선스 글은 놓을 수 없으면 놓지 않고 넘어간다."""
+    empty, found = [], {}
+    for file, target, blocked in _places(part, root):
+        if blocked:
+            if file.opened:
+                raise _no_folder(blocked)
+        elif not os.path.lexists(target):
             empty.append(file)
-        elif file.opened and not intact(target, file, stop):
-            stamp = _stamp(target)
-            if stamp and stamp[0] == file.size and _remembered(target, stamp) is None:
-                raise Trouble("in use", f"다른 프로그램이 쓰고 있어 {target.name} 파일을 확인하지 못했습니다. 잠시 뒤 다시 누르세요.")
-            other.append(target)
-    if other:
-        raise _not_ours(other)
+        elif file.opened and (seen := examine(target, file, stop)) != RIGHT:
+            found.setdefault(seen, []).append(target)
+    if found:
+        raise _in_the_way(found)
     return empty
 
 
-def _put(part: Part, root: Path, stash: Path, download: Path, stop: Callable[[], object]) -> None:
+def in_the_way(part: Part, root: Path) -> Trouble | None:
+    """[다시 받기]를 누르기 전에 사용자가 먼저 치워야 하는 것. 파일을 읽지 않으므로 화면에서 불러도 된다."""
+    if odd := strangers(part, root):
+        return _strangers(part, root, odd)
+    found = {}
+    for file, target, blocked in _places(part, root):
+        if file.opened and blocked:
+            return _no_folder(blocked)
+        if file.opened and os.path.lexists(target) and not (os.path.isfile(target) and _looks_right(target, file)):
+            found.setdefault(FOLDER if os.path.isdir(target) else OTHER if os.path.exists(target) else GONE, []).append(target)
+    return _in_the_way(found) if found else None
+
+
+def _put(part: Part, root: Path, stash: Stash, stop: Callable[[], object]) -> None:
     """확인한 파일을 빈 자리에 놓는다. 같은 드라이브면 이름만 바뀐다. 이미 있는 파일은 온전한 것도 아닌 것도 건드리지 않는다."""
-    home, made = part.home(root), stash / "files"
+    home, download = part.home(root), stash.folder / DOWNLOAD
     if part.inside:
-        if made.exists():                  # 지난번에 꺼내다 멈췄다
-            shutil.rmtree(made)
+        for top in {name.split("/")[0] for name in stash.made if "/" in name and not name.startswith("..")}:
+            stash.remove_under(top)        # 지난번에 꺼내다 멈췄다
+        made = stash.folder_for("files")
         try:
-            unpack(part, download, made, stop)
+            unpack(part, download, lambda name: stash.create(f"{made}/{name}"), stop)
         except BaseException:
-            shutil.rmtree(made, ignore_errors=True)      # 공간이 모자라 멈췄을 수 있다
+            with contextlib.suppress(OSError):
+                stash.remove_under(made)   # 공간이 모자라 멈췄을 수 있다
             raise
     else:
         with open(download, "r+b") as received:
             _settle(received)
     empty = _empty_places(part, root, stop)
     home.parent.mkdir(parents=True, exist_ok=True)
-    if not (part.inside and _move(made, home, stop)):
+    if not (part.inside and _move(stash, made, home, stop)):
         for file in empty:
-            target = home / file.name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if not _move(made / file.name if part.inside else download, target, stop) and file.opened:
-                raise _not_ours([target])
+            try:
+                target = home / file.name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                there = not _move(stash, f"{made}/{file.name}" if part.inside else DOWNLOAD, target, stop, None if file.opened else 0)
+            except (OSError, Trouble):
+                if file.opened:
+                    raise
+                log.info("a license text was not put in place")
+                continue
+            if there and file.opened:
+                raise _in_the_way({FOLDER if target.is_dir() else OTHER: [target]})
     # 옮긴 자리에서 한 번 더 읽는다: 백신이 여는 순간 막거나 치우면 여기서 드러난다
-    if state(part, root, lambda path, file: intact(path, file, stop)) != READY:
-        raise _blocked()
+    found: dict[str, list[Path]] = {}
+    for file in part.files:
+        if file.opened and (seen := examine(home / file.name, file, stop)) != RIGHT:
+            found.setdefault(seen, []).append(home / file.name)
+    if found:
+        raise _vanished(found[GONE]) if GONE in found else _in_the_way(found)
+    if odd := strangers(part, root):
+        raise _strangers(part, root, odd)
 
 
-def _move(source: Path, target: Path, stop: Callable[[], object]) -> bool:
+def _move(stash: Stash, name: str, target: Path, stop: Callable[[], object], patience: float | None = None) -> bool:
     """빈 자리로 옮긴다. 그 이름이 이미 있으면 False. Windows의 rename은 이름이 있으면 실패하므로, 확인한 뒤에 생긴 것도 덮어쓰지 않는다.
     백신은 방금 만든 프로그램을 몇 초 동안 잡고 있곤 한다. PATIENCE초까지 다시 해 본다."""
-    until = time.monotonic() + PATIENCE
+    source, until = stash.folder / name, time.monotonic() + (PATIENCE if patience is None else patience)
     while True:
         try:
             os.rename(source, target)
@@ -444,72 +532,107 @@ def _move(source: Path, target: Path, stop: Callable[[], object]) -> bool:
         except FileExistsError:
             return False
         except PermissionError as error:
-            if getattr(error, "winerror", None) in (225, 226) or not source.exists() or time.monotonic() > until:
-                raise _blocked() from error
+            if getattr(error, "winerror", None) in VIRUS_CODES:
+                raise _blocked(source) from error
+            if not source.exists():
+                raise _vanished([target]) from error
+            if time.monotonic() > until:
+                raise _held_by_someone(target, getattr(error, "winerror", None)) from error
         except FileNotFoundError as error:
-            raise _blocked() from error
+            raise _vanished([target]) from error
         except OSError as error:
             if error.errno != errno.EXDEV and getattr(error, "winerror", None) != 17:
                 raise
-            return source.is_file() and _copy(source, target, stop)      # 폴더면 부른 쪽이 파일마다 다시 부른다
+            return source.is_file() and _copy(stash, source, target, stop, patience)      # 폴더면 부른 쪽이 파일마다 다시 부른다
         if stop():
             raise Stopped
         time.sleep(0.25)
 
 
-def _copy(source: Path, target: Path, stop: Callable[[], object]) -> bool:
-    """다른 드라이브로 이어 둔 폴더에 놓는다. 이름만 바꿔 옮길 수 없으므로 옆에 임시 이름으로 다 쓴 뒤 이름을 바꾼다."""
-    temporary = target.with_name(f"{target.name}.noseout-part")
-    if os.path.lexists(temporary):         # 지난번에 쓰다 꺼졌으면 받은 것의 앞부분이다
-        if _is_link(temporary) or not _begins(source, temporary):
-            raise _not_ours([temporary])
-        temporary.unlink()
-    out = open(temporary, "xb")
+def _copy(stash: Stash, source: Path, target: Path, stop: Callable[[], object], patience: float | None) -> bool:
+    """다른 드라이브로 이어 둔 폴더에 놓는다. 이름만 바꿔 옮길 수 없으므로 옆에 새 임시 이름으로 다 쓴 뒤 이름을 바꾼다.
+    임시 파일도 기록해 두므로 여기서 꺼지면 다음에 받거나 취소할 때 지운다."""
+    temporary = stash.beside(target)
     try:
-        with out, open(source, "rb") as received:
+        with stash.create(temporary) as out, open(source, "rb") as received:
             while block := received.read(BLOCK):
                 if stop():
                     raise Stopped
                 out.write(block)
             _settle(out)
-        return _move(temporary, target, stop)
+        return _move(stash, temporary, target, stop, patience)
     except OSError as error:
         if (trouble := explain(error, Path(os.path.realpath(target.parent)))).kind == "full":
             raise trouble from error
         raise
     finally:
         with contextlib.suppress(OSError):
-            temporary.unlink(missing_ok=True)
+            stash.remove(temporary)        # 이름을 바꾼 뒤에 같은 이름으로 생긴 것은 다른 파일이라 남는다
 
 
-def _begins(whole: Path, part: Path) -> bool:
-    """`part`의 내용이 `whole`의 앞부분인가."""
-    with open(whole, "rb") as source, open(part, "rb") as piece:
-        while block := piece.read(BLOCK):
-            if source.read(len(block)) != block:
-                return False
-    return True
+# 까닭과 할 일. 확인한 것만 말하고, 모르면 모른다고 한다
 
 
-def _is_link(path: Path) -> bool:
-    return os.path.islink(path) or os.path.isjunction(path)
+def _listed(files: list[Path]) -> str:
+    return ", ".join(f.name for f in files[:3]) + (f" 외 {len(files) - 3}개" if len(files) > 3 else "")
 
 
-def _not_ours(files: list[Path]) -> Trouble:
-    log.warning("%d file(s) in the place of a part are not what the app received and were left alone", len(files))
-    names = ", ".join(f.name for f in files[:3]) + (f" 외 {len(files) - 3}개" if len(files) > 3 else "")
-    return Trouble("not ours", f"NoseOut이 받은 것과 내용이 다른 파일이 있어 바꾸지 않고 멈췄습니다: {names}. {files[0].parent} 폴더를 열어, "
-                   "필요한 파일이면 다른 곳으로 옮기고 필요 없으면 지운 뒤 다시 누르세요.")
+def _in_the_way(found: dict[str, list[Path]]) -> Trouble:
+    """부품을 놓을 자리에 있는, 그대로 쓸 수 없는 것."""
+    log.warning("places of a part are taken: %s", {seen: len(files) for seen, files in found.items()})
+    for seen in (FOLDER, OTHER, GONE, BLOCKED, DENIED, BUSY, UNREADABLE):
+        if files := found.get(seen):
+            break
+    names, folder = _listed(files), files[0].parent
+    if seen == FOLDER:
+        return Trouble("folder in place", f"부품을 둘 자리에 이름이 같은 폴더가 있습니다: {names}. {folder} 폴더를 열어 그 폴더를 다른 곳으로 옮기거나 "
+                       "이름을 바꾼 뒤 다시 누르세요.", folder)
+    if seen == OTHER:
+        return Trouble("not ours", f"부품을 둘 자리에 내용이 다른 파일이 있습니다: {names}. NoseOut은 이 파일을 바꾸거나 지우지 않습니다. "
+                       f"{folder} 폴더를 열어, 필요한 파일이면 다른 곳으로 옮기고 필요 없으면 지운 뒤 다시 누르세요.", folder)
+    if seen == BLOCKED:
+        return _blocked(files[0])
+    if seen == GONE:
+        return Trouble("broken link", f"부품을 둘 자리에 끊긴 연결이 있습니다: {names}. {folder} 폴더를 열어 그 연결을 지우거나 옮긴 뒤 다시 누르세요.", folder)
+    if seen == BUSY:
+        return Trouble("in use", f"다른 프로그램이 쓰고 있어 {names} 파일을 확인하지 못했습니다. 그 프로그램을 닫거나 잠시 기다린 뒤 다시 누르세요. "
+                       f"파일이 있는 곳: {folder}", folder)
+    if seen == DENIED:
+        return Trouble("denied", f"{names} 파일을 읽을 권한이 없습니다. {folder} 폴더를 열어 그 파일을 다른 곳으로 옮기거나 지운 뒤 다시 누르세요. "
+                       "옮길 수도 없으면 이 PC를 관리하는 사람에게 물어보세요.", folder)
+    return Trouble("unreadable", f"{names} 파일을 읽지 못했습니다. {folder} 폴더를 열어 그 파일을 다른 곳으로 옮긴 뒤 다시 누르세요. "
+                   "되풀이되면 드라이브에 문제가 있을 수 있습니다.", folder)
+
+
+def _strangers(part: Part, root: Path, odd: list[str]) -> Trouble:
+    return Trouble("strangers", f"받아쓰기 폴더에 이 앱의 것이 아닌 파일이 있어 쓸 수 없습니다: {', '.join(odd[:3])}. "
+                   f"{part.home(root)} 폴더를 열어 그 파일을 다른 곳으로 옮긴 뒤 다시 누르세요.", part.home(root))
 
 
 def _no_folder(folder: Path) -> Trouble:
-    return Trouble("folder", f"부품을 둘 폴더를 열 수 없습니다: {folder}. 다른 곳으로 연결해 둔 폴더이면 그 드라이브가 꽂혀 있는지 확인하고, "
-                   "아니면 그 이름의 파일이나 연결을 다른 곳으로 옮긴 뒤 다시 누르세요.")
+    if is_link(folder):
+        return Trouble("folder", f"부품을 둘 폴더가 다른 곳으로 연결되어 있는데 그곳을 열 수 없습니다: {folder}. 그 드라이브가 꽂혀 있는지 확인하고, "
+                       "이제 쓰지 않는 연결이면 지운 뒤 다시 누르세요.", folder.parent)
+    return Trouble("folder", f"부품을 둘 폴더의 자리에 이름이 같은 파일이 있습니다: {folder}. 그 파일을 다른 곳으로 옮긴 뒤 다시 누르세요.", folder.parent)
 
 
-def _blocked() -> Trouble:
-    return Trouble("blocked", "받은 파일을 백신이 막은 것 같습니다. 백신의 검사 기록에서 NoseOut 폴더의 파일을 허용한 뒤 다시 누르세요. "
-                   "배포처가 올린 것과 같은 파일인지는 확인했습니다.")
+def _blocked(path: Path) -> Trouble:
+    return Trouble("blocked", "백신이 받은 파일을 위험한 것으로 보고 막았습니다(Windows가 그렇게 알렸습니다). 배포처가 올린 것과 같은 파일인지는 "
+                   "확인했습니다. 백신의 검사 기록에서 이 파일을 허용한 뒤 다시 누르세요. "
+                   f"파일이 있던 곳: {path.parent}", path.parent)
+
+
+def _vanished(files: list[Path]) -> Trouble:
+    return Trouble("vanished", f"받은 파일이 사라졌습니다: {_listed(files)}. NoseOut은 지우지 않았습니다. 백신의 검사 기록에 이 파일이 있으면 허용하고, "
+                   "없으면 그대로 다시 누르세요.")
+
+
+def _held_by_someone(target: Path, code: int | None) -> Trouble:
+    if code in IN_USE_CODES:
+        return Trouble("in use", f"다른 프로그램이 방금 받은 파일을 쓰고 있어 제자리에 놓지 못했습니다: {target.name}. 잠시 기다린 뒤 다시 누르세요. "
+                       "받은 것은 남아 있습니다.")
+    return Trouble("held", f"Windows가 방금 받은 파일을 제자리에 놓지 못하게 했습니다: {target}. 그 폴더를 열어 둔 프로그램이 있으면 닫고 다시 누르세요. "
+                   "되풀이되면 Windows를 다시 시작한 뒤 해 보세요.", target.parent)
 
 
 def _full(root: Path, lacking: int) -> Trouble:
@@ -517,17 +640,37 @@ def _full(root: Path, lacking: int) -> Trouble:
     return Trouble("full", f"{root.anchor} 드라이브에 공간이 {megabytes:,}MB 모자랍니다. 비운 뒤 다시 누르세요.")
 
 
+def _writable(folder: Path) -> bool:
+    try:
+        with tempfile.TemporaryFile(dir=folder):
+            return True
+    except OSError:
+        return False
+
+
 def explain(error: OSError, root: Path) -> Trouble:
     """파일을 쓰거나 옮기다 난 오류."""
-    code = getattr(error, "winerror", None)
+    code = _code(error)
     log.warning("could not put a part in place: %s (%s)", type(error).__name__, code or error.errno)
+    path = Path(error.filename) if isinstance(error.filename, str) and error.filename else root
     if error.errno == errno.ENOSPC or code in (39, 112):
         return Trouble("full", f"{root.anchor} 드라이브에 공간이 모자랍니다. 비운 뒤 다시 누르세요.")
-    if code in (225, 226):
-        return _blocked()
-    if isinstance(error, PermissionError) or error.errno == errno.EROFS:
-        return Trouble("not writable", f"NoseOut 폴더({root})에 쓸 수 없습니다. NoseOut 폴더를 문서 폴더처럼 쓸 수 있는 곳으로 옮기거나, "
-                       "설치 파일로 설치한 뒤 다시 누르세요.")
+    if code in VIRUS_CODES:
+        return _blocked(path)
+    if code == 19 or error.errno == errno.EROFS:
+        return Trouble("read only", f"{root.anchor} 드라이브가 쓰기 금지로 되어 있습니다. 쓰기 금지를 풀거나 NoseOut 폴더를 다른 드라이브로 옮긴 뒤 다시 누르세요.",
+                       root)
+    if code in IN_USE_CODES:
+        return Trouble("in use", f"다른 프로그램이 {path.name} 파일을 쓰고 있습니다. 그 프로그램을 닫거나 잠시 기다린 뒤 다시 누르세요.")
+    if isinstance(error, PermissionError):
+        place = next((p for p in path.parents if p.is_dir()), root)
+        if place == root or root not in place.parents or not _writable(root):
+            return Trouble("not writable", f"NoseOut 폴더({root})에 쓸 수 없습니다. NoseOut 폴더를 문서 폴더처럼 쓸 수 있는 곳으로 옮기거나, "
+                           "설치 파일로 설치한 뒤 다시 누르세요.", root)
+        return Trouble("not writable", f"이 폴더에 쓸 권한이 없습니다: {place}. 그 폴더를 다른 곳으로 옮기거나 이름을 바꾼 뒤 다시 누르세요. 새 폴더를 만들어 받습니다.",
+                       place.parent)
+    if isinstance(error, FileNotFoundError):
+        return _vanished([path])
     return Trouble("files", "받은 파일을 저장하지 못했습니다. 드라이브를 확인하고 다시 누르세요.")
 
 
@@ -535,68 +678,86 @@ def explain(error: OSError, root: Path) -> Trouble:
 
 
 @contextlib.contextmanager
-def _alone(part: Part, root: Path) -> Iterator[Path]:
-    """임시 폴더를 혼자 쓴다. 같은 앱 폴더에서 NoseOut을 두 개 켤 수 있다(설정 폴더가 다를 때). 잠금은 앱이 죽으면 Windows가 푼다."""
-    stash = part.stash(root)
-    if _is_link(stash) or stash.exists() and not stash.is_dir():
-        raise _no_folder(stash)
-    stash.mkdir(parents=True, exist_ok=True)
-    with open(stash / "in-use", "ab") as handle:
-        if not _lock(handle):
-            raise Trouble("another", "다른 NoseOut이 같은 것을 받고 있습니다. 끝난 뒤 다시 누르세요.")
-        # 이어 둔 곳에 쓰지 않는다. 파일을 하나 열어 둔 동안에는 이 폴더를 연결로 바꿀 수 없다
-        for path in (stash, stash / "in-use", stash / "download", stash / "files"):
-            if _is_link(path):
-                raise _no_folder(path)
+def _alone(part: Part, root: Path) -> Iterator[Stash]:
+    """임시 폴더를 혼자 쓴다. 같은 앱 폴더에서 NoseOut을 두 개 켤 수 있다(설정 폴더가 다를 때)."""
+    stash = max((found for found in _stashes(part, root, deep=True) if found.usable()), key=lambda found: found.size(DOWNLOAD), default=None)
+    if stash and not stash.open(part.sha256):
+        raise Trouble("another", "다른 NoseOut이 같은 것을 받고 있습니다. 끝난 뒤 다시 누르세요.")
+    stash = stash or Stash.make(_names(part, root), part.sha256)
+    try:
         yield stash
-
-
-def _lock(handle: BinaryIO) -> bool:
-    if os.name != "nt":
-        return True
-    import msvcrt
-
-    for _ in range(10):                    # 강제로 끝난 앱의 잠금은 조금 뒤에 풀린다
-        try:
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            return True
-        except OSError:
-            time.sleep(0.1)
-    return False
+    finally:
+        stash.close()
 
 
 def discard(part: Part, root: Path) -> None:
     """받던 것을 버린다. 다른 NoseOut이 쓰는 중이면 그대로 둔다."""
-    _remove(part.stash(root))
+    for stash in _stashes(part, root, deep=True):
+        _clear(stash, part.sha256)
 
 
-# 임시 폴더에 앱이 만드는 이름. 뒤의 넷은 0.1.0까지 있던 받기 스크립트가 만들었다
-INSIDE = ("in-use", "download", "files", "ffmpeg.zip", "engine.tar.gz", "model.gguf", "expanded")
-
-
-def _remove(folder: Path) -> None:
-    """임시 폴더에서 앱이 만드는 이름만 지우고, 비었으면 폴더도 지운다. 폴더나 그 안의 것이 다른 곳으로 이어져 있으면 그대로 둔다."""
-    if not TEMPORARY.fullmatch(folder.name) or _is_link(folder) or not folder.is_dir():
-        return
+def _clear(stash: Stash, sha256: str) -> None:
     try:
-        for name in INSIDE:                # 쓰는 중이면 맨 앞의 in-use부터 지워지지 않는다
-            path = folder / name
-            if _is_link(path):
-                continue
-            if path.is_dir():
-                shutil.rmtree(path)
-            else:
-                path.unlink(missing_ok=True)
-        folder.rmdir()
+        if stash.open(sha256):
+            stash.clear()
     except OSError:
-        log.info("a temporary folder for parts could not be removed now")
+        log.info("a temporary folder for parts could not be opened for clearing")
 
 
 def _sweep(root: Path) -> None:
-    """지금 목록의 것이 아닌 임시 폴더(옛 버전이나 옛 받기 도구가 남긴 것)를 지운다."""
-    current = {part.stash(root).name for part in PARTS.values()}
+    """지금 목록의 것이 아닌 임시 폴더(옛 버전이나 옛 받기 도구가 남긴 것)에서 앱이 만든 것을 지운다."""
+    current = tuple(f"{part.temporary}{part.sha256[:24]}" for part in PARTS.values())
     with contextlib.suppress(OSError):
-        for entry in list(os.scandir(root)):
-            if TEMPORARY.fullmatch(entry.name) and entry.name not in current and entry.is_dir(follow_symlinks=False):
-                _remove(Path(entry.path))
+        for name in os.listdir(root):
+            if TEMPORARY.fullmatch(name) and not name.startswith(current) and \
+                    (stash := Stash.find(root / name, None, lambda folder: _proven(folder, True))):
+                _clear(stash, "")
+
+
+# 기록을 남기지 않던 때의 이름. 뒤의 셋은 0.1.0까지 있던 받기 스크립트가 만들었다
+ARCHIVES = (DOWNLOAD, "ffmpeg.zip", "engine.tar.gz", "model.gguf")
+UNPACKED = ("files", "expanded")
+
+
+def _removed_too() -> list[tuple[str, int, str]]:
+    """이제 받지 않지만 예전 버전이 받았을 수 있는 파일: 앱 폴더에서 본 자리, 크기, SHA-256."""
+    lines = (line.split("|") for line in json.loads(LIST.read_text(encoding="utf-8"))["removed_too"])
+    return [(name.replace("\\", "/"), int(size), sha256) for size, sha256, name in lines]
+
+
+def _proven(folder: Path, deep: bool) -> dict[str, str] | None:
+    """기록이 없는 임시 폴더에서 앱의 것이라고 내용으로 확인되는 파일: 받을 파일의 앞부분과 같은 것과, 부품 목록에 있는 것.
+    빈 파일은 폴더의 이름이나 다른 파일로 앱의 폴더라는 것이 확인될 때만 센다. 하나도 확인되지 않으면 None."""
+    made = {}
+    for name in ARCHIVES:
+        path = folder / name
+        if os.path.lexists(path):
+            with contextlib.suppress(OSError):
+                if single(path) and any(_begins(path, part.begins) for part in PARTS.values()):
+                    made[name] = number(path)
+                elif name == DOWNLOAD and os.lstat(path).st_size:
+                    return None                # 앱이 받던 자리에 다른 파일이 있다: 이 폴더는 쓰지 않는다
+    if deep:
+        listed = {(file.size, file.sha256): None for part in PARTS.values() for file in part.files} | \
+                 {(size, sha256): None for _, size, sha256 in _removed_too()}
+        sizes = {size for size, _ in listed}
+        for top in UNPACKED:
+            for above, folders, names in os.walk(folder / top) if not is_link(folder / top) else ():
+                folders[:] = [name for name in folders if not is_link(Path(above, name))]
+                for name in names:
+                    path = Path(above, name)
+                    with contextlib.suppress(OSError):
+                        if number(path) and (size := os.lstat(path).st_size) in sizes and (size, digest(path)) in listed:
+                            made[path.relative_to(folder).as_posix()] = number(path)
+    if made or folder.name in {part.stash(folder.parent).name for part in PARTS.values()}:
+        for name in (IN_USE, DOWNLOAD):
+            path = folder / name
+            if single(path) and os.lstat(path).st_size == 0:
+                made[name] = number(path)
+    return made or None
+
+
+def _begins(path: Path, head: bytes) -> bool:
+    with open(path, "rb") as source:
+        seen = source.read(len(head))
+    return seen == head

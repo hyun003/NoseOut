@@ -11,6 +11,7 @@ Qt의 네트워크를 쓰는 까닭: Windows의 프록시 설정(자동 구성 �
 from __future__ import annotations
 
 import logging
+import os
 import re
 import time
 from pathlib import Path
@@ -88,7 +89,7 @@ def _length(path: Path) -> int:
 
 def _attempt(manager: QNetworkAccessManager, url: QUrl, target: Path, size: int, stop, progress, allowed) -> None:
     if _length(target) >= size:            # 크기가 넘친 것은 틀린 것이다
-        target.unlink()
+        os.truncate(target, 0)             # 지우지 않는다: 부른 쪽이 이 파일을 열어 두고 있다 (parts._receive)
     for _ in range(HOPS):
         if not allowed(url):
             log.warning("a download was sent to an address that is not https")

@@ -145,7 +145,7 @@ def shop(qt, tmp_path, monkeypatch):
             if pack else files["model.gguf"]
         made.goods[f"/{key}"] = body
         monkeypatch.setitem(parts.PARTS, key, replace(
-            part, url=f"{made.url}/{key}", size=len(body), sha256=sha(body), inside="top" if pack else None,
+            part, url=f"{made.url}/{key}", size=len(body), sha256=sha(body), inside="top" if pack else None, begins=body[:64],
             files=tuple(parts.File(name, len(data), sha(data)) for name, data in files.items())))
     monkeypatch.setattr(fetch, "WAITS", (0.02, 0.02))
     monkeypatch.setattr(parts, "PATIENCE", 0.6)
