@@ -31,7 +31,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable, Iterable, Iterator, NamedTuple
 
-from . import scope
+from . import logs, scope
 
 log = logging.getLogger("noseout")
 
@@ -531,7 +531,7 @@ class NtfsNames:
             except HelperDenied as error:
                 note = f"{error} 폴더 순회로 등록했습니다."
             except (HelperFailed, OSError) as error:
-                log.warning("MFT registration failed: %s", error)
+                log.warning("MFT registration failed: %s", logs.describe(error))
                 note = f"{error} 폴더 순회로 등록했습니다."
             for root in roots:
                 self.statuses[root] = VolumeStatus("usn", note, "walk")
@@ -652,7 +652,7 @@ class NtfsNames:
                 self.index.mark_incomplete(state["root"], f"{gap}: 다시 등록")
                 lost.append(state["root"])
             except (Unsupported, OSError) as error:
-                log.warning("USN poll failed for %s: %s", state["root"], error)
+                log.warning("USN poll failed: %s", logs.describe(error))
                 self.volumes.pop(state["root"], None)
         return lost
 

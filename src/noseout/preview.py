@@ -449,7 +449,7 @@ class MediaView(QWidget):
 
     def _error(self, error, text: str) -> None:
         if self.path:
-            log.warning("media player: %s %s", error, text)
+            log.warning("media player: %s", error)       # text에는 파일 경로가 들 수 있다
             self.waiting.stop()
             self.trouble.emit(BROKEN)
 

@@ -406,7 +406,7 @@ def _git(folder: str, args: tuple[str, ...], text: str = "", as_repository: bool
     reply = subprocess.run([GIT, *options, "-C", folder, *args], input=text.encode("utf-8"), capture_output=True, timeout=60,
                            env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if reply.returncode == 128:
-        log.warning("git %s refused %s", args[0], folder)
+        log.warning("git %s refused a folder", args[0])
         return None
     if reply.returncode not in (0, 1):       # 1: 무시하는 것이 없다
         raise subprocess.CalledProcessError(reply.returncode, f"git {args[0]}")
@@ -466,7 +466,7 @@ class _GitRules:
                 try:
                     found = self._ask(top, paths, root)
                 except (OSError, subprocess.SubprocessError):
-                    log.warning("git failed in %s", top, exc_info=True)
+                    log.warning("git failed", exc_info=True)
                     unknown.update(paths)
                     continue
                 if found is None:
@@ -534,7 +534,7 @@ class _GitRules:
                 try:
                     self._written[file] = _written_rules(file)
                 except (OSError, ValueError):
-                    log.warning("cannot read ignore rules in %s", file, exc_info=True)
+                    log.warning("cannot read ignore rules", exc_info=True)
                     self._written[file] = None
             written = self._written[file]
             if written is None:
@@ -574,7 +574,7 @@ def _private_rules(repo: str) -> tuple[tuple[str, str | None], ...]:
         if os.path.isfile(common := os.path.join(place, "commondir")):
             place = _pointed(common, place)
     except (OSError, ValueError):
-        log.warning("cannot find ignore rules of %s", repo, exc_info=True)
+        log.warning("cannot find the ignore rules of a repository", exc_info=True)
         return ((repo, None),)
     rules_file = os.path.join(place, "info", "exclude")
     return ((repo, rules_file),) if os.path.isfile(rules_file) else ()

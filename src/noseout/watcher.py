@@ -30,7 +30,7 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from . import rules, scope
+from . import logs, rules, scope
 from .crawler import root_problem
 
 log = logging.getLogger("noseout")
@@ -187,7 +187,7 @@ class DirectoryWatcher:
                 failures = 0 if started else failures + 1
                 self._stop.wait(min(60.0, REOPEN_SECONDS * 2 ** max(0, failures - 1)))
         except Exception:  # noqa: BLE001
-            log.exception("watcher failed: %s", self.root)
+            log.exception("watcher failed")
             self.sink("error", self.root, "watcher failed", time.perf_counter())
         finally:
             k.CloseHandle(event)
@@ -434,6 +434,18 @@ class WatchService(QObject):
         self._sync_watchers()
         self._update_state()
 
+    def forget(self) -> None:
+        """저장된 내용을 모두 지운다: 색인 연결을 놓고 모아 둔 경로를 버린다."""
+        for reader in self._readers.values():
+            reader.close()
+        self._readers.clear()
+        self.batcher.clear()
+        for paths in (self.name_paths, self.name_rescans, self.name_written, self.timeline, self._name_rescanned, self.errors):
+            paths.clear()
+        self.usn_roots = []
+        while not self.events.empty():
+            self.events.get_nowait()
+
     def shutdown(self) -> None:
         self.closed = True
         self.timer.stop()
@@ -659,7 +671,7 @@ class WatchService(QObject):
                     self.name_last = at
             elif kind == "error":
                 self.errors[key] = path or ""
-                log.warning("watch problem %s: %s", root, path)
+                log.warning("a chosen folder is not watched now: %s", logs.without_paths(path or ""))
             elif kind == "ok":
                 self.errors.pop(key, None)
         self.batcher.collapse(self._root_of)
