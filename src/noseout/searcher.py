@@ -24,7 +24,7 @@ from . import code as code_files
 from . import saying, search_text, transcripts
 from .indexer import BIG_PDF_PAGES, DOC_STEP, PDF_STEP
 from .media import FRAME_INTERVAL, MAX_FRAMES
-from .store import CURRENT_TRANSCRIPTS, DIM, IndexStore
+from .store import CURRENT_TRANSCRIPTS, DIM, ODD, IndexStore
 
 WORD_WEIGHT = 2.0
 # 코드의 단어는 어디에나 있다("app", "running"): 원본이 실제 코드 평가(2026-10-09, 27개 질의)로 정한 값. 코드 색인에만.
@@ -236,7 +236,7 @@ class Spoken:
 
     def __init__(self, store: IndexStore):
         rows = store.db.execute(
-            f"""SELECT l.id, l.file, l.start, l.stop, l.vec FROM {CURRENT_TRANSCRIPTS} JOIN lines l ON l.file = t.file
+            f"""SELECT l.id, l.file, l.start, l.stop, CASE WHEN {ODD} THEN NULL ELSE l.vec END FROM {CURRENT_TRANSCRIPTS} JOIN lines l ON l.file = t.file
                 ORDER BY l.id""").fetchall() if store.has_transcripts() else []
         self.store = store
         self.line = np.array([r[0] for r in rows], np.int64)
@@ -405,7 +405,7 @@ class Searcher:
         rows = self.store.db.execute(
             """SELECT s.id, s.file, s.modality, s.vec, s.kind, s.loc, f.kind,
                       CAST(json_extract(f.info, '$.pages') AS INTEGER)
-               FROM segments s JOIN files f ON f.id = s.file WHERE s.vec IS NOT NULL ORDER BY s.id""").fetchall()
+               FROM segments s JOIN files f ON f.id = s.file WHERE s.vec IS NOT NULL AND NOT (""" + ODD + ") ORDER BY s.id").fetchall()
         self.row_segment = np.array([r[0] for r in rows], dtype=np.int64)
         self.row_file = np.array([r[1] for r in rows], dtype=np.int64)
         self.row_modality = np.array([r[2] for r in rows])

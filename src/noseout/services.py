@@ -332,6 +332,9 @@ class SearchService(QObject):
                     raise
                 log.warning("search engine connection lost; launching it again", exc_info=True)
                 continue
+            finally:
+                if engine.doubts(self.embedder):     # 전에 받아 둔 검색어의 벡터도 믿을 수 없다
+                    self._vectors.clear()
             self._launches = 0
             self._vectors[prompt] = vector
             if len(self._vectors) > VECTORS:
@@ -1340,7 +1343,7 @@ class IndexService(QObject):
         try:
             if self.db.exists():
                 with IndexStore(self.db) as store:
-                    if not version_problem(store) and transcripts.waiting(store, allowed):
+                    if not version_problem(store) and (transcripts.waiting(store, allowed) or store.odd_lines()):
                         self._close_engine()     # 자동 갱신 뒤 남겨 둔 색인 엔진: 받아쓰는 동안은 필요 없다
                         self._transcriber = transcripts.Transcriber(
                             store, *self._speech_factory, should_stop=self._speech_stop.is_set,

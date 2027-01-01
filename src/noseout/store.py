@@ -45,6 +45,11 @@ TRANSCRIPT_TABLES = (
     """CREATE TRIGGER IF NOT EXISTS lines_gone AFTER DELETE ON lines
        BEGIN DELETE FROM lines_fts WHERE rowid = old.id; END""",
 )
+# 벡터가 아닌 행: 길이가 다르거나, 잘못 셈해 0이나 NaN이 적혔다. 지금은 적기 전에 거르지만(engine.Embedder._embed) 전의 색인에 있을 수 있다.
+# 불러오는 쪽은 이런 행만 빼고(하나 때문에 뜻으로 찾기가 모두 안 되면 안 된다), 쓰는 쪽은 그 파일을 다시 읽는다. 이런 행만 담는 인덱스라
+# 늘 비어 있다시피 하고, 색인할 때마다 찾아도 시간이 들지 않는다.
+ODD = f"""vec IS NOT NULL AND (typeof(vec) != 'blob' OR length(vec) != {DIM * 2} OR vec = zeroblob({DIM * 2})
+          OR substr(vec, 1, 2) IN (x'007E', x'00FE'))"""
 CURRENT_TRANSCRIPTS = """transcripts t JOIN files f ON f.id = t.file AND f.size = t.size AND f.mtime = t.mtime
                          AND f.inode = t.inode"""
 FTS_COLUMNS = f"name, body, original UNINDEXED, tokenize = \"{TOKENIZER}\""
@@ -117,6 +122,40 @@ class IndexStore:
         색인을 바꾸지 않도록 생성자가 아니라 쓰는 쪽(Indexer)이 버전을 확인한 뒤에 부른다."""
         self.db.execute(PATH_INDEX)
         self.db.commit()
+
+    def ensure_odd_index(self) -> None:
+        """벡터가 잘못된 행을 찾는 인덱스를 더한다. ensure_path_index와 같은 때에 부른다."""
+        for table in ("segments", *(("lines",) if self.has_transcripts() else ())):
+            self.db.execute(f"CREATE INDEX IF NOT EXISTS {table}_odd ON {table}(file) WHERE {ODD}")
+        self.db.commit()
+
+    def reread_odd(self) -> int:
+        """벡터가 잘못된 파일을 다시 읽을 것으로 남긴다. 그 행의 단어로는 다시 읽기 전에도 찾는다."""
+        files = self.db.execute(f"SELECT DISTINCT file FROM segments WHERE {ODD}").fetchall()
+        if files:
+            self.db.executemany("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", files)
+            self.db.execute(f"UPDATE segments SET vec = NULL, modality = 'none' WHERE {ODD}")
+            self.commit()
+        return len(files)
+
+    def files_with(self, vector: bytes) -> list[int]:
+        """이 벡터를 적은 파일들. 믿을 수 없게 된 벡터를 찾을 때만 쓴다(전체를 훑는다)."""
+        return [file for (file,) in self.db.execute("SELECT DISTINCT file FROM segments WHERE vec = ?", (vector,))]
+
+    def forget_vector(self, file_id: int, vector: bytes) -> None:
+        self.db.execute("UPDATE segments SET vec = NULL, modality = 'none' WHERE file = ? AND vec = ?", (file_id, vector))
+        self.db.execute("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", (file_id,))
+
+    def odd_lines(self) -> list[tuple[int, str]]:
+        """벡터를 다시 만들 문장 (번호, 글). 받아쓴 글은 그대로 쓴다."""
+        return self.db.execute(f"SELECT id, text FROM lines WHERE {ODD} ORDER BY id").fetchall() if self.has_transcripts() else []
+
+    def set_line_vector(self, line: int, vector: np.ndarray | None) -> None:
+        self.db.execute("UPDATE lines SET vec = ? WHERE id = ?", (None if vector is None else np.asarray(vector, np.float16).tobytes(), line))
+
+    def doubt_lines(self, vector: bytes) -> bool:
+        """이 벡터를 적은 문장들을 다시 만들 것으로 남긴다. 그런 문장이 있었으면 참."""
+        return self.db.execute("UPDATE lines SET vec = x'' WHERE vec = ?", (vector,)).rowcount > 0
 
     def ensure_transcripts(self) -> None:
         """받아쓴 문장을 담을 표를 더한다. 이미 있는 것은 그대로다. 한 트랜잭션이라 도중에 앱이 꺼져도 반쯤 생긴 표가 남지 않는다."""
