@@ -208,7 +208,7 @@ class Range:
         """찾기에 보이고, 읽어도 되는가. `path`: 저장된 절대 경로(고른 폴더의 꼴이어도 된다)."""
         if os.path.normcase(path) in self._picked:
             return True
-        k, (inside, hidden, _) = os.path.normcase(path).rstrip("\\"), self._bounds
+        k, (inside, hidden, _) = key(path), self._bounds
         return inside(k) and not hidden(k)
 
     def may_hold(self, path: str) -> bool:

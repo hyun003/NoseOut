@@ -15,7 +15,6 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 NAME = "app.log"
-STARTUP = "startup-error.log"          # 켜지 못한 까닭 하나
 HEADER = "NoseOut log 2"
 SIZE, BACKUPS = 1_000_000, 2
 DAYS = 30
@@ -72,11 +71,11 @@ class SafeFormatter(logging.Formatter):
         return "\n".join(lines)
 
 
-def failed_to_start(folder: Path, error: BaseException | str) -> None:
-    """앱을 켜지 못한 까닭을 적는다. 기록을 열기 전이라 파일이 따로다. 규칙은 같다."""
+def failed_to_start(home: Path, error: BaseException | str) -> None:
+    """앱을 켜지 못한 까닭 하나를 적는다. 기록을 열기 전이라 파일이 따로다. 규칙은 같다."""
     text = error if isinstance(error, str) else SafeFormatter().formatException((type(error), error, error.__traceback__))
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / STARTUP).write_text("\n".join([HEADER, *map(without_paths, text.split("\n")), ""]), encoding="utf-8")
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "startup-error.log").write_text("\n".join([HEADER, *map(without_paths, text.split("\n")), ""]), encoding="utf-8")
 
 
 class LogFile(RotatingFileHandler):
@@ -109,7 +108,7 @@ def prune(folder: Path, now: float | None = None) -> None:
     limit = (now or time.time()) - DAYS * 86400
     oldest = time.strftime("%Y-%m-%d ", time.localtime(limit))
     try:
-        started = folder / STARTUP
+        started = folder / "startup-error.log"
         if started.stat().st_mtime < limit or not started.read_text(encoding="utf-8", errors="replace").startswith(HEADER):
             started.unlink()
     except OSError:
