@@ -475,6 +475,24 @@ def test_every_time_the_scene_appears_is_marked(shelf):
     assert [(m.start, m.end, m.kind) for m in film.moments] == [(0.0, 20.0, "capture"), (40.0, 60.0, "capture")]
 
 
+@pytest.mark.parametrize("original", ["사진", "PDF"])
+def test_the_original_and_the_video_that_shows_it_both_come(shelf, original):
+    """색인은 영상의 비슷한 장면을 하나로 합쳐 두어 가까운 장면의 둘레에는 그 그림이 없다. 원본을 먼저 찾았어도 영상을 훑는다."""
+    shown = scene(7, (1280, 720))
+    shelf.film("발표.mp4", [(0.0, slide(50)), (10.0, shown), (20.0, slide(51)), (30.0, shown)], 40.0, seed=3)
+    without = shelf.find(shown, seed=3).ordered()
+    assert [hit.kind for hit in without] == ["video"] and len(without[0].moments) == 2
+    if original == "사진":
+        shelf.photo("기차.png", shown, seed=3)
+    else:
+        shown.save(shelf.folder / "기차.pdf", "PDF")
+        shelf.store.add_segment(shelf.add("기차.pdf", "pdf", {"pages": 1}), "page_image", "image", 1, vector=unit(3))
+        shelf.store.commit()
+    found = shelf.find(shown, seed=3).ordered()
+    assert sorted(hit.kind for hit in found) == sorted(["video", "image" if original == "사진" else "pdf"])
+    assert next(hit for hit in found if hit.kind == "video").moments == without[0].moments
+
+
 def test_words_in_the_capture_find_pages_without_the_image_engine(shelf):
     shelf.pdf("week3.pdf", [1, 2, 3], {2: "residual variance of the sample mean"})
     assert shelf.find(slide(2), None).ordered() == []

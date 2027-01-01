@@ -73,6 +73,11 @@ COMPONENTS: dict[str, tuple[str, str]] = {
     "audio.vectors": (f"audio{media.AUDIO_WINDOW:g}/{media.AUDIO_HOP:g}s", "kind = 'audio'"),
     "video.vectors": (f"frame{FRAME_BUDGET}/{media.FRAME_INTERVAL:g}s audio{media.AUDIO_WINDOW:g}/{media.AUDIO_HOP:g}s",
                       "kind = 'video'"),
+    # 아주 짧거나 길이가 적혀 있지 않은 영상과 녹음. 전에는 장면이나 소리를 얻지 못했다: 그런 것만 다시 읽는다
+    "audio.short": ("any1", "kind = 'audio' AND state = 'skipped' AND detail = 'silent or shorter than 2 s'"),
+    "video.short": ("any1", """kind = 'video' AND (state = 'failed' AND detail LIKE 'ffmpeg failed (%) on video frames'
+                    OR state = 'skipped' AND detail = 'no frames or sound' OR info LIKE '%"frames": "0"%'
+                    OR info LIKE '%"sound_windows": "0"%' AND json_extract(info, '$.duration') + 0 < 4)"""),
 }
 # 코드 색인(code.sqlite, 6단계)의 구성요소. 일반 색인의 표와 따로 둔다: 두 색인은 서로의 파일을 갖지 않는다.
 # "code1": 원본 IndexOptions.fingerprint와 같은 뜻(줄 묶음, 저장소 기준 경로를 제목으로). 읽는 방법을 바꾸면 올린다.
@@ -650,8 +655,7 @@ class Indexer:
         """앞 실행이 파일을 읽다가 통째로 죽었으면 그 파일을 맨 끝에 한 번 더 읽고, 또 죽으면 실패로 적는다(retries.py). 그 뒤 파일이
         바뀌었거나 다 읽은 파일이면 세지 않는다."""
         note = reading.take(self.store.path)
-        known = note and self.store.file_at(note["path"])
-        row = known and self.store.db.execute("SELECT id, kind, size, mtime FROM files WHERE id = ?", (known[1][0],)).fetchone()
+        row = note and self.store.db.execute("SELECT id, kind, size, mtime FROM files WHERE path = ?", (note["path"],)).fetchone()
         if not row or row[2:] != (note["size"], note["mtime"]) or retries.now_at(self.store, row[0]) is None:
             return
         file_id, kind = row[:2]
@@ -835,8 +839,8 @@ class Indexer:
             duration, has_audio, _ = media.probe(source, self._should_stop)
             count, end = self._sound(file_id, source, folder, duration) if has_audio else (0, 0.0)
             if not count:
-                self.store.finish(file_id, "skipped", "silent or shorter than 2 s")
-                return "skipped: silent or too short"
+                self.store.finish(file_id, "skipped", "silent")
+                return "skipped: silent"
             duration = duration or end
             source.check()
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}"})

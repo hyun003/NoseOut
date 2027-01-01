@@ -327,10 +327,12 @@ class Finder:
         videos.sort(key=lambda video: -video.best)
         scanned = []
         for number, video in enumerate(videos):
-            if number >= SCANS and (video.file.near[0][0] < closest - FAR or any(hit.sure for hit in self.hits)):
+            # 영상끼리만 본다: 같은 그림의 원본 사진이나 PDF를 찾았어도 그 장면이 나오는 영상은 따로 보여야 한다
+            found = any(hit.sure and hit.kind == "video" for hit in self.hits)
+            if number >= SCANS and (video.file.near[0][0] < closest - FAR or found):
                 continue
-            if video.best < HINT and any(hit.sure and hit.kind != "pdf" for hit in self.hits):
-                continue           # 원본 사진이나 다른 영상에서 이미 찾았고, 이 영상에는 비슷한 틀도 없다
+            if video.best < HINT and found:
+                continue           # 다른 영상에서 이미 찾았고, 이 영상에는 비슷한 틀도 없다
             if self._guarded(self._scan, video.file, video) is not None:
                 scanned.append(video)
                 self._place_moments(video)

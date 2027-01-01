@@ -51,7 +51,7 @@ def test_media_index_report(indexed, test_data):
     results = {rel(p, test_data): r for p, r in report.results.items()}
     assert results["media/home_show_ep12.m4a"] == "done: 3 windows, 65 s"
     assert results["media/음성메모_0917.m4a"] == "done: 1 windows, 7 s"
-    assert results["media/room_tone.wav"] == "skipped: silent or too short"
+    assert results["media/room_tone.wav"] == "skipped: silent"
     assert results["media/clip_2026-08-30.mp4"] == "done: 3 frames, 1 sound windows, 15 s"
     rows = store.db.execute("SELECT s.kind, s.modality, s.loc, s.loc_end FROM segments s JOIN files f "
                             "ON f.id = s.file WHERE f.path LIKE '%home_show_ep12.m4a' AND s.kind = 'audio' "

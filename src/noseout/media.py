@@ -1,9 +1,9 @@
 """음성·영상: ffmpeg로 디코딩하고 ffprobe로 잰다. 원본 Platform/Portable/Media+Portable.swift와 MediaExtractors.swift를 옮겼다.
 
 - 음성: 16 kHz mono로 풀어 30초 창을 25초 간격으로 WAV로 쓴다(모델은 한 입력에서 30초 넘는 소리를 버린다). 거의 무음인
-  창(RMS ≤ 0.003, 약 −50 dBFS)은 건너뛰고, 마지막 꼬리는 2초 이상 새 소리가 있을 때만. 한 번에 한 창만 메모리에 둔다.
-- 영상: 3초마다 프레임 하나(긴 영상은 최대 1,200장이 되게 간격을 늘림), 긴 변 1024px. 앞 프레임과 8×8 평균 해시가
-  4비트 이내로 같으면 같은 장면으로 보고 버린다. 남은 프레임은 다음 프레임까지의 구간을 대표한다.
+  창(RMS ≤ 0.003, 약 −50 dBFS)은 건너뛰고, 마지막 꼬리는 2초 이상 새 소리가 있을 때만(첫 창은 짧아도 읽는다). 한 번에 한 창만 메모리에 둔다.
+- 영상: 3초마다 프레임 하나(긴 영상은 최대 1,200장이 되게 간격을 늘림), 긴 변 1024px. 앞 프레임과 같은 장면이면 버린다(new_scene).
+  남은 프레임은 다음 프레임까지의 구간을 대표한다.
 ffmpeg는 $NOSEOUT_FFMPEG, 앱이 받은 것(parts.py), vendor/ffmpeg의 다른 버전, PATH 순으로 찾는다. 사용자 파일은 읽기만 한다.
 아래 함수의 `source`는 경로이거나 `original.Original`이다. 색인과 받아쓰기는 Original을 주고, ffmpeg에는 이름이 아니라 연 파일이 넘어간다.
 """
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -40,6 +41,9 @@ FRAME_INTERVAL = 3.0
 FRAME_PIXELS = 1024
 MAX_FRAMES = 1200
 HASH_BITS_SAME = 4
+GRID = (320, 180)          # 장면을 잘게 견줄 때의 크기. 8픽셀 칸이 40×22개다
+SHARE_CHANGED = 0.04       # 같은 틀의 슬라이드: 칸이 이만큼 넘게 달라졌고,
+SHARE_MOVING = 1.5         # 바로 앞뒤 장면 사이에서 늘 움직이는 칸(강사 얼굴, 자막)의 이 배를 넘으면 새 장면이다
 log = logging.getLogger("noseout")
 _job: _ServerJob | None = None      # 이 앱이 띄운 ffmpeg·ffprobe를 묶는 Windows 작업 개체
 _job_lock = threading.Lock()
@@ -356,20 +360,39 @@ def audio_windows(source: str | Original, folder: Path, duration: float, window:
             buffer = buffer[hop_n:]
             offset += hop_n
     covered = 0 if offset == 0 else window_n - hop_n   # 앞 창과 겹치는 부분
-    if len(buffer) - covered >= int(MIN_TAIL * SAMPLE_RATE):
+    if len(buffer) - covered >= (int(MIN_TAIL * SAMPLE_RATE) if offset else 1):     # 통째로 짧은 소리는 꼬리가 아니다
         yield from pieces(buffer)
+
+
+def video_length(source: str | Original, should_stop: Callable[[], bool] = _never) -> float:
+    """길이가 적혀 있지 않은 영상(브라우저에서 녹화한 WebM 등)의 길이. 풀지 않고 처음부터 끝까지 넘겨 보며 잰다."""
+    received, first, last, total = 0, None, 0.0, 0.0
+    with _Tool([_tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,duration_time",
+                "-of", "csv=p=0", *_input(source)], STALL_SECONDS, should_stop, progress=lambda: received, source=source) as tool:
+        for line in tool.process.stdout:
+            received += 1
+            at, length = ((float(value) if re.fullmatch(rb"-?[\d.]+", value) else None) for value in (*line.strip().split(b","), b"")[:2])
+            total += length or 0.0
+            if at is not None:
+                first = at if first is None else min(first, at)
+                last = max(last, at + (length or 0.0))
+        tool.finish()
+    return total if first is None else last - first       # 시각이 없는 영상(압축한 그림만 이어 붙인 것)은 장마다의 길이를 더한다
 
 
 def keyframes(source: str | Original, folder: Path, interval: float = FRAME_INTERVAL,
               should_stop: Callable[[], bool] = _never) -> tuple[list[Piece], float, bool]:
     """(프레임 JPEG 조각들, 길이 초, 소리 있음)."""
     duration, has_audio, has_video = probe(source, should_stop)
-    if duration <= 0 or not has_video:
+    if not has_video:
+        return [], duration, has_audio
+    duration = duration or video_length(source, should_stop)
+    if duration <= 0:
         return [], duration, has_audio
     step = max(interval, duration / MAX_FRAMES)
     first = min(0.5, duration / 2)
     prefix = f"frame-{uuid.uuid4().hex}-"
-    scale = f"fps={1 / step},scale={FRAME_PIXELS}:{FRAME_PIXELS}:force_original_aspect_ratio=decrease"
+    size = f"scale={FRAME_PIXELS}:{FRAME_PIXELS}:force_original_aspect_ratio=decrease"
     written = 0
 
     def progress() -> int:
@@ -379,36 +402,74 @@ def keyframes(source: str | Original, folder: Path, interval: float = FRAME_INTE
             written += 1
         return written
 
-    # 출력 쪽 -threads 1: 여러 스레드로 JPEG을 만들면 스레드 수만큼 모은 뒤에야 첫 장이 나와 진행이 보이지 않는다. 그림은 같다.
-    with _Tool([_tool("ffmpeg"), "-v", "error", "-nostdin", "-ss", str(first), *_input(source), "-an", "-vf", scale,
-                "-q:v", "3", "-threads", "1", "-f", "image2", str(folder / f"{prefix}%06d.jpg")],
-               max(STALL_SECONDS, step * SLOWEST_DECODING), should_stop, progress, stdout=subprocess.DEVNULL, source=source) as tool:
-        code = tool.finish()
+    def extract(seek: list[str], what: list[str]) -> int:
+        # 출력 쪽 -threads 1: 여러 스레드로 JPEG을 만들면 스레드 수만큼 모은 뒤에야 첫 장이 나와 진행이 보이지 않는다. 그림은 같다.
+        with _Tool([_tool("ffmpeg"), "-v", "error", "-nostdin", *seek, *_input(source), "-an", *what,
+                    "-q:v", "3", "-threads", "1", "-f", "image2", str(folder / f"{prefix}%06d.jpg")],
+                   max(STALL_SECONDS, step * SLOWEST_DECODING), should_stop, progress, stdout=subprocess.DEVNULL, source=source) as tool:
+            return tool.finish()
+
+    # -noaccurate_seek와 start_time: `first`에 보이던 그림이 그보다 먼저 나온 것이어도(몇 초에 한 장인 영상) 그것을 받고, 뒤의 시각이 밀리지 않는다.
+    # 초당 여러 장인 영상에서는 나오는 그림이 전과 같다
+    code = extract(["-noaccurate_seek", "-ss", str(first)], ["-vf", f"fps={1 / step}:start_time=0,{size}"])
+    if not progress():           # 간격의 반보다 짧은 영상에서는 한 장도 나오지 않는다: 그 자리의 한 장, 그것도 없으면(한 장짜리) 맨 처음 것
+        for seek in (["-ss", str(first)], []):
+            if extract(seek, ["-frames:v", "1", "-vf", size]) == 0 and progress():
+                code = 0
+                break
     if code != 0:
         raise ExtractError(f"ffmpeg failed ({code}) on video frames")
     frames: list[Piece] = []
-    last_hash = None
-    for index, name in enumerate(sorted(p.name for p in folder.glob(f"{prefix}*.jpg"))):
+    taken = [folder / name for name in sorted(p.name for p in folder.glob(f"{prefix}*.jpg"))]
+    kept = before = None
+    after = look(taken[0]) if taken else None
+    for index, frame in enumerate(taken):
         if should_stop():
             raise Stopped
-        frame = folder / name
-        current = average_hash(frame)
-        if last_hash is not None and bin(current ^ last_hash).count("1") <= HASH_BITS_SAME:
+        current, after = after, look(taken[index + 1]) if index + 1 < len(taken) else None
+        if kept is not None and not new_scene(current, kept, [near for near in (before, after) if near is not None]):
             frame.unlink()
-            continue
-        last_hash = current
-        frames.append(Piece(str(frame), first + index * step, duration))
+        else:
+            kept = current
+            frames.append(Piece(str(frame), first + index * step, duration))
+        before = current
     for a, b in zip(frames, frames[1:]):
         a.end = b.start
     return frames, duration, has_audio
 
 
+def look(path: Path) -> tuple[int, np.ndarray]:
+    """장면을 견줄 때 쓰는 것: 8×8 평균 해시와 작은 회색 그림."""
+    with Image.open(path) as image:
+        gray = image.convert("L")
+    return _hash(gray), np.asarray(gray.resize(GRID, Image.Resampling.BOX), np.int16)
+
+
+def new_scene(current: tuple, kept: tuple, near: list[tuple]) -> bool:
+    """`kept`(마지막으로 남긴 장면)와 다른 장면인가. 전체의 밝고 어두운 모양이 다르면 그렇다. 모양이 같아도 글이나 그림이 바뀌어 그대로 머물면
+    (같은 틀의 슬라이드) 새 장면이다. 늘 움직이는 것은 세지 않는다: 말하는 사람을 찍은 영상에서 3초마다 장면이 생기면 색인만 커진다."""
+    if (current[0] ^ kept[0]).bit_count() > HASH_BITS_SAME:
+        return True
+    changed = _share_changed(current[1], kept[1])
+    return changed >= SHARE_CHANGED and changed >= SHARE_MOVING * min((_share_changed(current[1], other[1]) for other in near), default=0.0)
+
+
+def _share_changed(a: np.ndarray, b: np.ndarray) -> float:
+    """달라진 칸의 비율. 압축 때문에 흔들린 밝기는 같은 것으로 본다."""
+    columns, rows = GRID[0] // 8, GRID[1] // 8
+    off = np.abs(a[:rows * 8] - b[:rows * 8]).reshape(rows, 8, columns, 8).mean((1, 3))
+    return float((off > 8).mean())
+
+
 def average_hash(path: Path) -> int:
     """8×8 평균 해시: 칸의 회색값이 전체 평균보다 밝으면 1 (원본 RGBImage.averageHash)."""
     with Image.open(path) as image:
-        gray = np.asarray(image.convert("L").resize((8, 8), Image.Resampling.BOX), np.float64)
-    bits = (gray > gray.mean()).flatten()
-    return int("".join("1" if b else "0" for b in bits), 2)
+        return _hash(image.convert("L"))
+
+
+def _hash(gray: Image.Image) -> int:
+    small = np.asarray(gray.resize((8, 8), Image.Resampling.BOX), np.float64)
+    return int("".join("1" if bright else "0" for bright in (small > small.mean()).flatten()), 2)
 
 
 def rms(samples: np.ndarray) -> float:
@@ -433,13 +494,24 @@ def scan(path: str, start: float, length: float, step: float, side: int, keys_on
     `keys_only`: 앞 장면을 풀지 않아도 되는 장면(키프레임)만 푼다. 훨씬 빠르지만 그 사이에만 나온 장면은 앞의 것으로 나온다."""
     size = f"scale={side}:{side}:force_original_aspect_ratio=decrease"
     # 회색 그림 아래에 높이만 줄인 색 그림을 붙여 한 장으로 받는다
-    scale = (f"fps={1 / step}:start_time=0,split[a][b];[a]{size},format=gray,format=rgb24[gray];"
+    scale = (f"split[a][b];[a]{size},format=gray,format=rgb24[gray];"
              f"[b]{size},pad=iw:ceil(ih/4)*4,scale=iw:ih/4:flags=area,format=rgb24[color];[gray][color]vstack")
+    found = False
+    for number, *picture in _pictures(path, start, length, f"fps={1 / step}:start_time=0,{scale}", keys_only, should_stop):
+        found = True
+        yield start + number * step, *picture
+    if not found:                # 간격의 반보다 짧아 한 장도 나오지 않았다
+        for _, *picture in _pictures(path, start, length, scale, keys_only, should_stop, ["-frames:v", "1"]):
+            yield start, *picture
+
+
+def _pictures(path: str, start: float, length: float, scale: str, keys_only: bool, should_stop: Callable[[], bool],
+              more: list[str] = ()) -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
     data, received = bytearray(), 0
     # -noaccurate_seek: 첫 장면이 `start`보다 앞의 키프레임이 되게 한다. 없으면 다음 키프레임까지의 장면이 비어 시각이 밀린다.
     args = [_tool("ffmpeg"), "-v", "error", "-nostdin", "-threads", "1" if keys_only else "2",
             *(["-skip_frame", "nokey", "-noaccurate_seek"] if keys_only else []), "-ss", f"{start:.3f}", "-t", f"{length:.3f}",
-            "-i", path, "-an", "-vf", scale, "-fps_mode", "passthrough", "-f", "image2pipe", "-c:v", "ppm", "-"]
+            "-i", path, "-an", "-vf", scale, *more, "-fps_mode", "passthrough", "-f", "image2pipe", "-c:v", "ppm", "-"]
     with _Tool(args, SCAN_STALL_SECONDS, should_stop, progress=lambda: received) as tool:
         number = 0
         while chunk := tool.process.stdout.read(1 << 18):
@@ -447,7 +519,7 @@ def scan(path: str, start: float, length: float, step: float, side: int, keys_on
             data += chunk
             while (picture := _ppm(data)) is not None:
                 height = len(picture) * 4 // 5             # 전체 = 높이 + 높이/4(올림)
-                yield start + number * step, picture[:height, :, 0].copy(), np.asarray(Image.fromarray(picture[height:]).reduce((4, 1)))
+                yield number, picture[:height, :, 0].copy(), np.asarray(Image.fromarray(picture[height:]).reduce((4, 1)))
                 number += 1
         tool.finish()
 
