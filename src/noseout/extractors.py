@@ -16,7 +16,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator
 
-from PIL import Image, ImageOps
+from PIL import ExifTags, Image, ImageOps
 
 from . import rules, search_text, when_what
 
@@ -610,13 +610,24 @@ def shot_at(source: str | BinaryIO) -> str | None:
 
 def image_info(source: str | BinaryIO) -> ImageInfo:
     """보이는 방향(EXIF 회전 적용) 크기와 촬영 시각. 너무 작은 그림(아이콘)은 ExtractError."""
+    return decoded(source)[0]
+
+
+def decoded(source: str | BinaryIO, before: Callable[[int], None] = lambda pixels: None) -> tuple[ImageInfo, Image.Image]:
+    """image_info와 함께, 푼 그림을 보이는 방향으로 세워 준다. 큰 사진은 푸는 것이 오래 걸려 한 번만 한다.
+    `before(픽셀 수)`: 머리만 읽고 아직 풀지 않았을 때 불린다."""
     try:
         with opened(source) as file, Image.open(file) as image:
             taken = _shot_at(image)
-            oriented = ImageOps.exif_transpose(image)
-            width, height = oriented.size
+            before(image.width * image.height)
+            image.load()
+            # 돌릴 것이 없으면 exif_transpose는 사본을 준다: 큰 사진의 메모리를 두 배로 쓴다
+            upright = ImageOps.exif_transpose(image) if image.getexif().get(ExifTags.Base.Orientation, 1) != 1 else image
+            width, height = upright.size
+    except Stopped:
+        raise
     except Exception as error:
         raise ExtractError(f"unreadable image: {error}") from None
     if max(width, height) < rules.MIN_IMAGE_SIDE:
         raise ExtractError(f"small image {width}x{height}")
-    return ImageInfo(width, height, taken)
+    return ImageInfo(width, height, taken), upright

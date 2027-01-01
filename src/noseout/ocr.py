@@ -51,12 +51,21 @@ def readable(source: str | BinaryIO) -> bytes | None:
         return None
     try:
         with Image.open(source) as image:
-            image = ImageOps.exif_transpose(image).convert("RGB")
-            image.thumbnail((_max_side(), _max_side()))
-            buffer = io.BytesIO()
-            image.save(buffer, "PNG")
-        return buffer.getvalue()
+            return drawn(ImageOps.exif_transpose(image).convert("RGB"))
     except Exception:  # noqa: BLE001 (손상된 그림: 글자 없음으로)
+        return None
+
+
+def drawn(image: Image.Image) -> bytes | None:
+    """readable()의 뒷부분: 이미 풀어 바로 세운 RGB 그림으로. 그림이 너무 크면 그 자리에서 줄이므로 부른 쪽은 그림을 더 쓰지 않는다."""
+    if not _load_engines():
+        return None
+    try:
+        image.thumbnail((_max_side(), _max_side()))
+        buffer = io.BytesIO()
+        image.save(buffer, "PNG")
+        return buffer.getvalue()
+    except Exception:  # noqa: BLE001
         return None
 
 
