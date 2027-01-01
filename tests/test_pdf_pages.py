@@ -1,14 +1,19 @@
-"""글자가 적은 PDF 쪽: 머리글과 본문 가리기 (모델 없이, 손으로 만든 PDF로)."""
+"""글자가 적은 PDF 쪽: 머리글과 본문 가리기, 그림이 대부분인 쪽의 글자 읽기 (모델 없이, 손으로 만든 PDF로)."""
 
 from pathlib import Path
 
 import pytest
 
-from noseout import extractors
+from noseout import extractors, indexer as indexer_module
+from noseout.indexer import Indexer
+from noseout.searcher import Searcher
+from noseout.store import IndexStore
+from test_review_fixes import FakeEmbedder
 
 HEADER = "Weekly Company Financial Report For Employees"
 WIDE, HIGH = 612, 792
 TOP, UNDER, MIDDLE, BOTTOM = 750, 700, 400, 40      # 머리글, 그 아래 줄(맨 위 15% 안), 본문, 바닥글의 높이
+WHOLE = (0, 0, WIDE, HIGH)
 
 
 def write_pdf(path: Path, pages: list[dict]) -> Path:
@@ -54,7 +59,7 @@ def own(tmp_path, monkeypatch):
         path = write_pdf(tmp_path / "a.pdf", pages)
         whole = extractors.pdf_pages(path, tmp_path)[0]
         parts = [page for start in range(0, len(pages), 3) for page in extractors.pdf_pages(path, tmp_path, start, start + 3)[0]]
-        assert [(p.number, p.text, p.own) for p in parts] == [(p.number, p.text, p.own) for p in whole]
+        assert [(p.number, p.text, p.own, p.pictured) for p in parts] == [(p.number, p.text, p.own, p.pictured) for p in whole]
         return {page.number: page.own for page in whole if page.own}
 
     return read
@@ -118,3 +123,42 @@ def test_a_broken_page_nearby_does_not_matter(tmp_path, monkeypatch):
     assert [page.own for page in extractors.pdf_pages(path, tmp_path, 0, 4)[0]] == [""] * 4
     with pytest.raises(extractors.ExtractError):
         extractors.pdf_pages(path, tmp_path, 4, 8)
+
+
+SCANS = {
+    "one page": [{"images": [WHOLE], BOTTOM: HEADER}],
+    "two pages": [{"images": [WHOLE], BOTTOM: f"{HEADER} {n}"} for n in (1, 2)],
+    "three pages": [{"images": [WHOLE], BOTTOM: f"{HEADER} {n}"} for n in (1, 2, 3)],
+    "in strips": [{"images": [(0, y, WIDE, 99) for y in range(0, 500, 99)], TOP: HEADER}],
+    "in a group": [{"images": [(0, 0, 2 * WIDE, 2 * HIGH)], "form": True, TOP: HEADER}],
+    "turned": [{"images": [WHOLE], TOP: HEADER, "turn": 90}],
+}
+
+
+@pytest.mark.parametrize("pages", SCANS.values(), ids=SCANS)
+def test_scans_with_a_long_header_are_read_as_pictures(tmp_path, monkeypatch, pages):
+    """한두 쪽짜리 스캔은 머리글인지 알 수 없다. 그림이 쪽의 대부분이면 글자가 있어도 그림 속 글자를 읽는다."""
+    monkeypatch.setattr(indexer_module.ocr, "text_of_image", lambda path: f"elevator {Path(path).stem.replace('-', '')}")
+    (tmp_path / "chosen").mkdir()
+    write_pdf(tmp_path / "chosen" / "scan.pdf", pages)
+    with IndexStore(tmp_path / "i.sqlite") as store:
+        Indexer(store, FakeEmbedder()).sync([tmp_path / "chosen"])
+        for n in range(1, len(pages) + 1):
+            assert [hit.loc for hit in Searcher(store).search(f"page{n}", None)] == [n]
+        assert Searcher(store).search("financial", None)          # 머리글로도 찾는다
+
+
+@pytest.mark.parametrize("page", [
+    {MIDDLE: "Parking garage closed for repainting on Monday"},
+    {MIDDLE: "Parking garage closed for repainting on Monday", "images": [(60, 600, 200, 100)]},            # 로고
+    {MIDDLE: "Parking garage closed for repainting on Monday", "images": [WHOLE], "form": True},            # 묶음에서 1/4로 줄었다
+    {**{y: f"The harbor keeps {y} boats and the crew repairs them" for y in range(150, 690, 15)}, "images": [WHOLE]},     # 글이 많다
+], ids=["text", "logo", "small group", "full text"])
+def test_ordinary_pages_are_not_read_as_pictures(tmp_path, monkeypatch, page):
+    """그림 속 글자 읽기는 느리다: 글이 있는 평범한 쪽에서는 하지 않는다."""
+    monkeypatch.setattr(indexer_module.ocr, "text_of_image", lambda path: pytest.fail("read by OCR"))
+    (tmp_path / "chosen").mkdir()
+    write_pdf(tmp_path / "chosen" / "notice.pdf", [page])
+    with IndexStore(tmp_path / "i.sqlite") as store:
+        report = Indexer(store, FakeEmbedder()).sync([tmp_path / "chosen"])
+        assert [result.split(":")[0] for result in report.results.values()] == ["done"]

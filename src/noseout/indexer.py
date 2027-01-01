@@ -47,7 +47,7 @@ ENGINE = "embeddinggemma-2@bfcd298 q8_0 llama.cpp-b11461"
 _HTML = "(lower(path) LIKE '%.html' OR lower(path) LIKE '%.htm')"
 _SCANNED_PDF = "kind = 'pdf' AND id IN (SELECT file FROM segments WHERE kind = 'page_image')"
 # 글자가 조금 든 쪽(200자 미만)이 있는 PDF. 그런 쪽은 전에 그림 벡터만 있었고, 쪽 번호나 머리글만 글자인 스캔은 그림 속 글자를 읽지 않았다.
-# 스캔에서 읽은 글자가 적은 쪽과 구별할 수 없어 그런 PDF도 든다. 글 구간도 있는 쪽은 머리글을 달리 가렸을 수 있다
+# 스캔에서 읽은 글자가 적은 쪽과 구별할 수 없어 그런 PDF도 든다. 글 구간도 있는 쪽은 그림이 대부분인데 그림 속 글자를 읽지 않았을 수 있다
 _SHORT_PAGES = f"""kind = 'pdf' AND (id IN (SELECT s.file FROM segments s JOIN fts t ON t.rowid = s.id
                      WHERE s.kind = 'page_image' AND length(t.body) BETWEEN 1 AND {extractors.MIN_PAGE_TEXT - 1})
                   OR id IN (SELECT i.file FROM segments i JOIN segments t ON t.file = i.file AND t.loc = i.loc
@@ -60,7 +60,7 @@ COMPONENTS: dict[str, tuple[str, str]] = {
     "pdf.vectors": (f"page{PAGE_BUDGET} text{extractors.PAGE_TEXT_LIMIT} render{extractors.RENDER_PIXELS}",
                     "kind = 'pdf'"),
     "pdf.ocr": ("winocr1", _SCANNED_PDF),
-    "pdf.short_text": (f"words{extractors.SHORT_PAGE_WORDS} near1 ocr1", _SHORT_PAGES),
+    "pdf.short_text": (f"words{extractors.SHORT_PAGE_WORDS} near1 ocr2", _SHORT_PAGES),
     "doc.vectors": (f"chunk{extractors.CHUNK_SIZE}/{extractors.CHUNK_OVERLAP}", "kind = 'doc'"),
     "doc.html": ("htmlparser1", f"kind = 'doc' AND {_HTML}"),
     # </head>가 없는 HTML의 본문 읽기. 전에는 글 전체가 빠져 "no text"였으므로 그것만 다시 읽는다(나머지의 추출은 그대로다)
@@ -699,10 +699,10 @@ class Indexer:
             read_by_ocr = 0
             for page in image_pages:
                 vector = self._ask("image", lambda e: e.embed_image(page.image_path, PAGE_BUDGET))
-                # 스캔이나 그림이 대부분인 페이지: 글자는 OCR로 읽어 키워드 검색에만 (원본 macOS와 같음). 쪽 번호나 머리글만
-                # 글자인 스캔도 읽는다
+                # 스캔이나 그림이 대부분인 페이지: 글자는 OCR로 읽어 키워드 검색에만 (원본 macOS와 같음). 글자가 조금 있어도
+                # 쪽 번호나 머리글뿐이거나 그림이 쪽의 절반을 넘으면 읽는다
                 words = page.text
-                if not page.own:
+                if not page.own or page.pictured:
                     seen = ocr.text_of_image(page.image_path)
                     read_by_ocr += bool(seen)
                     words = "\n".join(text for text in (seen, words) if text)

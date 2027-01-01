@@ -218,7 +218,7 @@ def test_only_pdfs_with_a_short_page_are_read_again_for_its_text(folder, tmp_pat
 
 @pytest.mark.parametrize("version", ["words5", "words5 whole1 ocr1"])
 def test_pdfs_read_by_an_earlier_rule_are_read_again(folder, tmp_path, version):
-    """이 브랜치의 앞선 판들: 머리글을 달리 가렸다."""
+    """이 브랜치의 앞선 판들: 머리글을 달리 가렸고, 그림이 대부분인 쪽도 글이 조금 있으면 그림 속 글자를 읽지 않았다."""
     notice = "Parking garage closed for repainting on Monday"
     write_text_pdf(folder / "long.pdf", [[notice], *([wrap(LONG)[0] * 3, *wrap(LONG)] for _ in range(60))], "Long")
     write_text_pdf(folder / "plain.pdf", [wrap(LONG) for _ in range(61)], "Plain")

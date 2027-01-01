@@ -288,7 +288,9 @@ class Page:
     text: str
     image_path: str | None   # 글자가 적어 렌더링했을 때
     edges: tuple[list[str], list[str]] = ((), ())     # 머리글과 바닥글이 있을 자리의 줄 (_edges)
-    own: str = ""            # 그 가운데 글로도 찾을 글 (_own_text)
+    # 렌더링한 쪽만:
+    pictured: bool = False   # 그림이 쪽의 절반을 넘는다: 글자가 있어도 그림 속 글자를 함께 읽는다
+    own: str = ""            # 글로도 찾을 글 (_own_text)
 
 
 def pdf_pages(source: str | BinaryIO, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
@@ -354,6 +356,7 @@ def _read_page(page, index: int, render_to: Path) -> Page:
         found.image_path = str(render_to / f"page-{index + 1}.png")
         bitmap.to_pil().convert("RGB").save(found.image_path)
         bitmap.close()
+        found.pictured = _pictured(page)
     return found
 
 
@@ -411,6 +414,25 @@ def _same_line(line: str, other: str, ahead: int) -> bool:
     return line == other or _DIGITS.split(line) == _DIGITS.split(other) and all(
         a == b or len(a) < 7 and len(b) < 7 and int(b) - int(a) == ahead
         for a, b in zip(_DIGITS.findall(line), _DIGITS.findall(other)))
+
+
+def _pictured(page) -> bool:
+    """그림이 쪽의 절반을 넘는가. 스캔은 조각으로 나뉘기도 해서 넓이를 더한다."""
+    import pypdfium2 as pdfium
+
+    left, bottom, right, top = page.get_bbox()
+    covered = 0.0
+    try:
+        for part in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
+            size = 1.0
+            while part is not None:         # 묶음(Form XObject) 안의 그림은 묶음의 크기까지 곱한다
+                shape = part.get_matrix()
+                size *= abs(shape.a * shape.d - shape.b * shape.c)
+                part = part.container
+            covered += size
+    except pdfium.PdfiumError:
+        return False                        # 그림의 자리를 읽지 못해도 쪽은 읽는다
+    return covered > (right - left) * (top - bottom) / 2
 
 
 # 이미지
