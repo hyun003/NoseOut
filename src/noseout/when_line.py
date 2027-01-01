@@ -1,14 +1,16 @@
-"""검색 칸 아래 한 줄: 검색어에서 날짜와 종류로 알아들은 것을 보이고, 한 번에 끄고 켠다."""
+"""검색 칸 아래 줄의 왼쪽: 검색어에서 날짜와 종류로 알아들은 것을 보이고, 한 번에 끄고 켠다. 그 줄은 늘 있고 높이도 같아서, 입력하는 동안
+알아들은 것이 나타났다 사라져도 아래의 목록은 움직이지 않는다."""
 
 from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
 from . import code as code_files
-from . import look, when_what
+from . import when_what
 
 
 def day(when: float, now: datetime | None = None) -> str:
@@ -18,6 +20,39 @@ def day(when: float, now: datetime | None = None) -> str:
     except (ValueError, OSError, OverflowError):
         return ""
     return (f"{date.year}년 " if date.year != now.year else "") + f"{date.month}월 {date.day}일"
+
+
+class OneLine(QLabel):
+    """한 줄로만 보이는 글. 자리가 모자라면 뒤를 줄이고, 전체는 도구 설명에 둔다."""
+
+    def __init__(self):
+        super().__init__()
+        self._whole = ""
+
+    def text(self) -> str:
+        return self._whole
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        self._whole = text
+        self.setAccessibleName(text)
+        self._fit()
+        self.updateGeometry()
+
+    def _fit(self) -> None:
+        shown = QFontMetrics(self.font()).elidedText(self._whole, Qt.TextElideMode.ElideRight, self.width())
+        super().setText(shown)
+        self.setToolTip(self._whole if shown != self._whole else "")
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        metrics = QFontMetrics(self.font())
+        return QSize(metrics.horizontalAdvance(self._whole) + 2, metrics.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(0, self.sizeHint().height())
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self._fit()
 
 
 class WhenLine(QWidget):
@@ -31,14 +66,14 @@ class WhenLine(QWidget):
         self.heard: when_what.Reading | None = None     # 알아들은 것. 껐어도 남는다
         self.off: str | None = None                     # 끈 것 (Reading.key). 같은 날짜와 종류를 말하는 동안 꺼 둔다
         self.dating = False                             # 이름 목록이 파일 날짜를 아직 채우는 중이다 (services.NameService)
-        self.label = QLabel()
+        self.label = OneLine()
         self.label.setObjectName("sub")
-        self.label.setWordWrap(True)
         row = QHBoxLayout(self)
-        row.setContentsMargins(look.PAD, 5, look.PAD - 4, 5)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(4)
-        row.addWidget(self.label, 1)
+        row.addWidget(self.label)
         row.addWidget(button)
+        row.addStretch(1)
         button.clicked.connect(self.switch)
         self.hide()
 

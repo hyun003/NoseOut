@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QTest
 
 from noseout import app, when_line, when_what
@@ -250,6 +250,45 @@ def test_yesterday_is_read_again_when_the_window_comes_back_the_next_day(window,
     monkeypatch.setattr("test_when_line.NOW", NOW + timedelta(1))
     window.summon()
     assert len(window.sent) == count + 1 and "1월 20일" in window.when.label.text()
+
+
+@pytest.mark.parametrize("width", [395, 560, 960])
+def test_the_list_starts_at_the_same_place_while_typing(window, qt, width):  # noqa: F811
+    """알아들은 것과 안내가 나타났다 사라져도, 길어 줄이 바뀌어도 목록은 움직이지 않는다."""
+    window.index_info = {"searchable": 1234, "remaining": 5678}
+    window.resize(width, 460)
+    places, inside = set(), set()
+
+    def look() -> None:
+        qt.processEvents()
+        places.add(window.list.mapTo(window, QPoint()).y())
+        button = window.when.button
+        inside.add(not button.isVisible() or window.rect().contains(QRect(button.mapTo(window, QPoint()), button.size()))
+                   and button.geometry().right() <= window.when.width())
+
+    look()
+    for text in ("지", "지난", "지난달", "지난달 계", "지난달 계약서", "지난달 계약서 P", "지난달 계약서 PDF", "이번 주에 다운로드한 한글 문서", "지난달에 찍은 사진", ""):
+        for names, content in (([], []), ([name_hit(r"C:\d\가.txt")], []), ([listed_hit(r"C:\d\나.pdf", "2026-12-03")], [content_hit("다.txt")])):
+            window.set_dating(bool(content))
+            type_in(window, text)
+            look()
+            window.show_name_results(window.request, text, names)
+            look()
+            window.show_results(window.request, text, content)
+            look()
+    window.show_error(-1, "검색 엔진을 시작하지 못했습니다. " * 4)
+    look()
+    assert len(places) == 1 and inside == {True}
+
+
+def test_a_message_is_where_the_list_would_be_or_below_it(window):
+    type_in(window, "지난달 PDF")
+    window.show_name_results(window.request, "지난달 PDF", [])
+    assert window.list.note == window.status.text() != "" and not window.status.isVisible()
+    window.show_name_results(window.request, "지난달 PDF", [listed_hit(r"C:\d\나.pdf", "2026-12-03")])
+    window.status.setText("열었습니다: 나.pdf")
+    assert window.list.note == "" and window.status.isVisible()
+    assert window.status.mapTo(window, QPoint()).y() > window.list.mapTo(window, QPoint()).y()
 
 
 def test_code_search_is_never_narrowed(window):

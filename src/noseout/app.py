@@ -575,15 +575,22 @@ def app_icon() -> QIcon:
 
 
 class StatusLine(QLabel):
-    """안내 문구. 결과 수처럼 오른쪽 위에 이미 보이는 말은 줄을 차지하지 않는다(quiet)."""
+    """안내 문구. 결과 수처럼 오른쪽 위나 묶음 제목에 이미 보이는 말은 화면에 두지 않는다(quiet). 어디에 보일지는 창이 정한다
+    (SearchWindow._place_status)."""
 
-    def setText(self, text: str) -> None:  # noqa: N802
+    said = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.loud = False
+
+    def setText(self, text: str, loud: bool = True) -> None:  # noqa: N802
         super().setText(text)
-        self.setVisible(bool(text))
+        self.loud = loud and bool(text)
+        self.said.emit()
 
     def quiet(self, text: str) -> None:
-        super().setText(text)
-        self.hide()
+        self.setText(text, loud=False)
 
 
 class FootButton(QPushButton):
@@ -940,11 +947,7 @@ class SearchWindow(QWidget):
         self.notice.setContentsMargins(look.PAD, 8, look.PAD, 8)
         self.notice.hide()
 
-        # 안내 문구, 종류 필터, 보기
-        self.status = StatusLine()
-        self.status.setObjectName("sub")
-        self.status.setWordWrap(True)
-        self.status.setText("검색 엔진을 준비하는 중…")
+        # 알아들은 날짜와 종류, 종류 필터, 보기. 이 줄은 늘 같은 높이라 목록은 늘 같은 자리에서 시작한다
         self.kind_filter = Choice("파일 종류")
         self.kind_filter.addItem("모든 파일", None)
         self.kind_filter.addItem("그림·스크린샷", {"image", "screenshot"})
@@ -958,7 +961,7 @@ class SearchWindow(QWidget):
         tools_layout = QHBoxLayout(tools)
         tools_layout.setContentsMargins(look.PAD, 5, look.PAD - 4, 5)
         tools_layout.setSpacing(4)
-        tools_layout.addWidget(self.status, 1)
+        tools_layout.addWidget(self.when, 1)
         tools_layout.addStretch(0)
         tools_layout.addWidget(self.kind_filter, 0, Qt.AlignmentFlag.AlignTop)
         tools_layout.addWidget(self.view_mode, 0, Qt.AlignmentFlag.AlignTop)
@@ -977,6 +980,14 @@ class SearchWindow(QWidget):
         body.setSpacing(0)
         body.addWidget(self.views, 2)
         body.addWidget(self.preview, 3)
+
+        # 안내 문구: 목록이 비었으면 그 자리에, 아니면 목록 아래에 (_place_status)
+        self.status = StatusLine()
+        self.status.setObjectName("status")
+        self.status.setWordWrap(True)
+        self.status.setContentsMargins(look.PAD, 6, look.PAD, 6)
+        self.status.said.connect(self._place_status)
+        self.status.setText("검색 엔진을 준비하는 중…")
 
         # 이름 등록과 내용(AI) 분석의 진행·일시정지·완료를 따로 보여 준다
         self.jobs = QLabel()
@@ -1015,10 +1026,10 @@ class SearchWindow(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(top)
-        layout.addWidget(self.when)
         layout.addWidget(self.notice)
         layout.addWidget(tools)
         layout.addLayout(body, 1)
+        layout.addWidget(self.status)
         layout.addWidget(self.jobs)
         layout.addWidget(foot)
         outer = QVBoxLayout(self)
@@ -1091,6 +1102,13 @@ class SearchWindow(QWidget):
     def _repaint_rows(self) -> None:
         for view in (self.list, self.grid):
             view.paint_with(self.colors, self.touched)
+
+    def _place_status(self) -> None:
+        """안내 문구를 둘 곳. 목록 위에는 두지 않는다: 글이 길어지거나 없어질 때마다 목록이 움직인다."""
+        empty = not self.list.count()
+        for view in (self.list, self.grid):
+            view.say(self.status.text() if empty and self.status.loud else "")
+        self.status.setVisible(self.status.loud and not empty)
 
     # 검색
 
@@ -1335,7 +1353,7 @@ class SearchWindow(QWidget):
                     "error": self.content_error or "내용 검색을 쓸 수 없습니다"}.get(self.content_state, "내용 결과 없음")
             if self.content_state == "done" and self.index_info.get("running"):
                 tail += " (분석 중: 완료된 파일만 검색)"
-            self.status.setText(f"이름 일치 {name_count}개 · {tail}")
+            self.status.setText(f"이름 일치 {name_count}개 · {tail}", loud=self.content_state != "waiting")       # 기다리는 중인 것은 제목 줄에도 있다
         elif self.content_state == "done" or not text:
             self.status.setText(self.empty_text() if text else "")
         # 이름 결과를 보다가 내용 결과가 도착해도 고른 줄을 유지한다
@@ -1346,6 +1364,7 @@ class SearchWindow(QWidget):
         if self.hits:
             self._select(max(found, 0))
         self._repaint_rows()
+        self._place_status()
         self._set_buttons(self.current_hit())
         for view, value in zip((self.list, self.grid), scrolled):
             if found >= 0:
@@ -1368,7 +1387,8 @@ class SearchWindow(QWidget):
             groups = arranged(reading, self.name_hits, self.content_hits, opened, self.content_state == "waiting", self.when.partial())
             if groups and waiting and not self.content_hits:
                 groups.append(Group(f"내용 · {waiting}", []))
-            return groups, {_key(hit) for hit in self.name_hits} & {_key(hit) for hit in self.content_hits}
+            return groups if self.name_hits or self.content_hits else [], \
+                {_key(hit) for hit in self.name_hits} & {_key(hit) for hit in self.content_hits}
         names_shown, content, both, hidden = merge(self.name_hits, self.content_hits, self.names_expanded)
         groups = [Group(f"이름 일치 · {len(names_shown) + hidden}개", names_shown, hidden, MORE,
                         f"이름 일치 {hidden}개 더 보기 (Enter)")] if names_shown else []

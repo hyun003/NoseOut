@@ -97,12 +97,12 @@ def sheet(look: Look) -> str:
 #page QLabel {{ background: transparent; }}
 #page QLineEdit#query {{ border: 0; padding: 0; font-size: {QUERY}px; selection-background-color: {look.chosen};
     selection-color: {look.chosen_ink}; }}
-#page #sub {{ color: {look.sub}; }}
+#page #sub, #page #status {{ color: {look.sub}; }}
 #page #top, #page #notice {{ border-bottom: 1px solid {look.edge}; }}
 #page #tools, #page #jobs {{ border-bottom: 1px solid {look.line}; }}
-#page #jobs {{ border-bottom: 0; border-top: 1px solid {look.line}; }}
+#page #jobs, #page #status {{ border-bottom: 0; border-top: 1px solid {look.line}; }}
 #page #foot {{ border-top: 1px solid {look.edge}; }}
-#page #top QLabel, #page #tools QLabel, #page #when QLabel {{ border: 0; }}
+#page #top QLabel, #page #tools QLabel {{ border: 0; }}
 #page QListWidget {{ border: 0; outline: 0; }}
 #page QComboBox QAbstractItemView {{ border: 1px solid {look.edge}; background: {look.ground}; color: {look.ink};
     selection-background-color: {look.chosen}; selection-color: {look.chosen_ink}; outline: 0; }}

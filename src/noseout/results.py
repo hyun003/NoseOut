@@ -282,6 +282,7 @@ class ResultList(QListWidget):
         super().__init__()
         self.colors = look.LIGHT
         self.touched = False
+        self.note = ""            # 비었을 때 그 자리에 보일 안내
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -307,6 +308,20 @@ class ResultList(QListWidget):
             item.setFlags(Qt.ItemFlag.NoItemFlags)      # 고를 수 없는 줄
         self.addItem(item)
         return item
+
+    def say(self, note: str) -> None:
+        if note != self.note:
+            self.note = note
+            self.setAccessibleDescription(note)
+            self.viewport().update()
+
+    def paintEvent(self, event):  # noqa: N802
+        super().paintEvent(event)
+        if self.note and not self.count():
+            painter = QPainter(self.viewport())
+            painter.setFont(look.font())
+            painter.setPen(QColor(self.colors.sub))
+            painter.drawText(self.viewport().rect().adjusted(look.PAD, 12, -look.PAD, -12), Qt.TextFlag.TextWordWrap, self.note)
 
     def paint_with(self, colors: look.Look, touched: bool) -> None:
         self.colors, self.touched = colors, touched
