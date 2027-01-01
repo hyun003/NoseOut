@@ -1,0 +1,427 @@
+"""설정의 '영상·녹음' 탭: 따로 받는 부품의 상태를 보이고 버튼으로 받는다. 받는 일은 자기 스레드에서 한다(parts.get, fetch.fetch).
+
+인터넷에는 [받기]를 눌렀을 때만 접속한다. 탭을 열 때 하는 확인은 이 PC에 있는 파일을 읽는 것뿐이다.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QScrollArea, QVBoxLayout,
+                               QWidget)
+
+from . import look, media, opener, parts
+from .fetch import fetch
+
+log = logging.getLogger("noseout")
+
+
+@dataclass(frozen=True)
+class Bundle:
+    """화면에서 한 번에 받는 것."""
+    key: str
+    title: str
+    use: str
+    parts: tuple[str, ...]
+
+
+BUNDLES = {b.key: b for b in (
+    Bundle("media", "영상·녹음 분석", "영상의 장면과 소리, 녹음을 분석해 내용으로 찾습니다. 캡처로 영상의 시각을 찾을 때도 씁니다.", ("ffmpeg",)),
+    Bundle("speech", "말한 내용 찾기", "영상과 녹음에서 말한 내용을 이 PC 안에서 받아써 찾습니다. '영상·녹음 분석'도 있어야 합니다.",
+           ("engine", "model")))}
+
+
+def megabytes(size: int) -> str:
+    return f"{size / (1 << 20):,.0f}MB"
+
+
+def usable_ffmpeg() -> bool:
+    return bool(media.find("ffmpeg") and media.find("ffprobe"))
+
+
+def chosen_ffmpeg() -> str:
+    """환경 변수로 정한 FFmpeg를 쓰고 있으면 그 변수의 이름. 받은 것이 있어도 그것을 먼저 쓴다(media.find)."""
+    own = media.chosen()
+    return own[0] if own and any((own[1] / f"{tool}.exe").exists() for tool in ("ffmpeg", "ffprobe")) else ""
+
+
+class Receiver(QObject):
+    """받기와 확인을 하는 스레드의 일꾼. cancel과 close는 화면 스레드에서 바로 부른다."""
+
+    doing = Signal(str, str, object, object)     # 묶음, "receiving" | "checking", 받은 바이트, 모두 몇 바이트
+    ended = Signal(str, object)                  # 묶음, None(다 받음) | parts.Trouble | parts.Stopped
+    looked = Signal()                            # 받아 둔 파일의 내용을 확인했다
+
+    def __init__(self, root: Path, fetcher: Callable = fetch):
+        super().__init__()
+        self.root, self.fetcher = root, fetcher
+        self._cancelled: set[str] = set()
+        self._closing = threading.Event()
+        self._line: list[str] = []      # 차례를 기다리는 묶음
+        self._working = False
+
+    def cancel(self, key: str) -> None:
+        self._cancelled.add(key)
+
+    def allow(self, key: str) -> None:
+        self._cancelled.discard(key)
+
+    def close(self) -> None:
+        self._closing.set()
+
+    @Slot(str)
+    def get(self, key: str) -> None:
+        """하나씩 받는다. 받는 동안 이 스레드의 이벤트 루프가 돌아(fetch) 다음 부탁이 그 사이에 들어올 수 있다."""
+        self._line.append(key)
+        if self._working:
+            return
+        self._working = True
+        try:
+            while self._line:
+                self._get(self._line.pop(0))
+        finally:
+            self._working = False
+
+    def _get(self, key: str) -> None:
+        def stop() -> bool:
+            return self._closing.is_set() or key in self._cancelled
+
+        chosen = [parts.PARTS[name] for name in BUNDLES[key].parts]
+        try:
+            if stop():
+                raise parts.Stopped
+            wanted = [p for p in chosen if parts.state(p, self.root, lambda path, file: parts.intact(path, file, stop)) != parts.READY]
+            total, before = sum(p.size for p in wanted), 0
+            for part in wanted:
+                parts.get(part, self.root, self.fetcher, stop,
+                          lambda doing, received, before=before: self.doing.emit(key, doing, before + received, total))
+                before += part.size
+            result = None
+        except parts.Trouble as trouble:
+            log.warning("parts were not received (%s: %s)", key, trouble.kind)
+            result = trouble
+        except parts.Stopped as stopped:
+            result = stopped
+        except Exception as error:  # noqa: BLE001
+            log.exception("receiving parts failed")
+            result = parts.explain(error, self.root) if isinstance(error, OSError) else parts.Trouble(
+                "unexpected", "예상하지 못한 오류로 받지 못했습니다. 자세한 내용은 설정 폴더의 app.log에 남겼습니다.")
+        if key in self._cancelled and not self._closing.is_set():
+            for part in chosen:
+                parts.discard(part, self.root)
+        if not self._closing.is_set():
+            self.ended.emit(key, result)
+
+    @Slot()
+    def look(self) -> None:
+        """받아 둔 파일의 내용을 확인한다. 바뀌지 않은 파일은 한 번만 읽는다."""
+        if self._working:
+            return
+        try:
+            for part in parts.PARTS.values():
+                parts.state(part, self.root, lambda path, file: parts.intact(path, file, self._closing.is_set))
+        except parts.Stopped:
+            return
+        self.looked.emit()
+
+
+class Card(QWidget):
+    """묶음 하나: 이름과 상태, 쓰임, 크기와 출처, 진행, 알림, 단추."""
+
+    def __init__(self, bundle: Bundle, open_license: Callable[[str], None]):
+        super().__init__()
+        self.bundle = bundle
+        chosen = [parts.PARTS[name] for name in bundle.parts]
+        title = QLabel(bundle.title)
+        title.setObjectName("title")
+        self.state = QLabel()
+        self.state.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        head = QHBoxLayout()
+        head.addWidget(title)
+        head.addWidget(self.state, 1)
+        use = QLabel(bundle.use)
+        use.setWordWrap(True)
+        sizes = QLabel(f"받는 크기 {megabytes(sum(p.size for p in chosen))} · 설치 뒤 {megabytes(sum(p.unpacked for p in chosen))}")
+        sizes.setObjectName("sub")
+        sources = QLabel()
+        sources.setObjectName("sub")
+        sources.setWordWrap(True)
+        # 링크에도 Tab으로 갈 수 있게
+        sources.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+        sources.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        sources.linkActivated.connect(open_license)
+        self.sources = sources
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.setAccessibleName(f"{bundle.title} 진행")
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        self.note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.get_button = QPushButton("받기")
+        self.cancel_button = QPushButton("취소")
+        for button in (self.get_button, self.cancel_button):
+            button.setObjectName("plain")
+            button.setAutoDefault(False)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.get_button)
+        buttons.addWidget(self.cancel_button)
+        buttons.addStretch(1)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(look.PAD, look.GAP, look.PAD, look.PAD)
+        layout.setSpacing(6)
+        layout.addLayout(head)
+        for widget in (use, sizes, sources, self.bar, self.note):
+            layout.addWidget(widget)
+        layout.addLayout(buttons)
+
+    def paint_with(self, ink: str) -> None:
+        self.sources.setText("<br>".join(f"{p.name} · {p.source} · {p.license} (<a href='{p.key}' style='color: {ink}'>라이선스 보기</a>)"
+                                         for p in (parts.PARTS[name] for name in self.bundle.parts)))
+
+    def show_state(self, state: str, note: str = "", get: str = "", cancel: bool = False, percent: int | None = None) -> None:
+        """`get`: 받기 단추의 글. 비어 있으면 숨긴다. `percent`: 막대. None이면 숨긴다."""
+        focused = self.get_button.hasFocus() or self.cancel_button.hasFocus()
+        self.state.setText(state)
+        self.note.setText(note)
+        self.note.setVisible(bool(note))
+        self.get_button.setText(get or "받기")
+        self.get_button.setAccessibleName(f"{self.bundle.title} {get}")
+        self.cancel_button.setAccessibleName(f"{self.bundle.title} 취소")
+        self.get_button.setVisible(bool(get))
+        self.cancel_button.setVisible(cancel)
+        self.bar.setVisible(percent is not None)
+        self.bar.setValue(percent or 0)
+        if focused:          # 누른 단추가 사라져도 키보드의 자리를 잃지 않게
+            (self.get_button if get else self.cancel_button if cancel else self.sources).setFocus()
+
+
+class PartsPanel(QScrollArea):
+    ready = Signal(str)                  # 묶음을 다 받았다. App이 이어서 할 일을 정하고 tell로 알린다
+    _get = Signal(str)
+    _look = Signal()
+
+    def __init__(self, root: Path | None = None, fetcher: Callable = fetch, parent=None):
+        super().__init__(parent)
+        self.root = root or parts.ROOT
+        self.busy: dict[str, tuple[str, int, int]] = {}      # 받는 묶음 → (waiting | receiving | checking | stopping, 받은 바이트, 모두)
+        self.notes: dict[str, str] = {}                      # 받지 못한 까닭
+        self.after: dict[str, str] = {}                      # 받은 뒤에 하는 일이 어디까지 됐는지 (App이 바뀔 때마다 알린다)
+        self._started: dict[str, tuple[float, int]] = {}     # 남은 시간을 재는 기준: 받기 시작한 때와 그때 받은 바이트
+        self.ask_both = self._ask_both                       # 테스트가 바꾼다
+        self.open_page = lambda url: QDesktopServices.openUrl(QUrl(url))
+        self.open_file = lambda path: QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        self.open_folder = opener.open_folder
+        self.receiver = Receiver(self.root, fetcher)
+        self.thread_ = QThread()
+        self.receiver.moveToThread(self.thread_)
+        self._get.connect(self.receiver.get)
+        self._look.connect(self.receiver.look)
+        self.receiver.doing.connect(self._doing)
+        self.receiver.ended.connect(self._ended)
+        self.receiver.looked.connect(self.refresh)
+
+        page = QWidget()
+        page.setObjectName("parts")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        intro = QLabel("영상과 녹음에 쓰는 부품은 크기가 커서 따로 받습니다. 받기를 누르기 전에는 인터넷에 접속하지 않습니다.")
+        intro.setWordWrap(True)
+        intro.setContentsMargins(look.PAD, look.GAP, look.PAD, look.GAP)
+        layout.addWidget(intro)
+        self.cards = {key: Card(bundle, self.open_license) for key, bundle in BUNDLES.items()}
+        for key, card in self.cards.items():
+            line = QFrame()
+            line.setObjectName("line")
+            line.setFixedHeight(1)
+            layout.addWidget(line)
+            layout.addWidget(card)
+            card.get_button.clicked.connect(lambda _=False, key=key: self.start(key))
+            card.cancel_button.clicked.connect(lambda _=False, key=key: self.cancel(key))
+        layout.addStretch(1)
+        self.setWidget(page)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._hints = QGuiApplication.styleHints()
+        self._hints.colorSchemeChanged.connect(self.restyle)
+        self.restyle()
+        self.refresh()
+
+    def restyle(self, *_args) -> None:
+        colors = look.current()
+        self.setStyleSheet(f"""
+#parts, #parts QLabel {{ background: {colors.ground}; color: {colors.ink}; }}
+#parts QLabel#title {{ font-weight: bold; }}
+#parts QLabel#sub {{ color: {colors.sub}; }}
+#parts #line {{ background: {colors.line}; }}
+#parts QProgressBar {{ border: 1px solid {colors.edge}; background: {colors.ground}; min-height: 6px; max-height: 6px; }}
+#parts QProgressBar::chunk {{ background: {colors.strip}; }}
+#parts QPushButton#plain {{ border: 1px solid {colors.edge}; background: {colors.ground}; color: {colors.ink}; padding: 6px 12px; }}
+#parts QPushButton#plain:hover, #parts QPushButton#plain:focus {{ background: {colors.chosen}; color: {colors.chosen_ink}; }}
+#parts QPushButton#plain:disabled {{ color: {colors.sub}; background: {colors.ground}; }}
+""")
+        for card in self.cards.values():
+            card.paint_with(colors.ink)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.refresh()
+        if not self.busy and not self.receiver._closing.is_set():
+            self._run()
+            self._look.emit()
+
+    def _run(self) -> None:
+        if not self.thread_.isRunning():
+            self.thread_.start(QThread.Priority.LowPriority)
+
+    # 누르기
+
+    def start(self, key: str) -> None:
+        """[받기]. 말한 내용 찾기에는 FFmpeg도 있어야 하므로 없으면 함께 받을지 한 번 묻는다."""
+        if key in self.busy or self.receiver._closing.is_set():
+            return
+        wanted = [key]
+        if key == "speech" and "media" not in self.busy and not usable_ffmpeg():
+            both = self.ask_both()
+            if both is None:
+                return
+            if both:
+                wanted = ["media", "speech"]
+        for name in wanted:
+            self.notes.pop(name, None)
+            self._started.pop(name, None)
+            self.receiver.allow(name)
+            self.busy[name] = ("waiting", 0, 0)
+            self._run()
+            self._get.emit(name)
+        self.refresh()
+
+    def _ask_both(self) -> bool | None:
+        """True: 함께, False: 이것만, None: 받지 않는다."""
+        size = {key: megabytes(sum(parts.PARTS[name].size for name in bundle.parts)) for key, bundle in BUNDLES.items()}
+        box = QMessageBox(QMessageBox.Icon.NoIcon, "말한 내용 찾기", f"말한 내용을 찾으려면 '영상·녹음 분석'({size['media']})도 있어야 합니다. "
+                          "함께 받을까요?", parent=self.window())
+        both = box.addButton("함께 받기", QMessageBox.ButtonRole.AcceptRole)
+        only = box.addButton("이것만 받기", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("취소", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(both)
+        box.exec()
+        return True if box.clickedButton() is both else False if box.clickedButton() is only else None
+
+    def cancel(self, key: str) -> None:
+        """받는 중이면 멈추고, 받다가 멈춰 둔 것이면 버린다. 어느 쪽이든 받던 것은 지운다."""
+        self.receiver.cancel(key)
+        self.notes.pop(key, None)
+        if key in self.busy:
+            self.busy[key] = ("stopping", 0, 0)
+        else:
+            for name in BUNDLES[key].parts:
+                parts.discard(parts.PARTS[name], self.root)
+        self.refresh()
+
+    def open_license(self, key: str) -> None:
+        """받은 것이나 앱에 든 글이 있으면 그것을, 없으면 배포처의 쪽을 연다."""
+        part = parts.PARTS[key]
+        kept = [part.home(self.root) / part.license_file] if part.license_file else []
+        kept.append(self.root / "licenses" / {"LGPL-3.0": "GNU/LGPL-3.0.txt", "Apache-2.0": "Apache-2.0.txt"}.get(part.license, "-"))
+        for path in kept:
+            if path.is_dir():
+                self.open_folder(str(path))
+                return
+            if path.is_file():
+                self.open_file(path)
+                return
+        self.open_page(part.license_page)
+
+    # 받는 스레드가 알리는 것
+
+    def _doing(self, key: str, doing: str, received: int, total: int) -> None:
+        if key not in self.busy or self.busy[key][0] == "stopping":
+            return
+        self.busy[key] = (doing, received, total)
+        if doing == "receiving":
+            self._started.setdefault(key, (time.monotonic(), received))
+        self._show(key)
+
+    def _ended(self, key: str, result: object) -> None:
+        self.busy.pop(key, None)
+        if isinstance(result, parts.Trouble):
+            self.notes[key] = result.text
+        self.refresh()
+        if result is None:
+            self.ready.emit(key)
+            self.refresh()
+
+    def tell(self, after: dict[str, str]) -> None:
+        """받은 뒤에 이어지는 일이 지금 어디까지 됐는지. 받은 묶음에만 보인다."""
+        if after != self.after:
+            self.after = after
+            self.refresh()
+
+    # 보이기
+
+    def refresh(self) -> None:
+        for key in self.cards:
+            self._show(key)
+
+    def _show(self, key: str) -> None:
+        card, note = self.cards[key], self.notes.get(key, "")
+        if key in self.busy:
+            doing, received, total = self.busy[key]
+            if doing == "receiving":
+                percent = int(100 * received / total) if total else 0
+                card.show_state(f"받는 중 {percent}%", f"{megabytes(received)} / {megabytes(total)}{self._left(key, received, total)}",
+                                cancel=True, percent=percent)
+            elif doing == "checking":
+                card.show_state("확인 중", "받은 파일이 맞는지 확인하고 있습니다.", cancel=True, percent=int(100 * received / total) if total else 0)
+            elif doing == "stopping":
+                card.show_state("멈추는 중")
+            else:
+                card.show_state("차례를 기다리는 중", cancel=True, percent=0)
+            return
+        chosen = [parts.PARTS[name] for name in BUNDLES[key].parts]
+        states = [parts.state(part, self.root) for part in chosen]
+        own = chosen_ffmpeg() if key == "media" else ""
+        if all(state == parts.READY for state in states):
+            if own:
+                card.show_state("받음", f"환경 변수 {own}으로 정한 FFmpeg를 먼저 쓰고 있습니다. 받은 것을 쓰려면 그 환경 변수를 지우고 "
+                                "NoseOut을 다시 켜세요.")
+            elif key == "media" or usable_ffmpeg():
+                card.show_state("사용 중", self.after.get(key, ""))
+            else:
+                card.show_state("받음", "'영상·녹음 분석'도 받아야 시작합니다.")
+        elif key == "media" and usable_ffmpeg():
+            card.show_state("사용 중", note or (f"환경 변수 {own}으로 정한 FFmpeg를 쓰고 있습니다. 받아도 그것을 먼저 씁니다." if own else
+                                            "이 PC에 따로 있는 FFmpeg를 쓰고 있습니다. 받으면 받은 것을 씁니다."), "받기")
+        elif (received := sum(parts.part_received(p, self.root) for p, s in zip(chosen, states) if s != parts.READY)):
+            share = int(100 * received / sum(p.size for p, s in zip(chosen, states) if s != parts.READY))
+            card.show_state(f"받다가 멈춤 {share}%", note, "이어서 받기", cancel=True, percent=share)
+        elif parts.DAMAGED in states:
+            card.show_state("손상됨", note or "파일이 없어졌거나 바뀌어 쓰지 않습니다. 다시 받으면 고쳐집니다.", "다시 받기")
+        elif parts.READY in states:
+            card.show_state("일부만 있음", note, "받기")
+        else:
+            card.show_state("없음", note, "받기")
+
+    def _left(self, key: str, received: int, total: int) -> str:
+        began, had = self._started.get(key, (time.monotonic(), received))
+        spent = time.monotonic() - began
+        if spent < 3 or received <= had:
+            return ""
+        seconds = (total - received) * spent / (received - had)
+        return f" · 약 {seconds / 60:,.0f}분 남음" if seconds >= 90 else " · 1분쯤 남음" if seconds >= 30 else " · 곧 끝남"
+
+    def close_down(self) -> None:
+        """앱을 끌 때. 받던 것은 남겨 다음에 이어 받는다."""
+        self.receiver.close()
+        self.thread_.quit()
+        if not self.thread_.wait(30000):
+            log.warning("receiving parts did not stop in time")

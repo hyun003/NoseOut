@@ -27,7 +27,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QImage
 
 from . import code as code_files
-from . import captures, engine, names, narrowing, ntfs, ocr, prompts, retries, rules, scope, speech, stats, transcripts, when_what
+from . import captures, engine, names, narrowing, ntfs, ocr, parts, prompts, retries, rules, scope, speech, stats, transcripts, when_what
 from .crawler import root_problem
 from .indexer import Chosen, CODE_COMPONENTS, EngineUnstable, IncompatibleIndex, Indexer, read_last, version_problem
 from .reading import ReadingNote
@@ -76,6 +76,11 @@ def friendly(error: BaseException) -> str:
 
 BROKEN_NAME = ("폴더 이름이나 그 위 폴더 이름에 깨진 글자가 있어 고를 수 없습니다. 파일 탐색기에서 이름을 바꾼 뒤 다시 골라 "
                "주세요. 다른 설정은 그대로입니다.")
+
+
+def said(reason: str) -> str:
+    """색인에 적힌 실패 이유를 화면에 보일 말로. 사용자가 고칠 수 있는 것만 바꾼다."""
+    return parts.NO_TOOL_SAID if reason.endswith(parts.NO_TOOL) else reason
 
 
 def folder_message(problem: str) -> str:
@@ -536,7 +541,7 @@ class CaptureService(QObject):
                 if doing:
                     self.found.emit(request, hits, doing, False)
         if finder.skipped_videos:
-            lacking.append("FFmpeg가 없어 영상은 찾지 못했습니다.")
+            lacking.append(captures.NO_FFMPEG)
         self.found.emit(request, hits, " ".join(lacking), True)
 
     def _vector(self, image, over):
@@ -1068,7 +1073,7 @@ class IndexService(QObject):
                 summary["done"] += 1
             elif state == "failed":
                 summary["failed"] += 1
-                summary["errors"].append(f"{Path(path).name}: {why.strip()}")
+                summary["errors"].append(f"{Path(path).name}: {said(why.strip())}")
             elif state == "skipped":           # 그 밖은 읽지 못하고 남은 것이라 left에 있다
                 summary["skipped"] += 1
 
@@ -1228,7 +1233,7 @@ class IndexService(QObject):
                         report = self._transcriber.run()
         except speech.BadParts as error:
             log.warning("transcription parts were refused: %s", error)
-            problem = "받아쓰기 엔진이나 모델이 정해 둔 파일과 다릅니다. '받아쓰기 다운로드'로 다시 받으세요."
+            problem = "받아쓰기에 쓰는 부품이 없거나 정해 둔 파일과 다릅니다. 설정 > 영상·녹음에서 다시 받으세요."
         except (speech.SpeechError, transcripts.EngineTrouble) as error:
             log.warning("transcription stopped: %s", error)
             problem = "받아쓰기 엔진이 멈췄습니다. 다음에 앱을 켜거나 색인할 때 이어서 합니다."

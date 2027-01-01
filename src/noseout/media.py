@@ -4,7 +4,7 @@
   창(RMS ≤ 0.003, 약 −50 dBFS)은 건너뛰고, 마지막 꼬리는 2초 이상 새 소리가 있을 때만. 한 번에 한 창만 메모리에 둔다.
 - 영상: 3초마다 프레임 하나(긴 영상은 최대 1,200장이 되게 간격을 늘림), 긴 변 1024px. 앞 프레임과 8×8 평균 해시가
   4비트 이내로 같으면 같은 장면으로 보고 버린다. 남은 프레임은 다음 프레임까지의 구간을 대표한다.
-ffmpeg는 vendor/ffmpeg/*/bin(프로젝트 안), $NOSEOUT_FFMPEG, PATH 순으로 찾는다. 사용자 파일은 읽기만 한다.
+ffmpeg는 $NOSEOUT_FFMPEG, 앱이 받은 것(parts.py), vendor/ffmpeg의 다른 버전, PATH 순으로 찾는다. 사용자 파일은 읽기만 한다.
 아래 함수의 `source`는 경로이거나 `original.Original`이다. 색인과 받아쓰기는 Original을 주고, ffmpeg에는 이름이 아니라 연 파일이 넘어간다.
 """
 
@@ -24,7 +24,7 @@ from typing import Callable, Iterator
 import numpy as np
 from PIL import Image
 
-from . import programs, rules
+from . import parts, programs, rules
 from .engine import _ServerJob
 from .extractors import ExtractError, Stopped
 from .original import Original
@@ -59,8 +59,6 @@ _TICK = 0.2      # 중지와 진행을 확인하는 간격
 DEMUXERS = {"mp3": "mp3", "aac": "aac", "flac": "flac", "ogg": "ogg", "oga": "ogg", "opus": "ogg", "amr": "amr",
             "mpg": "mpeg", "mpeg": "mpeg"}
 
-NEEDED = "audio and video need it"      # 도구가 없어 읽지 못한 까닭에 든다: 생기면 그 파일들을 다시 읽는다(Indexer._tools_came)
-
 
 @dataclass
 class Piece:
@@ -69,22 +67,39 @@ class Piece:
     end: float
 
 
-def find(tool: str) -> str | None:
+def chosen() -> tuple[str, Path] | None:
+    """사용자가 환경 변수로 정한 FFmpeg 폴더 (변수 이름, 폴더). 다른 것보다 먼저 쓴다."""
     # 옛 이름 DIGUPWIN_FFMPEG도 받는다(2026-10-15 NoseOut 이름 통일 전 설정 호환)
-    chosen = os.environ.get("NOSEOUT_FFMPEG") or os.environ.get("DIGUPWIN_FFMPEG")
-    folders = [Path(chosen)] if chosen else []
-    folders += sorted((ROOT / "vendor" / "ffmpeg").glob("*/bin"))
+    return next(((name, Path(os.environ[name])) for name in ("NOSEOUT_FFMPEG", "DIGUPWIN_FFMPEG") if os.environ.get(name)), None)
+
+
+def find(tool: str) -> str | None:
+    own = chosen()
+    folders = [own[1]] if own else []
+    received = parts.PARTS["ffmpeg"].home(ROOT) / "bin"
+    folders += [received, *sorted(f for f in (ROOT / "vendor" / "ffmpeg").glob("*/bin") if f != received)]
     for folder in folders:
         candidate = folder / f"{tool}.exe"
-        if candidate.exists():
+        if parts.program(tool, ROOT) is not None if folder == received else candidate.exists():
             return str(candidate)
     return programs.find(tool)
 
 
+def ready(tool: str) -> str | None:
+    """실행하기 바로 전에 찾는다. 앱이 받은 파일은 내용까지 확인한다(앱을 켠 뒤 처음 한 번, 0.1~0.4초). 화면 스레드에서는 find를 쓴다."""
+    refused = None
+    while (path := find(tool)) and path != refused:
+        if parts.trusted(path, ROOT):
+            return path
+        log.warning("the received %s is not the expected file and was not started", tool)
+        refused = path
+    return None
+
+
 def _tool(name: str) -> str:
-    path = find(name)
+    path = ready(name)
     if not path:
-        raise ExtractError(f"{name} isn't installed ({NEEDED})")
+        raise ExtractError(f"{name} {parts.NO_TOOL}")
     return path
 
 
@@ -101,9 +116,9 @@ def _takes_open_files(tool: str) -> bool:
     return tool in _recent_tools
 
 
-def ready() -> bool:
-    """영상과 녹음을 색인할 도구가 있는가."""
-    return all(path and _takes_open_files(path) for path in map(find, ("ffmpeg", "ffprobe")))
+def usable() -> bool:
+    """영상과 녹음을 색인할 도구가 있는가. 앱이 받은 파일은 내용까지 확인한 뒤에만 실행해 본다."""
+    return all(path and _takes_open_files(path) for path in map(ready, ("ffmpeg", "ffprobe")))
 
 
 def _own_job() -> _ServerJob | None:
@@ -134,7 +149,7 @@ class _Tool:
         job = _own_job()
         if isinstance(source, Original):
             if not _takes_open_files(args[0]):
-                raise ExtractError(f"{self.name} is older than version 6 ({NEEDED})")
+                raise ExtractError(f"{self.name} is older than version 6 {parts.NEEDED}")
             with source.open() as file:
                 self.process = subprocess.Popen(args, stdout=stdout, stderr=stderr, stdin=file, creationflags=_NO_WINDOW)
         else:

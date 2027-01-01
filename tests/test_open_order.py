@@ -160,7 +160,7 @@ class Steps:
     def state(self) -> str:
         """앞으로 일어날 일이 같으면 같은 글. 두 말은 서로 바꿔도 같고, 범위는 지금 것인지만 본다."""
         w = self.window
-        state = repr((w.box.text(), w.text, w._asked, w.debounce.isActive(), w.content_state, w._names_due, w._drawn, w.names_expanded,
+        state = repr((w.box.text(), w.text, w._asked, w.debounce.isActive(), w.content_state, w._names_due, w._hold.isActive(), w._drawn, w.names_expanded,
                       [hit.path for hit in w.hits], w._found_for, w._current_row(), w.touched, w.picked,
                       w.expanded and w.preview.hit and w.preview.hit.path, [hit.path for hit in w.name_hits + w.content_hits],
                       *([(request == w.request, text, scope) for request, text, scope in waiting] for waiting in (self.names, self.contents))))
@@ -181,7 +181,7 @@ def test_whatever_the_order_only_files_found_for_the_words_on_screen_open(window
         used.clear()
         shown = window.preview.hit.path if window.expanded and window.preview.hit else None
         # 지금 찾는 말의 목록에서 고른 것인가
-        picked = window.picked if window._found_for.get(window._current_row()) == (None, window.text) else None
+        picked = window.picked if window._found_for.get(window._current_row()) == (None, window.text, None) else None
         getattr(steps, name)()
         assert not used or name == "open" and len(used) == 1, path
         for file in used:

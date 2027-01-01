@@ -8,6 +8,8 @@ PyInstaller는 .venv에 별도로 설치한다. --public-candidate는 HEIC 코�
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+import hashlib
 import importlib.util
 import json
 import os
@@ -17,6 +19,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+# 버전 번호는 이 파일에만 적는다. EXE의 버전 정보와 설치 파일(build_installer.py)이 함께 읽는다.
+VERSION = (ROOT / "VERSION").read_text(encoding="ascii").strip()
 # PySide6-Addons에서 쓰는 것은 재생(QtMultimedia)뿐이다. PyInstaller가 넣은 파일을 이 목록과 맞춰 본다.
 MULTIMEDIA = {"QtMultimedia.pyd", "Qt6Multimedia.dll", "avcodec-63.dll", "avformat-63.dll", "avutil-61.dll",
               "swresample-7.dll", "swscale-10.dll", "ffmpegmediaplugin.dll"}
@@ -44,14 +48,74 @@ def keep_only_multimedia(bundle: Path) -> None:
 
 
 def copy_speech_parts(bundle: Path, public: bool) -> None:
-    """받아쓰기 엔진과 모델: 공개용에는 넣지 않고 받는 도구만 둔다. 개인용에는 받아 둔 것이 있으면 FFmpeg처럼 함께 복사한다."""
-    parts = json.loads((ROOT / "licenses" / "transcribe-download.json").read_text(encoding="utf-8"))
-    folder = ROOT / "vendor" / "transcribe" / parts["engine"]["folder"]
-    model = ROOT / "models" / parts["model"]["file"]
+    """받아쓰기 엔진과 모델: 공개용에는 넣지 않는다(앱의 설정에서 받는다). 개인용에는 받아 둔 것이 있으면 FFmpeg처럼 함께 복사한다."""
+    parts = json.loads((ROOT / "src" / "noseout" / "assets" / "parts.json").read_text(encoding="utf-8"))
+    folder = ROOT / parts["engine"]["folder"]
+    model = ROOT / parts["model"]["folder"] / parts["model"]["files"][0]["file"]
     if public or not folder.is_dir() or not model.is_file():
         return
     shutil.copytree(folder, bundle / "vendor" / "transcribe" / folder.name)
     shutil.copy2(model, bundle / "models" / model.name)
+
+
+def version_resource(version: str) -> str:
+    """탐색기의 속성과 작업 관리자에 보이는 이름과 버전. PyInstaller의 --version-file 형식이다."""
+    numbers = tuple(int(part) for part in version.split("."))
+    numbers += (0,) * (4 - len(numbers))
+    text = {"CompanyName": "hyun003", "FileDescription": "NoseOut", "FileVersion": version, "InternalName": "NoseOut",
+            "OriginalFilename": "NoseOut.exe", "ProductName": "NoseOut", "ProductVersion": version}
+    strings = ", ".join(f"StringStruct({key!r}, {value!r})" for key, value in text.items())
+    return (f"VSVersionInfo(ffi=FixedFileInfo(filevers={numbers}, prodvers={numbers}),\n"
+            f"  kids=[StringFileInfo([StringTable('041204B0', [{strings}])]),\n"
+            f"        VarFileInfo([VarStruct('Translation', [0x0412, 1200])])])\n")
+
+
+def files_in(folder: str | Path) -> Iterator[Path]:
+    """폴더 안의 모든 파일. 다른 곳을 가리키는 것(심볼릭 링크, junction)을 만나면 따라가지도 건너뛰지도 않고 이름을 알리고 멈춘다."""
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if entry.is_symlink() or entry.is_junction():
+                raise SystemExit(f"공개용 폴더 안에 다른 곳을 가리키는 연결이 있습니다. 새로 만든 폴더를 쓰세요: {entry.path}")
+            if entry.is_dir():
+                yield from files_in(entry.path)
+            else:
+                yield Path(entry.path)
+
+
+def file_list(bundle: Path, version: str = VERSION, name: str = "NoseOut") -> list[str]:
+    """폴더에 든 파일의 목록. 첫 줄은 "이름|버전|나머지 줄의 SHA-256", 나머지는 "크기|SHA-256|경로"다.
+
+    설치 파일에 무엇을 담을지(build_installer.py), 설치한 PC에서 무엇이 우리 파일인지(installer/noseout.iss)를 모두 이 목록으로 정한다.
+    """
+    lines = []
+    for path in sorted(files_in(bundle)):
+        with open(path, "rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        relative = str(path.relative_to(bundle)).replace("/", "\\")
+        lines.append(f"{path.stat().st_size}|{digest}|{relative}")
+    body = "".join(f"{line}\n" for line in lines)
+    return [f"{name}|{version}|{hashlib.sha256(body.encode('utf-16-le')).hexdigest()}", *lines]
+
+
+def make_icon(folder: Path) -> Path:
+    """창·트레이와 같은 SVG를 여러 크기의 ICO로 그린다. EXE와 설치 파일이 함께 쓴다."""
+    from PIL import Image
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtSvg import QSvgRenderer
+
+    folder.mkdir(parents=True, exist_ok=True)
+    icon = QImage(256, 256, QImage.Format.Format_ARGB32)
+    icon.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(icon)
+    QSvgRenderer(str(ROOT / "src" / "noseout" / "assets" / "noseout.svg")).render(painter)
+    painter.end()
+    png_path = folder / "noseout.png"
+    icon.save(str(png_path))
+    icon_path = folder / "noseout.ico"
+    with Image.open(png_path) as source:
+        source.save(icon_path, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    return icon_path
 
 
 def main() -> int:
@@ -71,25 +135,12 @@ def main() -> int:
     work = ROOT / ".tmp" / f"exe-build-{profile}"
     specs = ROOT / ".tmp" / f"exe-spec-{profile}"
     specs.mkdir(parents=True, exist_ok=True)
-    from PIL import Image
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QImage, QPainter
-    from PySide6.QtSvg import QSvgRenderer
-
     assets = ROOT / "src" / "noseout" / "assets"
-    # 창·트레이와 동일한 SVG를 ICO의 여러 크기로 렌더링한다.
-    icon = QImage(256, 256, QImage.Format.Format_ARGB32)
-    icon.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(icon)
-    QSvgRenderer(str(assets / "noseout.svg")).render(painter)
-    painter.end()
-    png_path = specs / "noseout.png"
-    icon.save(str(png_path))
-    icon_path = specs / "noseout.ico"
-    with Image.open(png_path) as source:
-        source.save(icon_path, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    icon_path = make_icon(specs)
+    version_path = specs / "version.txt"
+    version_path.write_text(version_resource(VERSION), encoding="utf-8")
     command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
-               "--noupx", "--name", "NoseOut", "--icon", str(icon_path),
+               "--noupx", "--name", "NoseOut", "--icon", str(icon_path), "--version-file", str(version_path),
                "--paths", str(ROOT / "src"), "--add-data", f"{assets};noseout/assets", "--distpath", str(output),
                "--workpath", str(work), "--specpath", str(specs),
                "--collect-all", "winrt", "--collect-all", "pypdfium2",
@@ -158,10 +209,6 @@ def main() -> int:
         if any(any(part in path.name.lower() for part in forbidden) for path in bundle.rglob("*")):
             raise SystemExit("공개 후보에 제외한 HEIC 구성요소가 남아 있습니다.")
         shutil.copy2(ROOT / "docs" / "binary-distribution.md", bundle / "배포조건.md")
-        shutil.copy2(ROOT / "scripts" / "download_ffmpeg.ps1", bundle / "FFmpeg 다운로드.ps1")
-        shutil.copy2(ROOT / "licenses" / "ffmpeg-download.json", bundle / "ffmpeg-download.json")
-        shutil.copy2(ROOT / "scripts" / "download_transcribe.ps1", bundle / "받아쓰기 다운로드.ps1")
-        shutil.copy2(ROOT / "licenses" / "transcribe-download.json", bundle / "transcribe-download.json")
         # 수동 대안. NoseOut.exe가 시작할 때 같은 규칙으로 별칭을 자동 준비한다(runtime_setup.py).
         shutil.copy2(ROOT / "scripts" / "prepare_runtime.ps1", bundle / "런타임 준비.ps1")
         # 런타임이 아예 없으면 python314.dll부터 로드되지 않아 앱이 안내할 수 없으므로 bat로 안내한다.
@@ -173,6 +220,7 @@ def main() -> int:
         (bundle / "처음 실행.bat").write_bytes(first_run)
     (bundle / "사용법.txt").write_text(
         ("NoseOut.exe를 더블클릭하면 실행됩니다.\n" if not args.public_candidate else
+         "설치 파일로 설치했으면 1과 2는 끝났습니다. 시작 메뉴에서 NoseOut을 여세요.\n"
          "1. Microsoft Visual C++ 2015-2022 x64 런타임(14.44 이상)을 공식 페이지에서 설치하세요.\n"
          "   https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist\n"
          "2. NoseOut.exe(또는 처음 실행.bat)를 실행하세요. 필요한 앱 내부 준비는 자동으로 합니다.\n"
@@ -188,15 +236,16 @@ def main() -> int:
            "   NVIDIA 드라이버가 없는 환경(Windows 샌드박스)에서 CPU로 동작을 확인했습니다.\n"
            "   측정은 고성능 데스크톱 CPU 기준이며 노트북에서는 더 느릴 수 있습니다.\n"
            "HEIC/HEIF 사진의 내용 분석은 지원하지 않습니다. 이름 검색은 가능합니다.\n"
-           "음성·영상 분석(선택): FFmpeg 다운로드.ps1로 공식 파일을 별도로 받으세요. 실행 정책에 막히면\n"
-           "   powershell -ExecutionPolicy Bypass -File \".\\FFmpeg 다운로드.ps1\"\n"
-           "말한 내용 받아쓰기(선택, FFmpeg도 필요): 받아쓰기 다운로드.ps1로 엔진과 모델을 별도로 받으세요. 실행 방법은 위와 같습니다.\n"
+           "영상·녹음 분석과 말한 내용 찾기(선택): 설정 > 영상·녹음에서 [받기]를 누르세요.\n"
            "서명하지 않은 EXE라 Windows SmartScreen 경고가 뜰 수 있습니다.\n"
            "배포조건.md와 licenses의 고지 및 별도 대응 소스 묶음을 함께 확인하세요.\n"
            "배포 조건은 배포조건.md를 참고하세요.\n"
            if args.public_candidate else
            "이 패키지는 현재 PC 개인용이며, 공개 배포 라이선스 검토를 완료한 설치 파일이 아닙니다.\n"),
         encoding="utf-8")
+    if args.public_candidate:
+        # build_installer.py가 그 뒤에 섞이거나 바뀐 파일이 없는지 이 목록과 맞춰 본다.
+        (output / "NoseOut.files.txt").write_text("\n".join(file_list(bundle)) + "\n", encoding="utf-8")
     label = "Public candidate created" if args.public_candidate else "EXE ready"
     print(f"{label}: {bundle / 'NoseOut.exe'}")
     return 0
