@@ -24,7 +24,7 @@
   #define PartsSource AddBackslash(SourcePath) + "downloaded-parts.txt"
 #endif
 #define ListFile "installed-files.txt"
-; 설치를 시작할 때 .setup에 가장 먼저 만드는 표식. 이것이 있어야 끊긴 설치로 보고 정리한다.
+; 설치를 시작할 때 .setup에 가장 먼저 만드는 표식. 이것이 있고 내용도 같아야 끊긴 설치로 보고 정리한다.
 #define MarkFile "noseout-setup"
 ; 앱이 처음 켜질 때 만드는 런타임 사본(runtime_setup.py)이 있는 폴더
 #define RuntimeFolder "_internal\numpy.libs"
@@ -152,6 +152,7 @@ const
   SMTO_ABORTIFHUNG = 2;
   ERROR_SHARING_VIOLATION = 32;
   ERROR_CANCELLED = 1223;
+  MarkText = '{#AppName} setup is working in this folder and removes it when it is done.'#13#10;
 
 #ifdef Testing
   CloseSeconds = 4;
@@ -994,30 +995,36 @@ function HasMark(const Folder: String): Boolean;
 var
   Text: AnsiString;
 begin
-  Result := FileExists(Folder + '\.setup\{#MarkFile}') and not IsLink(Folder + '\.setup');
+  Result := not IsLink(Folder + '\.setup') and LoadStringFromLockedFile(Folder + '\.setup\{#MarkFile}', Text) and (Text = MarkText);
 end;
 
 function PutMark: Boolean;
 begin
   Result := ForceDirectories(AppDir + '\.setup');
   MakeWritable(Staging('{#MarkFile}'));
-  Result := Result and SaveStringToFile(Staging('{#MarkFile}'), '{#AppName}'#13#10, False);
+  Result := Result and SaveStringToFile(Staging('{#MarkFile}'), MarkText, False);
 end;
 
 // 앞선 설치가 도중에 끊겼으면 정리한다. 바꾸던 중이었으면 옛 버전으로 되돌린다.
 function CleanInterrupted: Boolean;
+begin
+  Result := True;
+  if not HasMark(AppDir) then
+    Exit;
+  Log('끊긴 설치를 정리함');
+  // 목록은 맨 나중에 옮기므로, .setup\new에 목록이 없고 .setup\old만 있으면 새 버전이 다 들어간 뒤에 끊긴 것이다.
+  if DirExists(Staging('old')) and not FileExists(Staging('new\{#ListFile}')) then
+    Result := RemoveOldVersion
+  else
+    Result := RollBack;
+end;
+
+// 끊긴 설치가 uninstall에 남긴 것을 지운다. 새로 설치하는 중이면 못 쓰게 된 제거 프로그램도 지워야 Inno가 같은 이름으로 다시 만든다.
+// 이때 폴더에 무엇이 있다면 우리가 설치한 폴더다(FolderAllowed).
+procedure CleanUninstaller;
 var
   Leftover: String;
 begin
-  Result := True;
-  if HasMark(AppDir) then begin
-    Log('끊긴 설치를 정리함');
-    // 목록은 맨 나중에 옮기므로, .setup\new에 목록이 없고 .setup\old만 있으면 새 버전이 다 들어간 뒤에 끊긴 것이다.
-    if DirExists(Staging('old')) and not FileExists(Staging('new\{#ListFile}')) then
-      Result := RemoveOldVersion
-    else
-      Result := RollBack;
-  end;
   Leftover := 'is-<u10>.tmp';
   if not Updating then
     Leftover := Leftover + '|' + Uninstaller;
@@ -1468,43 +1475,51 @@ begin
   end;
 end;
 
-// 우리가 설치한 폴더인가: 설치한 파일의 목록이나 끊긴 설치의 표식이 있다. 목록이 없어졌어도 Windows에 등록된 설치 폴더이고
-// 제거 프로그램의 기록이 있으면 덮어 설치해 고칠 수 있게 한다.
+// 우리가 설치한 폴더인가. 이름이 아니라 내용을 본다: 온전한 목록, 끊긴 설치의 표식, 이 앱의 제거 기록 가운데 하나가 있어야 한다.
+// Inno Setup의 제거 기록은 앞 64자가 종류, 그다음 128자가 AppId다. 목록이 없어진 폴더를 덮어 설치해 고칠 때 이것으로 알아본다.
 function IsOurs(const Folder: String): Boolean;
 var
   Version: String;
+  Text: AnsiString;
 begin
   Result := HasList(Folder, Version) or HasMark(Folder) or
-    ((CompareText(Folder, CleanFolder(WizardForm.PrevAppDir)) = 0) and FileExists(Folder + '\uninstall\unins000.dat'));
+    (LoadStringFromLockedFile(Folder + '\uninstall\unins000.dat', Text) and (Pos('Inno Setup Uninstall Log', Text) = 1) and
+     (Copy(Text, 65, Length('{#AppName}') + 1) = '{#AppName}'#0));
 end;
 
-// 새로 설치해도 되는 폴더인가: 비어 있거나, 제거 프로그램이 자기 자신을 지우지 못하고 남긴 것만 있다.
-function IsVacant(const Folder: String): Boolean;
-var
-  Find: TFindRec;
+// 비어 있거나 없는 폴더인가
+function IsEmpty(const Folder: String): Boolean;
 begin
-  Result := True;
-  if FindFirst(Folder + '\*', Find) then
-    try
-      repeat
-        if (Find.Name <> '.') and (Find.Name <> '..') then
-          Result := IsFolder(Find, Folder + '\' + Find.Name) and (CompareText(Find.Name, 'uninstall') = 0) and
-            OnlyHas(Folder + '\uninstall', Uninstaller);
-      until not Result or not FindNext(Find);
-    finally
-      FindClose(Find);
-    end;
+  Result := OnlyHas(Folder, '');
+end;
+
+// Folder 자신이나, 아직 없으면 그 위에서 처음 만나는 있는 폴더
+function NearestFolder(const Folder: String): String;
+begin
+  Result := Folder;
+  while not DirExists(Result) and (Result <> ExtractFileDir(Result)) do
+    Result := ExtractFileDir(Result);
+end;
+
+// 임시 폴더를 만들어 본다. 있던 것은 건드리지 않는다.
+function CanWrite(const Folder: String): Boolean;
+var
+  Probe: String;
+begin
+  Result := False;
+  try
+    Probe := GenerateUniqueName(NearestFolder(Folder), '.tmp');
+    Result := not FileExists(Folder) and CreateDir(Probe) and RemoveDir(Probe);
+  except
+    Log('쓸 수 없음: ' + GetExceptionMessage);
+  end;
 end;
 
 function FreeBytes(const Folder: String; var Free: Int64): Boolean;
 var
-  Path: String;
   Total: Int64;
 begin
-  Path := Folder;
-  while (Path <> '') and not DirExists(Path) and (Path <> ExtractFileDir(Path)) do
-    Path := ExtractFileDir(Path);
-  Result := (Path <> '') and GetSpaceOnDisk64(Path, Free, Total);
+  Result := GetSpaceOnDisk64(NearestFolder(Folder), Free, Total);
 end;
 
 function NeededBytes: Int64;
@@ -1638,9 +1653,9 @@ begin
   end;
 end;
 
+// 여기서는 아무것도 지우거나 바꾸지 않는다. 비어 있거나 우리가 설치한 폴더에만 설치한다.
 function FolderAllowed: Boolean;
 var
-  Existed, HadSetup: Boolean;
   Names: TArrayOfString;
   I: Integer;
 begin
@@ -1649,15 +1664,13 @@ begin
     Tell('폴더 경로가 너무 깁니다', Format('%d자 이하인 폴더를 고르세요.', [MaxAppDir]));
     Exit;
   end;
-  RemoveEmpty(AppDir + '\.setup');
-  Existed := DirExists(AppDir);
-  if Existed and not IsOurs(AppDir) and not IsVacant(AppDir) then begin
-    Tell('다른 파일이 있는 폴더입니다', '파일이 섞이지 않게 새 폴더나 빈 폴더를 고르세요. ' +
+  if not IsEmpty(AppDir) and not IsOurs(AppDir) then begin
+    WizardForm.DirEdit.Text := AppDir + '\{#AppName}';
+    Tell('다른 파일이 있는 폴더입니다', '파일이 섞이지 않게 그 안의 새 폴더로 바꿔 적었습니다. 맞으면 [설치]를 다시 누르고, 아니면 다른 폴더를 고르세요. ' +
       '압축을 풀어 쓰던 {#AppName} 폴더에는 덮어 설치하지 않습니다. 설정과 색인은 다른 곳에 있어 그대로 이어집니다.'#13#10#13#10 + AppDir);
     Exit;
   end;
-  HadSetup := Exists(AppDir + '\.setup');
-  if HadSetup and not HasMark(AppDir) then begin
+  if not HasMark(AppDir) and (IsLink(AppDir + '\.setup') or not IsEmpty(AppDir + '\.setup')) then begin
     Tell('설치할 때 쓰는 폴더가 이미 있습니다', '아래 폴더는 {#AppName}이 만든 것이 아니어서 그대로 두었습니다. ' +
       '다른 곳으로 옮긴 뒤 다시 실행하세요.'#13#10#13#10 + AppDir + '\.setup');
     Exit;
@@ -1670,13 +1683,7 @@ begin
         '연결을 지운 뒤 다시 실행하세요.'#13#10#13#10 + AppDir + '\' + Names[I]);
       Exit;
     end;
-  Result := PutMark;
-  if not HadSetup then begin
-    DeleteFile(Staging('{#MarkFile}'));
-    RemoveEmpty(AppDir + '\.setup');
-  end;
-  if not Existed then
-    RemoveDir(AppDir);
+  Result := CanWrite(AppDir);
   if not Result then
     Tell('이 폴더에는 쓸 수 없습니다', '권한이 필요 없는 다른 폴더를 고르세요. 처음에 적혀 있던 폴더를 쓰면 됩니다.'#13#10#13#10 + AppDir);
 end;
@@ -1700,7 +1707,7 @@ begin
   Result := (Updating and (CurPageID <> wpReady)) or (not Updating and (CurPageID <> wpSelectDir));
   if Result then
     Exit;
-  // 여기까지는 아무것도 바꾸지 않았다. 모자란 것을 모두 확인한 뒤에 설치를 시작한다.
+  // 여기서는 사용자의 폴더를 바꾸지 않는다. 끊긴 설치를 되돌리는 일만 공간을 확인하기 전에 한다: 그래야 앱이 다시 켜지고 푼 만큼 공간도 돌아온다.
   AppDir := CleanFolder(WizardForm.DirEdit.Text);
   if (Length(AppDir) < 4) or (Copy(AppDir, 2, 2) <> ':\') then begin
     Tell('폴더 경로가 올바르지 않습니다', 'C:\로 시작하는 전체 경로를 적거나 [찾아보기]로 고르세요.');
@@ -1718,6 +1725,7 @@ begin
     Tell('지난번 설치를 정리하지 못했습니다', '설치 폴더의 파일을 쓰고 있는 프로그램을 닫거나 Windows를 다시 시작한 뒤 다시 실행하세요.'#13#10#13#10 + AppDir);
     Exit;
   end;
+  TestPoint('cleaned');
   if not SpaceEnough or not EnsureRuntime then
     Exit;
   WaitPage.SetText('{#AppName}이 닫히기를 기다리고 있습니다.', '');
@@ -1835,6 +1843,7 @@ begin
       Tell('설치 폴더에 쓸 수 없습니다', AppDir);
       Abort;
     end;
+    CleanUninstaller;
     // Inno는 이 파일들을 고쳐 쓴다. 읽기 전용이 되어 있으면 업데이트도 제거도 실패한다.
     if FindFirst(AppDir + '\uninstall\*', Find) then
       try
@@ -2023,6 +2032,8 @@ begin
     // 끊긴 설치가 남긴 것도 함께 지운다. 바꾸던 중이었다면 먼저 되돌려야 사용자 파일을 가려낼 수 있다.
     Updating := True;
     Clean := CleanInterrupted and not HasMark(AppDir);
+    CleanUninstaller;
+    Clean := RemoveDownloads and Clean;
     Paths := TStringList.Create;
     Sums := TStringList.Create;
     try
