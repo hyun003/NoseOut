@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QStackedWidget, QStyledItemDelegate,
                                QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
-from . import captures, code as code_files
+from . import captures, code as code_files, devices, engine
 from . import hangul, hotkey, look, narrowing, opener, parts, paths, prefs, rules, runtime_setup, scope, speech, stats, when_line, when_what
 from .loading import TOO_LONG, Job, Loader
 from .parts_panel import PartsPanel, usable_ffmpeg
@@ -106,6 +106,7 @@ class Settings:
     name_method: str = "auto"
     # 영상·녹음에서 말한 내용 받아쓰기 (2단계, transcripts.py). 부품이 없으면 켜져 있어도 아무 일도 하지 않는다
     transcribe: bool = True
+    device: str = "auto"      # 파일을 읽는 장치 (devices.MODES): auto(그래픽카드가 나으면 그것) | cpu
 
     @staticmethod
     def load(path: Path) -> "Settings":
@@ -145,7 +146,8 @@ class Settings:
                             window_small=_rect(data.get("window_small")),
                             window_large=_rect(data.get("window_large")),
                             name_method=data.get("name_method") if data.get("name_method") in NAME_METHODS else "auto",
-                            transcribe=data.get("transcribe", True) is not False)
+                            transcribe=data.get("transcribe", True) is not False,
+                            device="cpu" if data.get("device") == "cpu" else "auto")
         except (ValueError, AttributeError, TypeError) as error:
             raise SettingsUnreadable("내용이 깨짐", raw) from error
 
@@ -2501,10 +2503,10 @@ class FoldersDialog(QWidget):
 # 설정창 (2026-10-14): 일반·화면은 적용·확인·취소, 검색 범위는 위 FoldersDialog를 그대로(즉시 저장), 색인 현황은 읽기만
 
 
-GENERAL_DEFAULTS = {"hotkey": hotkey.DEFAULT, "launch_at_login": False, "start_in_tray": False, "transcribe": True}
+GENERAL_DEFAULTS = {"hotkey": hotkey.DEFAULT, "launch_at_login": False, "start_in_tray": False, "transcribe": True, "device": "auto"}
 DISPLAY_DEFAULTS = {"theme": "system", "result_view": "list", "reset_window": False}
 FIELD_LABELS = {"hotkey": "검색 창 단축키", "launch_at_login": "Windows 로그인 시 실행", "start_in_tray": "앱 시작 시",
-                "transcribe": "말한 내용 받아쓰기",
+                "transcribe": "말한 내용 받아쓰기", "device": "파일을 읽는 장치",
                 "theme": "테마", "result_view": "검색 결과 기본 보기", "reset_window": "검색창 크기·위치"}
 
 
@@ -2513,6 +2515,8 @@ def field_text(key: str, value) -> str:
         return "켬" if value else "끔"
     if key == "start_in_tray":
         return "트레이에서 시작" if value else "검색 창 표시"
+    if key == "device":
+        return devices.MODES.get(value, value)
     if key == "theme":
         return THEMES.get(value, value)
     if key == "result_view":
@@ -2526,6 +2530,14 @@ def describe_changes(before: dict, after: dict) -> list[str]:
     """기본값 복원 전에 보여 줄 변경 목록(일반·화면 항목만)."""
     return [f"{FIELD_LABELS[k]}: {field_text(k, before.get(k))} → {field_text(k, after[k])}"
             for k in FIELD_LABELS if k in after and before.get(k) != after[k]]
+
+
+def device_box() -> QComboBox:
+    """파일을 읽는 장치를 고르는 상자. 저절로 고르는 것이 기본이다."""
+    box = QComboBox()
+    for key, label in devices.MODES.items():
+        box.addItem(label, key)
+    return box
 
 
 class SettingsDialog(QDialog):
@@ -2581,6 +2593,8 @@ class SettingsDialog(QDialog):
         self.speech_note.linkActivated.connect(self.show_tab)
         form.addRow("", self.speech_note)
         self.speech_missing = speech.missing        # App이 자기 것으로 바꾼다
+        self.device_box = device_box()
+        form.addRow("파일을 읽는 장치", self.device_box)
         hangul_note = QLabel(hangul.NOTICE)         # 한컴 공개 문서의 조건: 제품의 화면에도 적는다
         hangul_note.setWordWrap(True)
         form.addRow("한글 문서", hangul_note)
@@ -2609,7 +2623,7 @@ class SettingsDialog(QDialog):
         self.stats_state = QLabel("확인 중…")
         self.stats_labels: dict[str, QLabel] = {}
         stats_form = QFormLayout()
-        for key, label in (("names", "이름 등록"), ("ai", "내용(AI) 분석"), ("speech", "말한 내용 받아쓰기"), ("code", "코드 색인"), ("updated", "마지막 갱신"),
+        for key, label in (("names", "이름 등록"), ("ai", "내용(AI) 분석"), ("speech", "말한 내용 받아쓰기"), ("code", "코드 색인"), ("device", "읽는 장치"), ("updated", "마지막 갱신"),
                            ("storage", "색인 저장 공간")):
             value = QLabel("확인 중…")
             value.setWordWrap(True)
@@ -2665,7 +2679,7 @@ class SettingsDialog(QDialog):
         self.hotkey_default.clicked.connect(
             lambda: self.hotkey_edit.setKeySequence(QKeySequence(self._qt_sequence(hotkey.DEFAULT))))
         for name, signal in (("hotkey", self.hotkey_edit.keySequenceChanged), ("launch_at_login", self.launch_box.toggled),
-                             ("transcribe", self.speech_box.toggled), ("start_in_tray", self.start_mode.currentIndexChanged),
+                             ("transcribe", self.speech_box.toggled), ("device", self.device_box.currentIndexChanged), ("start_in_tray", self.start_mode.currentIndexChanged),
                              ("theme", self.theme_box.currentIndexChanged), ("result_view", self.view_box.currentIndexChanged),
                              ("reset_window", self.reset_window_box.toggled)):
             signal.connect(lambda *_args, name=name: self._edited(name))
@@ -2696,6 +2710,7 @@ class SettingsDialog(QDialog):
         self.launch_box.setChecked(values["launch_at_login"])
         self.start_mode.setCurrentIndex(1 if values["start_in_tray"] else 0)
         self.speech_box.setChecked(values["transcribe"])
+        self.device_box.setCurrentIndex(self.device_box.findData(values["device"]))
         self.theme_box.setCurrentIndex(max(0, self.theme_box.findData(values["theme"])))
         self.view_box.setCurrentIndex(max(0, self.view_box.findData(values["result_view"])))
         self.reset_window_box.setChecked(values["reset_window"])
@@ -2717,14 +2732,14 @@ class SettingsDialog(QDialog):
         sequence = self.hotkey_edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
         return {"hotkey": prefs.hotkey_from_sequence(sequence), "launch_at_login": self.launch_box.isChecked(),
                 "start_in_tray": bool(self.start_mode.currentData()), "transcribe": self.speech_box.isChecked(),
-                "theme": self.theme_box.currentData(),
+                "device": self.device_box.currentData(), "theme": self.theme_box.currentData(),
                 "result_view": self.view_box.currentData(), "reset_window": self.reset_window_box.isChecked()}
 
     def applied_values(self) -> dict:
         settings = self.current()
         return {"hotkey": prefs.normalize_hotkey(settings.hotkey), "launch_at_login": settings.launch_at_login,
-                "start_in_tray": settings.start_in_tray, "transcribe": settings.transcribe, "theme": settings.theme, "result_view": settings.result_view,
-                "reset_window": False}
+                "start_in_tray": settings.start_in_tray, "transcribe": settings.transcribe, "device": settings.device,
+                "theme": settings.theme, "result_view": settings.result_view, "reset_window": False}
 
     def pending(self) -> bool:
         return self.values() != self.applied_values()
@@ -2819,6 +2834,7 @@ class SettingsDialog(QDialog):
 
     def show_stats(self, data: dict, jobs: dict) -> None:
         """data: stats.collect 결과(아직 없으면 빈 dict), jobs: App._job_texts (이름 등록·분석 작업 상태)."""
+        self.stats_labels["device"].setText(jobs.get("device", "확인 중…"))
         if not data:
             self.stats_state.setText("확인 중…")
             return
@@ -2907,6 +2923,7 @@ class App(QObject):
     run_transcripts = Signal(list, list)         # 말한 내용 받아쓰기: 검색 폴더, 제외
 
     speech_missing = staticmethod(speech.missing)     # 받아쓰기에 없는 부품. 테스트가 바꾼다
+    choose_device = True                              # 테스트는 끈다: 이 PC의 그래픽카드를 재지 않는다
 
     def __init__(self, qt_app: QApplication, base: Path, search_config=None, index_factory=None,
                  register_hotkey: bool = True, setup: bool = True, hotkey_backend=None, startup=None,
@@ -2915,6 +2932,8 @@ class App(QObject):
         super().__init__()
         self.qt = qt_app
         self.base = base
+        self.chooser: devices.Chooser | None = None      # 엔진을 어느 장치로 돌릴지 정하는 것 (start). 엔진을 받아서 쓰면 없다
+        self._own_engines = self.choose_device and search_config is None and index_factory is None
         self.settings_path = base / "settings.json"
         # settings.json을 읽지 못했고 그 뒤로 사용자가 설정을 저장한 적이 없다: "locked"(열지 못함) | "damaged"(내용이 깨짐)
         self.settings_lost = ""
@@ -3249,6 +3268,8 @@ class App(QObject):
         self.window.notice.show()
 
     def start(self) -> None:
+        if self._own_engines:
+            self.chooser = engine.chooser = devices.Chooser(self.base, only_cpu=self.settings.device == "cpu")
         self.stats_thread.start()
         if self.settings.launch_at_login and self.startup.supported and self.startup.state() == "moved":
             # EXE 폴더를 옮긴 뒤 처음 실행: 이 앱이 만든 시작 항목만 지금 위치로 고친다
@@ -3595,6 +3616,8 @@ class App(QObject):
                     "둡니다.")
         speech_changed = new.transcribe != self.settings.transcribe
         self.settings = new
+        if self.chooser is not None:
+            self.chooser.only_cpu = new.device == "cpu"
         if speech_changed:
             self._speech_toggled()
         apply_theme(self.qt, new.theme)
@@ -3686,7 +3709,7 @@ class App(QObject):
                 if counts.get("unchecked_roots"):
                     remaining += f" + 분석 시작 전 폴더 {counts['unchecked_roots']}개"
         return {"names": name_text, "ai": ai_text, "searchable": searchable, "remaining": remaining,
-                "speech": self._speech_text()}
+                "speech": self._speech_text(), "device": self.chooser.said() if self.chooser else "알 수 없음"}
 
     def _remaining(self) -> int | None:
         """다 분석하지 못한 파일의 수. 작업이 읽을 파일을 아직 정하지 않았으면 모른다."""
@@ -4082,6 +4105,8 @@ class App(QObject):
             thread.wait(10000)
         self.stats_thread.quit()      # 세는 중이면 그 한 번이 끝난 뒤 멈춘다(읽기만 함)
         self.stats_thread.wait(10000)
+        if engine.chooser is self.chooser:
+            engine.chooser = None
         self.qt.quit()
 
 
