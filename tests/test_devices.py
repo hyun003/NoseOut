@@ -15,7 +15,7 @@ import requests  # noqa: E402
 
 from conftest import requires_engine  # noqa: E402
 from noseout import devices, engine, services  # noqa: E402
-from noseout.devices import Card, Choice, Chooser  # noqa: E402
+from noseout.devices import Card, Choice, Chooser, Seen  # noqa: E402
 from noseout.engine import InputRejected  # noqa: E402
 from noseout.store import IndexStore  # noqa: E402
 from test_engine_loss import pictures  # noqa: E402
@@ -229,7 +229,7 @@ def test_command_of_the_cuda_engine_is_unchanged(monkeypatch):
 def test_radeon_reads_and_the_cpu_searches(pc, tmp_path):
     pc.cards, pc.speed = [RADEON], {"none": 3.0}
     chooser = settled(tmp_path)
-    assert pc.started() == [("Vulkan0", True)]                    # 충분히 빠르면 CPU와 견주지 않는다
+    assert pc.started() == [("Vulkan0", True)]                    # 외장 하나뿐이고 충분히 빠르면 CPU와 견주지 않는다
     assert (chooser.choice.way, chooser.choice.title) == ("vulkan", RADEON.title) and chooser.text_seconds > 0
     with chooser.launch(True) as running, chooser.launch(False) as searching:
         assert running.on_card and not searching.on_card and pc.started()[1:] == [("Vulkan0", True), ("none", False)]
@@ -279,7 +279,7 @@ def test_old_nvidia_card_goes_by_vulkan(pc, tmp_path):
 
 
 def test_wrong_answers_are_never_used(pc, tmp_path):
-    pc.cards, pc.wrong = [RADEON, ARC], {"Vulkan0"}
+    pc.cards, pc.wrong, pc.speed = [RADEON, ARC], {"Vulkan0"}, {"none": 1.0}
     assert settled(tmp_path).choice.title == ARC.title
     pc.wrong, pc.mark = {"Vulkan0", "Vulkan1"}, "new"
     chooser = settled(tmp_path)
@@ -315,8 +315,9 @@ def test_little_memory_is_looked_at_again_later(pc, tmp_path):
     pc.now += devices.LONGEST_REST + 1
     chooser.settle()
     assert chooser.choice.way == "vulkan"
-    pc.cards, pc.memory, pc.mark = [INSIDE], 1000, "new"   # 내장 그래픽은 PC의 메모리도 본다
-    assert settled(tmp_path).choice.why == "room"
+    pc.cards, pc.memory, pc.mark = [INSIDE], 1000, "new"   # 내장 그래픽은 PC의 메모리를 쓴다
+    chooser = settled(tmp_path)
+    assert chooser.choice.why == "memory" and chooser.said() == f"CPU로 읽습니다. PC의 메모리가 모자라 내장 그래픽({INSIDE.title})을 쓰지 않습니다."
 
 
 def test_cuda_without_memory_is_not_given_up(pc, tmp_path):
@@ -350,11 +351,32 @@ def test_choice_is_remembered(pc, tmp_path):
     assert saved(tmp_path)["mark"] == "new driver"
 
 
-@pytest.mark.parametrize("raw", [b"", b"[]", b"{}", b"\xff\xfe", b'{"way": "vulkan"}', b'{"mark": "pc", "way": "warp"}', b'{"mark": "pc", "way": "cpu", "why": []}',
-                                 b'{"mark": "pc", "way": "cuda", "tries": "3"}', b'{"mark": "pc", "way": "cuda", "unknown": 1}', b"null"])
+def damaged(**changes):
+    """멀쩡한 device.json에서 몇 칸만 바꾼 것. None이면 그 칸을 뺀다."""
+    def made(folder):
+        whole = {**saved(folder), **changes}
+        return json.dumps({name: value for name, value in whole.items() if value is not None}).encode()
+    return made
+
+
+def damaged_card(**changes):
+    def made(folder):
+        whole = saved(folder)
+        whole["cards"] = {key: {name: value for name, value in {**one, **changes}.items() if value is not None} for key, one in whole["cards"].items()}
+        return json.dumps(whole).encode()
+    return made
+
+
+@pytest.mark.parametrize("raw", [
+    b"", b"[]", b"{}", b"\xff\xfe", b"null", lambda _: b"[" * 20_000 + b"]" * 20_000, lambda _: b" " * (1 << 21), b'{"mark": "pc", "way": "cuda"}',
+    *(damaged(**{name: None}) for name in ("mark", "way", "title", "shared", "nth", "cpu_seconds", "cards")),
+    damaged(way="warp"), damaged(way="", cards={}), damaged(title=""), damaged(title="other card"), damaged(shared=0), damaged(nth=True), damaged(nth=-1), damaged(nth=3),
+    damaged(cpu_seconds="3"), damaged(cpu_seconds=float("nan")), damaged(cpu_seconds=float("inf")), damaged(cards=[]), damaged(cards={"x": 1}), damaged(unknown=1),
+    damaged_card(result="warp"), damaged_card(result="wrong"), damaged_card(tries=None), damaged_card(seconds=-1), damaged_card(text_seconds=[])])
 def test_damaged_memory_is_decided_again(pc, tmp_path, raw):
-    (tmp_path / devices.FILE).write_bytes(raw)
     pc.cards = [RADEON]
+    settled(tmp_path)
+    (tmp_path / devices.FILE).write_bytes(raw if isinstance(raw, bytes) else raw(tmp_path))
     chooser = Chooser(tmp_path)
     assert not chooser.choice.way and chooser.said()
     chooser.settle()
@@ -485,15 +507,25 @@ def test_search_stays_on_the_cpu_after_trouble(pc, tmp_path):
         assert searching.on_card
 
 
+def rest(chooser):
+    """정한 그래픽카드의 (문제의 수, 언제까지 쉬는가)."""
+    found = chooser._rests.get(chooser.target(True))
+    return (found.troubles, found.until) if found else (0, 0.0)
+
+
 def test_rest_grows_and_is_forgotten(pc, radeon):
+    """쉬거나 놀고 있던 시간이 아니라 문제없이 일한 시간이 한 시간을 넘어야 처음으로 돌아간다."""
     rests = []
     for _ in range(7):
-        radeon.trouble()
-        rests.append(max(0, radeon._rest_until - pc.now))
+        radeon.trouble(radeon.target(True))
+        rests.append(max(0, rest(radeon)[1] - pc.now))
+        pc.now = max(pc.now, rest(radeon)[1]) + devices.LONGEST_REST * 3          # 쉬고, 놀았다
+        radeon.worked(radeon.target(True), 60)
     assert rests == pytest.approx([0, 600, 1200, 2400, 3600, 3600, 3600])
-    pc.now += devices.LONGEST_REST + 1
-    radeon.trouble()
-    assert radeon._rest_until <= pc.now
+    for _ in range(61):
+        radeon.worked(radeon.target(True), 60)
+    radeon.trouble(radeon.target(True))
+    assert rest(radeon)[1] <= pc.now
 
 
 @pytest.mark.parametrize("error", [LOST, REFUSED])
@@ -503,7 +535,7 @@ def test_bad_input_is_not_the_cards_fault(pc, radeon, error):
     with radeon.launch(True) as running:
         with pytest.raises(type(error)):
             running.embed_texts(["file"])
-        assert radeon._rest_until == 0 and not radeon._troubles
+        assert rest(radeon) == (0, 0)
         if error is REFUSED:                    # 입력만 거절한 엔진은 살아 있다: 그대로 쓴다
             assert running.on_card and pc.open() == ["Vulkan0"]
             running.embed_texts(["other"])
@@ -516,7 +548,7 @@ def test_cpu_engine_that_does_not_start_either(pc, radeon):
         running.embed_texts(["file"])
 
 
-@pytest.mark.parametrize("trouble", ["gone", "room", "broken", "wrong", "dies"])
+@pytest.mark.parametrize("trouble", ["gone", "room", "broken", "dies"])
 def test_card_that_cannot_start_again(pc, radeon, trouble):
     """도킹을 빼거나, 게임이 메모리를 다 쓰거나, 드라이버가 죽어 있을 때. 켜지지 않으면 바로 쉬게 한다."""
     if trouble == "gone":
@@ -525,8 +557,6 @@ def test_card_that_cannot_start_again(pc, radeon, trouble):
         pc.cards = [replace(RADEON, free=100)]
     elif trouble == "broken":
         pc.broken = {"Vulkan0": TimeoutError("llama-server did not become ready")}
-    elif trouble == "wrong":
-        pc.wrong = {"Vulkan0"}
     else:
         pc.fails = lambda device, kind, content: LOST if device == "Vulkan0" else None
     with radeon.launch(True) as running:
@@ -535,7 +565,7 @@ def test_card_that_cannot_start_again(pc, radeon, trouble):
         running.embed_texts(["file"])
         assert len(pc.engines) == started and radeon.said().startswith("지금은 CPU로 읽습니다.")
         if trouble in ("gone", "room"):         # 그래픽카드 탓이 아니다: 세지 않고, 돌아오면 쓴다
-            assert not radeon._troubles
+            assert rest(radeon) == (0, 0) and ("연결되어" in radeon.said()) == (trouble == "gone")
         pc.now += devices.REST + 1
         pc.cards, pc.broken, pc.wrong, pc.fails = [RADEON], {}, set(), lambda device, kind, content: None
         running.embed_texts(["file"])
@@ -563,7 +593,7 @@ def test_missing_engine_file_is_told(pc, radeon):
     pc.broken = {device: FileNotFoundError(2, "engine file not found", "model") for device in ("Vulkan0", "none")}
     with pytest.raises(FileNotFoundError):
         radeon.launch(True)
-    assert radeon._rest_until == 0
+    assert rest(radeon) == (0, 0)
 
 
 def test_picture_in_memory_is_read_once(pc, radeon):
@@ -828,18 +858,21 @@ def test_app_tells_what_it_runs_on(pc, application):
 
 
 @pytest.mark.parametrize("choice", [Choice(), Choice("m", "cuda", "G"), Choice("m", "vulkan", "R"), Choice("m", "vulkan", "I", True),
-                                    *(Choice("m", "cpu", "R", why=why) for why in ("none", "slow", "wrong", "failed", "room", "?"))])
+                                    *(Choice("m", "cpu", cards={"vulkan:0:own:R": Seen("R", False, why), "vulkan:0:shared:": Seen("", True, why)}) for why in devices.RESULTS)])
 def test_every_state_has_words(pc, tmp_path, choice):
     chooser = Chooser(tmp_path)
     chooser.choice = choice
     lines = [chooser.said()]
     chooser.settling = True
     lines.append(chooser.said())
-    chooser.settling, chooser.lacking = False, True
+    chooser.settling = False
+    for why in ("room", "memory", "gone", "unsure"):
+        chooser.lacking = why
+        lines.append(chooser.said())
+    chooser.lacking = ""
+    chooser.trouble(chooser.target(True), at_once=True)
     lines.append(chooser.said())
-    chooser._rest_until = pc.now + 1
-    lines.append(chooser.said())
-    assert all(line.endswith(".") and not any(word in line for word in ("Vulkan", "CUDA", "None")) for line in lines)
+    assert all(line.endswith(".") and not any(word in line for word in ("Vulkan", "CUDA", "None", "()", "{")) for line in lines)
     assert asdict(choice)["way"] in ("", "cuda", "vulkan", "cpu")
 
 
@@ -863,7 +896,7 @@ def test_answers_of_this_pc_are_right():
 def test_real_card_killed_while_working(tmp_path):
     """진짜 그래픽카드로 읽다가 엔진이 죽는다: 같은 요청을 CPU가 이어서 답하고, 벡터도 같다."""
     card = next((c for c in devices.cards() if not c.cuda), None)
-    if card is None or not card.room:
+    if card is None or card.lack:
         pytest.skip("Vulkan으로 쓸 수 있는 그래픽카드가 없다")
     chooser = Chooser(tmp_path)
     chooser.choice = Choice(devices.fingerprint(), "vulkan", card.title, card.shared)

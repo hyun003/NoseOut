@@ -405,9 +405,7 @@ def launch(pictures: bool = True, should_stop: Callable[[], bool] | None = None,
     """앱이 엔진을 띄우는 한 길. 글로 찾기와 받아쓴 문장은 글만(메모리를 덜 쓴다), 색인과 캡처로 찾기는 그림과 소리까지 쓴다(`pictures`).
     어느 장치로, 어떤 설정으로 띄울지를 고르는 일은 여기에만 둔다. `decide`: 아직 정하지 않았으면 재어 보고 정한다(1분쯤 걸리기도 한다)."""
     if config is None and chooser is not None:
-        if decide:
-            chooser.settle(should_stop)
-        return chooser.launch(pictures, should_stop)
+        return chooser.launch(pictures, should_stop, decide)
     return Embedder(config or ServerConfig(media_model=MEDIA_MODEL if pictures else None), should_stop=should_stop)
 
 
