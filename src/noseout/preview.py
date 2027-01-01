@@ -19,7 +19,7 @@ from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPixmap, QPoly
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea,
                                QSizePolicy, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from . import look, stats
+from . import look, rules, stats
 from .loading import Answer, FrameReader, Job, Loader
 from .results import clock, find_words, held_enter, paint_strip, spans
 from .searcher import Moment, look_at, shown_at
@@ -558,7 +558,7 @@ class PictureArea(QScrollArea):
 
 
 class PathLine(QPlainTextEdit):
-    """파일 경로. 길면 어느 글자에서나 줄을 바꿔 모두 보인다. 골라서 복사할 수 있다."""
+    """파일 경로. 길면 어느 글자에서나 줄을 바꿔 네 줄까지 보인다. 골라서 복사할 수 있다."""
 
     def __init__(self):
         super().__init__()
@@ -628,11 +628,16 @@ class Preview(QWidget):
         for page in (self.says, self.area, self.text, self.code, self.media):
             self.stack.addWidget(page)
         self.path = PathLine()
+        self.place = QLabel()             # 파일의 어디인지와, 일부만 읽었으면 그 까닭. 경로에 붙이면 긴 경로에서 가려진다
+        self.place.setObjectName("sub")
+        self.place.setWordWrap(True)
+        self.place.setContentsMargins(look.PAD, 0, look.PAD, 9)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(1, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self.stack, 1)
         layout.addWidget(self.path)
+        layout.addWidget(self.place)
         self.settle = QTimer(self)
         self.settle.setSingleShot(True)
         self.settle.setInterval(SETTLE_MS)
@@ -648,6 +653,7 @@ class Preview(QWidget):
         self.colors = colors
         self.media.paint_with(colors)
         self.path.setFont(look.font())
+        self.place.setFont(look.font())
         self.code.setFont(look.code_font())
         self.text.setFont(look.font(14))
         if self.hit is not None and self.stack.currentWidget() in (self.text, self.code):
@@ -667,6 +673,7 @@ class Preview(QWidget):
         self.area.picture.clear()
         self.path.setPlainText("")
         self.path.hide()
+        self.place.hide()
         self._say(message)
 
     def show_hit(self, hit, words: list[str]) -> None:
@@ -688,8 +695,9 @@ class Preview(QWidget):
             return
         self.clear("")
         self.hit, self.words = hit, words
-        self.path.setPlainText(self._path_text())
+        self.path.setPlainText(hit.path)
         self.path.show()
+        self._show_place()
         body = getattr(hit, "body", None)
         if getattr(hit, "status", None) == "unavailable":
             self._say("이 파일이 있는 폴더를 지금 열 수 없습니다. 드라이브가 분리됐거나 이름이 바뀌었을 수 있습니다.")
@@ -701,25 +709,29 @@ class Preview(QWidget):
             self.settle.start()
         else:
             self._say(self._about(hit))
+            if rules.extension(hit.path) in rules.HANGUL_EXTENSIONS and not getattr(hit, "is_dir", False):
+                self.settle.start()
 
     def _using(self, hit) -> bool:
         """사용자가 재생하거나 자리를 옮긴 파일이다."""
         return self.media.used and os.path.normcase(self.media.path) == os.path.normcase(hit.path) \
             and getattr(hit, "status", None) != "unavailable"
 
-    def _path_text(self, pages: int = 0) -> str:
+    def _show_place(self, pages: int = 0) -> None:
         hit = self.hit
         where = ""
         if hit.kind == "pdf" and hit.loc is not None and hit.segment in ("page", "page_image"):
             total = pages or int(float((getattr(hit, "info", None) or {}).get("pages") or 0))
-            where = f", {total}쪽 중 {int(hit.loc)}쪽" if total else f", {int(hit.loc)}쪽"
+            where = f"{total}쪽 중 {int(hit.loc)}쪽" if total else f"{int(hit.loc)}쪽"
         elif hit.kind == "pdf" and pages:
-            where = f", {pages}쪽 중 1쪽"
+            where = f"{pages}쪽 중 1쪽"
         elif hit.segment == "chunk" and hit.loc and hit.loc > 1:
-            where = f", {int(hit.loc)}번째 부분"
+            where = f"{int(hit.loc)}번째 부분"
         elif hit.segment == "cells" and hit.loc:
-            where = f", {int(hit.loc)}번째 셀"
-        return hit.path + where
+            where = f"{int(hit.loc)}번째 셀"
+        note = (getattr(hit, "info", None) or {}).get("note") if getattr(hit, "body", None) else None
+        self.place.setText("\n".join(filter(None, (where, note))))
+        self.place.setVisible(bool(where or note))
 
     def _about(self, hit) -> str:
         """내용으로 찾은 것이 아닌 결과(이름 일치, 폴더, 다른 종류의 파일)."""
@@ -756,6 +768,8 @@ class Preview(QWidget):
         ratio = self.devicePixelRatioF()
         size = QSize(max(320, round(self.stack.width() * ratio)), max(320, round(self.stack.height() * ratio)))
         what = {"pdf": "pdf", "audio": "check", "video": "check"}.get(hit.kind, "picture")
+        if rules.extension(hit.path) in rules.HANGUL_EXTENSIONS:
+            what = "why"
         if what == "pdf":
             size.setWidth(min(2400, round(size.width() * 1.25)))
         page = int(hit.loc) if hit.loc is not None and hit.segment in ("page", "page_image") else 1
@@ -765,14 +779,17 @@ class Preview(QWidget):
     def _loaded(self, answer: Answer) -> None:
         if answer.job.number != self.number or self.hit is None:
             return
-        if answer.problem:
+        if answer.job.what == "why":
+            if answer.why:
+                self._say(f"{self._about(self.hit)}\n\n{answer.why}")
+        elif answer.problem:
             self.media.close_file()
             self._say(answer.problem, offer_open=True)
         elif answer.job.what == "check":
             self._play(self.hit, answer)
         else:
             if answer.job.what == "pdf":
-                self.path.setPlainText(self._path_text(answer.pages))
+                self._show_place(answer.pages)
             self.stack.setCurrentWidget(self.area)
             self.area.show_image(answer.image, answer.job.what == "pdf", answer.at)
 

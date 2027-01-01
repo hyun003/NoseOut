@@ -54,6 +54,8 @@ Microsoft 공식 설치 안내: <https://learn.microsoft.com/cpp/windows/latest-
 - CUDA 런타임 13.4.49와 cuBLAS 13.7.0.27: NVIDIA CUDA 13.4.1 공식 재배포 패키지의 DLL과 해시가 일치한다.
   EULA 원문은 `licenses/NVIDIA-CUDA-13.4.1`에 있다. CUDA는 MIT/GPL로 재허가하지 않는다.
 - PyInstaller: 부트로더 예외를 포함하는 고지를 보존한다.
+- 한글 문서 읽기: 추가 패키지는 없다. 한글과컴퓨터 공개 문서의 조건에 따라 정해진 문구를 설정 창의 '일반' 탭, README, `사용법.txt`,
+  소스에 적는다(`licenses/Hancom-HWP/NOTICE.txt`). 이 문구를 지우지 않는다.
 - Inno Setup 7.1.1: 설치 파일과 제거 프로그램(`uninstall\unins000.exe`)이 이 도구의 실행 파일이다. 고치지 않고 쓰며 고지는
   `licenses/InnoSetup-7.1.1/license.txt`에 있다. ZIP에는 들어 있지 않다.
 
