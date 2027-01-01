@@ -567,8 +567,8 @@ def test_read_only_data_folder_is_erased_while_the_app_runs(home):
 def test_update_notice_saved_while_erasing_does_not_bring_the_folders_back(home, monkeypatch):
     """새 버전 알림은 settings.json을 다시 읽어 자기 칸만 바꾼다. 지우다가 꺼져 폴더가 아직 적혀 있을 때 그대로 되쓰면 안 된다."""
     made = home.start(("keep",))
-    monkeypatch.setattr(erase, "erase_all", lambda base, *_, real=erase.erase_all: real(base, 1, 0))
-    with open(home.base / "names.sqlite", "rb"):
+    with monkeypatch.context() as patch:
+        patch.setattr(erase, "carry_out", lambda base, *_: erase.Outcome([erase.Left("names.sqlite", erase.BUSY)]))
         home.erase(made)
         file = home.base / "settings.json"
         file.write_text(json.dumps({**json.loads(file.read_text(encoding="utf-8")), "folders": [str(home.root / "go")]}), encoding="utf-8")
@@ -576,3 +576,4 @@ def test_update_notice_saved_while_erasing_does_not_bring_the_folders_back(home,
         saved = json.loads(file.read_text(encoding="utf-8"))
         assert saved["folders"] == [] and saved["update_check"] == "off"
     assert wait_for(lambda: not made.erasing, 15)
+    assert json.loads(file.read_text(encoding="utf-8"))["update_check"] == "off"

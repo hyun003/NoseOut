@@ -781,6 +781,28 @@ def test_folder_that_cannot_be_read_is_not_called_empty(tmp_path, monkeypatch, q
     assert erase.resume(base) == erase.Outcome([]) and traces(base, rare) == {}
 
 
+@pytest.mark.parametrize("good", [1, 2])
+def test_drive_lost_midway_is_not_called_empty(tmp_path, monkeypatch, quick, good):
+    """처음 몇 번은 읽히다가 그 뒤로 폴더를 읽지 못한다."""
+    base = tmp_path / "NoseOut"
+    fill(base, Words(27))
+    erase.begin(base, False)
+    real, count = os.scandir, []
+
+    def scandir(folder="."):
+        if Path(folder) == base:
+            count.append(1)
+            if len(count) > good:
+                raise OSError(13, "gone", str(folder), 21)
+        return real(folder)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", scandir)
+        outcome = erase.erase_all(base, 1, 0)
+    assert len(count) > good and erase.UNREAD in {one.why for one in outcome}
+    assert erase.asked(base) and erase.resume(base) == erase.Outcome([])
+
+
 @pytest.mark.parametrize("name, kind", [("page-1.png", "pdf"), (f"frame-{'a' * 32}-000001.jpg", "video"), (f"{'b' * 32}.wav", "audio")])
 def test_locked_picture_or_sound_is_counted(tmp_path, quick, name, kind):
     """잠긴 쪽 그림, 장면, 소리가 남았는데 모두 지웠다고 하지 않는다. 다음에 켤 때 그것만 지우고, 그 사이 새로 저장한 것은 그대로 둔다."""

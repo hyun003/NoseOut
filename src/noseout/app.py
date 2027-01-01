@@ -3408,6 +3408,10 @@ class App(QObject):
         """새 버전 알림의 칸만 저장한다: 쓰기 직전에 파일을 다시 읽어 나머지 칸은 그대로 둔다. 저장하지 못하면 False이고 지금 설정도 바꾸지
         않는다. keep: 이미 일어난 일(확인한 때, 처음 쓴 날)이라 지금 설정에 남겨 두었다가 다음에 저장할 때 함께 쓴다. 첫 설정을 마치지 않았거나
         설정을 읽지 못했으면 쓰지 않는다: 첫 설정 창이 다시 나오지 않거나, 다시 켜면 읽힐 수 있는 설정을 덮어쓴다."""
+        with erase.SETTINGS:
+            return self._write_updates(keep, values)
+
+    def _write_updates(self, keep: bool, values: dict) -> bool:
         data = self._read_updates()
         saved = data is not None
         if saved:

@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import sqlite3
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -392,8 +393,16 @@ def _half_moved(base: Path) -> list[Path]:
         return []                    # 위 폴더는 앱의 것이 아니다
 
 
+SETTINGS = threading.RLock()      # settings.json을 읽고 고쳐 쓰는 동안. 새 버전 알림(App._save_updates)과 서로 덮어쓰지 않게 한다
+
+
 def clear_scope(base: Path) -> None:
     """설정 파일에서 사용자의 폴더와 파일만 뺀다. 내용이 깨져 있으면 무엇이 적혔는지 알 수 없으므로 지운다. 열 수 없으면 OSError."""
+    with SETTINGS:
+        _clear_scope(base)
+
+
+def _clear_scope(base: Path) -> None:
     from . import prefs
 
     path = base / "settings.json"
