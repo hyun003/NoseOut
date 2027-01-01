@@ -35,7 +35,7 @@ from . import hangul, hotkey, look, narrowing, opener, paths, prefs, rules, runt
 from .loading import TOO_LONG, Job, Loader
 from .preview import Preview, duration_of, start_thread
 from .results import HEAD, INDEX, MORE, ROW, ResultList, Row, badge, find_words, held_enter, marked
-from .searcher import look_at, shown_at, terms
+from .searcher import doubtful, look_at, shown_at, terms
 from .services import (CaptureService, IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
                        check_folder, check_name_folder)
 from .watcher import WatchService
@@ -578,7 +578,7 @@ def search_words(text: str) -> list[str]:
     """미리보기와 목록에서 노란색으로 표시할 단어: 검색이 실제로 찾는 단어와 같다."""
     code = code_files.query_text(text)
     if code is None:
-        return terms(text)
+        return [*doubtful(text).values(), *terms(text)]
     return [code.strip().removesuffix("()")] if code_files.identifier(code) else terms(code)
 
 

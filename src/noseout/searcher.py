@@ -101,6 +101,13 @@ KO_PARTICLES = ("에서는", "으로는", "에게서", "에서", "에게", "으�
                 "가", "을", "를", "에", "의", "도", "와", "과", "로", "만")
 
 
+# 이 조사들은 낱말의 끝 글자이기도 하다: "고양이"는 고양에 '이'가 붙은 말일 수도, 그 자체가 한 낱말일 수도 있다
+NOUN_ENDINGS = frozenset("이가에의도와과로만")
+# 그런 낱말은 입력한 그대로(1)를 먼저 찾고, 조사를 뗀 말은 홀로 쓰였거나 조사만 붙었을 때("고양", "고양의") 보조로 본다. 다른 글자가 더 붙은
+# 말("고양시")은 다른 낱말일 수 있어 그것만으로는 결과가 되지 않는다(0.5 미만).
+BARE, LONGER = 0.9, 0.4
+
+
 def strip_particle(word: str) -> str:
     if not search_text.inflects(word):
         return word
@@ -118,6 +125,17 @@ def terms(text: str) -> list[str]:
         if len(word) >= 2 and word not in STOPWORDS and word not in seen:
             seen.add(word)
             out.append(word)
+    return out
+
+
+def doubtful(text: str) -> dict[str, str]:
+    """조사를 뗐지만 조사가 아닐 수도 있는 낱말: 뗀 꼴 → 입력한 그대로."""
+    typed = search_text.words(text)
+    out = {}
+    for word in typed:
+        stem = strip_particle(word)
+        if len(word) - len(stem) == 1 and word[-1] in NOUN_ENDINGS and stem not in typed:
+            out.setdefault(stem, word)
     return out
 
 
@@ -277,7 +295,7 @@ class Spoken:
         for word, same in zip(words, stems):
             if not word.counts:
                 continue
-            rows = [row for row in rows if row in same or any(form in self.squeezed[row] for form in word.forms)]
+            rows = [row for row in rows if row in same or any(form in self.squeezed[row] for form in filter(None, (*word.forms, word.bare)))]
         return list(rows)
 
     def _stemmed(self, word: saying.Word) -> set[int]:
@@ -288,9 +306,11 @@ class Spoken:
             "SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?", (f'"{word.forms[0]}"',))]
         return set(np.flatnonzero(np.isin(self.line, lines)).tolist())
 
-    def words(self, text: str, prefix_last: bool) -> list[saying.Word]:
-        """_search의 pats와 같은 규칙: 받아쓴 문장 어디에도 없는 숫자·영문 단어는 더 긴 단어의 앞부분으로 찾는다."""
-        words = saying.query_words(text, STOPWORDS, strip_particle)
+    def words(self, text: str, prefix_last: bool, nouns: set[str] = frozenset()) -> list[saying.Word]:
+        """_search의 pats와 같은 규칙: 받아쓴 문장 어디에도 없는 숫자·영문 단어는 더 긴 단어의 앞부분으로 찾는다. `nouns`: 조사가 붙은
+        말이 아니라 그 자체가 낱말인 것."""
+        words = [replace(word, bare="") if word.forms[0] in nouns else word
+                 for word in saying.query_words(text, STOPWORDS, strip_particle, NOUN_ENDINGS)]
 
         def unheard(word: saying.Word) -> bool:
             return word.counts and not self._stemmed(word) and not any(saying.said(self.body[row], [word]) for row in self._holding([word], [set()]))
@@ -425,13 +445,21 @@ class Searcher:
         name = code_files.identifier(text) if self.code else None
         # 코드의 이름("retry_with_backoff")은 쓴 그대로 붙은 한 구절로 찾는다 (원본 CodeLookup.phrase)
         pats = [code_files.phrase(name)] if name else patterns(words, prefix_last)
+        doubt = {} if name else {stem: typed for stem, typed in doubtful(text).items() if stem in words}
+        nouns = {typed for typed in doubt.values() if self._noun(typed)}
         for i, w in enumerate(words if not name else []):  # 어디에도 없는 단어는 더 긴 단어의 앞부분으로 (원본과 같음)
             if len(w) >= 3 and not pats[i].endswith("*") and not self._indexed(pats[i]):
                 pats[i] += "*"
         keyword: dict[int, tuple[int, int, str | None]] = {}   # file → (rank, segment, snippet)
         coverage: dict[int, float] = {}
+        ways = [[(pattern, 1.0)] for pattern in pats]       # 낱말마다 찾는 꼴과 그 몫
+        for i, w in enumerate(words):
+            if w in doubt:
+                ways[i] = [(f'"{doubt[w]}"*', 1.0)]
+                if doubt[w] not in nouns:
+                    ways[i] += [(" OR ".join(f'"{w}{particle}"' for particle in ("", *KO_PARTICLES)), BARE), (f'"{w}"*', LONGER)]
         if pats:
-            query = " OR ".join(pats)
+            query = " OR ".join(pattern for way in ways for pattern, _ in way)
             # 파일마다 가장 잘 맞는 구간 하나로 순위를 매긴다. 구간 단위로 상위 N개를 자르면 페이지가 많은 PDF 하나가
             # 자리를 다 차지해 다른 파일이 후보에서 빠진다(Codex 검토). 종류 필터도 자르기 전에 SQL에서 건다.
             kind_filter, params = "", [query]
@@ -455,11 +483,15 @@ class Searcher:
                 keyword[file] = (len(keyword) + 1, segment, snippet)
             if keyword:
                 ids = ",".join(str(f) for f in keyword)
-                for p in pats:
-                    for (file,) in self.store.db.execute(
-                            f"""SELECT DISTINCT s.file FROM fts JOIN segments s ON s.id = fts.rowid
-                                WHERE fts MATCH ? AND s.file IN ({ids})""", (p,)):
-                        coverage[file] = coverage.get(file, 0) + 1 / len(pats)
+                for way in ways:
+                    found: dict[int, float] = {}
+                    for p, share in way:
+                        for (file,) in self.store.db.execute(
+                                f"""SELECT DISTINCT s.file FROM fts JOIN segments s ON s.id = fts.rowid
+                                    WHERE fts MATCH ? AND s.file IN ({ids})""", (p,)):
+                            found[file] = max(found.get(file, 0), share)
+                    for file, share in found.items():
+                        coverage[file] = coverage.get(file, 0) + share / len(ways)
 
         lookup = is_lookup(words) or name is not None
         word_weight = CODE_WORD_WEIGHT if self.code else WORD_WEIGHT
@@ -474,9 +506,9 @@ class Searcher:
             scored[f] = score
         heard, written, spoken_pats = {}, scored, []
         if len(self.spoken):
-            spoken_pats = patterns(words, prefix_last)
+            spoken_pats = [f'"{doubt[w]}"*' if doubt.get(w) in nouns else p for w, p in zip(words, patterns(words, prefix_last))]
             heard = self.spoken.search(None if centre is None else np.asarray(query_vector, np.float32),
-                                       centre or (0.0, 1.0), self.spoken.words(text, prefix_last),
+                                       centre or (0.0, 1.0), self.spoken.words(text, prefix_last, nouns),
                                        (meaning_weight, words_weight), allowed)
             scored = dict(written)
             for f, found in heard.items():
@@ -635,6 +667,15 @@ class Searcher:
             block = self.matrix[start:start + BLOCK_ROWS].astype(np.float32)
             scores[start:start + len(block)] = block @ query
         return scores
+
+    def _noun(self, typed: str) -> bool:
+        """받침 없이 끝난 이 말에 '가'나 '를'이 붙어 쓰인 적이 있는가. 조사 뒤에는 '가'와 '를'이 오지 않으므로, 있으면 끝 글자는 조사가 아니다
+        ("고양이가"는 있고 "계약이가"는 없다)."""
+        if not "가" <= typed[-1] <= "힣" or (ord(typed[-1]) - ord("가")) % 28:
+            return False
+        pattern = f'"{typed}가" OR "{typed}를"'
+        return self._indexed(pattern) or self.store.has_transcripts() and self.store.db.execute(
+            "SELECT 1 FROM lines_fts WHERE lines_fts MATCH ? LIMIT 1", (pattern,)).fetchone() is not None
 
     def _indexed(self, pattern: str) -> bool:
         return self.store.db.execute("SELECT 1 FROM fts WHERE fts MATCH ? LIMIT 1", (pattern,)).fetchone() is not None

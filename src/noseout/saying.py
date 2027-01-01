@@ -33,6 +33,7 @@ class Word:
     forms: tuple[str, ...]
     open: bool = False
     counts: bool = True
+    bare: str = ""          # "고양이"의 "고양": 조사를 뗀 것이 맞는지 알 수 없다. 홀로 쓰였거나 조사만 붙었을 때만 말한 것으로 본다
 
 
 def squeezed(text: str) -> str:
@@ -40,8 +41,8 @@ def squeezed(text: str) -> str:
     return text.lower().translate(_CLOSE)
 
 
-def query_words(text: str, stopwords: set[str], strip_particle) -> list[Word]:
-    """검색어의 단어. 숫자나 영문 한 글자도 뺀 것 없이 센다."""
+def query_words(text: str, stopwords: set[str], strip_particle, noun_endings: frozenset[str] = frozenset()) -> list[Word]:
+    """검색어의 단어. 숫자나 영문 한 글자도 뺀 것 없이 센다. `noun_endings`: 조사가 아니라 낱말의 끝 글자일 수도 있는 조사."""
     text = _THOUSANDS.sub("", search_text.normalized(text))
     korean, out, before = search_text.inflects(text), [], ""
     for found in _WORD.finditer(text):
@@ -54,7 +55,8 @@ def query_words(text: str, stopwords: set[str], strip_particle) -> list[Word]:
         if short and not (len(before) == 1 or before.isdigit() or not search_text.inflects(short)):
             short = ""
         before = word
-        entry = Word(tuple(dict.fromkeys(form for form in (stem, short) if form)), counts=stem not in stopwords or name)
+        bare = stem if len(word) - len(stem) == 1 and word[-1] in noun_endings else ""
+        entry = Word(tuple(dict.fromkeys(form for form in (word if bare else stem, short) if form)), counts=stem not in stopwords or name, bare=bare)
         if not entry.counts or entry not in out:
             out.append(entry)
     needed = [word.forms[0] for word in out if word.counts]
@@ -67,12 +69,15 @@ def said(text: str, words: list[Word]) -> set[int]:
     """문장이 말한 검색어 단어의 번호. 세지 않는 단어는 넣지 않는다."""
     line, starts = _joined(text)
     spots = []                    # (시작, 끝, 단어 번호)
+    bare = set()                  # 그 가운데 조사를 뗀 꼴로 찾은 것
     for number, word in enumerate(words):
-        for form in word.forms:
+        for form in filter(None, (*word.forms, word.bare)):
             at = line.find(form)
             while at >= 0:
                 if _whole(line, starts, at, at + len(form)):
                     spots.append((at, at + len(form), number))
+                    if form == word.bare:
+                        bare.add(spots[-1])
                 at = line.find(form, at + 1)
     if not spots:
         return set()
@@ -90,7 +95,7 @@ def said(text: str, words: list[Word]) -> set[int]:
             begun.append(spot)
     done: list[tuple[int, int, int]] = []
     for spot in reversed(begun):
-        if _ends(line, starts, spot[0], spot[1], words[spot[2]].open) or any(follows(spot, other) for other in done):
+        if _ends(line, starts, spot[0], spot[1], words[spot[2]].open, spot in bare) or any(follows(spot, other) for other in done):
             done.append(spot)
     # 이어진 단어의 뒤가 틀렸으면 앞도 거기서 끝난 것이 아니고, 앞이 틀렸으면 뒤도 시작이 없다
     kept: list[tuple[int, int, int]] = []
@@ -126,14 +131,14 @@ def _whole(line: str, starts: list[int], begin: int, end: int) -> bool:
 _POINTING = frozenset("이 그 저 것 a the in on at to of".split())
 
 
-def _ends(line: str, starts: list[int], begin: int, end: int, open_: bool) -> bool:
+def _ends(line: str, starts: list[int], begin: int, end: int, open_: bool, bare: bool = False) -> bool:
     if end == len(line) or end in starts or line[end] == "|":
         return True
     if not search_text.inflects(line[end - 1]):
         return open_ or search_text.inflects(line[end])
     after = bisect_right(starts, end)
     piece = end - max(begin, starts[after - 1])          # 마지막으로 띄어 쓴 조각의 길이
-    if piece >= 2:
+    if piece >= 2 and not bare:
         return True
     stop = starts[after] if after < len(starts) else len(line)
     return _ENDING.fullmatch(line[end:stop].split("|")[0]) is not None
