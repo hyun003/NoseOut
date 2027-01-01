@@ -23,7 +23,7 @@ import time
 import wave
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 import numpy as np
 import requests
@@ -39,6 +39,13 @@ MAX_TOKENS = 2048  # 텍스트 한 입력의 상한 (원본과 같음)
 UBATCH = 4096
 AUDIO_SECONDS = 30
 DIM = 768
+# 느린 것과 멈춘 것. GPU 없는 4코어에서 다른 일을 하는 중에 재니 그림 한 장이 25초, 30초 소리가 63초 걸렸다. 더 느린 PC도 있으므로 시간만으로
+# 끊지 않고, 엔진이 CPU를 쓰고 있는지를 함께 본다(_Patience).
+IDLE_SECONDS = 300.0        # 이만큼 CPU를 쓰지 않으면 멈춘 것이다
+SLOWEST_SECONDS = 1800.0    # CPU를 쓰고 있어도 요청 하나를 이보다 오래 기다리지 않는다 (제자리를 도는 엔진)
+PATIENCE = 30.0             # 앞 요청들의 속도로 셈한 시간의 이 배까지 기다린다. IDLE_SECONDS보다 짧게, SLOWEST_SECONDS보다 길게 잡지는 않는다
+MEDIA_WORK = 8000           # 그림 한 장·30초 소리를 글로 치면 몇 토큰만큼 걸리는가 (위 측정에서 가장 오래 걸린 소리를 넉넉히 덮는다)
+STARTUP_IDLE_SECONDS = 120.0
 
 
 @dataclass
@@ -49,6 +56,10 @@ class ServerConfig:
     gpu_layers: int = 999  # 0이면 CPU 전용
     threads: int = min(os.cpu_count() or 4, 8)
     log: Path | None = None
+
+
+class BadAnswer(requests.RequestException):
+    """엔진이 답은 했지만 벡터가 아니다."""
 
 
 class InputRejected(RuntimeError):
@@ -108,10 +119,42 @@ class _ServerJob:
             self.handle = None
 
 
+def _cpu_seconds(process) -> float | None:
+    """프로세스가 지금까지 쓴 CPU 시간. 알 수 없으면 None."""
+    if os.name != "nt":
+        return None
+    times = [ctypes.c_uint64() for _ in range(4)]          # 만든 시각, 끝난 시각, 커널, 사용자 (100ns)
+    if not ctypes.windll.kernel32.GetProcessTimes(ctypes.c_void_p(int(process._handle)), *map(ctypes.byref, times)):
+        return None
+    return (times[2].value + times[3].value) / 1e7
+
+
+class _Patience:
+    """엔진이 느린 것인지 멈춘 것인지. over()를 1초쯤마다 부른다. CPU를 쓰지 않은 채 `idle`초가 지났거나, 쓰고 있어도 `limit`초가 지났으면 참.
+    절전에서 깨어나면 시계가 몇 시간을 건너뛰므로 한 번에 2초까지만 센다."""
+
+    def __init__(self, process, limit: float, idle: float):
+        self.process, self.limit, self.idle = process, limit, idle
+        self.waited = self.still = 0.0
+        self._at, self._cpu = time.monotonic(), _cpu_seconds(process)
+
+    def over(self) -> bool:
+        now, cpu = time.monotonic(), _cpu_seconds(self.process)
+        passed = min(now - self._at, 2.0)
+        busy = cpu is not None and self._cpu is not None and cpu - self._cpu > 0.05 * passed
+        self.waited += passed
+        self.still = 0.0 if busy else self.still + passed
+        self._at, self._cpu = now, cpu
+        return self.still > self.idle or self.waited > self.limit
+
+
 class Embedder:
     """llama-server 하나를 소유하는 임베더. `with Embedder() as e:` 로 쓰면 끝날 때 서버를 종료한다."""
 
-    def __init__(self, config: ServerConfig | None = None, startup_timeout: float = 120,
+    process = None
+    _pace = 0.0              # 지금까지 가장 느렸던 요청이 글 한 토큰에 쓴 시간(초). 아직 재지 못했으면 0
+
+    def __init__(self, config: ServerConfig | None = None, startup_timeout: float = 600,
                  should_stop: Callable[[], bool] | None = None):
         self.config = config or ServerConfig()
         # 실행 파일·모델이 없으면 시작하기 전에 어느 파일인지 알린다. 폴더째 없으면 Popen은 파일 이름 없이 WinError 2를
@@ -121,7 +164,6 @@ class Embedder:
                 raise FileNotFoundError(errno.ENOENT, "engine file not found", str(required))
         self._should_stop = should_stop
         self._close_lock = threading.Lock()
-        self.process = None
         self._job = None
         self.port = _free_port()
         self.url = f"http://127.0.0.1:{self.port}"
@@ -161,8 +203,10 @@ class Embedder:
             raise
 
     def _wait_ready(self, timeout: float) -> float:
+        """모델을 다 올릴 때까지 기다린다. 바쁘거나 느린 PC에서는 2분을 넘기도 한다: CPU를 쓰며 나아가는 동안은 `timeout`까지 기다린다."""
         started = time.perf_counter()
-        while time.perf_counter() - started < timeout:
+        patience = _Patience(self.process, timeout, min(timeout, STARTUP_IDLE_SECONDS))
+        while not patience.over():
             if self._should_stop and self._should_stop():
                 raise RuntimeError("llama-server startup stopped")
             if self.process.poll() is not None:
@@ -201,15 +245,50 @@ class Embedder:
 
     # 임베딩
 
-    def _embed(self, content) -> np.ndarray:
-        reply = self.http.post(f"{self.url}/embedding", json={"content": content, "embd_normalize": 2}, timeout=300)
+    def _post(self, path: str, body: dict, limit: float) -> object:
+        """서버에 요청 하나를 보내고 답을 받는다. `limit`초를 넘기거나 멈췄다고 보이면 서버를 끝내고 ReadTimeout을 낸다: 이 서버는 받던 쪽이
+        끊어도 하던 일을 끝까지 하므로, 그대로 두면 다음 요청이 그만큼 더 기다린다."""
+        done, stuck, process = threading.Event(), threading.Event(), self.process
+
+        def watch() -> None:
+            patience = _Patience(process, limit, IDLE_SECONDS)
+            while not done.wait(1.0):
+                if patience.over():
+                    stuck.set()
+                    process.kill()            # 답을 기다리던 쪽이 연결 오류로 풀려난다
+                    return
+
+        if process:
+            threading.Thread(target=watch, daemon=True).start()
+        try:
+            reply = self.http.post(self.url + path, json=body, timeout=None if process else limit)
+        except requests.RequestException as error:
+            if stuck.is_set():
+                raise requests.ReadTimeout("the engine made no progress") from error
+            raise
+        finally:
+            done.set()
         reply.raise_for_status()
-        rows = reply.json()
-        vectors = []
-        for row in sorted(rows, key=lambda r: r["index"]):
-            embedding = np.asarray(row["embedding"], dtype=np.float32)
-            vectors.append(embedding.reshape(-1, embedding.shape[-1])[0])  # pooled: 한 행
-        out = np.stack(vectors)
+        try:
+            return reply.json()
+        except ValueError as error:
+            raise BadAnswer("the engine sent something that is not JSON") from error
+
+    def _embed(self, content) -> np.ndarray:
+        # 일의 양(글은 토큰 수)과 앞 요청들의 속도로 얼마나 기다릴지 정한다. 짧은 요청은 오가는 시간이 대부분이라 속도를 알 수 없다
+        work = max(sum(map(len, content)), MAX_TOKENS // 4) if isinstance(content, list) else MEDIA_WORK
+        limit = min(max(PATIENCE * self._pace * work, IDLE_SECONDS), SLOWEST_SECONDS) if self._pace else SLOWEST_SECONDS
+        started = time.perf_counter()
+        rows = self._post("/embedding", {"content": content, "embd_normalize": 2}, limit)
+        self._pace = max(self._pace, (time.perf_counter() - started) / work)
+        try:
+            vectors = []
+            for row in sorted(rows, key=lambda r: r["index"]):
+                embedding = np.asarray(row["embedding"], dtype=np.float32)
+                vectors.append(embedding.reshape(-1, embedding.shape[-1])[0])  # pooled: 한 행
+            out = np.stack(vectors)
+        except (KeyError, IndexError, TypeError, ValueError) as error:
+            raise BadAnswer("the engine sent something that is not a vector") from error
         return out / np.linalg.norm(out, axis=1, keepdims=True)
 
     def _embed_or_reject(self, send: Callable[[], np.ndarray], probe: Callable[[], object]) -> np.ndarray:
@@ -225,10 +304,11 @@ class Embedder:
             raise InputRejected(f"engine rejected this input (HTTP {error.response.status_code})") from error
 
     def _tokenize(self, text: str) -> list[int]:
-        reply = self.http.post(f"{self.url}/tokenize",
-                               json={"content": text, "add_special": True, "parse_special": True}, timeout=60)
-        reply.raise_for_status()
-        return reply.json()["tokens"]
+        answer = self._post("/tokenize", {"content": text, "add_special": True, "parse_special": True}, SLOWEST_SECONDS)
+        try:
+            return list(answer["tokens"])
+        except (KeyError, TypeError) as error:
+            raise BadAnswer("the engine sent something that is not tokens") from error
 
     def tokens(self, text: str) -> list[int]:
         """`<bos> text <eos>`, MAX_TOKENS를 넘으면 원본(transformers)처럼 앞부분 + `<eos>`로 자른다."""
@@ -239,7 +319,8 @@ class Embedder:
 
     def embed_texts(self, texts: list[str]) -> np.ndarray:
         """프롬프트가 이미 붙은 텍스트들 → (N, 768). 토큰 id로 보내므로 길이 상한이 여기서 정해진다."""
-        return self._embed_or_reject(lambda: self._embed([self.tokens(text) for text in texts]), lambda: ["ok"])
+        return self._embed_or_reject(
+            lambda: np.concatenate([self._embed(part) for part in _parts([self.tokens(text) for text in texts])]), lambda: ["ok"])
 
     def embed_image(self, source: "str | image_sizing.Prepared", budget: int = 280) -> np.ndarray:
         """그림 파일, 또는 이미 줄여 둔 그림(image_sizing.prepare)."""
@@ -253,6 +334,19 @@ class Embedder:
             return {"prompt_string": MEDIA_MARKER, "multimodal_data": [base64.b64encode(media).decode("ascii")]}
 
         return self._embed_or_reject(lambda: self._embed(payload(data)), lambda: payload(probe()))[0]
+
+
+def _parts(texts: list[list[int]]) -> Iterator[list[list[int]]]:
+    """글들을 요청으로 나눈다: 한 요청에 모두 합쳐 MAX_TOKENS까지(글 하나는 늘 이 안이다). 서버는 요청 안의 글을 하나씩 처리하므로 벡터도,
+    빠른 PC에서 걸리는 시간도 나누기 전과 같다. 느린 PC에서는 요청 하나가 오래 걸리지 않아 멈춘 것과 가를 수 있다."""
+    part: list[list[int]] = []
+    for tokens in texts:
+        if part and sum(map(len, part)) + len(tokens) > MAX_TOKENS:
+            yield part
+            part = []
+        part.append(tokens)
+    if part:
+        yield part
 
 
 def _probe_image() -> bytes:
@@ -279,8 +373,7 @@ def _probe_audio() -> bytes:
 def control(embedder, part: str, folder: Path) -> None:
     """엔진이 이 종류의 입력을 처리하는지 앱이 가진 시험 자료로 확인한다(안 되면 embed_*의 오류가 그대로 난다). 사용자 파일은 쓰지 않는다.
     앱은 그림을 280토큰까지 줄이고, 소리는 30초, 글은 2048토큰에서 자른다. 시험 자료는 모두 그 상한과 같은 크기라 큰 입력에서만
-    멈추는 엔진도 통과하지 못한다(작은 `_probe_*`를 쓰지 않는 이유다). 색인은 글을 여러 개씩 보내지만 서버가 하나씩 처리하므로 하나만 보낸다:
-    여럿이면 GPU 없이 바쁜 PC에서 제한 시간을 넘길 수 있다. `folder`: 그림·소리를 잠깐 둘 임시 폴더."""
+    멈추는 엔진도 통과하지 못한다(작은 `_probe_*`를 쓰지 않는 이유다). `folder`: 그림·소리를 잠깐 둘 임시 폴더."""
     if part == "image":
         from PIL import Image
 
