@@ -17,7 +17,7 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
-from noseout import app, crawler, firstrun, media, pace, parts, parts_panel, prefs, services, start, stats  # noqa: E402
+from noseout import app, crawler, firstrun, media, pace, parts, parts_panel, prefs, services, start, stats, updates  # noqa: E402
 from noseout.searcher import Hit  # noqa: E402
 from parts_shop import qt, shop  # noqa: E402,F401
 from test_review_fixes import FakeEmbedder  # noqa: E402
@@ -471,17 +471,16 @@ def test_the_new_version_line_waits_for_the_parts_line(asked, home, shop, monkey
 def lines(home, monkeypatch):
     """부품 줄, 새 버전 줄, 진행 줄, 남은 안내를 마음대로 켜고 끈다. 보이는 줄의 이름들을 준다."""
     (home.base / "빈").mkdir(parents=True)
-    app.Settings(folders=[str(home.base / "빈")], update_check="off", watch=False).save(home.settings)
+    app.Settings(folders=[str(home.base / "빈")], watch=False).save(home.settings)
+    on = {"reading": False, "parts": False, "version": False, "left": False}
+    monkeypatch.setattr(updates.Updates, "question", lambda self: on["version"])
     one = home()
     window = one.window
     window.show()
     assert wait_for(lambda: one._counted and not one.index_active and one.name_job["state"] not in ("checking", "running"))
-    on = {"reading": False, "parts": False, "version": False, "left": False}
     monkeypatch.setattr(one, "_doing", lambda: start.Doing("3개 중 1개를 읽었습니다", "pause") if on["reading"]
                         else start.Doing("아직 다 읽지 않은 파일이 3개 있습니다", "read") if on["left"] else start.Doing())
     monkeypatch.setattr(start, "parts_question", lambda *a: start.Ask("media", "영상이 3개 있습니다.") if on["parts"] else start.Ask())
-    monkeypatch.setattr(one.updates, "question", lambda: on["version"])
-    monkeypatch.setattr(one.updates, "news", lambda: None)
 
     def seen(**change):
         on.update(change)

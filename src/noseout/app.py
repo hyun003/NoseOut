@@ -141,7 +141,7 @@ class Settings:
     @staticmethod
     def parse(raw: bytes) -> "Settings":
         try:
-            data = json.loads(raw.decode("utf-8"))
+            data = json.loads(raw.decode("utf-8"), object_pairs_hook=updates.doubted)
             return Settings(folders=_texts(data, "folders"),
                             hotkey=str(data.get("hotkey", hotkey.DEFAULT)),
                             exclusions=_texts(data, "exclusions"),
@@ -1044,6 +1044,11 @@ class SearchWindow(QWidget):
         self.parts_button.clicked.connect(self.open_parts)
         self.close_button.clicked.connect(self.close_preview)
         self.update_line.left.connect(self.box.setFocus)
+        self.lines = (self.jobs, self.ask, self.update_line)
+        self._chosen_was = (0, False)        # 아래의 줄이 바뀌기 전: 고른 결과가 보였으면 그때의 목록 높이, 통째로 보일 자리를 지킬 것인가
+        for line in self.lines:
+            line.moving.connect(self._note_chosen)
+            line.moved.connect(self._keep_chosen)
         self.when.switched.connect(self._send)
         for keys, action in (("Ctrl+D", self.when.switch), ("Ctrl+Return", self.reveal_selected), ("Ctrl+Enter", self.reveal_selected),
                              ("Escape", self.escape), ("Ctrl+V", self.box.paste_picture), ("Ctrl+P", self.preview.media.toggle),
@@ -1051,6 +1056,7 @@ class SearchWindow(QWidget):
                              ("Alt+Left", lambda: self.preview.media.step(-1))):
             QShortcut(QKeySequence(keys), self, action).setAutoRepeat(action != self.reveal_selected)
         self.box.installEventFilter(self)
+        self.page.installEventFilter(self)
         self._thumb_timer = QTimer(self)
         self._thumb_timer.setSingleShot(True)
         self._thumb_timer.setInterval(60)
@@ -1511,6 +1517,42 @@ class SearchWindow(QWidget):
         self.list.setCurrentItem(self.items[row])
         self.grid.setCurrentRow(row)
 
+    def _chosen_place(self) -> tuple[QRect, QRect]:
+        """고른 결과의 자리와 목록에서 보이는 자리."""
+        view = self.views.currentWidget()
+        return view.visualItemRect(view.currentItem()) if view.currentItem() else QRect(), view.viewport().rect()
+
+    def _note_chosen(self) -> None:
+        place, shown = self._chosen_place()
+        seen = place.intersects(shown)
+        self._chosen_was = shown.height() if seen else 0, shown.contains(place) or seen and self.views.currentWidget() is self.list
+
+    def _keep_chosen(self) -> None:
+        """아래의 줄 때문에 목록이 짧아져도 보고 있던 결과가 가려지지 않게 한다. 화면 밖에 있던 것은 따라가지 않는다."""
+        if not self.isVisible():
+            return
+        (height, keep), (place, _) = self._chosen_was, self._chosen_place()
+        self.views.setMinimumHeight(place.height() if keep and self._line_shown() else 0)
+        for _ in range(2):                   # 줄이 자기 폭을 알아야 높이를 정한다
+            for line in self.lines:
+                line.layout().activate()
+            self._make_room()
+            self.layout().activate()
+            self.page.layout().activate()
+        place, shown = self._chosen_place()
+        if shown.height() < height and place.bottom() > shown.bottom():
+            view = self.views.currentWidget()
+            view.scrollTo(view.currentIndex())
+
+    def _line_shown(self) -> bool:
+        return any(not line.isHidden() for line in self.lines)
+
+    def _make_room(self) -> None:
+        """아래의 줄이 보이는 동안은 글이 잘리지 않을 만큼의 높이를 지킨다. 창이 그보다 작으면 모자란 만큼 커진다."""
+        need = self.page.layout().totalMinimumHeightForWidth(self.page.width()) if self._line_shown() else 0
+        if self.page.minimumHeight() != max(need, 0):
+            self.page.setMinimumHeight(max(need, 0))
+
     def open_preview(self) -> None:
         if self.expanded:
             return
@@ -1540,6 +1582,8 @@ class SearchWindow(QWidget):
         for widget in (self.close_button.parentWidget(), self.page, self):
             widget.layout().invalidate()       # 미리보기가 있을 때의 최소 크기를 버려야 원래 크기까지 작아진다
             widget.layout().activate()
+            if widget is self.page:
+                self._make_room()
         self.expanded = False
         if self.windowState() == Qt.WindowState.WindowNoState and self._wide_from is not None:
             small, placed = self._wide_from
@@ -1623,6 +1667,7 @@ class SearchWindow(QWidget):
     def resizeEvent(self, event):  # noqa: N802
         super().resizeEvent(event)
         self._remember_geometry(changed=True)
+        self._make_room()
         self._thumb_timer.start()
 
     def showEvent(self, event):  # noqa: N802
@@ -1865,6 +1910,8 @@ class SearchWindow(QWidget):
                 and event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up) and not event.modifiers() & Qt.KeyboardModifier.AltModifier:
             self.move_selection(1 if event.key() == Qt.Key.Key_Down else -1)
             return True
+        if watched is self.page and event.type() == QEvent.Type.LayoutRequest:
+            self._make_room()
         return super().eventFilter(watched, event)
 
     def summon(self) -> None:
@@ -2485,6 +2532,10 @@ FIELD_LABELS = {"hotkey": "단축키", "launch_at_login": "Windows와 함께 켜
 ISSUES = "https://github.com/hyun003/NoseOut/issues"
 
 
+# 설정 파일을 통째로 쓰지 않고 그 칸만 쓰는 것 (App._save_updates)
+OWN_FIELDS = (*updates.FIELDS, "searches", "parts_later")
+
+
 class UpdateRow(SettingRow):
     """설정 > 일반의 '새 버전'. 켬·끔은 다른 설정처럼 바로 저장하고(SettingsDialog), [지금 확인]은 켜지 않아도 한 번 확인한다."""
 
@@ -2492,6 +2543,7 @@ class UpdateRow(SettingRow):
         self.box, self.button = Switch("새 버전이 나오면 알리기"), button("지금 확인", "새 버전 지금 확인")
         super().__init__("새 버전이 나오면 알리기", self.button, self.box, note="하루 한 번 GitHub에서 버전 번호만 확인합니다. 저절로 받지 않습니다.")
         self.updates: updates.Updates | None = None
+        self._problem = ("", "")                 # 브라우저를 열지 못한 태그와 알릴 말. 다른 결과가 나오면 보이지 않는다
         self.result = words()
         self.go = Link("받으러 가기")
         self.checked = words(sub=True)
@@ -2500,7 +2552,7 @@ class UpdateRow(SettingRow):
         below.addWidget(self.go)
         self.layout().addLayout(below)
         self.layout().addWidget(self.checked)
-        self.button.clicked.connect(lambda: self.updates and self.updates.check_now())
+        self.button.clicked.connect(self._check)
         self.go.clicked.connect(self._go)
 
     def attach(self, source: updates.Updates) -> None:
@@ -2510,8 +2562,9 @@ class UpdateRow(SettingRow):
 
     def opened(self) -> None:
         """설정 창을 열었다: 지난번 [지금 확인]의 결과는 지운다."""
+        self._problem = ("", "")
         if self.updates is not None and not self.updates.checking():
-            self.updates.result, self.updates.found = "", False
+            self.updates.result = self.updates.found = ""
         self.refresh()
 
     def refresh(self) -> None:
@@ -2523,18 +2576,28 @@ class UpdateRow(SettingRow):
             self.box.setChecked(on)
             self.box._tell(on)
             self.box.blockSignals(False)
+            self.trouble(None)
         self.button.setEnabled(not self.updates.checking())
-        self.result.setText(self.updates.result)
+        found = self.updates.found
+        problem = self._problem[1] if found and self._problem[0] == found else ""
+        self.result.setText("\n".join(text for text in (self.updates.result, problem) if text))
+        # 브라우저를 열지 못했을 때 주소를 복사할 수 있게
+        self.result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
+                                            if problem else Qt.TextInteractionFlag.NoTextInteraction)
         self.result.setVisible(bool(self.updates.result))
-        self.go.setVisible(self.updates.found)
+        self.go.setVisible(bool(found))
         at = self.updates.settings().update_checked
         self.checked.setText(f"마지막으로 확인한 때: {stats.time_text(at)}" if at else "")
         self.checked.setVisible(bool(at))
 
+    def _check(self) -> None:
+        self.trouble(None)                       # 저장하지 못했다는 글이 확인한 결과와 섞이지 않게
+        if self.updates is not None:
+            self.updates.check_now()
+
     def _go(self) -> None:
-        if problem := self.updates.open_page():
-            self.result.setText(problem)
-            self.result.show()
+        self._problem = (self.updates.found, self.updates.open_page(self.updates.found))
+        self.refresh()
 
 
 class LicenseDialog(QDialog):
@@ -3084,8 +3147,8 @@ class App(QObject):
         self.folders.extra_changed.connect(self._save_extra)
         self.may_setup = setup
         self.setup = self._new_setup() if first_run and setup else None
-        known = self.settings.folders or self.settings.name_folders or self.settings.code_folders
-        self.updates = updates.Updates(lambda: self.settings, self._save_updates, newcomer=not known)
+        self.updates = updates.Updates(lambda: self.settings, self._save_updates, lambda: self._read_updates() is not None,
+                                       newcomer=self._newcomer(self.settings))
         self.quitting = False
         self.window.update_line.allow(False)      # 차례가 되면 (_one_line)
         self.window.update_line.attach(self.updates)
@@ -3367,7 +3430,8 @@ class App(QObject):
             return False
         log.info("settings became readable")
         before, self.settings = self.settings, replace(saved, **{**self._unsaved, **now})
-        self.settings_lost, self._unsaved = "", {}
+        # 부른 쪽이 곧 저장한다. 그것이 안 되면 한 칸씩 저장하는 것들이 저장할 때 자기 것은 함께 쓴다 (_save_updates)
+        self.settings_lost, self._unsaved = "", {k: v for k, v in self._unsaved.items() if k in OWN_FIELDS}
         self.window.notice.offer("")
         self.window.notice.hide()
         self.window.code_editor = self.settings.code_editor
@@ -3387,10 +3451,12 @@ class App(QObject):
             self.watch.set_enabled(self.settings.watch)
         if saved.transcribe != before.transcribe:
             self._speech_toggled()
+        self.updates.regained(self._newcomer(saved))
         return True
 
     def _save_settings(self, settings: Settings) -> None:
-        """settings.json을 쓰는 곳은 여기뿐이다. 저장된 설정을 읽지 못한 채로는 덮어쓰지 않는다(OSError)."""
+        """settings.json을 통째로 쓰는 곳은 여기뿐이다(새 버전 알림은 자기 칸만 쓴다: _save_updates). 저장된 설정을 읽지 못한 채로는
+        덮어쓰지 않는다(OSError)."""
         if self.settings_lost and self.settings_path.exists():
             self._give_up_damaged()
         settings.save(self.settings_path)
@@ -3409,19 +3475,46 @@ class App(QObject):
                 return
         raise OSError(errno.EBUSY, "설정 파일이 방금 바뀌어 덮어쓰지 않음")
 
-    def _save_updates(self, **values) -> bool:
-        """새 버전 알림이 바꾼 값(updates.py). 사용자가 한 일이 아닐 수 있어 실패해도 로그에만 남긴다. 첫 설정을 마치지 않았거나 설정을 읽지
-        못했으면 파일을 쓰지 않는다: 첫 설정 창이 다시 나오지 않거나, 다시 켜면 읽힐 수 있는 설정을 덮어쓴다."""
-        for key, value in values.items():
-            setattr(self.settings, key, value)
-        if self.settings_lost or not self.settings_path.exists():
-            return False
+    @staticmethod
+    def _newcomer(settings: Settings) -> bool:
+        return not (settings.folders or settings.name_folders or settings.code_folders)
+
+    def _read_updates(self) -> dict | None:
+        """설정 파일을 다시 읽어 새 버전 알림의 켬·끔을 파일의 지금 값으로 맞추고, 파일의 내용을 준다. 앱 밖에서 끈 것을 켬으로 되돌리거나
+        그대로 접속하지 않으려는 것이다. 읽을 수 없거나, 켤 때 읽지 못한 설정을 아직 되살리지 않았거나, 파일이 없으면(첫 설정 전) None."""
+        if self.settings_lost:
+            return None
         try:
-            self._save_settings(self.settings)
-            return True
-        except OSError:
-            log.exception("update settings save failed")
-            return False
+            raw = prefs.read_settings(self.settings_path, tries=1)      # 화면 스레드라 기다리지 않는다
+            self.settings.update_check, data = Settings.parse(raw).update_check, json.loads(raw)
+        except FileNotFoundError:
+            return None
+        except (OSError, SettingsUnreadable, RecursionError) as error:
+            log.warning("settings could not be read again: %s", error)
+            return None
+        return data
+
+    def _save_updates(self, keep: bool = False, **values) -> bool:
+        """새 버전 알림의 칸(과 찾아 본 횟수, 부품을 [나중에]로 미룬 것)만 저장한다: 쓰기 직전에 파일을 다시 읽어 나머지 칸은 그대로 둔다. 저장하지 못하면 False이고 지금 설정도 바꾸지
+        않는다. keep: 이미 일어난 일(확인한 때, 처음 쓴 날)이라 지금 설정에 남겨 두었다가 다음에 저장할 때 함께 쓴다. 첫 설정을 마치지 않았거나
+        설정을 읽지 못했으면 쓰지 않는다: 첫 설정 창이 다시 나오지 않거나, 다시 켜면 읽힐 수 있는 설정을 덮어쓴다."""
+        data = self._read_updates()
+        saved = data is not None
+        if saved:
+            waiting = {k: v for k, v in self._unsaved.items() if k in OWN_FIELDS}
+            try:
+                prefs.atomic_write(self.settings_path, json.dumps(
+                    {**data, "update_check": self.settings.update_check, **waiting, **values}, ensure_ascii=False, indent=2))
+                self._unsaved = {k: v for k, v in self._unsaved.items() if k not in waiting}
+            except OSError:
+                log.exception("update settings save failed")
+                saved = False
+        if saved or keep:
+            for name, value in values.items():
+                setattr(self.settings, name, value)
+        if keep and not saved:
+            self._unsaved.update(values)
+        return saved
 
     def _hotkey_notice(self) -> None:
         self.window.notice.setText(f"{self.hotkey.error} 트레이 아이콘을 눌러 검색 창을 열 수 있습니다.")
@@ -3533,7 +3626,7 @@ class App(QObject):
     def _searched(self) -> None:
         """빈 칸에서 시작해 한 번 찾았다. 몇 번 찾아 보면 예시를 더 보이지 않는다."""
         if self.settings.searches < start.EXAMPLES_UNTIL:
-            self._save_updates(searches=self.settings.searches + 1)
+            self._save_updates(keep=True, searches=self.settings.searches + 1)
 
     def _offer_examples(self) -> None:
         """지금 찾을 수 있는 것에 맞는 예시. 세 개를 다 고른 뒤에는 보는 동안 바꾸지 않는다."""
@@ -3571,7 +3664,7 @@ class App(QObject):
         else:
             turn = window.ask if asks else window.update_line
         focus = window.focusWidget()
-        if focus is not None and any(line is not turn and line.isAncestorOf(focus) for line in (window.jobs, window.ask, window.update_line)):
+        if focus is not None and any(line is not turn and line.isAncestorOf(focus) for line in window.lines):
             window.box.setFocus()
         for line in (window.ask, window.update_line):        # 숨기는 것이 먼저다: 둘이 함께 보이는 순간이 없다
             if line is not turn:
@@ -3580,7 +3673,8 @@ class App(QObject):
         window.ask.show_ask(self._ask)
         if turn in (window.ask, window.update_line):
             turn.allow(True)
-
+            if turn.isHidden():              # 물은 횟수를 적지 못해 지금은 묻지 않는다: 남은 안내를 가리지 않는다
+                window.jobs.show_doing(doing)
 
     def _ask_parts(self) -> None:
         if self.quitting:
@@ -3603,7 +3697,7 @@ class App(QObject):
 
     def _parts_later(self) -> None:
         """다시 묻지 않는다. 설정의 '영상·녹음'에서는 언제든 받을 수 있다."""
-        self._save_updates(parts_later=sorted({*self.settings.parts_later, self.window.ask.now.key}))
+        self._save_updates(keep=True, parts_later=sorted({*self.settings.parts_later, self.window.ask.now.key}))
         self._ask_parts()
         self.window.box.setFocus()
 
@@ -3840,6 +3934,8 @@ class App(QObject):
         values = dict(values)
         placed = values.pop("window", None)
         self._regain_settings()
+        if set(values) == {"update_check"} and placed is None and not self.settings_lost and self.settings_path.exists():
+            return None if self.updates.turn(values["update_check"] == "on") else updates.NOT_SAVED      # 이 칸만 쓴다
         self._remember_window()
         new = replace(self.settings, **values)
         new.hotkey = prefs.normalize_hotkey(new.hotkey)

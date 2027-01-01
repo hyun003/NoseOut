@@ -90,10 +90,11 @@ class JobsLine(GoLine):
         if doing == self.doing:
             return
         self.doing = doing
-        self.text.setText(doing.text)
-        self.button.say(GO.get(doing.go, ""))
-        self.button.setVisible(bool(doing.go))
-        self.setVisible(bool(doing.text))
+        with self.changing():
+            self.text.setText(doing.text)
+            self.button.say(GO.get(doing.go, ""))
+            self.button.setVisible(bool(doing.go))
+            self.setVisible(bool(doing.text))
 
 
 @dataclass(frozen=True)
@@ -134,16 +135,19 @@ class AskLine(GoLine):
     def allow(self, ok: bool) -> None:
         """먼저 보일 것이 있으면 False."""
         self._allowed = ok
-        self.setVisible(ok and bool(self.now.key))
+        if (ok and bool(self.now.key)) == self.isHidden():
+            with self.changing():
+                self.setVisible(self.isHidden())
 
     def show_ask(self, ask: Ask) -> None:
         if ask == self.now:
             return
         self.now = ask
-        self.text.setText(ask.text)
-        for button, word in ((self.get, ask.get), (self.later, ask.later)):
-            button.say(word)
-            button.setVisible(bool(word))
+        with self.changing():
+            self.text.setText(ask.text)
+            for button, word in ((self.get, ask.get), (self.later, ask.later)):
+                button.say(word)
+                button.setVisible(bool(word))
         self.allow(self._allowed)
 
 

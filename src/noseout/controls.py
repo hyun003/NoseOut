@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from typing import Callable, Iterable
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, Signal
@@ -174,9 +175,17 @@ class Link(QPushButton):
         super().__init__(text)
         self.setObjectName("link")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setAutoDefault(False)
+        self.setAutoDefault(False)           # 창의 기본 단추가 되면 다른 칸에서 누른 Enter로도 눌린다
         if name:
             self.setAccessibleName(name)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        """링크처럼 Enter로도 누른다."""
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if not event.isAutoRepeat():
+                self.click()
+        else:
+            super().keyPressEvent(event)
 
 
 def line() -> QFrame:
@@ -287,6 +296,9 @@ class UndoLine(QWidget):
 class GoLine(QWidget):
     """한 줄의 안내와 그 자리에서 누르는 단추들."""
 
+    moving = Signal()            # 이제 줄의 높이가 바뀔 수 있다
+    moved = Signal()             # 바꿨다
+
     def __init__(self, *buttons: QPushButton):
         super().__init__()
         self.text = words()
@@ -295,6 +307,13 @@ class GoLine(QWidget):
         layout.setContentsMargins(look.PAD, 5, look.PAD - 4, 5)
         layout.addLayout(Flow(self.text, *buttons, lead=230))
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+
+    @contextlib.contextmanager
+    def changing(self):
+        """글, 단추, 보이는지를 바꾸는 동안. 검색 창이 그 앞뒤를 보고 고른 결과를 가리지 않게 한다."""
+        self.moving.emit()
+        yield
+        self.moved.emit()
 
     def event(self, event) -> bool:
         """글이 여러 줄이 되면 그만큼 자리를 지킨다: 창이 낮아도 글의 끝이 잘리지 않는다."""

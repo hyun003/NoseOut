@@ -57,12 +57,14 @@ def no_real_transcription(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_real_update_check(monkeypatch):
-    """어떤 테스트도 진짜 GitHub에 새 버전을 묻지 않는다. 새 버전 테스트는 컴퓨터 안의 서버로 바꿔 쓴다."""
+    """어떤 테스트도 진짜 GitHub에 새 버전을 묻지 않는다. 새 버전 테스트는 컴퓨터 안의 서버로 바꿔 쓴다. 코드에 적힌 진짜 주소를 준다."""
     try:
         from noseout import updates
     except ImportError:
-        return
+        return None
+    real = updates.ADDRESS
     monkeypatch.setattr(updates, "ADDRESS", "https://127.0.0.1:9/")
+    return real
 
 
 @pytest.fixture(autouse=True)
@@ -128,5 +130,5 @@ def record():
 @pytest.fixture(autouse=True)
 def no_version_question(request, monkeypatch):
     """검색 창 아래는 한 번에 한 줄이라, 새 버전을 알릴지 묻는 동안 남은 안내가 보이지 않는다. 그 물음을 보는 시험이 아니면 묻지 않는다."""
-    if request.module.__name__ not in ("test_updates", "test_first_run") and "noseout.updates" in sys.modules:
+    if request.module.__name__ not in ("test_updates", "test_first_run", "test_regain_settings") and "noseout.updates" in sys.modules:
         monkeypatch.setattr(sys.modules["noseout.updates"].Updates, "question", lambda self: False)
