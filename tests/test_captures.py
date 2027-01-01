@@ -259,6 +259,26 @@ def test_a_wide_plain_area_in_another_color_is_only_alike(one, other):
             assert matching.closest([apart, own]) is own
 
 
+def lined(color: str, width: int = 12) -> Image.Image:
+    """회색 바탕(76)의 꺾은선 그래프. 빨강과 초록 선은 바탕과 밝기가 같아 회색으로 보면 보이지 않는다."""
+    image = board("#4C4C4C")
+    heights = np.random.default_rng(5).integers(130, 620, 7).tolist()
+    ImageDraw.Draw(image).line([(650 + 80 * n, height) for n, height in enumerate(heights)], color, width, "curve")
+    return image
+
+
+@pytest.mark.parametrize("width", [4, 6, 12, 22])
+def test_a_line_as_bright_as_its_ground_in_another_color_is_only_alike(width):
+    """QA에서 나온 것: 맞는 칸을 회색의 무늬로만 골라, 바탕과 밝기가 같은 선이 빨강에서 초록으로 바뀌어도 원본이라고 했다."""
+    red, green = lined(RED, width), lined(GREEN, width)
+    for capture, source in ((red, green), (green, red)):
+        for change in (lambda image: image, lambda image: ImageEnhance.Brightness(image).enhance(.6), lambda image: jpeg(image.resize((800, 450)), 50)):
+            shot = matching.Capture(change(capture))
+            own, apart = (shot.compare(matching.Picture.of(image))[0] for image in (capture, source))
+            assert own.sure and apart.score >= captures.SURE and apart.sure is False
+            assert matching.closest([apart, own]) is own
+
+
 def covered(image: Image.Image, *boxes, color=(20, 20, 20), strength=.8) -> Image.Image:
     layer = Image.new("L", image.size)
     for box in boxes:
@@ -281,14 +301,15 @@ def covered(image: Image.Image, *boxes, color=(20, 20, 20), strength=.8) -> Imag
     lambda image: Image.blend(image, Image.new("RGB", image.size, "white"), .25),
     lambda image: jpeg(ImageEnhance.Brightness(image.resize((700, 394))).enhance(.7), 50)],
     ids=["재생 단추", "자막", "재생 막대", "덮은 흰 창", "덮은 파란 창", "일부만", "밝게", "진한 감마", "옅은 감마", "따뜻하게", "차갑게", "옅게", "작고 어둡고 압축"])
-@pytest.mark.parametrize("original", [board(RED), board(GREEN), board("#F8BBBB", "#C9C9C9")], ids=["빨강", "초록", "옅은 색"])
+@pytest.mark.parametrize("original", [board(RED), board(GREEN), board("#F8BBBB", "#C9C9C9"), lined(RED)], ids=["빨강", "초록", "옅은 색", "빨간 선"])
 def test_a_covered_or_brighter_wide_area_is_still_the_same_picture(original, change):
     match = compare(change(original), original)
     assert match.sure is True
 
 
-def test_the_board_in_the_right_color_comes_first_and_its_time_starts_where_the_color_changes(shelf):
-    red, green, blue = board(RED), board(GREEN), board("#1565C0")
+@pytest.mark.parametrize("painted", [board, lined], ids=["넓은 면", "선"])
+def test_the_picture_in_the_right_color_comes_first_and_its_time_starts_where_the_color_changes(shelf, painted):
+    red, green, blue = painted(RED), painted(GREEN), painted("#1565C0")
     pages = [slide(1), red, green]
     pages[0].save(shelf.folder / "board.pdf", "PDF", save_all=True, append_images=pages[1:])
     file = shelf.add("board.pdf", "pdf", {"pages": 3})
