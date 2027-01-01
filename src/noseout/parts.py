@@ -35,8 +35,9 @@ SPARE = 64 << 20           # 받는 동안 다른 프로그램이 쓸 공간까�
 PATIENCE = 20.0            # 백신이 방금 쓴 파일을 검사하느라 잡고 있는 동안 기다리는 시간(초)
 BLOCK = 1 << 20
 MISSING, DAMAGED, READY = "missing", "damaged", "ready"
-# 색인에 적히는 실패 이유의 끝부분(media._tool). 이 이유로 읽지 못한 파일은 FFmpeg가 생기면 다시 읽는다(indexer).
-NO_TOOL = "isn't installed (audio and video need it)"
+# 색인에 적히는 실패 이유의 끝부분(media._tool). 이것으로 끝나는 까닭으로 읽지 못한 파일은 쓸 수 있는 FFmpeg가 생기면 다시 읽는다(indexer).
+NEEDED = "(audio and video need it)"
+NO_TOOL = f"isn't installed {NEEDED}"
 NO_TOOL_SAID = "FFmpeg가 없어 분석하지 못했습니다. 설정 > 영상·녹음에서 받을 수 있습니다."
 
 
@@ -202,7 +203,7 @@ def trusted(path: str | Path, root: Path) -> bool:
 
 def _hold(path: Path, file: File) -> bool:
     """내용을 확인한 파일을 앱이 끝날 때까지 열어 둔다. 그동안 Windows가 쓰기, 지우기, 이름 바꾸기를 막으므로 다시 읽지 않아도 된다.
-    크기와 고친 시각만 보고 지난번 확인(intact)을 믿지는 않는다. 다른 프로그램이 쓰는 중인 파일은 열리지 않는다: 이번에는 쓰지 않는다."""
+    지난번 확인(intact)은 믿지 않고 새로 읽는다. 다른 프로그램이 쓰는 중인 파일은 열리지 않는다: 이번에는 쓰지 않는다."""
     key = os.path.normcase(path)
     with contextlib.suppress(OSError):           # 드라이브를 뺐다 꽂았으면 열어 둔 것이 소용없다
         if key in _held and os.path.samestat(os.fstat(_held[key].fileno()), os.stat(path)):

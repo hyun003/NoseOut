@@ -152,7 +152,7 @@ def only_received(shop, monkeypatch):
 
 @pytest.mark.parametrize("traceless", [False, True])
 def test_a_changed_program_is_not_started(shop, only_received, traceless):
-    """받은 뒤 처음 쓸 때 내용을 다시 읽는다. 크기와 고친 시각까지 그대로여도 바뀐 것을 안다."""
+    """받은 뒤 처음 쓸 때 내용을 다시 읽어 확인한다."""
     shop.get()
     path = parts.PARTS["ffmpeg"].home(shop.root) / "bin" / "ffmpeg.exe"
     before = path.stat()
@@ -167,6 +167,7 @@ def test_a_changed_program_is_not_started(shop, only_received, traceless):
     (other / "ffmpeg.exe").write_bytes(b"x")
     assert media.ready("ffmpeg") == str(other / "ffmpeg.exe")
     assert parts.state(parts.PARTS["ffmpeg"], shop.root) == parts.DAMAGED      # [다시 받기]가 보인다
+    assert media.ready("ffprobe") == str(path.with_name("ffprobe.exe"))        # 온전한 쪽을 쓰는 중이어도 다시 받을 수 있다
     shop.get()
     assert shop.has() == CONTENT["ffmpeg"] and media.ready("ffmpeg") == str(path)
 

@@ -73,7 +73,7 @@ def friendly(error: BaseException) -> str:
 
 def said(reason: str) -> str:
     """색인에 적힌 실패 이유를 화면에 보일 말로. 사용자가 고칠 수 있는 것만 바꾼다."""
-    return parts.NO_TOOL_SAID if reason.endswith(parts.NO_TOOL) else reason
+    return parts.NO_TOOL_SAID if reason.endswith(parts.NEEDED) else reason
 
 
 def folder_message(problem: str) -> str:

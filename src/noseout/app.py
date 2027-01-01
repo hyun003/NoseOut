@@ -2858,7 +2858,7 @@ class App(QObject):
         self.folders.log.appendPlainText(f"이름 목록: {message}")
 
     def _index_progress(self, done: int = 0, total: int = 0, path: str = "", result: str = "") -> None:
-        if result.endswith(parts.NO_TOOL) and usable_ffmpeg():
+        if parts.NEEDED in result and usable_ffmpeg():
             self.missed[os.path.normcase(path)] = path      # 받기 바로 전에 차례였던 파일: 이 색인이 끝에서 다시 읽는다
         if self.ai_job["state"] in ("running", "paused"):
             self.ai_job.update(done=done, total=total, planned=True)

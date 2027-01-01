@@ -145,7 +145,7 @@ def _missed(index: Path, paths: list[str]) -> dict:
         with closing(_connect(index)) as db:
             for path in paths:
                 if row := db.execute("SELECT state, detail FROM files WHERE path = ?", (path,)).fetchone():
-                    left = row[0] in ("pending", "partial") or parts.NO_TOOL in (row[1] or "")
+                    left = row[0] in ("pending", "partial") or (row[1] or "").endswith(parts.NEEDED)
                     out["left" if left else "failed" if row[0] == "failed" else "done"] += 1
     return out
 

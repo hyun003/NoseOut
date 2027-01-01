@@ -220,7 +220,7 @@ def _plain(text: str, limit: int = 300) -> str:
 def unread_without_tool(db: sqlite3.Connection) -> list[tuple[int, str]]:
     """FFmpeg가 없어 읽지 못한 영상과 녹음 (id, 경로). 버전이 바뀌어 다시 읽으려다 못 읽은 파일(done으로 남는다)도 들어간다."""
     return db.execute("""SELECT id, path FROM files WHERE state IN ('failed', 'done') AND kind IN ('audio', 'video')
-                         AND detail LIKE '%' || ?""", (parts.NO_TOOL,)).fetchall()
+                         AND detail LIKE '%' || ?""", (parts.NEEDED,)).fetchall()
 
 
 class Indexer:

@@ -143,13 +143,14 @@ def shop(qt, tmp_path, monkeypatch):
     monkeypatch.setattr(fetch, "WAITS", (0.02, 0.02))
     monkeypatch.setattr(parts, "PATIENCE", 0.6)
     monkeypatch.setattr(parts, "_known", {})
-    monkeypatch.setattr(parts, "_held", {}, raising=False)
+    held = {}                                # 테스트가 monkeypatch를 먼저 되돌려도 이 테스트가 연 것만 닫게 따로 든다
+    monkeypatch.setattr(parts, "_held", held)
     made.fetch = functools.partial(fetch.fetch, allowed=lambda url: fetch.is_secure(url) or url.port() == made.server.server_port)
     made.get = lambda key="ffmpeg", **more: parts.get(parts.PARTS[key], made.root, made.fetch, **more)
     made.state = lambda key="ffmpeg": parts.state(parts.PARTS[key], made.root, parts.intact)
     made.has = lambda key="ffmpeg": {p.relative_to(h).as_posix(): p.read_bytes() for h in [parts.PARTS[key].home(made.root)]
                                      for p in h.rglob("*") if p.is_file()}
     yield made
-    for handle in getattr(parts, "_held", {}).values():
+    for handle in held.values():
         handle.close()
     made.close()
