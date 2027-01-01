@@ -1,0 +1,259 @@
+"""날짜와 종류로 좁혀 찾기: 이름 목록, 내용 색인, 날짜 채우기 (모델 없이, 고정한 시각)."""
+
+import json
+import os
+import sqlite3
+import time
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from noseout import names, narrowing, ntfs, services, when_what
+from noseout.searcher import Searcher
+from noseout.store import DIM, IndexStore
+from test_names_app import wait_for
+from test_ntfs import FakeJournal, FakeVolume, real_volume, touch
+from test_ui import qt  # noqa: F401
+
+NOW = datetime(2027, 1, 20, 14, 30)
+
+
+def at(text: str) -> float:
+    return datetime.strptime(text, "%Y-%m-%d %H:%M").timestamp()
+
+
+def read(text: str) -> when_what.Reading:
+    return when_what.read(text, NOW)
+
+
+def write(path: Path, when: str) -> Path:
+    touch(path)
+    os.utime(path, (at(when), at(when)))
+    return path
+
+
+@pytest.fixture
+def listing(tmp_path):
+    """(폴더, 이름 목록). 만들어진 날은 바꿀 수 없어 목록에서 고친다."""
+    root = tmp_path / "폴더"
+    for name, when in {"지난달 첫날.pdf": "2026-12-01 00:00", "지난달 끝.PDF": "2026-12-31 23:59", "이번 달.pdf": "2027-01-01 00:00",
+                       "예산.xlsx": "2026-12-10 09:00", "발표.pptx": "2026-12-11 09:00", "계약서.docx": "2026-12-12 09:00", "옛 계약서.docx": "2025-12-12 09:00",
+                       "미래.pdf": "2028-05-01 09:00", "사진.jpg": "2026-12-20 09:00", "스크린샷 2026-12-05 101010.png": "2026-12-05 10:10",
+                       "지난달 문서 목록.txt": "2024-01-01 09:00", "빼는 곳/비밀.pdf": "2026-12-15 09:00", "확장자 없음": "2026-12-15 09:00"}.items():
+        write(root / name, when)
+    with names.NameIndex(tmp_path / "names.sqlite") as index:
+        index.scan([root], [root / "빼는 곳"])
+        yield root, index
+
+
+def found(index, text: str, **options) -> list[str]:
+    return [hit.name for hit in narrowing.find_names(index, read(text), **options)]
+
+
+def test_files_of_the_range_newest_first(listing):
+    root, index = listing
+    assert found(index, "지난달 PDF") == ["지난달 끝.PDF", "지난달 첫날.pdf"]       # 경계의 두 순간, 대문자 확장자
+    assert found(index, "지난달 엑셀") == ["예산.xlsx"] and found(index, "지난달 파워포인트") == ["발표.pptx"]
+    assert found(index, "이번 달 PDF") == ["이번 달.pdf"]                          # 미래 날짜의 파일은 어느 달에도 끼지 않는다
+    assert found(index, "지난달 사진") == ["사진.jpg"] and found(index, "지난달 스크린샷") == ["스크린샷 2026-12-05 101010.png"]
+    assert "확장자 없음" in found(index, "지난달 파일") and "확장자 없음" not in found(index, "지난달 문서")
+    assert all(hit.listed and hit.date for hit in narrowing.find_names(index, read("지난달 PDF")))
+    assert found(index, "지난달 PDF", kinds={"doc"}) == []                        # 화면의 종류 필터와 함께
+    assert found(index, "지난달 PDF", roots=[str(root / "다른 곳")]) == []
+
+
+def test_left_over_words_are_searched_inside_the_range(listing):
+    _, index = listing
+    assert found(index, "지난달 계약서") == ["계약서.docx"]
+    assert not narrowing.find_names(index, read("지난달 계약서"))[0].listed
+
+
+def test_a_list_is_cut_at_the_newest(listing, monkeypatch):
+    monkeypatch.setattr(narrowing, "LISTED", 1)
+    assert found(listing[1], "지난달 PDF") == ["지난달 끝.PDF"]
+
+
+def test_received_means_the_day_it_was_made_here(listing):
+    _, index = listing
+    index.db.execute("UPDATE entries SET created = ? WHERE name = '옛 계약서.docx'", (at("2027-01-19 10:00"),))
+    index.db.execute("UPDATE entries SET created = ? WHERE name != '옛 계약서.docx'", (at("2020-01-19 10:00"),))
+    assert found(index, "어제 받은 파일") == ["옛 계약서.docx"] and found(index, "어제 수정한 파일") == []
+
+
+def test_words_typed_as_they_are_still_find_names_outside_the_range(listing, tmp_path, qt):  # noqa: F811
+    root, index = listing
+    index.db.commit()
+    service = services.NameSearchService(tmp_path / "names.sqlite", [str(root)], [str(root / "빼는 곳")])
+    got = []
+    service.results.connect(lambda _request, _text, hits: got.append([(hit.name, hit.listed) for hit in hits]))
+    service.search(1, "지난달 문서", None, read("지난달 문서"))
+    assert got[0][0] == ("지난달 문서 목록.txt", False) and ("계약서.docx", True) in got[0]
+    assert len(got[0]) == len(set(got[0]))
+    service.search(2, "지난달 문서", None, None)            # 껐을 때
+    assert got[1] == [("지난달 문서 목록.txt", False)]
+    service.shutdown()
+
+
+# 내용
+
+
+def unit(seed: int) -> np.ndarray:
+    v = np.random.default_rng(seed).normal(size=DIM).astype(np.float32)
+    return v / np.linalg.norm(v)
+
+
+@pytest.fixture
+def content(tmp_path):
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        for number in range(80):
+            when = at("2026-12-10 09:00") if number < 5 else at("2025-06-01 09:00")
+            file = store.upsert_file(rf"C:\t\{number}.txt", "doc", 1, when, number, 1)
+            store.add_segment(file, kind="chunk", modality="text", loc=1, text=f"글 {number}", vector=unit(number))
+            store.finish(file, "done")
+        store.commit()
+        yield store
+
+
+def test_a_narrow_range_does_not_make_weak_matches_look_strong(content):
+    """범위 안에 맞는 것이 없으면 그나마 나은 것이 올라오지 않는다: 점수의 눈금은 전체의 것 그대로다."""
+    query = unit(40)
+    searcher, reading = Searcher(content), read("지난달 문서")
+    allowed = narrowing.files(content, reading, None, None)
+    assert len(allowed) == 5
+    assert [hit.path for hit in searcher.search("x", query)] == [r"C:\t\40.txt"]
+    assert searcher.search("x", query, allowed_files=allowed) == []
+    inside = searcher.search("x", unit(3), allowed_files=allowed)
+    assert [(hit.path, hit.score) for hit in inside] == [(hit.path, hit.score) for hit in searcher.search("x", unit(3))]
+
+
+def test_photos_use_the_day_they_were_taken(tmp_path):
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        for name, taken in (("a", "2026:08:14 19:20:00"), ("b", None), ("c", "0000:00:00 00:00:00"), ("d", "2024:08:14 19:20:00")):
+            file = store.upsert_file(rf"C:\t\{name}.jpg", "image", 1, at("2026-03-01 09:00") if name != "d" else at("2026-03-02 09:00"), ord(name), 1)
+            store.finish(file, "done", info={"taken": taken} if taken else {})
+        store.commit()
+        chosen = narrowing.files(store, read("작년 8월에 찍은 사진"), None, None)
+        names_of = dict(store.db.execute("SELECT id, path FROM files"))
+        assert {names_of[file][-5] for file in chosen} == {"a"}
+        # 촬영 날짜를 모르거나 잘못 적힌 사진은 고친 날로
+        assert {names_of[file][-5] for file in narrowing.files(store, read("작년 3월에 찍은 사진"), None, None)} == {"b", "c"}
+        assert {names_of[file][-5] for file in narrowing.files(store, read("작년 3월 사진"), None, None)} == {"a", "b", "c", "d"}
+    with names.NameIndex(tmp_path / "names.sqlite") as index:
+        index.scan([tmp_path / "없음"], [])
+        index.db.executemany("INSERT INTO entries(path, parent, name, is_dir, kind, name_fold, stem_fold, dir_fold, mtime) VALUES(?, 'C:\\t', ?, 0, 'image', ?, ?, '', ?)",
+                             [(rf"C:\t\{n}.jpg", f"{n}.jpg", f"{n}.jpg", n, at("2026-03-01 09:00")) for n in "abcd"])
+        assert found(index, "작년 8월에 찍은 사진", content=tmp_path / "index.sqlite") == ["a.jpg"]
+
+
+# 날짜 채우기
+
+
+def columns(index) -> set[str]:
+    return {row[1] for row in index.db.execute("PRAGMA table_info(entries)")}
+
+
+def test_an_old_list_gets_the_new_column_without_being_rebuilt(tmp_path):
+    root, db = tmp_path / "폴더", tmp_path / "names.sqlite"
+    write(root / "a.txt", "2026-12-10 09:00")
+    with names.NameIndex(db) as index:
+        index.scan([root], [])
+        kept = index.db.execute("SELECT id, path FROM entries").fetchall()
+    with sqlite3.connect(db) as raw:
+        raw.execute("ALTER TABLE entries DROP COLUMN created")
+    raw.close()
+    with names.NameIndex(db, readonly=True) as reader:           # 새로 고친 직후, 쓰는 쪽보다 먼저 연 읽는 쪽
+        assert reader.ready() and found(reader, "지난달 파일") == []
+    with names.NameIndex(db) as index:
+        assert "created" in columns(index) and index.db.execute("SELECT id, path FROM entries").fetchall() == kept
+        assert index.undated() == [str(root)]
+        index.set_scope([root], [])
+        index.fill_dates()
+        assert index.undated() == [] and found(index, "지난달 파일") == ["a.txt"]
+
+
+def test_a_list_made_from_the_mft_is_filled_in_the_background(tmp_path, qt):  # noqa: F811
+    """빠른 NTFS로 등록한 목록에는 이름만 있다. 일반 이름 검색을 막지 않게 등록이 끝난 뒤 채운다."""
+    root = tmp_path / "폴더"
+    for number in range(3):
+        write(root / str(number) / "보고서.pdf", "2026-12-10 09:00")
+    service = services.NameService(tmp_path / "names.sqlite")
+    dating, changed = [], []
+    service.dating.connect(dating.append)
+    service.changed.connect(lambda: changed.append(1))
+    service.scan_with([str(root)], [], [], [], {"method": "walk"})
+    assert dating == [False]
+    service.index.db.execute("UPDATE entries SET size = NULL, mtime = NULL, created = NULL")
+    service.index.db.commit()
+    service._undated = service.index.undated()
+    changed.clear()
+    service._more.emit()
+    assert found(service.index, "지난달 PDF") == []
+    assert wait_for(lambda: dating[-1:] == [False] and len(dating) == 2, 5)
+    assert len(found(service.index, "지난달 PDF")) == 3 and changed == [1]
+    service.shutdown()
+
+
+def journal_engine(tmp_path, root):
+    journal = FakeJournal()
+    journal.folder(10, root)
+    index = names.NameIndex(tmp_path / "names.sqlite")
+    index.set_scope([], [], name_roots=[str(root)])
+    volume = os.path.splitdrive(str(tmp_path))[0] + "\\"
+    engine = ntfs.NtfsNames(index, lambda r: FakeVolume(journal), lambda p: (volume, ""))
+    report = names.ScanReport()
+    engine.sync("auto", report, walk=lambda roots: index.scan([], [], name_roots=[str(root)], only=roots, report=report))
+    return journal, index, engine, report
+
+
+def test_writing_to_a_file_updates_its_date_but_not_the_screen(tmp_path, monkeypatch):
+    """이름이 그대로인 저장도 "오늘 고친 문서"에 나온다. 폴더를 다시 읽지도, 화면을 다시 그리지도 않는다."""
+    root = tmp_path / "scope"
+    path = write(root / "메모.txt", "2026-12-10 09:00")
+    journal, index, engine, report = journal_engine(tmp_path, root)
+    told, read_again = [], []
+    index.on_commit = lambda: told.append(1)
+    real = index._sync
+    monkeypatch.setattr(index, "_sync", lambda *a, **k: read_again.append(a) or real(*a, **k))
+    os.utime(path, (at("2027-01-20 09:00"), at("2027-01-20 09:00")))
+    journal.paths[999] = str(path)
+    journal.log(10, 0x2)
+    journal.log(10, 0x1 | 0x80000000)
+    engine.poll(report)
+    assert found(index, "오늘 고친 문서") == ["메모.txt"] and not told and not read_again
+    journal.paths[999] = "denied"
+    journal.log(10, 0x2)
+    engine.poll(report)                                          # 열 수 없는 파일은 넘긴다
+    assert index.volume_states()[0]["usn"] == journal.next
+    index.close()
+
+
+def test_real_usn_follows_a_write(tmp_path):
+    root = tmp_path / "real"
+    path = write(root / "메모.txt", "2020-01-01 09:00")
+    if real_volume(root) is None:
+        pytest.skip("이 볼륨은 일반 권한 USN을 쓸 수 없음")
+    index = names.NameIndex(tmp_path / "names.sqlite")
+    index.set_scope([], [], name_roots=[str(root)])
+    report = names.ScanReport()
+    engine = ntfs.NtfsNames(index)
+    engine.sync("auto", report, walk=lambda roots: index.scan([], [], name_roots=[str(root)], only=roots, report=report))
+    with path.open("a", encoding="utf-8") as file:
+        file.write("더 씀")
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        engine.poll(report)
+        if index.db.execute("SELECT mtime FROM entries WHERE name = '메모.txt'").fetchone()[0] > at("2026-01-01 00:00"):
+            break
+        time.sleep(0.1)
+    assert index.db.execute("SELECT mtime, size FROM entries WHERE name = '메모.txt'").fetchone() == (path.stat().st_mtime, path.stat().st_size)
+    engine.close()
+    index.close()
+
+
+def test_evaluation_answers_are_consistent():
+    evals = json.loads((Path(__file__).parents[1] / "evals" / "when.json").read_text(encoding="utf-8"))
+    now = datetime.strptime(evals["now"], "%Y-%m-%d %H:%M")
+    assert (len(evals["range"]), len(evals["content"])) == (30, 20)
+    assert all(when_what.read(q["q"], now) for q in evals["range"]) and not any(when_what.read(q["q"], now) for q in evals["content"])

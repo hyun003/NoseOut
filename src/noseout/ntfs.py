@@ -554,6 +554,14 @@ class NtfsNames:
                 raise
         return self._paths[frn]
 
+    @staticmethod
+    def _file(volume: Volume, frn: int) -> str | None:
+        """파일의 지금 경로. 권한 없이 읽는 기록에는 이름이 없다. 폴더와 달리 기억해 두지 않는다."""
+        try:
+            return volume.path_of(frn)
+        except PermissionError:
+            return None
+
     def _closed_folders(self, volume: Volume) -> dict[int, str]:
         """범위 안의 열 수 없는 폴더(고른 범위 자체와 '상태 미확인'으로 남은 폴더)의 참조 번호 → 그 범위. 경로를 얻지 못한 변경이
         이 폴더들에서 왔을 때만 범위 안의 미확인으로 센다(2026-10-15: 실제 미확인 기록 1,302건·폴더 19곳이 모두 범위 밖이었다)."""
@@ -577,7 +585,7 @@ class NtfsNames:
         roots = list(self.index.roots)
         folders: dict[str, str] = {}
         whole: dict[str, str] = {}
-        written: set[str] = set()                # 내용만 바뀐 파일
+        written: set[int] = set()                # 내용만 바뀐 파일의 참조 번호
         denied: dict[int, int] = {}              # 경로를 얻지 못한 부모 폴더 → 변경 수
         started = time.perf_counter()
         while True:
@@ -598,20 +606,20 @@ class NtfsNames:
                     continue
                 if parent is None:
                     continue                     # 부모도 지워짐: 그 삭제 기록이 위 폴더에서 반영된다
-                if not renamed:
-                    written.add(os.path.join(parent, record.name))
-                    continue
                 key = os.path.normcase(parent)
                 if self.index.allowed(parent) or any(key == os.path.normcase(r) for r in roots):
-                    folders[key] = parent
-                else:
+                    if renamed:
+                        folders[key] = parent
+                    elif not record.is_dir:
+                        written.add(record.frn)
+                elif renamed:
                     for root in roots:          # 고른 범위의 상위 폴더가 바뀜(범위 자체의 이동·삭제)
                         if scope.contains(parent, root):
                             whole[os.path.normcase(root)] = root
             done = nxt == usn or not records
             usn = nxt
             if folders or whole or done or time.perf_counter() - started > BATCH_SECONDS:
-                self.index.refresh_written(written)
+                self.index.refresh_written(filter(None, (self._file(volume, frn) for frn in written)))
                 self.index.refresh_folders(list(folders.values()), report, whole=list(whole.values()))
                 self.index.set_checkpoint(volume_root, usn)     # 반영을 커밋한 뒤에만 위치를 옮긴다
                 folders, whole, written, started = {}, {}, set(), time.perf_counter()
