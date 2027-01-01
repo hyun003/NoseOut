@@ -80,7 +80,7 @@ class _Full(Exception):
 class _Frame:
     """문단들이 담기는 곳 하나: 본문, 표의 칸, 글상자, 캡션, 각주, 머리말. object는 표나 그림 자체이고 그 안에 칸과 글상자가 온다."""
 
-    __slots__ = ("kind", "lines", "text", "wrote", "after", "inline", "cells", "at", "top", "bottom")
+    __slots__ = ("kind", "lines", "text", "wrote", "after", "inline", "cells", "at", "tabled", "top", "bottom")
 
     def __init__(self, kind: str, inline: bool = True):
         self.kind = kind
@@ -91,6 +91,7 @@ class _Frame:
         self.inline = inline                      # 글자처럼 취급하는 개체
         self.cells: list[tuple[int, int, int, int, str]] = []     # 표의 칸: 줄, 열, 합친 줄 수, 합친 열 수, 글
         self.at = (0, 0, 1, 1)                    # 칸의 줄, 열, 합친 줄 수, 합친 열 수
+        self.tabled = False                       # 안에 여러 줄인 표가 들었다
         self.top = True                           # 캡션이 위에 있는가
         self.bottom: list[str] = []
 
@@ -100,7 +101,7 @@ class _Page:
     - 글자처럼 취급하는 표와 그림은 그 자리에, 떠 있는 것은 문단 앞(앞에 글자가 없을 때)이나 뒤에 놓는다. 문장을 가르지 않는다.
     - 각주는 그 문단(표 안이면 표) 바로 뒤, 머리말은 그 문단 앞, 꼬리말과 미주는 구역 끝에 놓는다. 구역마다 되풀이되는 머리말과
       꼬리말은 한 번만 넣는다.
-    - 표는 줄마다 한 줄이다(extractors.table_lines)."""
+    - 표는 줄마다 한 줄이다(extractors.table_lines). 칸 안에 든 여러 줄짜리 표는 그 줄들을 따로 둔다."""
 
     def __init__(self):
         self.size = 0
@@ -186,13 +187,15 @@ class _Page:
                 if line and "\n" not in line:
                     parent.text.append(f" {line} ")      # 수식처럼 문장 안에 놓인 짧은 것
                 else:
-                    self._place(parent, "\n".join(lines), frame.inline)
+                    block = "\n".join(lines)
+                    self._place(parent, block, frame.inline)
+                    parent.tabled = parent.tabled or frame.tabled or bool(frame.cells) and ("\n" in block or "|" in block)
             return
         text = "\n".join(line for line in frame.lines if line.strip())
         if frame.kind == "cell":
             if text or self.size <= MAX_CHARS:
                 self.size += 16          # 빈 칸만 많은 표도 센다
-                parent.cells.append((*frame.at, text))
+                parent.cells.append((*frame.at, f"\n{text}\n" if frame.tabled else text))
         elif not text:
             return
         elif frame.kind == "caption":
@@ -207,6 +210,7 @@ class _Page:
                 (self.heads if frame.kind == "head" else self.tail).append(text)
         else:
             self._place(parent, text, True)
+            parent.tabled = parent.tabled or frame.tabled
 
     @staticmethod
     def _place(parent: _Frame, block: str, inline: bool) -> None:
@@ -267,8 +271,8 @@ class _Page:
 
 
 def _is_label(text: str) -> bool:
-    """항목 이름처럼 짧은 칸."""
-    return len(text) <= LABEL
+    """항목 이름처럼 짧은 칸. 여러 줄짜리 표가 든 칸은 아니다(_Page.close가 앞뒤에 줄바꿈을 붙인다)."""
+    return len(text) <= LABEL and not text.startswith("\n")
 
 
 _MADE = re.compile(r"\s*(\S{1,6}( \S{1,4})?입니다|This is [\w ]{1,20})\.?\s*")

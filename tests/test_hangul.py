@@ -96,6 +96,16 @@ def test_empty_cells_for_looks_do_not_litter_the_text(tmp_path):
     assert both(tmp_path, [[Table(grid)]]).split("\n")[1:] == [f"{i}호기 |" for i in range(1, 9)]
 
 
+def test_rows_of_a_table_inside_a_cell_stay_apart(tmp_path):
+    inner = Table([["갑부서", "자두"], ["을부서", "포도"]])
+    assert seen(both(tmp_path, [[Table([["기타", [[inner]], "마침"]])]])) == "기타\n갑부서 자두\n을부서 포도\n마침"
+    assert seen(both(tmp_path, [[Table([["부서", "과일", "값"], ["기타", ["앞", ["상자", Part("box", [[inner]])], "뒤"], ""]])]])) == \
+        "부서 | 과일 | 값\n기타 |\n앞\n상자\n갑부서 자두\n을부서 포도\n뒤"
+    blanks = Table([["갑부서", "", "3"], ["을부서", "4", ""]])
+    assert seen(both(tmp_path, [[Table([[Cell([[blanks]], rows=2), "왼쪽 표"], ["둘째 줄"]])]])) == \
+        "갑부서 | | 3\n을부서 | 4 |\n왼쪽 표\n둘째 줄"
+
+
 def test_tables_and_boxes_inside_each_other(tmp_path):
     inner = Table([["안쪽 이름", "안쪽 값"]])
     assert both(tmp_path, [["상자 앞 문장", Part("box", ["상자 글", [inner]])], [Table([["바깥", [[inner]]]])]]) == \
@@ -133,7 +143,7 @@ def test_repeated_headers_come_once(tmp_path):
 
 @pytest.mark.parametrize("name, expected", [
     ("header_footer", "Header\nheader2\n\n풋터"), ("dutmal", "메인(서버)\nmmm(ssss)\nmain(sub)"),
-    ("memo", "\n메모 앞 글. 메모가 달린 글 메모 뒤 글."), ("nested_sublist", "\n칸 앞 안쪽 칸 안쪽 캡션 칸 뒤\n표 다음 문단"), ("hidden_comment", "")])
+    ("memo", "\n메모 앞 글. 메모가 달린 글 메모 뒤 글."), ("nested_sublist", "\n칸 앞\n안쪽 칸\n안쪽 캡션\n칸 뒤\n표 다음 문단"), ("hidden_comment", "")])
 def test_real_files_in_both_formats(name, expected):
     for suffix in ("hwp", "hwpx"):
         assert hangul.read(str(FIXTURES / f"{name}.{suffix}")) == (expected, None)
