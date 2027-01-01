@@ -257,16 +257,18 @@ def test_waiting_for_sentence_vectors_does_not_hold_up_the_app(home, tmp_path, h
 def test_stop_that_meets_the_engine_being_picked_up_is_not_an_error(home, monkeypatch):
     """받아쓰는 스레드가 글 엔진을 찾은 바로 그때 화면 스레드가 멈춘다: 오류로 알리지 않는다."""
     home.lab.record()
-    ended, real = [], transcripts.Transcriber.__init__
+    ended, real, listening = [], transcripts.Transcriber.__init__, threading.Event()
 
     def init(self, *args, **options):
         real(self, *args, **options)
         if not ended:
-            self._engines = StopDuringLookup(2, home.apps[-1].indexing.stop_transcripts, running=True)
+            assert listening.wait(10)                       # 받아쓰기가 home.start()가 돌아오기 전에 시작되기도 한다
+            self._engines = StopDuringLookup(2, application.indexing.stop_transcripts, running=True)
 
     monkeypatch.setattr(transcripts.Transcriber, "__init__", init)
     application = home.start()
     application.indexing.transcribed.connect(lambda report, problem: ended.append((report is not None and report.stopped, problem)))
+    listening.set()
     assert wait_for(lambda: ended)
     assert ended[0] == (True, "") and application.speech_job["state"] != "failed"
     assert wait_for(lambda: home.done() == [(1,)]) and len(home.texts()) == 3        # 다시 시작하면 끝까지 받아쓴다
