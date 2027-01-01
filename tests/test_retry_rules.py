@@ -1,7 +1,8 @@
 """읽다가 끊긴 파일을 다루는 규칙(retries.py, docs/architecture.md 2.4.5): 무엇이 잘못됐든 같은 규칙으로 나중에 다시 읽고, 엔진을 띄우는 횟수는
-파일이 몇 개든 정해진 만큼이다 (가짜 엔진)."""
+파일이 몇 개든 정해진 만큼이며, 멈추거나 끄는 중에는 아무것도 보내지 않는다 (가짜 엔진)."""
 
 import random
+import threading
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ import requests
 from noseout import engine, indexer, media, services
 from noseout.indexer import DOC_STEP, ENGINE_DOUBT, EngineUnstable, Indexer
 from noseout.store import IndexStore
-from test_engine_loss import LOST, REAL_FILES_KILL, Lab, index, pictures, run_out
+from test_engine_loss import LOST, REAL_FILES_KILL, Lab, LabEngine, index, pictures, run_out
 from test_index_isolation import states
 from test_review_fixes import LONG, folder_with
 
@@ -173,3 +174,55 @@ def test_videos_wait_for_the_missing_program_and_are_then_read(tmp_path, monkeyp
     monkeypatch.setattr(media, "ready", lambda: True, raising=False)
     monkeypatch.setattr(media, "probe", lambda source, should_stop=None: asked.append(source) or (0.0, False, False))
     assert index(tmp_path, root, Lab())[1] == {"talk.mp3": "skipped", "b.txt": "done"} and len(asked) == 1
+
+
+# 멈추거나 끄는 중에는 보내지 않는다
+
+
+@pytest.mark.parametrize("moment", ["lost", "launching", "checking"])
+@pytest.mark.parametrize("how", ["stop", "quit"])
+def test_nothing_is_sent_after_stopping(tmp_path, how, moment):
+    """엔진이 끊긴 때, 새로 뜨는 사이, 새 엔진을 확인하는 사이에 멈추거나 끈다: 읽던 파일을 다시 열지도 보내지도 않는다. 끄는 중이면 확인도 하지 않는다."""
+    root = folder_with(tmp_path, {"a.txt": "KILL " + LONG, "b.txt": LONG * 2})
+    sent, done = [], []
+
+    class Watched(LabEngine):
+        def _take(self, part, content):
+            assert not self.closed, "닫힌 엔진에 보냈다"
+            ordinary = content.startswith("The quarterly report")
+            sent.append("control" if ordinary else content[:12])
+            if moment == ("checking" if ordinary else "lost") and ("KILL" in content or ordinary):
+                end()
+                if self.closed:
+                    raise LOST                       # 기다리던 연결이 끊긴다
+            super()._take(part, content)
+
+    class Launcher(Lab):
+        def __call__(self):
+            if self.engines and moment == "launching":
+                end()
+            self.engines.append(Watched(self))
+            return self.engines[-1]
+
+    def end():
+        sent.append("END")
+        (service.request_stop if how == "stop" else service.abort_engine)()
+
+    lab = Launcher(lambda part, content: "KILL" in content)
+    service = services.IndexService(tmp_path / "index.sqlite", embedder_factory=lab)
+    service.finished.connect(done.append)
+    service.failed.connect(lambda message: pytest.fail(message))
+    worker = threading.Thread(target=service.run, args=([str(root)],))
+    worker.start()
+    worker.join(30)
+    assert not worker.is_alive() and "END" in sent
+    after = sent[sent.index("END") + 1:]
+    assert after in ([], ["control"]) and (how == "stop" or not after)
+    assert all(made.closed for made in lab.engines)
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        assert set(states(store).values()) == {"pending"}
+    lab.kills = GOOD
+    moment = "never"
+    service.prepare()
+    service.run([str(root)])                         # 다음에 이어서 읽는다
+    assert done[-1]["done"] == 2 and not done[-1]["failed"]

@@ -270,6 +270,8 @@ class Indexer:
             try:
                 self._embedder = self._embedder()   # 필요할 때만 서버를 띄운다
             except Exception as error:
+                if self._should_stop() or self._cancelled():       # 띄우는 중에 멈췄다
+                    raise extractors.Stopped from None
                 self._start_error = error           # 파일을 읽다가 났어도 파일 탓이 아니다(_index가 구분한다)
                 raise
         return self._embedder
@@ -525,14 +527,29 @@ class Indexer:
     def _check_engine(self, part: str) -> None:
         with working_folder("check", self.store.path.parent) as folder:
             try:
-                control(self.embedder, part, folder)
+                self._send(lambda engine: control(engine, part, folder))
             except InputRejected as error:
                 raise EngineUnstable(f"engine refuses an ordinary {part} input: {error}") from error
 
     def _ask(self, part: str, send: Callable[[Embedder], object]):
+        """지금 파일의 내용을 엔진에 보낸다."""
         self._part = part
         self._used.add(part)
-        return send(self.embedder)
+        return self._send(send)
+
+    def _send(self, send: Callable[[Embedder], object]):
+        """엔진에 무엇이든 보내는 길은 여기뿐이다. 앱을 끄는 중이면 엔진이 이미 닫혔으므로 띄우지도 보내지도 않는다."""
+        if self._cancelled():
+            raise extractors.Stopped
+        engine = self.embedder
+        if self._cancelled():              # 띄우는 사이에 끄기 시작했다
+            raise extractors.Stopped
+        try:
+            return send(engine)
+        except (requests.RequestException, InputRejected):
+            if self._cancelled():          # 기다리는 사이 앱을 끄며 엔진을 닫았다
+                raise extractors.Stopped from None
+            raise
 
     def _tools_came(self, seen: set[str]) -> None:
         """FFmpeg가 없어 읽지 못한 영상과 녹음은 FFmpeg가 생기면 처음 보는 파일처럼 읽는다."""
