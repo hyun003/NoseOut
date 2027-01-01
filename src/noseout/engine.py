@@ -49,6 +49,9 @@ PATIENCE = 30.0             # 앞 요청들의 속도로 셈한 시간의 이 �
 MEDIA_WORK = 8000           # 그림 한 장·30초 소리를 글로 치면 몇 토큰만큼 걸리는가 (위 측정에서 가장 오래 걸린 소리를 넉넉히 덮는다)
 STARTUP_IDLE_SECONDS = 120.0
 RECENT = 32                 # 다른 입력에 똑같은 답이 오는지 견줄 앞 답의 수
+# 엔진과 그래픽 드라이버의 설정은 앱이 정한 것만 넘긴다. 어느 그래픽카드를 보일지는 PC에 정해 둔 대로 둔다
+NOT_PASSED = ("GGML_", "LLAMA_", "VK_", "OMP_TOOL", "CUDA_INJECTION", "NVTX_INJECTION")
+PASSED = ("GGML_VK_VISIBLE_DEVICES",)
 
 
 @dataclass
@@ -208,7 +211,7 @@ class Embedder:
         self.http.trust_env = False
         self._log = open(self.config.log, "ab") if self.config.log else None
         # 서버는 실행마다 무작위 media marker를 쓴다: 프롬프트에 넣을 수 있게 고정한다.
-        env = {**os.environ, "LLAMA_MEDIA_MARKER": MEDIA_MARKER, **(device_env(self.config.device) if self.config.device else {})}
+        env = {**environment(), "LLAMA_MEDIA_MARKER": MEDIA_MARKER, **(device_env(self.config.device) if self.config.device else {})}
         try:
             if os.name == "nt":
                 self._job = _ServerJob()
@@ -414,6 +417,11 @@ def doubts(running) -> tuple[bytes, ...]:
     if found := getattr(running, "doubted", ()):
         running.doubted = ()
     return found
+
+
+def environment() -> dict[str, str]:
+    """엔진에 넘길 환경 변수."""
+    return {name: value for name, value in os.environ.items() if name.upper() in PASSED or not name.upper().startswith(NOT_PASSED)}
 
 
 def device_env(device: str) -> dict[str, str]:

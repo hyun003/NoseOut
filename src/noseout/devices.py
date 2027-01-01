@@ -178,7 +178,7 @@ def cards(should_stop: Callable[[], bool] | None = None) -> list[Card]:
     """엔진에게 묻는다(0.2초쯤). 그래픽 드라이버를 이 프로세스에 불러오지 않는다: 드라이버가 죽어도 앱은 그대로다."""
     ours = engine.device_env("Vulkan")
     del ours["CUDA_VISIBLE_DEVICES"]        # 여기서는 CUDA도 보여야 한다
-    env, job = {**os.environ, **ours}, None
+    env, job = {**engine.environment(), **ours}, None
     try:
         asking = subprocess.Popen([str(engine.SERVER_EXE), "-v", "--list-devices"], cwd=engine.SERVER_EXE.parent, env=env,
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

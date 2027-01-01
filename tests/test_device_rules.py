@@ -503,3 +503,31 @@ def test_listing_ends_with_the_app():
         app.communicate()
         if handle:
             api.CloseHandle(handle)
+
+
+# 환경 변수
+
+
+@pytest.mark.parametrize("device", ["", "none", "Vulkan0", "목록"])
+def test_engine_gets_only_the_settings_of_the_app(monkeypatch, device):
+    """엔진과 목록 조회에는 앱이 정한 환경만 넘긴다. 어느 그래픽카드를 보일지와 그 밖의 것은 그대로다."""
+    class Stop(Exception):
+        pass
+
+    def popen(args, **options):
+        seen.update(options["env"])
+        raise Stop
+
+    seen: dict = {}
+    names = ("GGML_BACKEND_PATH", "GGML_VK_ALLOW_SYSMEM_FALLBACK", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_LAYER_PATH", "VK_ADD_LAYER_PATH", "VK_INSTANCE_LAYERS",
+             "VK_ADD_DRIVER_FILES", "vk_loader_debug", "LLAMA_ARG_MODEL", "LLAMA_ARG_N_GPU_LAYERS", "CUDA_INJECTION64_PATH")
+    for name in (*names, "GGML_VK_VISIBLE_DEVICES", "NOSEOUT_TEST"):
+        monkeypatch.setenv(name, "inherited")
+    monkeypatch.setattr(engine.Path, "exists", lambda self: True)
+    monkeypatch.setattr(engine.subprocess, "Popen", popen)
+    with pytest.raises(Stop):
+        devices.cards() if device == "목록" else engine.Embedder(engine.ServerConfig(device=device))
+    given = {name.upper(): value for name, value in seen.items()}
+    assert not [name for name in names if given.get(name.upper()) == "inherited"]
+    assert given["GGML_VK_VISIBLE_DEVICES"] == given["NOSEOUT_TEST"] == "inherited"
+    assert ("GGML_BACKEND_PATH" in given) == (device in ("Vulkan0", "목록")) and given.get("LLAMA_MEDIA_MARKER", engine.MEDIA_MARKER) == engine.MEDIA_MARKER
