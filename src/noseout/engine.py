@@ -359,6 +359,12 @@ class Embedder:
         return self._embed_or_reject(lambda: self._embed(payload(data)), lambda: payload(probe()))[0]
 
 
+def launch(pictures: bool = True, should_stop: Callable[[], bool] | None = None, config: ServerConfig | None = None) -> Embedder:
+    """앱이 엔진을 띄우는 한 길. 글로 찾기와 받아쓴 문장은 글만(메모리를 덜 쓴다), 색인과 캡처로 찾기는 그림과 소리까지 쓴다(`pictures`).
+    어느 장치로, 어떤 설정으로 띄울지를 고르는 일은 여기에만 둔다."""
+    return Embedder(config or ServerConfig(media_model=MEDIA_MODEL if pictures else None), should_stop=should_stop)
+
+
 def _parts(texts: list[list[int]]) -> Iterator[list[list[int]]]:
     """글들을 요청으로 나눈다: 한 요청에 모두 합쳐 MAX_TOKENS까지(글 하나는 늘 이 안이다). 서버는 요청 안의 글을 하나씩 처리하므로 벡터도,
     빠른 PC에서 걸리는 시간도 나누기 전과 같다. 느린 PC에서는 요청 하나가 오래 걸리지 않아 멈춘 것과 가를 수 있다."""

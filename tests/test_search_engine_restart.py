@@ -144,8 +144,8 @@ def test_a_working_search_resets_the_limit(lab, service):
     service.start()
     for request in range(1, 11):
         lab.embed = [LOST]
-        service.search(request, "lighthouse")
-    assert [r for r, _ in service.out["results"]] == list(range(1, 11)) and not service.out["failed"]
+        service.search(request, f"lighthouse {request}")        # 같은 말이면 엔진에 다시 묻지 않는다
+    assert [r for r, _ in service.out["results"]] == list(range(1, 11)) and not service.out["failed"] and lab.launches == 11
 
 
 def test_refused_query_does_not_restart_the_engine(lab, service):
