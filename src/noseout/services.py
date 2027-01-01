@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -34,6 +35,7 @@ from .reading import ReadingNote
 from .searcher import Searcher
 from .store import IndexStore
 from .workdir import sweep
+from . import pathkey
 
 log = logging.getLogger("noseout")
 
@@ -290,7 +292,7 @@ class SearchService(QObject):
             # '내용 분석'으로 하나씩 고른 파일은 고른 폴더 밖이어도 검색한다(그 파일만, 부모 폴더는 아님)
             self.allowed_files = None if self.roots is None else {
                 file for file, path in self.store.db.execute("SELECT id, path FROM files")
-                if scope.allows(path, self.roots, self.exclusions) or os.path.normcase(path) in self.extra_files}
+                if scope.allows(path, self.roots, self.exclusions) or pathkey.key(path) in self.extra_files}
         if self.code_store:
             self.allowed_code = None if self.code_roots is None else {
                 file for file, path in self.code_store.db.execute("SELECT id, path FROM files")
@@ -298,7 +300,7 @@ class SearchService(QObject):
 
     @Slot(list)
     def set_extra(self, files: list) -> None:
-        self.extra_files = {os.path.normcase(os.path.abspath(f)) for f in files}
+        self.extra_files = {pathkey.key(os.path.abspath(f)) for f in files}
         self._scope_files()
 
     @Slot(list, list)
@@ -532,7 +534,7 @@ class CaptureService(QObject):
 
             def allowed(path: str) -> bool:
                 return self.roots is None or scope.allows(path, self.roots, self.exclusions) \
-                    or os.path.normcase(path) in self.extra_files
+                    or pathkey.key(path) in self.extra_files
 
             finder = captures.Finder(store, image, lambda: ocr.text_of_image(captures.png(image)), vector, allowed, kinds, over)
             hits: list = []
@@ -576,7 +578,7 @@ class CaptureService(QObject):
 
     @Slot(list)
     def set_extra(self, files: list) -> None:
-        self.extra_files = {os.path.normcase(os.path.abspath(f)) for f in files}
+        self.extra_files = {pathkey.key(os.path.abspath(f)) for f in files}
 
     @Slot()
     def shutdown(self) -> None:
@@ -745,9 +747,9 @@ class NameService(QObject):
                                  force=force)
             if result.walk_roots and not report.stopped:
                 self._walk(index, report, result.walk_roots)
-            live = {os.path.normcase(r) for r in names.outer_roots(index.roots)}
+            live = {pathkey.key(r) for r in names.outer_roots(index.roots)}
             for state in index.volume_states():
-                if not any(os.path.normcase(r) in live for r in state["roots"]) or \
+                if not any(pathkey.key(r) in live for r in state["roots"]) or \
                         not any(scope.contains(state["root"], r) for r in index.roots):
                     index.forget_volume(state["root"])   # 이제 그 볼륨에 고른 범위가 없다
             if not report.stopped:
@@ -1029,8 +1031,17 @@ class IndexService(QObject):
 
     @Slot()
     def tidy(self) -> None:
-        """앱을 시작할 때 한 번: 지난번에 앱이 갑자기 꺼져 색인 옆에 남은 임시 폴더를 지운다."""
+        """앱을 시작할 때 한 번: 지난번에 앱이 갑자기 꺼져 색인 옆에 남은 임시 폴더를 지우고, 대소문자만 다른 경로로 두 번 든 파일을
+        정리한다(자동 반영이 꺼져 있어도). 파일은 다시 읽지 않는다."""
         sweep(self.db.parent)
+        for db in (self.db, self.code_db):
+            try:
+                if db.exists():
+                    with IndexStore(db) as store:
+                        if version_problem(store, CODE_COMPONENTS if db == self.code_db else None) is None:
+                            store.ensure_path_index()
+            except (sqlite3.Error, OSError):       # 다음 색인이 다시 한다
+                log.warning("could not tidy the index", exc_info=True)
 
     @Slot()
     def release_engine(self) -> None:
@@ -1174,8 +1185,8 @@ class IndexService(QObject):
         elif mine:
             summary["stopped"] = True
         # '내용 분석'으로 고른 파일의 변경 (고른 폴더 밖이라 위에서 빠진다)
-        chosen = {os.path.normcase(os.path.abspath(f)) for f in self.extra_files}
-        touched = [t for t in targets if os.path.normcase(os.path.abspath(t)) in chosen]
+        chosen = {pathkey.key(os.path.abspath(f)) for f in self.extra_files}
+        touched = [t for t in targets if pathkey.key(os.path.abspath(t)) in chosen]
         if touched and not indexer.code and not self._stop.is_set():
             indexer.sync_files(touched, **self._options())
 
@@ -1213,10 +1224,10 @@ class IndexService(QObject):
     def transcribe(self, folders: list, exclusions: list) -> None:
         """색인해 둔 영상·녹음에서 말한 내용을 받아쓴다. 다른 색인 작업이 없을 때 App이 부르고, 새 작업이 오면 자리를 내준다.
         검색 범위(고른 폴더와 '내용 분석'으로 고른 파일) 밖의 파일은 받아쓰지 않는다."""
-        chosen = {os.path.normcase(os.path.abspath(f)) for f in self.extra_files}
+        chosen = {pathkey.key(os.path.abspath(f)) for f in self.extra_files}
 
         def allowed(path: str) -> bool:
-            return scope.allows(path, folders, exclusions) or os.path.normcase(path) in chosen
+            return scope.allows(path, folders, exclusions) or pathkey.key(path) in chosen
 
         if self._speech_yield.is_set() or self._speech_stop.is_set():
             self.transcribed.emit(transcripts.Report(stopped=True), "")

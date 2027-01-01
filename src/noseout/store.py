@@ -4,18 +4,19 @@ Windows에서는 inode/device 자리에 NTFS file ID와 볼륨 번호(os.stat의
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from pathlib import Path
 
 import numpy as np
 
-from . import search_text
+from . import pathkey, scope, search_text
 
 SCHEMA_VERSION = 1
 DIM = 768
 TOKENIZER = "porter unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
-# 경로 조회는 모두 COLLATE NOCASE다. files.path의 UNIQUE 인덱스는 대소문자를 구분해 이 조회에 쓰이지 못하고 전체를 훑는다.
+# 경로 조회는 pathkey.same·under로 한다(거의 모두 COLLATE NOCASE). files.path의 UNIQUE 인덱스는 대소문자를 구분해 이 조회에 쓰이지 못하고 전체를 훑는다.
 PATH_INDEX = "CREATE INDEX IF NOT EXISTS files_path_nocase ON files(path COLLATE NOCASE)"
 # 영상·녹음에서 말한 문장 (transcripts.py). 받아쓰기를 처음 할 때 더한다: 받아쓰기 부품이 없으면 색인은 전과 똑같다.
 # segments·fts와 다른 표에 둔다. 같은 표에 넣으면 단어의 희귀한 정도(bm25)와 뜻 점수의 평균이 달라져 다른 파일의 순위가 바뀐다.
@@ -62,7 +63,7 @@ class IndexStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path)
-        self._transcripts = False
+        self._transcripts = self._keyed = False
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA journal_mode = WAL")
         if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
@@ -110,13 +111,40 @@ class IndexStore:
             CREATE VIRTUAL TABLE fts USING fts5({FTS_COLUMNS});
             PRAGMA user_version = {SCHEMA_VERSION};
         """)
+        pathkey.ensure(self.db, "files")
         self.db.commit()
 
     def ensure_path_index(self) -> None:
-        """이 인덱스가 생기기 전에 만든 색인에도 더한다(파일을 다시 읽지 않는다). 이미 있으면 아무것도 쓰지 않는다. 여는 것만으로
-        색인을 바꾸지 않도록 생성자가 아니라 쓰는 쪽(Indexer)이 버전을 확인한 뒤에 부른다."""
-        self.db.execute(PATH_INDEX)
-        self.db.commit()
+        """이 인덱스와 접은 경로(pathkey.py)가 생기기 전에 만든 색인에도 더한다(파일을 다시 읽지 않는다). 이미 있으면 아무것도 쓰지 않는다.
+        여는 것만으로 색인을 바꾸지 않도록 생성자가 아니라 쓰는 쪽(Indexer)이 버전을 확인한 뒤에 부른다."""
+        try:
+            self.db.execute(PATH_INDEX)
+            if pathkey.ensure(self.db, "files"):
+                self._drop_doubles()
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def _drop_doubles(self) -> None:
+        """대소문자만 다른 경로로 두 번 든 파일은 하나만 남긴다. 지금 디스크의 파일과 같은 것, 없으면 읽은 것 가운데 나중에 읽은 것."""
+        for ids in pathkey.twice(self.db, "files"):
+            rows = self.db.execute(f"""SELECT id, path, size, mtime, inode, state IN ('done', 'partial'), COALESCE(indexed_at, 0)
+                                       FROM files WHERE id IN ({','.join('?' * len(ids))})""", ids).fetchall()
+            try:
+                now = os.stat(scope.long_path(rows[0][1]))
+                now = (now.st_size, now.st_mtime, signed64(now.st_ino))
+            except OSError:
+                now = None
+            keep = max(rows, key=lambda row: (row[2:5] == now, *row[5:], row[0]))
+            for row in rows:
+                if row is not keep:
+                    self.remove_file(row[0])
+
+    def _has_keys(self) -> bool:
+        """접은 경로를 적는 열이 있는가. 다른 연결이 더할 수 있어 없으면 그때마다 다시 본다."""
+        self._keyed = self._keyed or pathkey.has_keys(self.db, "files")
+        return self._keyed
 
     def ensure_transcripts(self) -> None:
         """받아쓴 문장을 담을 표를 더한다. 이미 있는 것은 그대로다. 한 트랜잭션이라 도중에 앱이 꺼져도 반쯤 생긴 표가 남지 않는다."""
@@ -153,35 +181,38 @@ class IndexStore:
     def files_under(self, root: str) -> dict[str, tuple[int, int, float, int]]:
         """root 아래 파일: path → (id, size, mtime, inode)."""
         # Windows 경로는 대소문자를 가리지 않는다: 폴더 이름의 대소문자만 바뀌어도 기존 행을 찾는다.
-        # '\'(0x5C) 다음 글자가 ']'(0x5D)라서 이 범위는 "C:\data\…"만 잡고 "C:\data2\…"는 잡지 않는다.
-        prefix = root.rstrip("\\/") + "\\"
-        rows = self.db.execute("""SELECT id, path, size, mtime, inode FROM files
-                                  WHERE path >= ? COLLATE NOCASE AND path < ? COLLATE NOCASE""",
-                               (prefix, prefix[:-1] + "]"))
+        where, which = pathkey.under(root, keyed=self._has_keys())
+        rows = self.db.execute(f"SELECT id, path, size, mtime, inode FROM files WHERE {where}", which)
         return {path: (id_, size, mtime, inode) for id_, path, size, mtime, inode in rows}
 
     def file_at(self, path: str) -> tuple[str, tuple[int, int, float, int]] | None:
         """경로 하나의 행: (저장된 경로, (id, size, mtime, inode)). 감시가 바뀐 파일 하나만 맞출 때 쓴다."""
-        row = self.db.execute("SELECT id, path, size, mtime, inode FROM files WHERE path = ? COLLATE NOCASE",
-                              (path,)).fetchone()
+        where, which = pathkey.same(path, keyed=self._has_keys())
+        row = self.db.execute(f"SELECT id, path, size, mtime, inode FROM files WHERE {where}", which).fetchone()
         return (row[1], (row[0], row[2], row[3], row[4])) if row else None
 
     def upsert_file(self, path: str, kind: str, size: int, mtime: float, inode: int, device: int) -> int:
         """새 파일이거나 바뀐 파일: 대기 상태로 두고 이름 구간만 남긴다."""
         inode, device = signed64(inode), signed64(device)
-        row = self.db.execute("SELECT id FROM files WHERE path = ? COLLATE NOCASE", (path,)).fetchone()
-        if row:
-            file_id = row[0]
+        old = self.file_at(path)
+        if old:
+            file_id = old[1][0]
             self._delete_segments(file_id)
             self.db.execute("""UPDATE files SET path=?, kind=?, size=?, mtime=?, inode=?, device=?, state='pending',
                                detail=NULL, info=NULL, indexed_at=NULL WHERE id=?""",
                             (path, kind, size, mtime, inode, device, file_id))
         else:
-            file_id = self.db.execute("""INSERT INTO files(path, kind, size, mtime, inode, device)
-                                         VALUES(?, ?, ?, ?, ?, ?)""",
-                                      (path, kind, size, mtime, inode, device)).lastrowid
+            row = {"path": path, "kind": kind, "size": size, "mtime": mtime, "inode": inode, "device": device}
+            if self._has_keys():
+                row["path_key"] = pathkey.stored(path)
+            file_id = self.db.execute(f"INSERT INTO files({', '.join(row)}) VALUES({', '.join('?' * len(row))})",
+                                      list(row.values())).lastrowid
         self._add_name_row(file_id, path)
         return file_id
+
+    def respell(self, file_id: int, path: str) -> None:
+        """이름의 대소문자만 바뀐 파일: 경로만 고쳐 적는다. 단어 색인은 대소문자를 가리지 않는다."""
+        self.db.execute("UPDATE OR IGNORE files SET path = ? WHERE id = ?", (path, file_id))
 
     def remove_file(self, file_id: int) -> None:
         self._delete_segments(file_id)

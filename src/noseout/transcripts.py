@@ -19,7 +19,7 @@ from typing import Callable
 import numpy as np
 import requests
 
-from . import media, original, parts, prompts, search_text, speech
+from . import media, original, parts, pathkey, prompts, search_text, speech
 from .engine import InputRejected
 from .extractors import ExtractError, Stopped
 from .indexer import priority
@@ -369,8 +369,8 @@ def read(index, path: str) -> tuple[list[tuple[float, float, str]], float | None
     except sqlite3.Error:
         return [], None
     try:
-        row = db.execute(f"""SELECT t.file, t.state, t.read_to FROM {CURRENT_TRANSCRIPTS}
-                             WHERE f.path = ? COLLATE NOCASE""", (path,)).fetchone()
+        where, which = pathkey.same(path, "f.path", keyed=pathkey.has_keys(db, "files"))
+        row = db.execute(f"SELECT t.file, t.state, t.read_to FROM {CURRENT_TRANSCRIPTS} WHERE {where}", which).fetchone()
         if row is None:
             return [], None
         lines = db.execute("SELECT start, stop, text FROM lines WHERE file = ? ORDER BY start, id", (row[0],)).fetchall()

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Iterator
 
-from . import rules, scope
+from . import pathkey, rules, scope
 from .store import signed64
 
 
@@ -117,8 +117,8 @@ def _is_at(file: BinaryIO, path: str) -> bool:
             return scope.readable_file(path) and os.path.samestat(os.stat(path, follow_symlinks=False), os.fstat(file.fileno()))
         except OSError:
             return False
-    same = os.path.normcase(real)
-    return same == os.path.normcase(path) or same == os.path.normcase(_spelled_out(path))
+    same = pathkey.key(real)
+    return same == pathkey.key(path) or same == pathkey.key(_spelled_out(path))
 
 
 def _ask_path(call, *given) -> str | None:

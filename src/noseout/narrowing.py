@@ -17,7 +17,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from . import names
+from . import names, pathkey
 from .store import IndexStore
 from .when_what import CREATED, TAKEN, Reading, taken_at
 
@@ -46,8 +46,8 @@ def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None 
         with closing(sqlite3.connect(f"{content.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as db:
             taken = _taken(db)
         if taken:
-            folded = {path.casefold(): when for path, when in taken.items()}
-            index.db.create_function("noseout_taken", 2, lambda path, mtime: folded.get(path.casefold(), mtime))
+            folded = {pathkey.key(path): when for path, when in taken.items()}
+            index.db.create_function("noseout_taken", 2, lambda path, mtime: folded.get(pathkey.key(path), mtime))
             date = "noseout_taken(e.path, e.mtime)"
     where, params = ["e.is_dir = 0"], []
     if kinds is not None:
@@ -77,7 +77,7 @@ def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None 
     where += ["instr(s.f, ?) > 0"] * len(words)
     params += words
     if roots is not None:
-        clauses, more = names.inside(roots, exclusions or [])
+        clauses, more = names.inside(roots, exclusions or [], index.keyed())
         where += clauses
         params += more
     if words:
@@ -99,23 +99,23 @@ def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None 
 def files(store: IndexStore, reading: Reading, allowed: set[int] | None, names_db: Path | None) -> set[int]:
     """내용 색인에서 날짜와 종류에 맞는 파일의 번호."""
     created = _created(names_db, reading) if reading.by == CREATED else set()
-    taken = {path.casefold(): when for path, when in _taken(store.db).items()} if reading.by == TAKEN else {}
+    taken = {pathkey.key(path): when for path, when in _taken(store.db).items()} if reading.by == TAKEN else {}
     out = set()
     for file, path, mtime in store.db.execute("SELECT id, path, mtime FROM files"):
         if (allowed is not None and file not in allowed) or not reading.holds(os.path.basename(path)):
             continue
-        if path.casefold() in created if reading.by == CREATED else reading.within(taken.get(path.casefold(), mtime)):
+        if pathkey.key(path) in created if reading.by == CREATED else reading.within(taken.get(pathkey.key(path), mtime)):
             out.add(file)
     return out
 
 
 def _created(names_db: Path | None, reading: Reading) -> set[str]:
-    """그 사이에 만들어진 파일의 경로(소문자)."""
+    """그 사이에 만들어진 파일의 경로(pathkey.key)."""
     if names_db is None or not names_db.exists():
         return set()
     with closing(names.NameIndex(names_db, readonly=True)) as index:
         if not index.ready() or not index.dated():
             return set()
-        return {path.casefold() for (path,) in index.db.execute(
+        return {pathkey.key(path) for (path,) in index.db.execute(
             "SELECT path FROM entries WHERE is_dir = 0 AND created >= ? AND created < ?", (reading.start, reading.end))}
 

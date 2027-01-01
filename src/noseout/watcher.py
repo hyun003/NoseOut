@@ -32,6 +32,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import rules, scope
 from .crawler import root_problem
+from . import pathkey
 
 log = logging.getLogger("noseout")
 
@@ -271,7 +272,7 @@ class ChangeBatcher:
         self.entries: dict[str, _Entry] = {}
         self.rescans: dict[str, float] = {}
         self.given_up: set[str] = set()
-        self.paths: dict[str, str] = {}      # normcase 키 → 원래 경로
+        self.paths: dict[str, str] = {}      # pathkey.key → 원래 경로
         self.attempts: dict[str, int] = {}   # 다시 시도한 횟수
 
     def __len__(self) -> int:
@@ -279,7 +280,7 @@ class ChangeBatcher:
 
     def add(self, path: str, at: float | None = None) -> None:
         now = self.clock() if at is None else at
-        key = os.path.normcase(path)
+        key = pathkey.key(path)
         entry = self.entries.get(key)
         if entry:
             entry.last, entry.attempt = max(entry.last, now), 0
@@ -289,7 +290,7 @@ class ChangeBatcher:
         self.given_up.discard(key)
 
     def rescan(self, folder: str, at: float | None = None) -> None:
-        key = os.path.normcase(folder)
+        key = pathkey.key(folder)
         self.rescans.setdefault(key, self.clock() if at is None else at)
         self.paths[key] = folder
         # 그 폴더 아래 개별 경로는 전체 확인에 들어간다
@@ -298,7 +299,7 @@ class ChangeBatcher:
 
     def retry(self, path: str) -> bool:
         """잠긴·저장 중인 파일을 나중에 다시. 횟수를 다 쓰면 False(다음 색인 때 확인)."""
-        key = os.path.normcase(path)
+        key = pathkey.key(path)
         attempt = self.attempts.get(key, 0)
         if attempt >= len(RETRY_DELAYS):
             self.attempts.pop(key, None)
@@ -312,7 +313,7 @@ class ChangeBatcher:
         return True
 
     def succeeded(self, path: str) -> None:
-        self.attempts.pop(os.path.normcase(path), None)
+        self.attempts.pop(pathkey.key(path), None)
 
     def drop_outside(self, keep: Callable[[str], bool]) -> None:
         for key in [k for k in self.entries if not keep(self.paths.get(k, k))]:
@@ -390,7 +391,7 @@ class WatchService(QObject):
         # USN으로 이름 목록을 맞추는 범위(ntfs.py): 이름 범위에 감시 핸들을 열지 않고, 그 안의 이름 변경·전체 다시 걷기를 보내지
         # 않는다(같은 변경을 두 번, 드라이브 전체를 다시 걷지 않게). AI 분석 폴더의 감시는 그대로다.
         self.usn_roots: list[str] = []
-        self.extra = {os.path.normcase(os.path.abspath(f)) for f in extra_files or []}
+        self.extra = {pathkey.key(os.path.abspath(f)) for f in extra_files or []}
         self._name_rescanned: dict[str, float] = {}
         self.ignore = [str(Path(p).resolve()) for p in (ignore or [])]
         self.enabled = enabled
@@ -461,7 +462,7 @@ class WatchService(QObject):
         USN이 맡은 이름 범위는 빼고, 그 안의 AI 분석 폴더는 따로 연다."""
         out: list[str] = []
         names_only = [r for r in self._resolved_name_roots if not self._usn_covered(r)]
-        for root in sorted({os.path.normcase(r): r for r in self._resolved_roots + names_only}.values(),
+        for root in sorted({pathkey.key(r): r for r in self._resolved_roots + names_only}.values(),
                            key=len):
             if not any(scope.contains(o, root) for o in out):
                 out.append(root)
@@ -472,7 +473,7 @@ class WatchService(QObject):
 
     def set_usn_roots(self, roots: list[str]) -> None:
         resolved = [self._resolved(r) for r in roots]
-        if sorted(map(os.path.normcase, resolved)) == sorted(map(os.path.normcase, self.usn_roots)):
+        if sorted(map(pathkey.key, resolved)) == sorted(map(pathkey.key, self.usn_roots)):
             return
         self.usn_roots = resolved
         self.name_paths = {k: p for k, p in self.name_paths.items() if not self._usn_covered(p)}
@@ -481,10 +482,10 @@ class WatchService(QObject):
         self._update_state()
 
     def set_extra(self, files: list[str]) -> None:
-        self.extra = {os.path.normcase(os.path.abspath(f)) for f in files}
+        self.extra = {pathkey.key(os.path.abspath(f)) for f in files}
 
     def _sync_watchers(self) -> None:
-        wanted = {os.path.normcase(r): r for r in self._watched()} if self.enabled and not self.closed else {}
+        wanted = {pathkey.key(r): r for r in self._watched()} if self.enabled and not self.closed else {}
         for key in [k for k in self.watchers if k not in wanted]:
             self.watchers.pop(key).stop()
             self.errors.pop(key, None)
@@ -504,7 +505,7 @@ class WatchService(QObject):
         self.batcher.drop_outside(self.ai_allows)
         self.name_paths = {k: p for k, p in self.name_paths.items() if self.allows(p)}
         if self.enabled:
-            added = [r for r in self.roots if not any(os.path.normcase(r) == os.path.normcase(o) for o in old_roots)]
+            added = [r for r in self.roots if not any(pathkey.key(r) == pathkey.key(o) for o in old_roots)]
             revealed = [e for e in old_exclusions
                         if not scope.excluded(e, self.exclusions) and scope.excluded(e, self.roots)]
             for folder in added + revealed:
@@ -530,11 +531,11 @@ class WatchService(QObject):
         for folder in folders if folders is not None else self.roots:
             self.batcher.rescan(self._resolved(folder))
             if names:
-                self.name_rescans[os.path.normcase(self._resolved(folder))] = self._resolved(folder)
+                self.name_rescans[pathkey.key(self._resolved(folder))] = self._resolved(folder)
                 self.name_last = self.clock()
         if names and folders is None:
             for folder in self._resolved_name_roots:
-                self.name_rescans[os.path.normcase(folder)] = folder
+                self.name_rescans[pathkey.key(folder)] = folder
         if names:
             self.name_rescans = {k: f for k, f in self.name_rescans.items() if not self._usn_covered(f)}
         self._update_state()
@@ -559,7 +560,7 @@ class WatchService(QObject):
         if any(scope.contains(i, path) for i in self.ignore):
             return False
         return scope.allows(path, self._resolved_roots, self.exclusions) or \
-            os.path.normcase(os.path.abspath(path)) in self.extra
+            pathkey.key(os.path.abspath(path)) in self.extra
 
     def _root_of(self, path: str) -> str | None:
         owners = [r for r in self._resolved_roots if scope.contains(r, path)]
@@ -575,7 +576,6 @@ class WatchService(QObject):
         확인할 수 없으면 있다고 본다(지운 파일이 검색에 남는 것보다 빈 작업 하나가 낫다)."""
         if not self.indexes:
             return True
-        prefix = path.rstrip("\\/") + "\\"
         for index in self.indexes:
             try:
                 reader = self._readers.get(index)
@@ -585,10 +585,10 @@ class WatchService(QObject):
                     reader = self._readers[index] = sqlite3.connect(f"{index.resolve().as_uri()}?mode=ro", uri=True,
                                                                      timeout=0.5)
                 # OR로 묶으면 SQLite가 인덱스 전체를 훑는다. 나누면 각각 찾아 들어가고, 앞에서 찾으면 뒤는 보지 않는다.
-                if reader.execute("SELECT 1 FROM files WHERE path = ? COLLATE NOCASE UNION ALL "
-                                  "SELECT 1 FROM files WHERE path >= ? COLLATE NOCASE AND path < ? COLLATE NOCASE "
-                                  "LIMIT 1",
-                                  (path, prefix, prefix[:-1] + "]")).fetchone() is not None:
+                keyed = pathkey.has_keys(reader, "files")
+                (this, one), (inside, ends) = pathkey.same(path, keyed=keyed), pathkey.under(path, keyed=keyed)
+                if reader.execute(f"SELECT 1 FROM files WHERE {this} UNION ALL SELECT 1 FROM files WHERE {inside} LIMIT 1",
+                                  [*one, *ends]).fetchone() is not None:
                     return True
             except sqlite3.Error:
                 log.warning("watch could not read the index", exc_info=True)
@@ -625,7 +625,7 @@ class WatchService(QObject):
                 kind, root, path, at = self.events.get_nowait()
             except queue.Empty:
                 break
-            key = os.path.normcase(root)
+            key = pathkey.key(root)
             if key not in self.watchers:
                 continue          # 이미 목록에서 뺀 폴더
             changed = True
@@ -634,19 +634,19 @@ class WatchService(QObject):
                     continue
                 if kind != "modified" and not self._usn_covered(path):
                     # 이름 목록: 추가·삭제·이름 변경만 (내용 수정은 이름이 그대로라 큰 폴더를 다시 읽지 않는다)
-                    self.name_paths[os.path.normcase(path)] = path
+                    self.name_paths[pathkey.key(path)] = path
                     self.name_last = at
                 elif kind == "modified" and not self._usn_covered(path):
-                    self.name_written[os.path.normcase(path)] = path
+                    self.name_written[pathkey.key(path)] = path
                 if not self.ai_allows(path):
                     continue
                 target = self._relevant(kind, path)
                 if target is None or not self.ai_allows(target):
                     continue
                 self.batcher.add(target, at)
-                entry = self.timeline.get(os.path.normcase(target))
+                entry = self.timeline.get(pathkey.key(target))
                 if entry is None or "dispatch" in entry:
-                    self.timeline[os.path.normcase(target)] = {"event": at, "last": at}
+                    self.timeline[pathkey.key(target)] = {"event": at, "last": at}
                 else:
                     entry["last"] = at
             elif kind == "rescan":
@@ -655,7 +655,7 @@ class WatchService(QObject):
                     if scope.contains(root, chosen) or scope.contains(chosen, root):
                         self.batcher.rescan(chosen if scope.contains(root, chosen) else root, at)
                 if not self._usn_covered(root):
-                    self.name_rescans[os.path.normcase(root)] = root
+                    self.name_rescans[pathkey.key(root)] = root
                     self.name_last = at
             elif kind == "error":
                 self.errors[key] = path or ""
@@ -674,7 +674,7 @@ class WatchService(QObject):
             if batch:
                 now = time.perf_counter()
                 for path in batch.targets + batch.rescans:
-                    self.timeline.setdefault(os.path.normcase(path), {})["dispatch"] = now
+                    self.timeline.setdefault(pathkey.key(path), {})["dispatch"] = now
                 self.running_job = True
                 self.idle.stop()
                 changed = True
@@ -696,7 +696,7 @@ class WatchService(QObject):
             for path in self.name_paths.values():
                 root = self._name_root_of(path)
                 if root:
-                    self.name_rescans[os.path.normcase(root)] = root
+                    self.name_rescans[pathkey.key(root)] = root
             self.name_paths.clear()
         now = self.clock()
         due, held = {}, {}
@@ -750,7 +750,7 @@ class WatchService(QObject):
             self.held = True
         done = time.perf_counter()
         for path, result in summary.get("results", {}).items():
-            key = os.path.normcase(path)
+            key = pathkey.key(path)
             if key in self.timeline:
                 self.timeline[key]["indexed"] = done
             if result.startswith("retry later"):

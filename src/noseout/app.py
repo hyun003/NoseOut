@@ -43,6 +43,7 @@ from .searcher import doubtful, look_at, shown_at, terms
 from .services import (CaptureService, IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
                        check_folder, check_name_folder, said)
 from .watcher import WatchService
+from . import pathkey
 
 log = logging.getLogger("noseout")
 
@@ -3049,7 +3050,7 @@ class App(QObject):
         self.search_code_scope.connect(self.search.set_code_scope)
         self.search_refresh.connect(self.search.refresh)
         self.search_extra.connect(self.search.set_extra)
-        self.search.extra_files = {os.path.normcase(os.path.abspath(f)) for f in self.settings.extra_files}
+        self.search.extra_files = {pathkey.key(os.path.abspath(f)) for f in self.settings.extra_files}
         self.search.refreshed.connect(self._search_refreshed)
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)

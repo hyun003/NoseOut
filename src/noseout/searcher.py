@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from . import code as code_files
-from . import saying, search_text, transcripts
+from . import pathkey, saying, search_text, transcripts
 from .indexer import BIG_PDF_PAGES, DOC_STEP, PDF_STEP
 from .media import FRAME_INTERVAL, MAX_FRAMES
 from .store import CURRENT_TRANSCRIPTS, DIM, IndexStore
@@ -419,7 +419,7 @@ class Searcher:
             self.matrix[i] = np.frombuffer(r[3], dtype=np.float16)
         self.file_kind, self.file_path = {}, {}
         for file, kind, path in self.store.db.execute("SELECT id, kind, path FROM files"):
-            self.file_kind[file], self.file_path[file] = kind, path.casefold()
+            self.file_kind[file], self.file_path[file] = kind, pathkey.key(path)
         self.spoken = Spoken(self.store)
 
     def _still_there(self, file: int, row: int | None) -> tuple[str, str, str | None] | None:
@@ -427,7 +427,7 @@ class Searcher:
         옛것일 수 있다. files·segments의 id는 지운 뒤 다시 쓰이므로(AUTOINCREMENT 아님) 번호가 있는 것만으로는 부족하다:
         경로가 같고, 점수를 매긴 벡터가 지금 그 구간의 벡터와 같아야 한다."""
         found = self.store.db.execute("SELECT path, kind, info FROM files WHERE id = ?", (file,)).fetchone()
-        if found is None or self.file_path.get(file, found[0].casefold()) != found[0].casefold():
+        if found is None or self.file_path.get(file, pathkey.key(found[0])) != pathkey.key(found[0]):
             return None
         if row is not None:
             now = self.store.db.execute("SELECT file, vec FROM segments WHERE id = ?",

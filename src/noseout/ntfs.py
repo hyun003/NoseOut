@@ -31,7 +31,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable, Iterable, Iterator, NamedTuple
 
-from . import scope
+from . import pathkey, scope
 
 log = logging.getLogger("noseout")
 
@@ -476,7 +476,7 @@ class NtfsNames:
                     detail = "지난 등록이 끝나지 않음: 다시 등록"
                 else:
                     registered = set(state["roots"])
-            keys = {os.path.normcase(r): r for r in roots}
+            keys = {pathkey.key(r): r for r in roots}
             missing = [r for k, r in keys.items() if k not in registered]
             # 범위별 등록 방법·안내: 이미 등록한 범위는 저장한 값을 그대로, 이번에 등록하는 범위만 새로 정한다
             info_map = {k: v for k, v in (state["root_info"] if state else {}).items() if k in registered}
@@ -502,7 +502,7 @@ class NtfsNames:
                                     detail)
                 for root in missing:
                     note = self.statuses[root].detail if root in self.statuses else ""
-                    info_map[os.path.normcase(root)] = {"by": by, "note": note or detail}
+                    info_map[pathkey.key(root)] = {"by": by, "note": note or detail}
                 if report.stopped:
                     self.statuses.update({r: VolumeStatus("usn", "등록 중지: 다음에 다시 등록", by) for r in missing})
                     continue          # 완료로 표시하지 않는다
@@ -606,8 +606,8 @@ class NtfsNames:
                     continue
                 if parent is None:
                     continue                     # 부모도 지워짐: 그 삭제 기록이 위 폴더에서 반영된다
-                key = os.path.normcase(parent)
-                if self.index.allowed(parent) or any(key == os.path.normcase(r) for r in roots):
+                key = pathkey.key(parent)
+                if self.index.allowed(parent) or any(key == pathkey.key(r) for r in roots):
                     if renamed:
                         folders[key] = parent
                     elif not record.is_dir:
@@ -615,7 +615,7 @@ class NtfsNames:
                 elif renamed:
                     for root in roots:          # 고른 범위의 상위 폴더가 바뀜(범위 자체의 이동·삭제)
                         if scope.contains(parent, root):
-                            whole[os.path.normcase(root)] = root
+                            whole[pathkey.key(root)] = root
             done = nxt == usn or not records
             usn = nxt
             if folders or whole or done or time.perf_counter() - started > BATCH_SECONDS:

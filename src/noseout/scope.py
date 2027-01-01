@@ -6,12 +6,12 @@ import os
 import re
 from pathlib import Path
 
-from . import rules
+from . import pathkey, rules
 
 
 def contains(folder: str | Path, path: str | Path) -> bool:
-    folder = os.path.normcase(os.path.abspath(folder)).rstrip("\\/")
-    path = os.path.normcase(os.path.abspath(path))
+    folder = pathkey.key(os.path.abspath(folder)).rstrip("\\/")
+    path = pathkey.key(os.path.abspath(path))
     return path == folder or path.startswith(folder + os.sep)
 
 

@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import rules, scope, search_text
+from . import pathkey, rules, scope, search_text
 
 FORMAT = "2"              # 2: 검색 표에 stem (2026-10-14, 개발 중 측정 파일만 있었음)
 KINDS = "hwp"              # kind_of가 아는 종류가 바뀌면 바꾼다 (_update_kinds)
@@ -65,22 +65,25 @@ def created_at(st: os.stat_result) -> float:
     return getattr(st, "st_birthtime", st.st_ctime)
 
 
-def _prefix_range(path: str) -> tuple[str, str]:
-    """path 아래(path 자체 제외)를 고르는 범위. '\\' 다음 글자가 ']'라서 "C:\\a\\"는 "C:\\a2\\…"를 잡지 않는다."""
-    prefix = path.rstrip("\\/") + "\\"
-    return prefix, prefix[:-1] + "]"
-
-
-def inside(roots: list[str], exclusions: list[str]) -> tuple[list[str], list[str]]:
+def inside(roots: list[str], exclusions: list[str], keyed: bool = True) -> tuple[list[str], list[str]]:
     """entries e가 범위 안인지 보는 (조건들, 값들). 경로 범위 비교로 SQL 안에서 건다. 행마다 Python 함수를 부르면 흔한 글자 하나("a")로
-    찾을 때 1만 개에서 28ms였다(2026-10-14 측정). path 열은 NOCASE라 대소문자를 가리지 않는다."""
-    outer = [_prefix_range(root) for root in outer_roots(roots)]
-    clauses = [f"({' OR '.join(['(e.path >= ? AND e.path < ?)'] * len(outer)) or '0'})"]
-    params = [edge for ends in outer for edge in ends]
+    찾을 때 1만 개에서 28ms였다(2026-10-14 측정). `keyed`: 접은 경로를 적은 열이 있는가(NameIndex.keyed)."""
+    within, params = _either([pathkey.under(root, "e.path", keyed) for root in outer_roots(roots)])
+    clauses = [within]
     for excluded in exclusions:
-        clauses.append("NOT (e.path = ? OR (e.path >= ? AND e.path < ?))")
-        params += [os.path.abspath(excluded), *_prefix_range(os.path.abspath(excluded))]
+        out, which = _either(_whole(os.path.abspath(excluded), "e.path", keyed))
+        clauses.append(f"NOT {out}")
+        params += which
     return clauses, params
+
+
+def _whole(folder: str, column: str = "path", keyed: bool = True) -> list[tuple[str, list[str]]]:
+    """그 폴더와 그 아래."""
+    return [pathkey.same(folder, column, keyed), pathkey.under(folder, column, keyed)]
+
+
+def _either(conditions: list[tuple[str, list[str]]]) -> tuple[str, list[str]]:
+    return f"({' OR '.join(sql for sql, _ in conditions) or '0'})", [value for _, values in conditions for value in values]
 
 
 def _resolved(root: str | Path) -> str:
@@ -92,7 +95,7 @@ def _resolved(root: str | Path) -> str:
 
 def outer_roots(roots: list[str | Path]) -> list[str]:
     """겹치는 고른 폴더(A와 A\\B)는 바깥 것만 걷는다. 같은 파일을 두 번 등록하지 않는다."""
-    resolved = sorted({os.path.normcase(_resolved(r)): _resolved(r) for r in roots}.values(), key=len)
+    resolved = sorted({pathkey.key(_resolved(r)): _resolved(r) for r in roots}.values(), key=len)
     out: list[str] = []
     for root in resolved:
         if not any(scope.contains(o, root) for o in out):
@@ -245,7 +248,7 @@ class NameIndex:
         self.db.commit()
 
     def _create_volumes(self) -> None:
-        # USN으로 맞추는 볼륨: 볼륨 GUID·일련번호·저널 ID·처리한 USN·등록 완료 여부·등록한 범위(normcase). complete가 1이 되는
+        # USN으로 맞추는 볼륨: 볼륨 GUID·일련번호·저널 ID·처리한 USN·등록 완료 여부·등록한 범위(pathkey.key). complete가 1이 되는
         # 것은 등록과 등록 중 변경 반영이 모두 커밋된 뒤뿐이다(ntfs.NtfsNames.sync).
         self.db.execute("""CREATE TABLE IF NOT EXISTS volumes(root TEXT PRIMARY KEY COLLATE NOCASE, guid TEXT, serial INTEGER,
                            journal_id INTEGER, usn INTEGER NOT NULL, complete INTEGER NOT NULL, roots TEXT NOT NULL,
@@ -258,7 +261,24 @@ class NameIndex:
         # 만들어진 날("어제 받은 파일"). 이 열이 없던 목록도 지우지 않고 열만 더한다. 빈 값은 fill_dates가 채운다.
         if not self.dated():
             self.db.execute("ALTER TABLE entries ADD COLUMN created REAL")
+        # 영어 밖의 글자가 든 경로의 대소문자 (pathkey.py)
+        pathkey.ensure(self.db, "trouble")
+        if pathkey.ensure(self.db, "entries", ("path", "parent")):
+            # 대소문자만 다른 경로로 두 번 든 것은 나중에 넣은 것만 남긴다
+            self.db.executemany("DELETE FROM entries WHERE id = ?",
+                                [(id_,) for ids in pathkey.twice(self.db, "entries") for id_ in sorted(ids)[:-1]])
         self.db.commit()
+
+    def keyed(self) -> bool:
+        """접은 경로를 적은 열이 있는가. 앱을 새로 고친 직후에는 읽는 쪽이 먼저 열 수 있다."""
+        return pathkey.has_keys(self.db, "entries")
+
+    def _stored(self, table: str, path: str, column: str = "path") -> str:
+        """작은 표(roots, volumes)에 적힌 그 경로의 표기. 없으면 준 그대로."""
+        if not pathkey.stored(path):
+            return path           # 표의 열이 NOCASE라 그대로 견주면 된다
+        key = pathkey.key(path)
+        return next((p for (p,) in self.db.execute(f"SELECT {column} FROM {table}") if pathkey.key(p) == key), path)
 
     def _meta(self, key: str) -> str | None:
         try:
@@ -279,30 +299,25 @@ class NameIndex:
         self.code_roots = [_resolved(r) for r in code_roots]
         self.name_roots = [_resolved(r) for r in name_roots]
         self.roots = self.search_roots + self.code_roots + self.name_roots
-        self._drive_roots = {os.path.normcase(r) for r in self.roots if rules.is_drive_root(r)}
+        self._drive_roots = {pathkey.key(r) for r in self.roots if rules.is_drive_root(r)}
         self.exclusions = [os.path.abspath(e) for e in exclusions]
         outer = outer_roots(self.roots)
-        clauses, params = [], []
-        for root in outer:
-            low, high = _prefix_range(root)
-            clauses.append("(path >= ? AND path < ?)")
-            params += [low, high]
-        keep = " OR ".join(clauses) or "0"
-        self.db.execute(f"DELETE FROM entries WHERE NOT ({keep})", params)
-        self.db.execute(f"DELETE FROM trouble WHERE NOT ({keep} OR path IN ({','.join('?' * len(outer)) or 'NULL'}))",
-                        params + outer)
+        keep, params = _either([pathkey.under(root) for root in outer])
+        self.db.execute(f"DELETE FROM entries WHERE NOT {keep}", params)
+        keep, params = _either([part for root in outer for part in _whole(root)])
+        self.db.execute(f"DELETE FROM trouble WHERE NOT {keep}", params)
         for excluded in self.exclusions:
             self._delete_under(excluded, include_self=True)
         # 제외해서 목록에 없는 폴더를 적어 둔다. 제외를 풀면 USN에는 그 폴더의 기록이 없으므로 이 목록을 보고 걷는다(reveal).
         self._set_gaps(self._gaps() + self.exclusions)
         known = [r for (r,) in self.db.execute("SELECT path FROM roots")]
         for root in known:
-            if not any(os.path.normcase(root) == os.path.normcase(o) for o in outer):
+            if not any(pathkey.key(root) == pathkey.key(o) for o in outer):
                 self.db.execute("DELETE FROM roots WHERE path = ?", (root,))
-        if self._meta("outer_roots") != json.dumps(sorted(os.path.normcase(o) for o in outer)):
+        if self._meta("outer_roots") != json.dumps(sorted(pathkey.key(o) for o in outer)):
             self._refold_dirs(outer)
             self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('outer_roots', ?)",
-                            (json.dumps(sorted(os.path.normcase(o) for o in outer)),))
+                            (json.dumps(sorted(pathkey.key(o) for o in outer)),))
         self.db.commit()
 
     def _owner(self, path: str) -> str | None:
@@ -334,7 +349,7 @@ class NameIndex:
         return json.loads(self._meta("gaps") or "[]")
 
     def _set_gaps(self, folders: list[str]) -> None:
-        kept = {os.path.normcase(f): f for f in folders if any(scope.contains(r, f) for r in self.roots)}
+        kept = {pathkey.key(f): f for f in folders if any(scope.contains(r, f) for r in self.roots)}
         self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('gaps', ?)",
                         (json.dumps(sorted(kept.values())),))
 
@@ -354,22 +369,22 @@ class NameIndex:
             root = self._owner(folder)
             if root is None or not self._root_usable(root, report):
                 continue
-            whole = os.path.normcase(folder) == os.path.normcase(root)
-            parent = root if whole or os.path.normcase(os.path.dirname(folder)) == os.path.normcase(root) \
+            whole = pathkey.key(folder) == pathkey.key(root)
+            parent = root if whole or pathkey.key(os.path.dirname(folder)) == pathkey.key(root) \
                 else os.path.dirname(folder)
             # 제외 목록에 적힌 대소문자가 실제와 다를 수 있다: 등록된 경로를 쓴다(다르면 형제 파일까지 새 이름으로 다시 넣는다)
-            known = self.db.execute("SELECT path FROM entries WHERE path = ?", (parent,)).fetchone()
+            known = self._select("SELECT path FROM entries", parent)
             parent = known[0] if known else parent
             verdict = self._ancestors_ok(root, parent)
             if verdict == "unreadable":
                 self._trouble(folder, "could not check the folder")
                 continue
             if verdict == "ok":
-                self._sync(parent, root, recursive=whole, report=report, recurse_into={os.path.normcase(folder)},
+                self._sync(parent, root, recursive=whole, report=report, recurse_into={pathkey.key(folder)},
                            should_stop=should_stop, progress=progress)
             if report.stopped:
                 break
-            if self.db.execute("SELECT 1 FROM trouble WHERE path = ?", (parent,)).fetchone():
+            if self._select("SELECT 1 FROM trouble", parent):
                 continue     # 목록을 읽지 못했다: 다음에 다시 해 본다
             self._filled(folder)
         self._commit(force=True)
@@ -390,19 +405,19 @@ class NameIndex:
         self.set_scope(roots, exclusions, code_roots, name_roots)
         walked: list[str] = []
         # only: 이 범위만 걷는다(나머지는 USN으로 맞췄다). 걷지 않는 범위도 '걸은 것'으로 두어 바깥 범위를 걸을 때 들어가지 않는다.
-        wanted = None if only is None else {os.path.normcase(_resolved(r)) for r in only}
+        wanted = None if only is None else {pathkey.key(_resolved(r)) for r in only}
         for root in outer_roots(self.search_roots + self.code_roots) + outer_roots(self.name_roots):
             if should_stop and should_stop():
                 report.stopped = True
                 break
-            if wanted is not None and os.path.normcase(root) not in wanted and \
+            if wanted is not None and pathkey.key(root) not in wanted and \
                     not any(scope.contains(w, root) for w in wanted):
                 walked.append(root)
                 continue
             if any(scope.contains(w, root) for w in walked) or not self._root_usable(root, report):
                 continue
             self._sync(root, self._owner(root) or root, recursive=True, report=report, should_stop=should_stop,
-                       progress=progress, skip={os.path.normcase(w) for w in walked})
+                       progress=progress, skip={pathkey.key(w) for w in walked})
             if report.stopped:
                 break
             walked.append(root)
@@ -419,21 +434,21 @@ class NameIndex:
         알아낸다. 새로 생긴 폴더와 이름이 바뀐 폴더는 그 아래를 걷는다. 전체 다시 확인(rescans)은 그 폴더 아래 전체를 걷는다."""
         started = time.perf_counter()
         report = ScanReport()
-        parents: dict[str, str] = {}      # normcase(부모) → 부모
+        parents: dict[str, str] = {}      # key(부모) → 부모
         recurse: set[str] = set()
         whole: dict[str, str] = {}
         for folder in rescans or []:
             folder = os.path.abspath(folder)
-            if self.allowed(folder) or any(os.path.normcase(folder) == os.path.normcase(r) for r in self.roots):
-                whole[os.path.normcase(folder)] = folder
+            if self.allowed(folder) or any(pathkey.key(folder) == pathkey.key(r) for r in self.roots):
+                whole[pathkey.key(folder)] = folder
         for target in targets:
             target = os.path.abspath(target)
             if not self.allowed(target) or any(scope.contains(w, target) for w in whole.values()):
                 continue
             root = self._owner(target)
-            if root is None or os.path.normcase(target) == os.path.normcase(root):
+            if root is None or pathkey.key(target) == pathkey.key(root):
                 if root is not None:
-                    whole[os.path.normcase(root)] = root
+                    whole[pathkey.key(root)] = root
                 continue
             parent = os.path.dirname(target)
             verdict = self._ancestors_ok(root, parent)
@@ -444,11 +459,11 @@ class NameIndex:
                 # 상위 폴더가 없어졌거나 링크·숨김 등이 되었다: 전체 걷기에서도 나오지 않을 항목이다
                 report.removed += self._remove(target)
                 continue
-            parents[os.path.normcase(parent)] = parent
+            parents[pathkey.key(parent)] = parent
             try:
                 st = os.lstat(scope.long_path(target))
                 if stat.S_ISDIR(st.st_mode) and not rules.is_link(st):
-                    recurse.add(os.path.normcase(target))
+                    recurse.add(pathkey.key(target))
             except OSError:
                 pass
         for key, folder in sorted(whole.items(), key=lambda kv: len(kv[1])):
@@ -458,7 +473,7 @@ class NameIndex:
             root = self._owner(folder)
             if root is None or not self._root_usable(root, report):
                 continue
-            if os.path.normcase(folder) == os.path.normcase(root):
+            if pathkey.key(folder) == pathkey.key(root):
                 self._sync(root, root, recursive=True, report=report, should_stop=should_stop)
                 self._set_root(root, "ok")
                 continue
@@ -466,7 +481,7 @@ class NameIndex:
             if verdict in ("gone", "blocked"):
                 report.removed += self._remove(folder)
             elif verdict == "ok":
-                parents[os.path.normcase(os.path.dirname(folder))] = os.path.dirname(folder)
+                parents[pathkey.key(os.path.dirname(folder))] = os.path.dirname(folder)
                 recurse.add(key)
         for key, parent in sorted(parents.items(), key=lambda kv: len(kv[1])):
             if should_stop and should_stop():
@@ -487,19 +502,19 @@ class NameIndex:
         규칙은 폴더 순회와 같다: 상위 폴더가 숨김·개발 폴더·제외·링크가 되었으면 지운다. whole: 고른 범위 자체가 옮겨지거나 지워졌을
         수 있는 범위(사라졌으면 '접근 불가', 다시 나타났으면 전체를 다시 걷는다)."""
         for root in whole:
-            row = self.db.execute("SELECT state FROM roots WHERE path = ?", (root,)).fetchone()
+            row = self.db.execute("SELECT state FROM roots WHERE path = ?", (self._stored("roots", root),)).fetchone()
             if self._root_usable(root, report) and row is not None and row[0] != "ok":
                 self._sync(root, root, recursive=True, report=report)
                 self._set_root(root, "ok")
         # 이름을 저장할 수 없는 폴더 안의 변경은 넘긴다. 여기서 실패하면 같은 변경을 끝없이 다시 읽는다.
-        for folder in sorted({os.path.normcase(f): f for f in folders if scope.storable(f)}.values(), key=len):
+        for folder in sorted({pathkey.key(f): f for f in folders if scope.storable(f)}.values(), key=len):
             root = self._owner(folder)
             if root is None:
                 continue
-            state = self.db.execute("SELECT state FROM roots WHERE path = ?", (root,)).fetchone()
+            state = self.db.execute("SELECT state FROM roots WHERE path = ?", (self._stored("roots", root),)).fetchone()
             if state is not None and state[0] != "ok":
                 continue
-            if os.path.normcase(folder) == os.path.normcase(root):
+            if pathkey.key(folder) == pathkey.key(root):
                 self._sync(root, root, recursive=False, report=report)
                 continue
             verdict = self._ancestors_ok(root, folder)
@@ -537,9 +552,9 @@ class NameIndex:
                     file_attrs.append(r.attrs)
                     file_names.append(r.name)
         usable = [r for r in roots if self._root_usable(r, report)]
-        targets = {os.path.normcase(r): r for r in usable}
-        ancestors = {os.path.normcase(str(a)) for r in usable for a in Path(r).parents}
-        volume_key = os.path.normcase(volume_root)
+        targets = {pathkey.key(r): r for r in usable}
+        ancestors = {pathkey.key(str(a)) for r in usable for a in Path(r).parents}
+        volume_key = pathkey.key(volume_root)
         verdicts: dict[int, bool] = {}
 
         def can_list(path: str, security_id: int) -> bool:
@@ -581,7 +596,7 @@ class NameIndex:
                     memo[f] = ("out", None)
                     continue
                 path = os.path.join(ppath, name)
-                key = os.path.normcase(path)
+                key = pathkey.key(path)
                 if pstate == "anc":
                     memo[f] = ("root", path) if key in targets else ("anc", path) if key in ancestors else ("out", None)
                     continue
@@ -602,9 +617,9 @@ class NameIndex:
         self.db.execute("DELETE FROM mft_seen")
         before = 0
         for root in usable:
-            low, high = _prefix_range(root)
-            before += self.db.execute("SELECT COUNT(*) FROM entries WHERE path >= ? AND path < ?", (low, high)).fetchone()[0]
-            self.db.execute("DELETE FROM trouble WHERE path >= ? AND path < ?", (low, high))
+            within, ends = pathkey.under(root)
+            before += self.db.execute(f"SELECT COUNT(*) FROM entries WHERE {within}", ends).fetchone()[0]
+            self.db.execute(f"DELETE FROM trouble WHERE {within}", ends)
         folds: dict[str, str] = {}
         written = 0
 
@@ -615,13 +630,20 @@ class NameIndex:
                 root = self._owner(parent) or parent
                 owner = folds[parent] = self._dir_fold(parent, root)
             stem = name if is_dir else os.path.splitext(name)[0]
+            path_key = pathkey.stored(path)
+            if path_key:
+                # 아래의 ON CONFLICT는 영어 글자의 대소문자만 접는다: 다르게 적힌 행은 먼저 지금의 표기로 맞춘다
+                where, which = pathkey.same(path)
+                self.db.execute(f"UPDATE OR REPLACE entries SET path = ? WHERE {where} AND path != ?", (path, *which, path))
             self.db.execute(
-                """INSERT INTO entries(path, parent, name, is_dir, size, mtime, kind, name_fold, stem_fold, dir_fold)
-                   VALUES(?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)
+                """INSERT INTO entries(path, parent, name, is_dir, size, mtime, kind, name_fold, stem_fold, dir_fold, path_key,
+                   parent_key) VALUES(?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(path) DO UPDATE SET path = excluded.path, parent = excluded.parent, name = excluded.name,
                    is_dir = excluded.is_dir, kind = excluded.kind, name_fold = excluded.name_fold,
-                   stem_fold = excluded.stem_fold, dir_fold = excluded.dir_fold""",
-                (path, parent, name, int(is_dir), kind_of(name, is_dir), fold(name), fold(stem), owner))
+                   stem_fold = excluded.stem_fold, dir_fold = excluded.dir_fold, path_key = excluded.path_key,
+                   parent_key = excluded.parent_key""",
+                (path, parent, name, int(is_dir), kind_of(name, is_dir), fold(name), fold(stem), owner, path_key,
+                 pathkey.stored(parent)))
             self.db.execute("INSERT OR IGNORE INTO mft_seen(path) VALUES(?)", (path,))
             written += 1
             self._dirty += 1
@@ -656,13 +678,13 @@ class NameIndex:
             return
         removed = 0
         for root in usable:
-            low, high = _prefix_range(root)
-            removed += self.db.execute("""DELETE FROM entries WHERE path >= ? AND path < ?
-                                          AND path NOT IN (SELECT path FROM mft_seen)""", (low, high)).rowcount
+            within, ends = pathkey.under(root)
+            removed += self.db.execute(f"DELETE FROM entries WHERE {within} AND path NOT IN (SELECT path FROM mft_seen)",
+                                       ends).rowcount
             self._set_root(root, "ok")
             self._filled(root)
-        after = sum(self.db.execute("SELECT COUNT(*) FROM entries WHERE path >= ? AND path < ?",
-                                    _prefix_range(r)).fetchone()[0] for r in usable)
+        after = sum(self.db.execute(f"SELECT COUNT(*) FROM entries WHERE {within}", ends).fetchone()[0]
+                    for within, ends in map(pathkey.under, usable))
         self.db.execute("DELETE FROM mft_seen")
         report.removed += removed
         report.added += max(0, after - (before - removed))
@@ -673,7 +695,7 @@ class NameIndex:
 
     def volume_state(self, root: str) -> dict | None:
         row = self.db.execute("""SELECT root, guid, serial, journal_id, usn, complete, roots, registered_by, detail,
-                                 updated_at, root_info FROM volumes WHERE root = ?""", (root,)).fetchone()
+                                 updated_at, root_info FROM volumes WHERE root = ?""", (self._stored("volumes", root, "root"),)).fetchone()
         return self._volume_dict(row) if row else None
 
     def volume_states(self) -> list[dict]:
@@ -695,8 +717,9 @@ class NameIndex:
 
     def set_volume(self, root: str, guid: str, serial: int, journal_id: int, usn: int, complete: bool, roots: list[str],
                    registered_by: str = "", detail: str = "", root_info: dict | None = None) -> None:
-        """root_info: normcase(범위) → {"by": "mft"|"walk", "note": 안내}. roots에 있는 범위만 저장한다."""
+        """root_info: pathkey.key(범위) → {"by": "mft"|"walk", "note": 안내}. roots에 있는 범위만 저장한다."""
         info = {key: value for key, value in (root_info or {}).items() if key in set(roots)}
+        self.db.execute("DELETE FROM volumes WHERE root = ?", (self._stored("volumes", root, "root"),))
         self.db.execute("""INSERT OR REPLACE INTO volumes(root, guid, serial, journal_id, usn, complete, roots, registered_by,
                            detail, updated_at, root_info) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         (root, guid, serial, journal_id, usn, int(complete), json.dumps(sorted(roots)), registered_by,
@@ -705,15 +728,15 @@ class NameIndex:
 
     def set_checkpoint(self, root: str, usn: int) -> None:
         """반영한 변경과 같은 커밋으로 위치를 옮긴다(변경이 저장되기 전에 위치만 앞서가지 않게)."""
-        self.db.execute("UPDATE volumes SET usn = ?, updated_at = ? WHERE root = ?", (usn, time.time(), root))
+        self.db.execute("UPDATE volumes SET usn = ?, updated_at = ? WHERE root = ?", (usn, time.time(), self._stored("volumes", root, "root")))
         self._commit(force=True)
 
     def mark_incomplete(self, root: str, detail: str) -> None:
-        self.db.execute("UPDATE volumes SET complete = 0, detail = ? WHERE root = ?", (detail, root))
+        self.db.execute("UPDATE volumes SET complete = 0, detail = ? WHERE root = ?", (detail, self._stored("volumes", root, "root")))
         self._commit(force=True)
 
     def forget_volume(self, root: str) -> None:
-        self.db.execute("DELETE FROM volumes WHERE root = ?", (root,))
+        self.db.execute("DELETE FROM volumes WHERE root = ?", (self._stored("volumes", root, "root"),))
         self._commit(force=True)
 
     def _root_usable(self, root: str, report: ScanReport) -> bool:
@@ -726,16 +749,17 @@ class NameIndex:
         return False
 
     def _set_root(self, root: str, state: str, detail: str | None = None) -> None:
+        self.db.execute("DELETE FROM roots WHERE path = ?", (self._stored("roots", root),))
         self.db.execute("INSERT OR REPLACE INTO roots(path, state, detail, checked_at) VALUES(?, ?, ?, ?)",
                         (root, state, detail, time.time()))
         if state == "ok":
-            self.db.execute("DELETE FROM trouble WHERE path = ?", (root,))
+            self._settled(root)
 
     def _ancestors_ok(self, root: str, folder: str) -> str:
         """고른 폴더부터 folder까지의 상위 폴더가 전체 걷기에서 들어가는 폴더인가: ok | gone | blocked | unreadable."""
         current = root
         try:
-            relative = Path(folder).relative_to(root).parts if os.path.normcase(folder) != os.path.normcase(root) \
+            relative = Path(folder).relative_to(root).parts if pathkey.key(folder) != pathkey.key(root) \
                 else ()
         except ValueError:
             return "blocked"
@@ -760,7 +784,7 @@ class NameIndex:
                 return False
             if self.code_roots and self._code_only(path) and rules.code_skip_reason(Path(scope.long_path(path))):
                 return False     # 코드 폴더: 남의 코드·빌드 산출물·서브모듈 (코드 색인과 같은 폴더 제외)
-            if name.casefold() in rules.DRIVE_SYSTEM_FOLDER_NAMES and                     os.path.normcase(os.path.dirname(path)) in self._drive_roots:
+            if name.casefold() in rules.DRIVE_SYSTEM_FOLDER_NAMES and                     pathkey.key(os.path.dirname(path)) in self._drive_roots:
                 return False     # 드라이브 최상위의 Windows 관리 폴더(Recovery, PerfLogs, Windows.old 등)
             # 시스템 폴더 검사는 경로를 resolve해 폴더마다 비쌌다(1만 개 등록 시간의 65%). 이름이 시스템·사용자 폴더 이름과
             # 같을 때만 전체 검사를 한다: 링크를 따라가지 않고 위에서부터 걸으므로 결과는 같다(rules.forbidden_names).
@@ -771,7 +795,7 @@ class NameIndex:
     def _sync(self, folder: str, root: str, recursive: bool, report: ScanReport,
               recurse_into: set[str] | None = None, should_stop: Callable[[], bool] | None = None,
               progress: Callable[[int, str], None] | None = None, skip: set[str] | None = None) -> None:
-        """`skip`: 이번 전체 걷기에서 이미 걸은 고른 폴더(normcase). 행은 그대로 두고 다시 들어가지 않는다."""
+        """`skip`: 이번 전체 걷기에서 이미 걸은 고른 폴더(pathkey.key). 행은 그대로 두고 다시 들어가지 않는다."""
         stack: list[tuple[str, bool]] = [(folder, recursive)]
         while stack:
             if should_stop and should_stop():
@@ -786,7 +810,7 @@ class NameIndex:
                         try:
                             st = entry.stat(follow_symlinks=False)
                         except OSError:
-                            unstatable.add(os.path.normcase(path))
+                            unstatable.add(pathkey.key(path))
                             self._trouble(path, "could not read its details")
                             continue
                         if not self._eligible(path, entry.name, st):
@@ -794,26 +818,27 @@ class NameIndex:
                         if not scope.storable(entry.name):
                             unstorable.append(path)
                         else:
-                            listing[os.path.normcase(path)] = (path, entry.name, st)
+                            listing[pathkey.key(path)] = (path, entry.name, st)
             except FileNotFoundError:
-                if os.path.normcase(current) != os.path.normcase(root):
+                if pathkey.key(current) != pathkey.key(root):
                     report.removed += self._remove(current)
                 continue
             except OSError as error:
                 # 접근 거부 등: 그 폴더의 기존 행은 지우지 않는다(삭제가 아니다)
                 self._trouble(current, f"unreadable: {error.strerror or error}")
                 continue
-            self.db.execute("DELETE FROM trouble WHERE path = ?", (current,))
-            for (path,) in self.db.execute("SELECT path FROM trouble WHERE reason = ? AND path >= ? AND path < ?",
-                                           (UNSTORABLE, *_prefix_range(current))).fetchall():
-                if os.path.normcase(os.path.dirname(path)) == os.path.normcase(current):
-                    self.db.execute("DELETE FROM trouble WHERE path = ?", (path,))     # 이름을 고쳤거나 지웠을 수 있다
+            self._settled(current)
+            within, ends = pathkey.under(current)
+            for (path,) in self.db.execute(f"SELECT path FROM trouble WHERE reason = ? AND {within}", (UNSTORABLE, *ends)).fetchall():
+                if pathkey.key(os.path.dirname(path)) == pathkey.key(current):
+                    self._settled(path)     # 이름을 고쳤거나 지웠을 수 있다
             for path in unstorable:
                 self._trouble(path, UNSTORABLE)
             report.folders += 1
-            dir_fold = self._dir_fold(current, root)
-            known = {os.path.normcase(row[1]): row for row in
-                     self.db.execute("SELECT id, path, is_dir, size, mtime, created FROM entries WHERE parent = ?", (current,))}
+            dir_fold, parent_key = self._dir_fold(current, root), pathkey.stored(current)
+            where, which = pathkey.same(current, "parent")
+            known = {pathkey.key(row[1]): row for row in
+                     self.db.execute(f"SELECT id, path, is_dir, size, mtime, created FROM entries WHERE {where}", which)}
             for key, (path, name, st) in listing.items():
                 is_dir = stat.S_ISDIR(st.st_mode)
                 old = known.pop(key, None)
@@ -826,10 +851,10 @@ class NameIndex:
                     stem = os.path.splitext(name)[0] if not is_dir else name
                     self.db.execute(
                         """INSERT INTO entries(path, parent, name, is_dir, size, mtime, kind, name_fold, stem_fold,
-                           dir_fold, created) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                           dir_fold, created, path_key, parent_key) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         (path, current, name, int(is_dir), size, st.st_mtime, kind_of(name, is_dir), fold(name),
-                         fold(stem), dir_fold, created_at(st)))
-                    self.db.execute("DELETE FROM trouble WHERE path = ?", (path,))
+                         fold(stem), dir_fold, created_at(st), pathkey.stored(path), parent_key))
+                    self._settled(path)
                     report.added += 1
                     self._dirty += 1
                     if is_dir and not (skip and key in skip):
@@ -840,7 +865,7 @@ class NameIndex:
                                     (size, st.st_mtime, created_at(st), old[0]))
                     report.changed += old[3:5] != (size, st.st_mtime)
                     self._dirty += 1
-                self.db.execute("DELETE FROM trouble WHERE path = ?", (path,))
+                self._settled(path)
                 if is_dir and (deep or (recurse_into and key in recurse_into)) and not (skip and key in skip):
                     stack.append((path, True))
             for key, old in known.items():
@@ -873,7 +898,7 @@ class NameIndex:
         """내용이 바뀐 파일의 크기와 날짜만 다시 읽는다. 목록에 없는 파일은 건드리지 않는다. 이름 결과는 그대로라 화면에 알리지 않는다:
         드라이브 전체에서는 늘 어떤 기록 파일이 쓰이고 있다. 커밋은 부르는 쪽의 몫이다."""
         for path in paths:
-            row = self.db.execute("SELECT id FROM entries WHERE path = ? AND is_dir = 0", (path,)).fetchone() if scope.storable(path) else None
+            row = self._select("SELECT id FROM entries", path, "AND is_dir = 0") if scope.storable(path) else None
             if row is not None:
                 try:
                     st = os.stat(path, follow_symlinks=False)
@@ -884,24 +909,32 @@ class NameIndex:
 
     def _remove(self, path: str) -> int:
         """행 하나와(폴더면) 그 아래 전체를 지운다."""
-        removed = self.db.execute("DELETE FROM entries WHERE path = ?", (path,)).rowcount
-        removed += self._delete_under(path)
-        self.db.execute("DELETE FROM trouble WHERE path = ?", (path,))
+        removed = self._delete_under(path, include_self=True)
         self._dirty += removed
         return removed
 
     def _delete_under(self, path: str, include_self: bool = False) -> int:
-        low, high = _prefix_range(path)
-        count = self.db.execute("DELETE FROM entries WHERE path >= ? AND path < ?", (low, high)).rowcount
-        self.db.execute("DELETE FROM trouble WHERE path >= ? AND path < ?", (low, high))
-        if include_self:
-            count += self.db.execute("DELETE FROM entries WHERE path = ?", (path,)).rowcount
-            self.db.execute("DELETE FROM trouble WHERE path = ?", (path,))
+        count = 0
+        for where, which in _whole(path) if include_self else [pathkey.under(path)]:
+            count += self.db.execute(f"DELETE FROM entries WHERE {where}", which).rowcount
+            self.db.execute(f"DELETE FROM trouble WHERE {where}", which)
         return count
 
+    def _select(self, what: str, path: str, more: str = "") -> tuple | None:
+        """그 경로의 행 하나."""
+        where, which = pathkey.same(path)
+        return self.db.execute(f"{what} WHERE {where} {more}", which).fetchone()
+
+    def _settled(self, path: str) -> None:
+        """읽지 못했다고 적은 것을 지운다."""
+        where, which = pathkey.same(path)
+        self.db.execute(f"DELETE FROM trouble WHERE {where}", which)
+
     def _trouble(self, path: str, reason: str) -> None:
-        self.db.execute("INSERT OR IGNORE INTO trouble(path, reason, since) VALUES(?, ?, ?)",
-                        (scope.printable(path), reason, time.time()))
+        path = scope.printable(path)
+        if not self._select("SELECT 1 FROM trouble", path):
+            self.db.execute("INSERT INTO trouble(path, reason, since, path_key) VALUES(?, ?, ?, ?)",
+                            (path, reason, time.time(), pathkey.stored(path)))
 
     def _commit(self, force: bool = False) -> None:
         now = time.perf_counter()
@@ -965,7 +998,7 @@ class NameIndex:
                 where.append(f"e.kind IN ({','.join('?' * len(kinds))})")
                 params += sorted(kinds)
             if roots is not None:
-                clauses, more = inside(roots, exclusions or [])
+                clauses, more = inside(roots, exclusions or [], self.keyed())
                 where += clauses
                 params += more
             # CROSS JOIN: 좁은 표를 먼저 훑고 맞은 행만 entries에서 읽는다(경로 범위 색인부터 도는 계획을 막는다)

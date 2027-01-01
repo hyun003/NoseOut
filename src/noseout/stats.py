@@ -16,13 +16,13 @@ from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import parts
+from . import parts, pathkey
 
 FAILURE_LIMIT = 200
 
 
 def _key(path: str) -> str:
-    return os.path.normcase(os.path.abspath(path)).rstrip("\\/")
+    return pathkey.key(os.path.abspath(path)).rstrip("\\/")
 
 
 def _under(folder_key: str, path_key: str) -> bool:
@@ -55,7 +55,8 @@ def unread_reason(index: Path | None, path: str) -> str | None:
         return None
     try:
         with closing(_connect(index)) as db:
-            row = db.execute("SELECT state, detail, info FROM files WHERE path = ? COLLATE NOCASE", (path,)).fetchone()
+            where, which = pathkey.same(path, keyed=pathkey.has_keys(db, "files"))
+            row = db.execute(f"SELECT state, detail, info FROM files WHERE {where}", which).fetchone()
     except sqlite3.Error:
         return None
     if row is None or row[0] == "pending":
@@ -99,7 +100,7 @@ def _speech(db: sqlite3.Connection, roots: list[str], exclusions: list[str], ext
     from . import transcripts
 
     def allowed(path: str) -> bool:
-        key = os.path.normcase(path)
+        key = pathkey.key(path)
         return key in extra or any(_under(r, key) for r in roots) and not any(_under(e, key) for e in exclusions)
 
     found = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'transcripts'").fetchone()
@@ -139,7 +140,7 @@ def _ai(path: Path, roots: list[str], exclusions: list[str], extra: list[str], f
                 return out
             raise
     for path_text, state, detail, indexed_at in rows:
-        key = os.path.normcase(path_text)      # 색인의 경로는 이미 절대 경로(scope.contains와 같은 판정)
+        key = pathkey.key(path_text)      # 색인의 경로는 이미 절대 경로(scope.contains와 같은 판정)
         inside = [i for i, root in enumerate(root_keys) if _under(root, key)]
         seen_roots.update(inside)
         if not (inside and not any(_under(e, key) for e in excluded_keys)) and key not in extra_keys:
@@ -173,8 +174,10 @@ def _missed(index: Path, paths: list[str]) -> dict:
     out = {"done": 0, "failed": 0, "left": 0}
     if paths and _wal_ready(index):
         with closing(_connect(index)) as db:
+            keyed = pathkey.has_keys(db, "files")
             for path in paths:
-                if row := db.execute("SELECT state, detail FROM files WHERE path = ?", (path,)).fetchone():
+                where, which = pathkey.same(path, keyed=keyed)
+                if row := db.execute(f"SELECT state, detail FROM files WHERE {where}", which).fetchone():
                     left = row[0] in ("pending", "partial") or (row[1] or "").endswith(parts.NEEDED)
                     out["left" if left else "failed" if row[0] == "failed" else "done"] += 1
     return out

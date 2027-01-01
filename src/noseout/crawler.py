@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
-from . import programs, rules, scope
+from . import pathkey, programs, rules, scope
 
 DATASET_MINIMUM = 300
 log = logging.getLogger("noseout")
@@ -54,7 +54,7 @@ class CrawlResult:
     files: list[Found] = field(default_factory=list)
     skipped: dict[str, str] = field(default_factory=dict)   # path → 이유 (보고용)
     unreadable: set[str] = field(default_factory=set)        # 열거·stat에 실패한 경로: 지워졌다고 보지 않는다
-    roots: set[str] = field(default_factory=set)             # 사용자가 고른 폴더들 (normcase)
+    roots: set[str] = field(default_factory=set)             # 사용자가 고른 폴더들 (pathkey.key)
 
 
 def root_problem(root: str | Path) -> str | None:
@@ -153,7 +153,7 @@ def crawl(roots: list[str | Path], exclusions: list[str | Path] | None = None, c
 
 
 def _keys(folders: list[str | Path]) -> set[str]:
-    return {os.path.normcase(Path(folder).resolve()) for folder in folders}
+    return {pathkey.key(Path(folder).resolve()) for folder in folders}
 
 
 def _walk(folder: Path, root: Path, above: Place, result: CrawlResult, exclusions: list[str | Path],
@@ -161,7 +161,7 @@ def _walk(folder: Path, root: Path, above: Place, result: CrawlResult, exclusion
     if scope.excluded(folder, exclusions):
         result.skipped[str(folder)] = "excluded by user"
         return
-    if os.path.normcase(folder) in result.roots:
+    if pathkey.key(folder) in result.roots:
         root, above = folder, Place()       # 고른 폴더 안에 따로 고른 폴더: 바깥에서 왔어도 그 폴더를 바로 걸은 것과 같다
     place = _place(folder, above)
     try:
@@ -232,7 +232,7 @@ def _visit(path: Path, st: os.stat_result, root: Path, place: Place, result: Cra
 
 def crawl_targets(roots: list[str | Path], targets: list[str | Path],
                   exclusions: list[str | Path] | None = None, code: bool = False) -> tuple[CrawlResult, set[str]]:
-    """감시가 알려 준 경로만 살핀다(6단계). 결과와 함께 '살핀 범위'(normcase 경로)를 준다: 그 경로(폴더면 그 아래)의
+    """감시가 알려 준 경로만 살핀다(6단계). 결과와 함께 '살핀 범위'(pathkey.key)를 준다: 그 경로(폴더면 그 아래)의
     기존 색인만 찾은 결과와 맞춘다. 전체 걷기와 같은 판정을 쓰려고 고른 폴더에서 대상까지의 상위 폴더도 다시 확인한다.
     - 없어진 경로(FileNotFoundError)만 살핀 범위에 넣는다: 지워진 것으로 맞춘다.
     - 접근이 안 되는 경로·고른 폴더 자체의 문제는 unreadable로 두어 기존 색인을 지우지 않는다.
@@ -272,11 +272,11 @@ def crawl_targets(roots: list[str | Path], targets: list[str | Path],
             result.unreadable.add(str(target))
             continue
         if target == root:
-            covered.add(os.path.normcase(str(target)))
+            covered.add(pathkey.key(str(target)))
             _walk(target, root, Place(), result, exclusions, code=code)
             whole.append(target)
             continue
-        covered.add(os.path.normcase(str(target)))
+        covered.add(pathkey.key(str(target)))
         if gone or blocked:
             continue
         try:
@@ -284,7 +284,7 @@ def crawl_targets(roots: list[str | Path], targets: list[str | Path],
         except FileNotFoundError:
             continue
         except OSError:
-            covered.discard(os.path.normcase(str(target)))
+            covered.discard(pathkey.key(str(target)))
             result.unreadable.add(str(target))
             continue
         if stat.S_ISDIR(st.st_mode) and not rules.is_link(st):
@@ -365,7 +365,7 @@ class Ignored(NamedTuple):
 
 
 def git_ignored(folder: str, relative: list[str], trial: list[str] = ()) -> dict[str, Ignored] | None:
-    """`folder` 기준 상대 경로(normcase) 가운데 그 저장소가 무시하는 것과 무시하는지 알 수 없는 것. 저장소에 넣은(추적하는) 파일은 규칙에
+    """`folder` 기준 상대 경로(pathkey.key) 가운데 그 저장소가 무시하는 것과 무시하는지 알 수 없는 것. 저장소에 넣은(추적하는) 파일은 규칙에
     걸려도 무시하지 않는 것이다. 저장소가 아니거나 git이 저장소로 열어 주지 않으면(깨졌거나 소유자가 다른 폴더) 적힌 규칙만으로 답한다.
     `trial`: 함께 물을 이름들. 하나라도 규칙에 걸리면 부른 쪽이 나머지를 쓰지 않으므로 추적하는 파일을 묻지 않고 바로 답한다.
     git이 없거나 답하지 않으면 None, 실행하지 못했거나 시간이 지났으면 예외. 읽기만 한다."""
@@ -379,24 +379,24 @@ def git_ignored(folder: str, relative: list[str], trial: list[str] = ()) -> dict
     paths = "\0".join(r.replace(os.sep, "/") for r in (*relative, *trial)) + "\0"
 
     def ruled(reply: _Reply, sure: bool) -> dict[str, Ignored]:
-        found = {os.path.normcase(os.path.normpath(path)): Ignored(source, sure and not reply.warned)
+        found = {pathkey.key(os.path.normpath(path)): Ignored(source, sure and not reply.warned)
                  for source, _, pattern, path in zip(*[iter(reply.answers)] * 4)
                  if not pattern.startswith("!")}       # !로 시작하는 규칙: 무시하지 않는다
         if reply.unread:
-            found.update((name, Ignored(None, False)) for name in map(os.path.normcase, (*relative, *trial)) if name.startswith(reply.unread))
+            found.update((name, Ignored(None, False)) for name in map(pathkey.key, (*relative, *trial)) if name.startswith(reply.unread))
         return found
 
     is_repository = os.path.exists(os.path.join(folder, ".git"))
     reply = _git(folder, ask, paths) if is_repository else None
     if reply is not None:
         found = ruled(reply, sure=True)
-        if not found or any(found.get(os.path.normcase(name), Ignored(None, False)).source for name in trial):
+        if not found or any(found.get(pathkey.key(name), Ignored(None, False)).source for name in trial):
             return found
         tracked = _git(folder, ("ls-files", "-z", "--cached", "--ignored", "--exclude-standard"))
         if tracked is None or tracked.warned:      # 추적하는 파일을 다 알 수 없다
             found = {name: ignored._replace(sure=False) for name, ignored in found.items()}
         for path in tracked.answers if tracked else ():
-            found.pop(os.path.normcase(os.path.normpath(path)), None)
+            found.pop(pathkey.key(os.path.normpath(path)), None)
         return found
     rules_file = os.path.join(folder, ".git", "info", "exclude")
     if not is_repository:
@@ -406,7 +406,7 @@ def git_ignored(folder: str, relative: list[str], trial: list[str] = ()) -> dict
     # 걸리면 걸리는 것이다
     private = _private_rules(folder)
     if any(file is None for _, file in private):
-        return {os.path.normcase(name): Ignored(None, False) for name in (*relative, *trial)}
+        return {pathkey.key(name): Ignored(None, False) for name in (*relative, *trial)}
     answers = []
     for ignore_case in (True, False):
         reply = _git(folder, ask, paths, next((file for _, file in private), rules_file), ignore_case)
@@ -417,7 +417,7 @@ def git_ignored(folder: str, relative: list[str], trial: list[str] = ()) -> dict
     found = {name: one.get(name) or other[name] for name in one.keys() | other.keys()}
     unsure = {name for name in one.keys() & other.keys() if one[name].source != other[name].source}       # 어느 규칙인지 알 수 없다
     # 부른 쪽이 나머지를 쓰지 않는 것은 어느 쪽이든 그럴 때뿐이다
-    tried = {os.path.normcase(name) for name in trial} & found.keys()
+    tried = {pathkey.key(name) for name in trial} & found.keys()
     if all(any(name in answer and answer[name].source for name in tried) for answer in answers):
         unsure -= tried
     else:
@@ -428,7 +428,7 @@ def git_ignored(folder: str, relative: list[str], trial: list[str] = ()) -> dict
 
 class _Reply(NamedTuple):
     answers: list[str]           # \0으로 나뉜 것들
-    unread: tuple[str, ...]      # git이 읽지 못한 규칙이 쓰이는 폴더들(normcase, 구분자로 끝난다). ""이면 저장소 전체
+    unread: tuple[str, ...]      # git이 읽지 못한 규칙이 쓰이는 폴더들(pathkey.key, 구분자로 끝난다). ""이면 저장소 전체
     warned: bool                 # 경고가 있었다
 
 
@@ -460,7 +460,7 @@ def _git(folder: str, args: tuple[str, ...], text: str = "", rules_file: str | N
     if unread:
         log.warning("git %s could not read ignore rules in %s", args[0], folder)
     return _Reply(reply.stdout.decode("utf-8", "replace").split("\0")[:-1],
-                  tuple(os.path.normcase(file[:-len(".gitignore")]) if re.fullmatch(r"(?:[^/:][^:]*/)?\.gitignore", file) else ""
+                  tuple(pathkey.key(file[:-len(".gitignore")]) if re.fullmatch(r"(?:[^/:][^:]*/)?\.gitignore", file) else ""
                         for file in unread), bool(reply.stderr.strip()))
 
 
@@ -559,7 +559,7 @@ class _GitRules:
     def _ask(self, top: str, paths: list[str], root: str) -> _Answer:
         """`top`이 `paths` 가운데 무시하는 것."""
         prefix = top.rstrip("\\/") + os.sep
-        names = {os.path.normcase(p[len(prefix):]): p for p in paths}
+        names = {pathkey.key(p[len(prefix):]): p for p in paths}
         trial: list[str] = []                     # 이 가운데 무시하는 것이 있으면 듣지 않는다
         everything = False
         if len(top) < len(root):                  # 고른 폴더의 위쪽
@@ -571,7 +571,7 @@ class _GitRules:
         found = git_ignored(top, [p[len(prefix):] for p in paths], trial)
         if found is None:
             return self._guess(top, paths, root, everything)
-        hits = [found[name] for name in map(os.path.normcase, trial) if name in found and found[name].source]
+        hits = [found[name] for name in map(pathkey.key, trial) if name in found and found[name].source]
         if hits:
             return _Answer(set(), set(), heard=False, sure=all(hit.sure for hit in hits))
         inner = {source for source in {ignored.source for ignored in found.values()} if source and self._inner(top, source)}
