@@ -217,6 +217,31 @@ def test_what_was_found_for_yesterday_is_not_opened_after_midnight(window, monke
     assert opened[1:] == [r"C:\d\오늘 것.pdf"]
 
 
+def test_everything_is_searched_again_when_the_dates_are_filled(window):
+    """만든 날을 다 채우면 이름만이 아니라 내용도 다시 찾는다. 그때까지는 결과가 있어도 일부라고 적는다."""
+    window.set_dating(True)
+    type_in(window, "오늘 받은 계약서")
+    window.show_name_results(window.request, window.text, [])
+    window.show_results(window.request, window.text, [content_hit("하나.txt", True), content_hit("전처럼.txt")])
+    assert groups(window) == ["날짜가 맞음 · 1개 · 아직 일부(날짜 확인 중)", "날짜와 상관없이 · 1개"]
+    window.show_results(window.request, window.text, [content_hit("전처럼.txt")])
+    assert groups(window)[0] == "날짜가 맞음 · 아직 일부(날짜 확인 중)"
+    QTest.keyClick(window.box, Qt.Key.Key_Down)
+    count = len(window.asked)
+    window.set_dating(False)
+    assert len(window.asked) == count + 1 and window.asked[-1][1] == "오늘 받은 계약서"
+    assert window.current_hit().path.endswith("전처럼.txt") and window.touched          # 새 답이 올 때까지 고른 줄을 지킨다
+    window.show_name_results(window.request, window.text, [])
+    window.show_results(window.request, window.text, [content_hit("abc.txt", True), content_hit("전처럼.txt")])
+    assert groups(window) == ["날짜가 맞음 · 1개", "날짜와 상관없이 · 1개"] and window.current_hit().path.endswith("전처럼.txt")
+    window.set_dating(False)
+    type_in(window, "계약서")
+    count = len(window.asked)
+    window.set_dating(True)
+    window.set_dating(False)
+    assert len(window.asked) == count                   # 날짜로 찾은 것이 아니면 그대로다
+
+
 def test_yesterday_is_read_again_when_the_window_comes_back_the_next_day(window, monkeypatch):
     type_in(window, "어제 PDF")
     count = len(window.sent)

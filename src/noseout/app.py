@@ -1580,7 +1580,16 @@ class SearchWindow(QWidget):
         self._thumb_timer.start()
 
     def set_dating(self, dating: bool) -> None:
-        self.when.dating = dating
+        """이름 목록이 파일의 날짜를 채우기 시작했거나(아직 일부라고 알린다) 다 채웠다: 만든 날로 찾은 것은 이름도 내용도 달라진다."""
+        filled, self.when.dating = self.when.dating and not dating, dating
+        if self.when.reading is None or not self.when.reading.dated:
+            return
+        if filled:
+            self._asked = None
+            if not self.debounce.isActive():         # 입력하는 중이면 곧 새로 찾는다
+                self._send()
+        elif not self._hold.isActive():
+            self._render()
 
     def _filter_changed(self, *_args) -> None:
         self.invalidate_results()

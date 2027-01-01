@@ -704,7 +704,15 @@ class NameService(QObject):
         self.code_roots, self.name_roots = list(code_roots), list(name_roots)
         self.method = options.get("method", self.method)
         self._cancel.clear()
-        self._run(lambda index: self._sync_all(index, bool(options.get("prompt")), bool(options.get("force"))))
+
+        def work(index: names.NameIndex):
+            try:
+                return self._sync_all(index, bool(options.get("prompt")), bool(options.get("force")))
+            except Exception:
+                self.dating.emit(False)          # 더 채우지 않는다
+                raise
+
+        self._run(work)
 
     def _walk(self, index: names.NameIndex, report, only: list[str] | None) -> None:
         index.scan(self.roots, self.exclusions, should_stop=self._should_stop, progress=self._progress,
@@ -716,6 +724,7 @@ class NameService(QObject):
         self._stage = "checking"
         self.stage.emit("checking")
         index.set_scope(self.roots, self.exclusions, self.code_roots, self.name_roots)
+        self.dating.emit(not index.counts()["files"] or bool(index.undated()))       # 아래에서 폴더를 걸으며 채우기도 한다
         if self.method == "walk":
             for state in index.volume_states():
                 index.forget_volume(state["root"])   # 폴더 순회로 돌아감: 감시 핸들을 다시 연다

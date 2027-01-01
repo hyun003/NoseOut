@@ -213,14 +213,15 @@ def test_a_list_made_from_the_mft_is_filled_in_the_background(tmp_path, qt):  # 
     service.dating.connect(dating.append)
     service.changed.connect(lambda: changed.append(1))
     service.scan_with([str(root)], [], [], [], {"method": "walk"})
-    assert dating == [False]
+    assert dating == [True, False]
     service.index.db.execute("UPDATE entries SET size = NULL, mtime = NULL, created = NULL")
     service.index.db.commit()
     service._undated = service.index.undated()
     changed.clear()
+    dating.clear()
     service._more.emit()
     assert found(service.index, "지난달 PDF") == []
-    assert wait_for(lambda: dating[-1:] == [False] and len(dating) == 2, 5)
+    assert wait_for(lambda: dating == [False], 5)
     assert len(found(service.index, "지난달 PDF")) == 3 and changed == [1]
     service.shutdown()
 
@@ -235,6 +236,29 @@ def journal_engine(tmp_path, root):
     report = names.ScanReport()
     engine.sync("auto", report, walk=lambda roots: index.scan([], [], name_roots=[str(root)], only=roots, report=report))
     return journal, index, engine, report
+
+
+def test_dates_filled_while_walking_the_folders_are_announced_too(tmp_path, qt, monkeypatch):  # noqa: F811
+    """폴더를 걷는 방식은 걸으면서 채운다. 그동안 찾은 것도 일부이고, 끝나면 알려야 다시 찾는다."""
+    root = tmp_path / "chosen"
+    write(root / "메모.txt", "2026-12-01 09:00")
+    service = services.NameService(tmp_path / "names.sqlite")
+    heard = []
+    service.dating.connect(heard.append)
+    options = {"method": "walk"}
+    service.scan_with([str(root)], [], [], [], options)
+    assert heard == [True, False]                       # 처음 등록
+    service.scan_with([str(root)], [], [], [], options)
+    assert heard[2:] == [False, False]
+    service.index.db.execute("UPDATE entries SET created = NULL")
+    service.index.db.commit()
+    service.scan_with([str(root)], [], [], [], options)
+    assert heard[4:] == [True, False] and not service.index.undated()
+    monkeypatch.setattr(service, "_walk", lambda *_: 1 / 0)
+    service.index.db.execute("UPDATE entries SET created = NULL")
+    service.scan_with([str(root)], [], [], [], options)
+    assert heard[6:] == [True, False]
+    service.shutdown()
 
 
 def test_writing_to_a_file_updates_its_date_but_not_the_screen(tmp_path, monkeypatch):
