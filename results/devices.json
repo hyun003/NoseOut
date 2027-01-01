@@ -200,6 +200,19 @@
    "query_ms": 14.0,
    "query_gpu": 0,
    "sha": "43e5e690f09cb9aa"
+  },
+  {
+   "which": "old",
+   "launch_s": 2.09,
+   "doc8_ms": 3279.0,
+   "photo_ms": 1254.1,
+   "screen_ms": 2962.9,
+   "sound_ms": 291.0,
+   "gpu": 0,
+   "device": "usual",
+   "query_ms": 17.3,
+   "query_gpu": 0,
+   "sha": "729a347d5713e5a9"
   }
  ],
  "index_120_files_seconds": {
@@ -225,6 +238,154 @@
     "Vulkan"
    ]
   }
+ },
+ "index_40_texts_12_photos_without_cuda": [
+  {
+   "mode": "cpu",
+   "on_card": false,
+   "index_s": 56.9,
+   "done": 52,
+   "of": 52,
+   "gpu_util_after": "2 %"
+  },
+  {
+   "mode": "vulkan",
+   "on_card": true,
+   "index_s": 5.7,
+   "done": 52,
+   "of": 52,
+   "gpu_util_after": "60 %"
+  },
+  {
+   "mode": "vulkan",
+   "on_card": true,
+   "index_s": 5.6,
+   "done": 52,
+   "of": 52,
+   "gpu_util_after": "96 %"
+  },
+  {
+   "mode": "cpu",
+   "on_card": false,
+   "index_s": 56.5,
+   "done": 52,
+   "of": 52,
+   "gpu_util_after": "3 %"
+  }
+ ],
+ "idle_ms_median_min": {
+  "same_input_again": {
+   "cuda": {
+    "text": [
+     13,
+     13
+    ],
+    "short": [
+     4,
+     4
+    ],
+    "picture": [
+     35,
+     30
+    ],
+    "sound": [
+     22,
+     20
+    ]
+   },
+   "vulkan": {
+    "text": [
+     26,
+     21
+    ],
+    "short": [
+     7,
+     6
+    ],
+    "picture": [
+     68,
+     63
+    ],
+    "sound": [
+     45,
+     41
+    ]
+   }
+  },
+  "inputs_in_turn": {
+   "cuda": {
+    "text": [
+     16,
+     15
+    ],
+    "short": [
+     11,
+     9
+    ],
+    "picture": [
+     38,
+     34
+    ],
+    "sound": [
+     27,
+     24
+    ]
+   },
+   "vulkan": {
+    "text": [
+     28,
+     25
+    ],
+    "short": [
+     8,
+     6
+    ],
+    "picture": [
+     80,
+     71
+    ],
+    "sound": [
+     48,
+     44
+    ]
+   }
+  }
+ },
+ "cpu_command_before_after": [
+  {
+   "which": "old",
+   "launch_s": 2.05,
+   "doc8_ms": 2903.5,
+   "photo_ms": 1095.0,
+   "screen_ms": 2513.1,
+   "sound_ms": 240.9,
+   "gpu": 0,
+   "device": "usual",
+   "query_ms": 13.7,
+   "query_gpu": 0,
+   "sha": "729a347d5713e5a9"
+  },
+  {
+   "which": "new",
+   "launch_s": 2.09,
+   "doc8_ms": 2922.6,
+   "photo_ms": 1135.4,
+   "screen_ms": 2541.8,
+   "sound_ms": 241.9,
+   "gpu": 0,
+   "device": "none",
+   "query_ms": 13.7,
+   "query_gpu": 0,
+   "sha": "729a347d5713e5a9"
+  }
+ ],
+ "working_set_mb": {
+  "cuda": 1687,
+  "vulkan": [
+   1150,
+   1258
+  ],
+  "cpu": 1735
  },
  "lowest_cosine_to_cuda": {
   "vulkan": {
