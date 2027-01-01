@@ -179,10 +179,11 @@ def test_videos_wait_for_the_missing_program_and_are_then_read(tmp_path, monkeyp
 # 멈추거나 끄는 중에는 보내지 않는다
 
 
-@pytest.mark.parametrize("moment", ["lost", "launching", "checking"])
+@pytest.mark.parametrize("moment", ["lost", "launching", "checking", "checked"])
 @pytest.mark.parametrize("how", ["stop", "quit"])
 def test_nothing_is_sent_after_stopping(tmp_path, how, moment):
-    """엔진이 끊긴 때, 새로 뜨는 사이, 새 엔진을 확인하는 사이에 멈추거나 끈다: 읽던 파일을 다시 열지도 보내지도 않는다. 끄는 중이면 확인도 하지 않는다."""
+    """엔진이 끊긴 때, 새로 뜨는 사이, 새 엔진을 확인하는 사이, 확인이 끝난 직후에 멈추거나 끈다: 읽던 파일을 다시 열지도 보내지도 않는다.
+    끄는 중이면 확인도 하지 않는다."""
     root = folder_with(tmp_path, {"a.txt": "KILL " + LONG, "b.txt": LONG * 2})
     sent, done = [], []
 
@@ -196,6 +197,8 @@ def test_nothing_is_sent_after_stopping(tmp_path, how, moment):
                 if self.closed:
                     raise LOST                       # 기다리던 연결이 끊긴다
             super()._take(part, content)
+            if ordinary and moment == "checked":
+                end()
 
     class Launcher(Lab):
         def __call__(self):
