@@ -13,6 +13,7 @@ from __future__ import annotations
 import errno
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -58,6 +59,7 @@ THEMES = {"system": "시스템 설정 따르기", "light": "밝게", "dark": "�
 VIEWS = {"list": "목록", "grid": "그림 격자"}          # 검색 결과의 보기
 SMALL_SIZE, LARGE_SIZE = (560, 460), (960, 640)      # 검색 창의 기본 크기: 처음, 미리보기를 열었을 때
 OLD_SIZES = ([820, 540], [1180, 760])                # 창이 둘이던 때의 기본 크기: 사용자가 정한 크기가 아니다
+QUIET_SECONDS = 3.0       # 일이 끝나고 이만큼 조용해야 검색 창 아래에서 묻거나 알린다 (App._one_line)
 SETTLE_SECONDS = 0.5      # 창을 띄우거나 놓은 뒤 Windows가 자리를 다듬는 시간
 HOLD_MS = 150             # 새 결과를 기다리며 이전 결과를 그대로 두는 시간
 STATS_MS = 3000           # 읽는 중에 설정의 '상태'를 다시 세는 간격
@@ -831,6 +833,7 @@ class SearchWindow(QWidget):
     open_settings = Signal()
     open_parts = Signal()
     hidden = Signal()                 # 창 크기·위치를 저장할 때
+    shown = Signal()
     searched = Signal()               # 빈 칸에서 시작해 한 번 찾아 보았다
     _thumb_jobs = Signal(object)
 
@@ -1627,6 +1630,7 @@ class SearchWindow(QWidget):
         if "small" not in self.adjusted:
             self._note_placed()
         self.update_line.refresh()
+        self.shown.emit()
 
     def hideEvent(self, event):  # noqa: N802
         if not event.spontaneous():     # 최소화(시스템이 숨김)는 크기·위치를 바꾸지 않는다
@@ -3082,6 +3086,7 @@ class App(QObject):
         known = self.settings.folders or self.settings.name_folders or self.settings.code_folders
         self.updates = updates.Updates(lambda: self.settings, self._save_updates, newcomer=not known)
         self.quitting = False
+        self.window.update_line.allow(False)      # 차례가 되면 (_one_line)
         self.window.update_line.attach(self.updates)
         self.preferences.update_row.attach(self.updates)
         self.window.analyzable = self._analyzable
@@ -3264,6 +3269,14 @@ class App(QObject):
         self._stats_busy = False
         self._stats_again = False
         self._stats_old = False           # 작업이 끝났는데 아직 다시 세지 않았다: 그 전에 센 남은 수를 말하지 않는다
+        self._ask = start.Ask()           # 부품을 받을지 물을 것. 차례가 되어야 보인다(_one_line)
+        self._counted = False             # 켠 뒤 한 번은 세어 보았다
+        self._busy_at = time.monotonic()
+        self._settle = QTimer(self)
+        self._settle.setSingleShot(True)
+        self._settle.timeout.connect(self._one_line)
+        self.updates.changed.connect(self._one_line)
+        self.window.shown.connect(self._one_line)
         self._stats_timer = QTimer(self)
         self._stats_timer.setSingleShot(True)
         self._stats_timer.setInterval(STATS_MS)
@@ -3535,7 +3548,38 @@ class App(QObject):
         self._example_kinds = bool(kinds)
         self.window.offer_examples(examples)
 
-    # 부품을 받을지 묻는 줄 (한 번에 한 줄: 이것이 보이는 동안 새 버전은 알리지 않는다)
+    # 검색 창 아래의 줄
+
+    def _one_line(self) -> None:
+        """한 번에 한 줄만 보인다. 차례: 하고 있는 일, 부품을 받을지, 새 버전, 일이 끝난 뒤에 남은 안내. 남은 안내는 치울 수 없어 맨 뒤다: 앞에 두면
+        답을 기다리는 줄이 나오지 못한다. 작업과 작업 사이의 잠깐에 물음이 스쳐 지나가지 않게(그래도 물은 것이 된다) 조용해진 뒤에 보인다."""
+        if self.quitting:
+            return
+        window, doing, now = self.window, self._doing(), time.monotonic()
+        planning = self.ai_job["state"] == "running" and not self.ai_job["planned"]
+        busy = doing.going or planning or self.name_job["state"] == "running" or not self._counted
+        if busy:
+            self._busy_at = now
+        rest = self._busy_at + QUIET_SECONDS - now
+        asks = bool(self._ask.key)
+        if doing.going or not (asks or window.update_line.wants()):
+            turn = window.jobs
+        elif busy or rest > 0:
+            turn = None
+            self._settle.start(max(50, math.ceil(rest * 1000)))
+        else:
+            turn = window.ask if asks else window.update_line
+        focus = window.focusWidget()
+        if focus is not None and any(line is not turn and line.isAncestorOf(focus) for line in (window.jobs, window.ask, window.update_line)):
+            window.box.setFocus()
+        for line in (window.ask, window.update_line):        # 숨기는 것이 먼저다: 둘이 함께 보이는 순간이 없다
+            if line is not turn:
+                line.allow(False)
+        window.jobs.show_doing(doing if turn is window.jobs else start.Doing())
+        window.ask.show_ask(self._ask)
+        if turn in (window.ask, window.update_line):
+            turn.allow(True)
+
 
     def _ask_parts(self) -> None:
         if self.quitting:
@@ -3550,10 +3594,8 @@ class App(QObject):
                                        self.settings.parts_later, {key: panel.size_text(key) for key in panel.cards})
             if ask.key and (note := panel.notes.get(ask.key)):        # 받지 못했다
                 ask = replace(ask, text=note, get="다시 받기")
-        before, now = self.window.ask.now.key, ask.key
-        self.window.ask.show_ask(ask)
-        if bool(before) != bool(now):
-            self.window.update_line.allow(not now)
+        self._ask = ask
+        self._one_line()
 
     def _get_parts(self) -> None:
         self.preferences.parts.start(self.window.ask.now.key)
@@ -3916,7 +3958,7 @@ class App(QObject):
         self._stats_busy = False
         if self.quitting:
             return
-        self.last_stats, self._stats_old = data if "error" not in data else {}, self._stats_again
+        self.last_stats, self._stats_old, self._counted = data if "error" not in data else {}, self._stats_again, True
         if not self._stats_again and data.get("left") is not None:       # 세는 사이에 작업이 끝났으면 옛 수다: 곧 다시 센다
             self.left_files = data["left"]
             self.folders.show_left(self.left_files)
@@ -3970,7 +4012,7 @@ class App(QObject):
             "running": running, "scope": bool(self.settings.folders or self.settings.extra_files), "code": bool(self.settings.code_folders),
             "nothing": self._nothing_chosen() and not self.settings_lost,
             "names_busy": self.name_job["state"] in ("running", "checking")}
-        self.window.jobs.show_doing(self._doing())
+        self._one_line()
         self.window._place_status()
         if self.preferences.isVisible():
             self.preferences.show_stats(self.last_stats, texts)

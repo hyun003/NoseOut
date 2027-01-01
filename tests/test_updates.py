@@ -494,6 +494,7 @@ def make_app(qt, tmp_path, monkeypatch, shop):  # noqa: F811
     made = []
     monkeypatch.setattr(services.SearchService, "start", lambda self: None)
     monkeypatch.setattr(updates, "ADDRESS", shop.url + "/latest")
+    monkeypatch.setattr(app, "QUIET_SECONDS", 0.0)
     monkeypatch.setattr(updates, "FIRST_MS", 10)
     monkeypatch.setattr(updates, "EVERY_MS", 10)
     monkeypatch.setattr(updates, "current_version", lambda: "0.2.0")
@@ -511,6 +512,8 @@ def make_app(qt, tmp_path, monkeypatch, shop):  # noqa: F811
         made.append(one)
         if start:
             one.start()
+            wait_for(lambda: one._counted and not one.index_active and one.name_job["state"] not in ("checking", "running"))
+            one._one_line()
         return one
 
     make.path = tmp_path / "home" / "settings.json"

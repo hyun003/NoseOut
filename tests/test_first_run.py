@@ -1,5 +1,6 @@
 """첫 실행: 폴더를 고르는 창과 그 바로 뒤의 검색 창. 가짜 폴더와 가짜 엔진만 쓴다."""
 
+import itertools
 import json
 import os
 import threading
@@ -43,6 +44,7 @@ def home(qt, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(services.SearchService, "start", lambda self: self.ready.emit("아직 읽은 파일이 없습니다."))
     monkeypatch.setattr(media, "usable", lambda: False)
     monkeypatch.setattr(app, "usable_ffmpeg", lambda: False)
+    monkeypatch.setattr(app, "QUIET_SECONDS", 0.0)
     made = []
 
     def launch(**options):
@@ -344,6 +346,8 @@ def test_old_settings_never_see_the_window(home):
     fill(home.places["문서"], 1)
     one = home()
     assert one.setup is None and one.settings.searches == start.EXAMPLES_UNTIL and one.settings.theme == "dark"
+    assert wait_for(lambda: one.window.update_line.isVisible())         # 한 번에 한 줄: 쓰던 사람에게는 새 버전을 먼저 묻는다
+    one.window.update_line.no.click()
     assert wait_for(lambda: "아직 읽지 않은 폴더가 1개" in one.window.jobs.text.text())
     one.window.jobs.button.click()                                # [이어서 읽기]
     assert wait_for(lambda: one.last_stats.get("ai", {}).get("done") == 1)
@@ -431,15 +435,81 @@ def test_losing_the_network_while_receiving_says_so_and_goes_on(asked, home, sho
     assert any(request[1].get("Range") for request in shop.asked)       # 이어 받았다
 
 
-def test_the_new_version_line_waits_for_the_parts_line(asked, home, shop):  # noqa: F811
+def test_the_new_version_line_waits_for_the_parts_line(asked, home, shop, monkeypatch):  # noqa: F811
     one = asked()
     row(one.setup, "사진").box.setChecked(True)
     one.setup.ok_button.click()
     assert wait_for(lambda: one.window.ask.isVisible())
-    told = []
-    one.window.update_line.allow = told.append
+    monkeypatch.setattr(one.updates, "question", lambda: True)
+    one.updates.changed.emit()
+    assert one.window.ask.isVisible() and one.window.update_line.isHidden() and one.settings.update_asks == 0
     one.window.ask.later.click()
-    assert one.window.ask.isHidden() and told == [True]
+    assert wait_for(lambda: one.window.update_line.isVisible()) and one.window.ask.isHidden() and one.settings.update_asks == 1
+
+
+@pytest.fixture
+def lines(home, monkeypatch):
+    """부품 줄, 새 버전 줄, 진행 줄, 남은 안내를 마음대로 켜고 끈다. 보이는 줄의 이름들을 준다."""
+    (home.base / "빈").mkdir(parents=True)
+    app.Settings(folders=[str(home.base / "빈")], update_check="off", watch=False).save(home.settings)
+    one = home()
+    window = one.window
+    window.show()
+    assert wait_for(lambda: one._counted and not one.index_active and one.name_job["state"] not in ("checking", "running"))
+    on = {"reading": False, "parts": False, "version": False, "left": False}
+    monkeypatch.setattr(one, "_doing", lambda: start.Doing("3개 중 1개를 읽었습니다", "pause") if on["reading"]
+                        else start.Doing("아직 다 읽지 않은 파일이 3개 있습니다", "read") if on["left"] else start.Doing())
+    monkeypatch.setattr(start, "parts_question", lambda *a: start.Ask("media", "영상이 3개 있습니다.") if on["parts"] else start.Ask())
+    monkeypatch.setattr(one.updates, "question", lambda: on["version"])
+    monkeypatch.setattr(one.updates, "news", lambda: None)
+
+    def seen(**change):
+        on.update(change)
+        one._ask_parts()
+        for _ in range(3):
+            QApplication.processEvents()
+        return [name for name, line in (("jobs", window.jobs), ("ask", window.ask), ("update", window.update_line)) if line.isVisible()]
+    seen.app = one
+    seen(**on)
+    return seen
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(("reading", "parts", "version"))))
+def test_only_one_line_is_shown_whatever_comes_first(lines, order):
+    """셋이 어떤 차례로 생겨도 하나만 보인다: 읽는 중, 부품, 새 버전의 차례로. 가려진 동안은 물은 것이 아니다."""
+    rank = {"reading": "jobs", "parts": "ask", "version": "update"}
+    there, counted = [], 0
+    for name in order:
+        there.append(name)
+        first = next(each for each in rank if each in there)
+        counted = counted or int(first == "version")
+        assert lines(**{name: True}) == [rank[first]] and lines.app.settings.update_asks == counted
+    assert lines(reading=False) == ["ask"] and lines(parts=False) == ["update"]           # 앞의 것이 사라지면 다음 것
+    assert lines.app.settings.update_asks == 1
+
+
+def test_what_is_left_over_waits_for_the_questions(lines):
+    """일이 끝난 뒤에 남은 안내는 치울 수 없다. 앞에 두면 답을 기다리는 줄이 나오지 못한다."""
+    assert lines(left=True) == ["jobs"]
+    assert lines(version=True) == ["update"] and lines(parts=True) == ["ask"] and lines(parts=False) == ["update"]
+    assert lines(version=False) == ["jobs"]
+
+
+def test_a_question_does_not_flash_between_two_jobs(lines, monkeypatch):
+    monkeypatch.setattr(app, "QUIET_SECONDS", 0.5)
+    assert lines(reading=True, version=True) == ["jobs"]
+    assert lines(reading=False) == [] and lines(reading=True) == ["jobs"] and lines.app.settings.update_asks == 0
+    assert lines(reading=False) == [] and wait_for(lambda: lines.app.window.update_line.isVisible(), 3)
+    assert lines.app.settings.update_asks == 1
+
+
+def test_the_query_gets_the_keys_when_a_line_goes_away(lines):
+    lines(parts=True)
+    window = lines.app.window
+    window.activateWindow()
+    window.ask.get.setFocus()
+    lines(reading=True)
+    assert window.focusWidget() is window.box
 
 
 # 빼고 되돌리기

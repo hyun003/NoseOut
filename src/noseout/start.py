@@ -52,6 +52,11 @@ class Doing:
     text: str = ""
     go: str = ""              # 단추 (GO의 열쇠). 비었으면 두지 않는다
 
+    @property
+    def going(self) -> bool:
+        """하고 있는(또는 잠시 멈춘) 일이다. 아니면 일이 끝난 뒤에 남은 안내다."""
+        return bool(self.text) and self.go not in ("status", "read")
+
 
 def reading(standing: pace.Standing | None, state: str, left: pace.Left, auto: bool = False) -> Doing:
     """지금 읽는 작업. `state`: running | paused."""
@@ -123,7 +128,13 @@ class AskLine(GoLine):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.later, self.source, self.get = later, source, get
         self.now = Ask()
+        self._allowed = True
         self.hide()
+
+    def allow(self, ok: bool) -> None:
+        """먼저 보일 것이 있으면 False."""
+        self._allowed = ok
+        self.setVisible(ok and bool(self.now.key))
 
     def show_ask(self, ask: Ask) -> None:
         if ask == self.now:
@@ -133,7 +144,7 @@ class AskLine(GoLine):
         for button, word in ((self.get, ask.get), (self.later, ask.later)):
             button.say(word)
             button.setVisible(bool(word))
-        self.setVisible(bool(ask.key))
+        self.allow(self._allowed)
 
 
 class EmptyView(QWidget):

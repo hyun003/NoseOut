@@ -123,3 +123,10 @@ def record():
     metrics: dict = {}
     yield metrics
     (RESULTS / "metrics.json").write_text(json.dumps(metrics, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def no_version_question(request, monkeypatch):
+    """검색 창 아래는 한 번에 한 줄이라, 새 버전을 알릴지 묻는 동안 남은 안내가 보이지 않는다. 그 물음을 보는 시험이 아니면 묻지 않는다."""
+    if request.module.__name__ not in ("test_updates", "test_first_run") and "noseout.updates" in sys.modules:
+        monkeypatch.setattr(sys.modules["noseout.updates"].Updates, "question", lambda self: False)

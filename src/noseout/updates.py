@@ -447,8 +447,13 @@ class UpdateLine(GoLine):
 
     def allow(self, ok: bool) -> None:
         """같은 자리에 먼저 보일 것이 있으면 False. 그동안은 묻지도 알리지도 않고, 물은 것으로 치지도 않는다."""
-        self._allowed = ok
-        self.refresh()
+        if ok != self._allowed:
+            self._allowed = ok
+            self.refresh()
+
+    def wants(self) -> bool:
+        """묻거나 알릴 것이 있다. 지금 보이는지와는 상관없다."""
+        return self.updates is not None and (self.updates.question() or bool(self.updates.news()))
 
     def refresh(self) -> None:
         if self.updates is None:
