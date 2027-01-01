@@ -1,5 +1,7 @@
 """문서·PDF·이미지에서 내용 꺼내기 (모델 없이)."""
 
+import time
+
 import pytest
 
 from noseout import extractors
@@ -132,12 +134,86 @@ def test_html_and_docx(test_data):
     assert "Web hosting (12 months)\t$480.00" in invoice   # 표도 읽는다
 
 
+@pytest.mark.parametrize("source", [
+    "<!DOCTYPE html><html><head><meta charset=utf-8><title>탭 제목</title><body><p>보이는 본문</p></body></html>",
+    "<!DOCTYPE html><meta charset=utf-8><style>p { color: 코드 }</style><p>보이는 본문",
+    "<head><title>탭 제목</title><link rel=stylesheet href=a.css><h1>보이는 본문</h1>",
+    "<html><head><title>탭 제목</title>보이는 본문</html>",
+    "<HTML><HEAD><TITLE>탭 제목</TITLE><STYLE>p { color: 코드 }</STYLE><BODY>보이는 본문",
+    "<head><script>if (a < b) document.write('<p>코드</p>')</script><p>보이는 본문</p><script>코드</script>",
+    "<head><noscript><p>코드</p></noscript><template><p>코드</p></template><p>보이는 본문</p>",
+    "<head><title>탭 제목</title></head><head><body>보이는 본문<style>코드</style>",
+    "<head><script src=a.js /></script><body>보이는 본문<script/>코드</script>",
+    "<head><script>코드</script></script><body>보이는 본문</style>",
+], ids=["no-end-head", "no-head", "flow-tag", "bare-text", "upper-case", "script", "noscript-template", "two-heads",
+        "self-closed-script", "stray-end-tags"])
+def test_html_body_is_found_without_the_optional_tags(tmp_path, source):
+    """</head>·<body>는 생략할 수 있다. 브라우저에 보이는 글만 나오고 탭 제목, script·style 안은 나오지 않는다."""
+    path = tmp_path / "a.html"
+    path.write_text(source, encoding="utf-8")
+    assert extractors.read_text(str(path)).split() == ["보이는", "본문"]
+
+
+def test_html_with_a_closed_head_reads_as_before(tmp_path):
+    path = tmp_path / "a.html"
+    path.write_text("<html><head><title>제목</title><style>코드</style></head><body><h1>하나</h1><p>둘 <b>셋</b></p>"
+                    "<script>코드</script><ul><li>넷</ul></body></html>", encoding="utf-8")
+    assert extractors.read_text(str(path)).split() == ["하나", "둘", "셋", "넷"]
+
+
+@pytest.mark.parametrize("source, text", [
+    ("<head><script/>숨김<script>foo</script></head><p>내용", "내용"),
+    ("<head><style/>숨김<style>bad</style></head><p>내용", "내용"),
+    ("<head><SCRIPT src='a>b.js' />숨김</script></head><p>내용", "내용"),
+    ("<body><p>앞<script src=a.js/>숨김 <p>숨김</p> 1<2 <script>foo</script><p>뒤", "앞 뒤"),
+    ("<head><template><template>속</template>숨김</template><p>본문", "본문"),
+    ("<head><template><template/>속</template>숨김</template><p>본문", "본문"),
+    ("<head><title/>숨김</title><p>본문", "본문"),
+    ("<head><template><template>속</head><body>본문", "본문"),                      # 닫지 않은 것이 본문까지 가리지 않는다
+    ("<head><template><body>가림</body></template></head><p>본문", "본문"),         # 그 안의 body는 본문이 아니다
+    ("<head><template></head><p>가림</p><script>코드</script></template><p>본문", "본문"),
+    ("<body><template>가림<script>코드</script></template>본문", "본문"),           # 본문에서도 보이지 않는다
+    ("<p>앞<template><p>가림<template>속</template>가림</template>뒤</template>끝", "앞 뒤 끝"),
+    ("<p>앞<template>닫지 않음<p>본문", "앞 닫지 않음 본문"),
+    ("<head><template><noscript>가림</template><p>본문", "본문"),
+    ("<head><template>가림", ""),
+    ("<head><noscript><template>가림</template>가림</noscript><p>본문", "본문"),
+    ("<div><template shadowrootmode=open><p>보임</p></template>본문</div>", "보임 본문"),
+    ("<head><script src='a.js'/><title>제목</title></head><p>본문", "본문"),       # 닫는 태그가 없으면 나머지를 버리지 않는다
+    ("<p>앞<script>x</script><script/>뒤", "앞 뒤"),
+    ("<p>앞<svg><style/><text>그림 속</text></svg>뒤<style>x</style>", "앞 그림 속 뒤"),       # SVG에서는 정말 닫힌 태그다
+])
+def test_html_reads_only_what_a_browser_shows(tmp_path, source, text):
+    page = tmp_path / "page.html"
+    page.write_text(source, encoding="utf-8")
+    assert extractors.read_text(str(page)).split() == text.split()
+
+
+@pytest.mark.parametrize("piece", ["<script/>", "<style/>가", "<template>", "<template/>", "</template>", "<svg>"])
+def test_broken_html_takes_linear_time(piece):
+    def seconds(count):
+        started = time.process_time()
+        extractors._html_text("<head>" + piece * count + "</script></style>")
+        return time.process_time() - started
+
+    seconds(100)
+    assert seconds(32_000) < 40 * max(seconds(2_000), 0.01)      # 16배 길어졌다
+
+
 def test_pdf_text_pages(test_data, tmp_path):
     pages, total, title = extractors.pdf_pages(str(test_data / "documents" / "lease_agreement.pdf"), tmp_path)
     assert total == 3 and title == "Residential Lease - 48 Maple Street"
     assert [p.number for p in pages] == [1, 2, 3]
     assert all(p.image_path is None for p in pages)
     assert "SECTION 7. PETS" in pages[1].text
+
+
+@pytest.mark.parametrize("text, own", [
+    ("지하 주차장 바닥을 3월에\n다시 칠합니다", "지하 주차장 바닥을 3월에\n다시 칠합니다"),
+    ("- 4 -", ""), ("", ""), ("목차", ""), ("1234 5678 90 11 12 13 14 15\n16 17 18", "")])
+def test_short_page_has_words_of_its_own(text, own):
+    """쪽 번호나 제목만으로는 글이 아니다. 머리글은 tests/test_pdf_pages.py에서 본다."""
+    assert extractors._own_text(extractors.Page(1, text, "page-1.png", ([], text.splitlines(), [])), {}) == own
 
 
 def test_pdf_scanned_page_is_rendered(test_data, tmp_path):

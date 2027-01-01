@@ -134,6 +134,12 @@ class Steps:
                 hit.path = os.path.join("d", f"{text} {what} {scope}.txt")
             self.window.show_results(request, text, hits)
 
+    def wait_is_over(self) -> None:
+        """새 답을 기다리며 이전 목록을 두는 시간(app.HOLD_MS)이 지났다."""
+        if self.window._hold.isActive():
+            self.window._hold.stop()
+            self.window._show_waiting()
+
     def analysis_ends(self) -> None:
         """분석이 끝나거나 엔진이 돌아오면 같은 말을 다시 보낸다."""
         self.window.engine_is_ready("준비됨")
@@ -160,7 +166,8 @@ class Steps:
     def state(self) -> str:
         """앞으로 일어날 일이 같으면 같은 글. 두 말은 서로 바꿔도 같고, 범위는 지금 것인지만 본다."""
         w = self.window
-        state = repr((w.box.text(), w.text, w._asked, w.debounce.isActive(), w.content_state, w._names_due, w._drawn, w.names_expanded,
+        state = repr((w.box.text(), w.text, w._asked, w.debounce.isActive(), w._hold.isActive(), w.content_state, w._names_due, w._drawn,
+                      w.names_expanded,
                       [hit.path for hit in w.hits], w._found_for, w._current_row(), w.touched, w.picked,
                       w.expanded and w.preview.hit and w.preview.hit.path, [hit.path for hit in w.name_hits + w.content_hits],
                       *([(request == w.request, text, scope) for request, text, scope in waiting] for waiting in (self.names, self.contents))))
@@ -170,10 +177,11 @@ class Steps:
 
 def test_whatever_the_order_only_files_found_for_the_words_on_screen_open(window, used):  # noqa: F811
     """일어날 수 있는 일을 다섯 번까지 가능한 모든 차례로 섞는다. 이미 본 상태에서는 더 가지 않는다."""
+    window._hold.setInterval(10**6)       # 이 시계도 저절로 울리지 않는다
     steps = Steps(window)
     steps.scope = 100        # 줄 번호와 헷갈리지 않는 수
     happenings = ["type", "typing_stops", "names_come", "content_comes", "analysis_ends", "names_refresh", "scope_changes", "engine_fails",
-                  "pick", "open"]
+                  "wait_is_over", "pick", "open"]
     seen, paths, kept = set(), [[]], 0
 
     def do(name: str) -> None:
@@ -187,7 +195,7 @@ def test_whatever_the_order_only_files_found_for_the_words_on_screen_open(window
         for file in used:
             assert file.startswith(window.box.text()) and file.endswith(f" {steps.scope}.txt"), (path, name, file)
             assert shown is None or os.path.basename(shown) == file, (path, name, file, shown)      # 미리보기에 보이는 것이 열린다
-        if picked and name in ("names_come", "content_comes", "analysis_ends", "names_refresh", "engine_fails", "open") \
+        if picked and name in ("names_come", "content_comes", "analysis_ends", "names_refresh", "engine_fails", "wait_is_over", "open") \
                 and picked.endswith(f" {steps.scope}.txt") and os.path.basename(picked).startswith(window.text) \
                 and (window.content_state != "error" or window.content_hits or " 내용" not in picked):
             # 같은 말로 다시 찾는 동안에는 어느 답이 먼저 와도 고른 줄과 미리보기가 남는다. 내용 검색이 실패했고 가진 결과도 없을 때

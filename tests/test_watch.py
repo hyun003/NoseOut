@@ -104,11 +104,12 @@ def test_targets_follow_the_same_rules_as_a_full_crawl(tmp_path, test_data):
     (root / "private" / "note.md").write_text("excluded note", encoding="utf-8")
     (root / "code").mkdir()
     (root / "code" / "package.json").write_text("{}", encoding="utf-8")
-    (root / "code" / "readme.md").write_text("project readme", encoding="utf-8")
+    (root / "code" / "dist").mkdir()
+    (root / "code" / "dist" / "readme.md").write_text("built readme", encoding="utf-8")
     (root / "node_modules").mkdir()
     (root / "node_modules" / "x.md").write_text("dependency", encoding="utf-8")
     (root / "id_rsa.txt").write_text("secret", encoding="utf-8")
-    targets = [root / "private" / "note.md", root / "code" / "readme.md", root / "node_modules" / "x.md",
+    targets = [root / "private" / "note.md", root / "code" / "dist" / "readme.md", root / "node_modules" / "x.md",
                root / "id_rsa.txt"]
     found, _ = crawler.crawl_targets([root], targets, exclusions=[root / "private"])
     full = crawler.crawl([root], exclusions=[root / "private"])

@@ -3,7 +3,8 @@
 import numpy as np
 import pytest
 
-from noseout.searcher import Searcher, meaning, strong_count
+from noseout import indexer, searcher
+from noseout.searcher import ENOUGH, ORDINARY, Searcher, meaning, ordinary, spread, strong_count
 from noseout.store import DIM, IndexStore
 
 
@@ -96,6 +97,55 @@ def test_search_by_meaning_keyword_and_kind(store):
 
     hits = s.search("beach", target, kinds={"doc"})
     assert all(h.kind == "doc" for h in hits)
+
+
+def near(query: np.ndarray, cosine: float, seed: int) -> np.ndarray:
+    """질문과의 코사인이 `cosine`인 벡터."""
+    other = unit(seed)
+    other -= (other @ query) * query
+    return cosine * query + np.sqrt(1 - cosine ** 2) * other / np.linalg.norm(other)
+
+
+@pytest.mark.parametrize("kind, modality", [("doc", "text"), ("image", "image"), ("audio", "audio")])
+@pytest.mark.parametrize("count", [1, 2, 3, 5, 10, 20])
+def test_a_few_files_are_found_by_meaning(store, count, kind, modality):
+    """색인한 것이 몇 개뿐이어도 맞는 파일이 나오고, 관계없는 검색어에는 아무것도 나오지 않는다."""
+    query, unrelated = unit(1000), unit(2000)
+    for n in range(count):
+        add(store, rf"D:\d\{n}", kind, [dict(kind="chunk", modality=modality, loc=1, vector=near(query, 0.3 if n == 0 else 0.0, n))])
+    few = Searcher(store)
+    assert [hit.path for hit in few.search("zzz", query)] == [r"D:\d\0"]
+    scores = few.matrix.astype(np.float32) @ unrelated
+    if np.ptp(scores) < 0.08:                # 우연히 하나가 두드러진 묶음은 전처럼 나올 수 있다
+        assert few.search("zzz", unrelated) == []
+
+
+def test_enough_files_are_scored_as_before(store, monkeypatch):
+    """구간이 ENOUGH개부터는 평범한 글을 쓰지 않는다: 점수와 순위가 전과 같다."""
+    query = unit(1000)
+    for n in range(ENOUGH):
+        add(store, rf"D:\d\{n}", "doc", [dict(kind="chunk", modality="text", loc=1, vector=near(query, 0.01 * (n % 12), n))])
+    whole = Searcher(store)
+    centered, mean, deviation = spread(whole._scores(query), whole.row_modality, whole.row_sets_scale)
+    assert np.array_equal(whole._meaning(query)[1], (centered - mean) / deviation)
+    monkeypatch.setattr(searcher, "ordinary", lambda: pytest.fail("쓰면 안 된다"))
+    assert whole.search("zzz", query) is not None
+
+
+def test_nothing_found_before_is_lost_with_a_few_files(store):
+    query = unit(1000)
+    for n in range(12):
+        add(store, rf"D:\d\{n}", "doc", [dict(kind="chunk", modality="text", loc=1, vector=near(query, 0.05 * (n % 5), n))])
+    few = Searcher(store)
+    centered, mean, deviation = spread(few._scores(query), few.row_modality, few.row_sets_scale)
+    assert (few._meaning(query)[1] >= (centered - mean) / deviation).all()
+
+
+def test_ordinary_vectors_belong_to_this_engine():
+    """엔진이나 모델을 바꾸면 scripts/make_ordinary.py로 다시 만들어야 한다."""
+    with np.load(ORDINARY) as saved:
+        assert str(saved["engine"]) == indexer.ENGINE
+    assert ordinary().shape == (ENOUGH, DIM) and np.allclose(np.linalg.norm(ordinary(), axis=1), 1, atol=1e-2)
 
 
 def test_strong_count():

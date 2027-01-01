@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import threading
 import zipfile
 from contextlib import contextmanager
@@ -16,7 +17,7 @@ from typing import BinaryIO, Callable, Iterator
 
 from PIL import Image, ImageOps
 
-from . import rules
+from . import rules, search_text
 
 try:
     import pillow_heif
@@ -30,6 +31,11 @@ CHUNK_OVERLAP = 200
 MAX_CHUNKS = 5000
 MAX_PAGES = 5000
 MIN_PAGE_TEXT = 200       # 이보다 글자가 적은 페이지는 그림으로 렌더링해 이미지 벡터를 만든다
+SHORT_PAGE_WORDS = 5      # 그런 쪽도 단어가 이만큼 있으면 글 벡터를 함께 만든다. 머리글과 바닥글의 단어는 세지 않는다
+EDGE = 0.15               # 머리글과 바닥글은 쪽의 맨 위나 맨 아래 이만큼(높이의 비율) 안에 있고
+NEARBY = 4                # 앞뒤 이만큼의 쪽에서 같은 자리에 되풀이된다 (홀수 쪽과 짝수 쪽이 따로인 책도 든다)
+REPEATED = 3              # 그 쪽까지 이만큼의 쪽에 있어야 되풀이다
+_DIGITS = re.compile(r"\d+")
 PAGE_TEXT_LIMIT = 4000    # 페이지 텍스트 임베딩에 쓰는 앞부분
 RENDER_PIXELS = 1400      # 렌더링한 페이지의 긴 변
 # 텍스트 파일은 앞부분만 읽는다. MAX_CHUNKS × CHUNK_SIZE(900만 자)를 덮는 크기라 결과는 같고, 수 GB짜리 덤프가
@@ -130,39 +136,94 @@ def _decode(raw: bytes, cut: bool = False) -> str:
 
 
 class _HTMLText(HTMLParser):
-    """본문 글자만 모은다. script·style·head 안은 건너뛴다. 앞에서부터 한 번 훑으므로 닫는 태그가 없는 큰 파일도
-    선형 시간이다 (전에 쓰던 정규식 `<script>.*?</script>`는 닫는 태그가 없으면 이차 시간이 걸렸다)."""
+    """본문 글자만 모은다. script·style·template·head 안은 건너뛴다. 앞에서부터 한 번 훑으므로 닫는 태그가 없는 큰 파일도
+    선형 시간이다 (전에 쓰던 정규식 `<script>.*?</script>`는 닫는 태그가 없으면 이차 시간이 걸렸다).
+    </head>는 생략할 수 있다(HTML 표준): 브라우저처럼 head에 올 수 없는 태그나 글자가 나오면 거기부터 본문이다."""
 
-    SKIP = {"script", "style", "head"}
+    SKIP = {"script", "style"}
+    IN_HEAD = {"title", "noscript", "template", *SKIP}                   # head 안에서 내용을 갖는 것. 그 내용은 보이지 않는다
+    HEAD = {"html", "head", "base", "link", "meta", *IN_HEAD}
     BREAK = {"p", "div", "li", "br", "tr", "h1", "h2", "h3", "h4", "h5", "h6"}
+    DRAWING = {"svg", "math"}                                            # 이 안에서만 `<style/>`가 정말 닫힌 태그다
 
-    def __init__(self):
+    def __init__(self, source: str):
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
-        self.skipping = 0
+        self.head = False
+        self.hidden: str | None = None         # 내용을 버리는 태그 안
+        # 열린 template마다 (그 앞까지의 parts 수, hidden): 닫힐 때 여기로 되돌린다. 닫지 않은 것이 나머지 본문을 모두 가리지는 않는다
+        self.templates: list[tuple[int, str | None]] = []
+        self.drawing = 0
+        last = {m[1].lower(): m.start() for m in _CLOSE.finditer(source)}
+        # 태그마다 마지막으로 닫는 자리 (getpos와 같은 줄 번호와 칸)
+        self.closes = {tag: (source.count("\n", 0, at) + 1, at - source.rfind("\n", 0, at) - 1) for tag, at in last.items()}
+        self.feed(source)
+        self.close()
+        if self.head:                          # 본문이 없다
+            self._end_head()
+
+    def handle_startendtag(self, tag, attrs):
+        """`<script/>`는 브라우저에서 닫힌 태그가 아니라 여는 태그다: 닫는 태그까지가 코드다. 뒤에 닫는 태그가 없으면 닫힌 것으로 본다
+        (브라우저와 달리 나머지 본문을 모두 버리지 않는다)."""
+        if tag in self.IN_HEAD and not self.drawing and self.getpos() < self.closes.get(tag, (0, 0)):
+            self.handle_starttag(tag, attrs)
+            if tag in self.SKIP:
+                self.set_cdata_mode(tag)
+        else:
+            super().handle_startendtag(tag, attrs)
 
     def handle_starttag(self, tag, attrs):
-        if tag in self.SKIP:
-            self.skipping += 1
+        if self.head and not self._in_template() and (tag == "body" or tag not in self.HEAD and not self.hidden):
+            self._end_head()
+        self.drawing += tag in self.DRAWING
+        if tag == "head":
+            self.head = True
+        elif tag == "template":
+            # shadowrootmode가 있으면 그 자리에 보이는 내용이다
+            self.templates.append((sys.maxsize if "shadowrootmode" in dict(attrs) else len(self.parts), self.hidden))
+        elif tag in (self.IN_HEAD if self.head else self.SKIP):
+            self.hidden = self.hidden or tag
         elif tag in self.BREAK:
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
-        if tag in self.SKIP:
-            self.skipping = max(0, self.skipping - 1)
+        if tag in self.DRAWING:
+            self.drawing = max(0, self.drawing - 1)
+        if tag == self.hidden:
+            self.hidden = None
+        elif tag == "template":
+            if self.templates:
+                start, self.hidden = self.templates.pop()
+                del self.parts[start:]
+        elif tag == "head" and not self._in_template():
+            self._end_head()
         elif tag in self.BREAK:
             self.parts.append("\n")
 
     def handle_data(self, data):
-        if not self.skipping:
+        if self.hidden:
+            return
+        if self.head and data.strip() and not self.templates:
+            self.head = False
+        if not self.head or self.templates:
             self.parts.append(data)
+
+    def _in_template(self) -> bool:
+        """뒤에서 닫히는 template 안인가."""
+        return bool(self.templates) and self.getpos() < self.closes.get("template", (0, 0))
+
+    def _end_head(self) -> None:
+        self.head, self.hidden = False, None
+        if self.templates:             # head 안에서 닫지 않은 것
+            del self.parts[self.templates[0][0]:]
+            self.templates.clear()
+
+
+_CLOSE = re.compile(r"</(script|style|title|noscript|template)\b", re.IGNORECASE)
 
 
 def _html_text(source: str) -> str:
-    parser = _HTMLText()
-    parser.feed(source)
-    parser.close()
-    return " ".join(parser.parts)
+    return " ".join(_HTMLText(source).parts)
 
 
 def _check_docx_size(file: BinaryIO) -> None:
@@ -239,12 +300,39 @@ class Page:
     number: int              # 1부터
     text: str
     image_path: str | None   # 글자가 적어 렌더링했을 때
+    parts: tuple[list[str], list[str], list[str]] = ((), (), ())     # 맨 위, 가운데, 맨 아래의 줄 (_parts)
+    # 렌더링한 쪽만:
+    pictured: bool = False   # 그림이 쪽의 절반을 넘는다: 글자가 있어도 그림 속 글자를 함께 읽는다
+    own: str = ""            # 글로도 찾을 글 (_own_text)
 
 
 def pdf_pages(source: str | BinaryIO, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
               cancelled: Callable[[], bool] = lambda: False) -> tuple[list[Page], int, str | None]:
-    """페이지 `start`..`stop`(0부터, stop 미포함)의 (페이지들, 전체 페이지 수, 문서 제목). 긴 PDF는 나눠 읽는다.
-    `cancelled`가 참이면 다음 쪽 앞에서 Stopped."""
+    """페이지 `start`..`stop`(0부터, stop 미포함)의 (페이지들, 전체 페이지 수, 문서 제목). 긴 PDF는 나눠 읽는다. 어떻게 나누어도
+    같은 결과가 되게, 머리글을 가릴 때는 앞뒤의 쪽도 본다. `cancelled`가 참이면 다음 쪽 앞에서 Stopped."""
+    with _open_pdf(source) as pdf:
+        with PDFIUM:
+            total = len(pdf)
+            title = (pdf.get_metadata_dict().get("Title") or "").strip() or None
+        stop = min(total, stop, MAX_PAGES)
+        pages = []
+        for index in range(start, stop):
+            if cancelled():
+                raise Stopped
+            with PDFIUM, _page(pdf, index) as page:
+                pages.append(_read_page(page, index, render_to))
+        short = [page for page in pages if page.image_path is not None and page.text]
+        if short:
+            parts = {page.number: page.parts for page in pages}
+            for index in (*range(max(0, start - NEARBY), start), *range(stop, min(total, stop + NEARBY))):
+                parts[index + 1] = _parts_at(pdf, index)
+            for page in short:
+                page.own = _own_text(page, parts)
+        return pages, total, title
+
+
+@contextmanager
+def _open_pdf(source: str | BinaryIO) -> Iterator:
     import pypdfium2 as pdfium
 
     try:
@@ -253,16 +341,7 @@ def pdf_pages(source: str | BinaryIO, render_to: Path, start: int = 0, stop: int
     except pdfium.PdfiumError as error:
         raise ExtractError(f"unreadable pdf: {error}") from None
     try:
-        with PDFIUM:
-            total = len(pdf)
-            title = (pdf.get_metadata_dict().get("Title") or "").strip() or None
-        pages = []
-        for index in range(start, min(total, stop, MAX_PAGES)):
-            if cancelled():
-                raise Stopped
-            with PDFIUM:
-                pages.append(_read_page(pdf, index, render_to))
-        return pages, total, title
+        yield pdf
     except pdfium.PdfiumError as error:
         # 문서는 열렸지만 페이지가 깨진 경우: 이 파일만 실패로 두고 나머지 파일은 계속 (sync 전체를 멈추지 않게)
         raise ExtractError(f"unreadable pdf page: {error}") from None
@@ -271,23 +350,107 @@ def pdf_pages(source: str | BinaryIO, render_to: Path, start: int = 0, stop: int
             pdf.close()
 
 
-def _read_page(pdf, index: int, render_to: Path) -> Page:
+@contextmanager
+def _page(pdf, index: int) -> Iterator:
     page = pdf[index]
     try:
-        textpage = page.get_textpage()
-        text = textpage.get_text_bounded().replace("\r\n", "\n").strip()
-        textpage.close()
-        image_path = None
-        if len(text) < MIN_PAGE_TEXT:
-            width, height = page.get_size()
-            bitmap = page.render(scale=RENDER_PIXELS / max(width, height))
-            render_to.mkdir(parents=True, exist_ok=True)
-            image_path = str(render_to / f"page-{index + 1}.png")
-            bitmap.to_pil().convert("RGB").save(image_path)
-            bitmap.close()
-        return Page(index + 1, text, image_path)
+        yield page
     finally:
         page.close()
+
+
+def _read_page(page, index: int, render_to: Path) -> Page:
+    with _letters(page) as letters:
+        found = Page(index + 1, letters.get_text_bounded().replace("\r\n", "\n").strip(), None, _parts(page, letters))
+    if len(found.text) < MIN_PAGE_TEXT:
+        width, height = page.get_size()
+        bitmap = page.render(scale=RENDER_PIXELS / max(width, height))
+        render_to.mkdir(parents=True, exist_ok=True)
+        found.image_path = str(render_to / f"page-{index + 1}.png")
+        bitmap.to_pil().convert("RGB").save(found.image_path)
+        bitmap.close()
+        found.pictured = _pictured(page)
+    return found
+
+
+@contextmanager
+def _letters(page) -> Iterator:
+    textpage = page.get_textpage()
+    try:
+        yield textpage
+    finally:
+        textpage.close()
+
+
+def _parts(page, letters) -> tuple[list[str], list[str], list[str]]:
+    """쪽의 맨 위 EDGE 안, 가운데, 맨 아래 EDGE 안의 줄들. 쪽을 돌려서 보이는 PDF는 보이는 대로의 위아래다."""
+    left, bottom, right, top = page.get_bbox()
+    turned = page.get_rotation() % 180 != 0
+    low, high = (left, right) if turned else (bottom, top)
+    edge = EDGE * (high - low)
+    lines = [(box[0], box[2]) if turned else (box[1], box[3]) for box in map(letters.get_rect, range(letters.count_rects()))]
+
+    def between(at: float) -> float:
+        """`at`에서 가장 가까운, 줄을 자르지 않는 자리. 걸친 줄은 가운데가 있는 쪽의 것이다."""
+        across = [line for line in lines if line[0] < at < line[1] and line[1] - line[0] < edge]
+        start, end = min((line[0] for line in across), default=at), max((line[1] for line in across), default=at)
+        return start if at < (start + end) / 2 else end
+
+    places = low, between(low + edge), between(high - edge), high
+    found = []
+    for start, end in zip(places, places[1:]):
+        text = letters.get_text_bounded(*((start, bottom, end, top) if turned else (left, start, right, end)))
+        found.append([" ".join(line.split()) for line in text.splitlines() if line.strip()])
+    return tuple(found if page.get_rotation() in (90, 180) else found[::-1])
+
+
+def _parts_at(pdf, index: int) -> tuple[list[str], list[str], list[str]]:
+    """앞뒤 쪽의 _parts. 그 쪽이 깨졌어도 읽는 쪽은 그대로 읽는다."""
+    import pypdfium2 as pdfium
+
+    try:
+        with PDFIUM, _page(pdf, index) as page, _letters(page) as letters:
+            return _parts(page, letters)
+    except pdfium.PdfiumError:
+        return [], [], []
+
+
+def _own_text(page: Page, parts: dict[int, tuple[list[str], list[str], list[str]]]) -> str:
+    """글자가 적어 그림으로 읽는 쪽에서 뜻으로도 찾을 글. 머리글과 바닥글을 빼고도 단어가 SHORT_PAGE_WORDS개는 있어야 한다: 쪽 번호나
+    머리글만인 쪽의 벡터는 아무 질문에나 걸린다."""
+    near = [number for number in range(page.number - NEARBY, page.number + NEARBY + 1) if number in parts]
+
+    def repeated(line: str, place: int) -> bool:
+        return sum(any(_same_line(line, other, number - page.number) for other in parts[number][place]) for number in near) >= REPEATED
+
+    text = "\n".join(line for place in range(3) for line in page.parts[place] if place == 1 or not repeated(line, place))
+    return text if sum(any(ch.isalpha() for ch in word) for word in search_text.words(text)) >= SHORT_PAGE_WORDS else ""
+
+
+def _same_line(line: str, other: str, ahead: int) -> bool:
+    """`ahead`쪽 뒤의 줄과 같은가. 숫자는 쪽 번호처럼 그만큼 커진 것만 달라도 된다: 금액이나 수량이 다른 줄은 다른 줄이다."""
+    return line == other or _DIGITS.split(line) == _DIGITS.split(other) and all(
+        a == b or len(a) < 7 and len(b) < 7 and int(b) - int(a) == ahead
+        for a, b in zip(_DIGITS.findall(line), _DIGITS.findall(other)))
+
+
+def _pictured(page) -> bool:
+    """그림이 쪽의 절반을 넘는가. 스캔은 조각으로 나뉘기도 해서 넓이를 더한다."""
+    import pypdfium2 as pdfium
+
+    left, bottom, right, top = page.get_bbox()
+    covered = 0.0
+    try:
+        for part in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
+            size = 1.0
+            while part is not None:         # 묶음(Form XObject) 안의 그림은 묶음의 크기까지 곱한다
+                shape = part.get_matrix()
+                size *= abs(shape.a * shape.d - shape.b * shape.c)
+                part = part.container
+            covered += size
+    except pdfium.PdfiumError:
+        return False                        # 그림의 자리를 읽지 못해도 쪽은 읽는다
+    return covered > (right - left) * (top - bottom) / 2
 
 
 # 이미지
