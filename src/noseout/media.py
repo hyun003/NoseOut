@@ -329,19 +329,6 @@ def keyframes(path: str, folder: Path, interval: float = FRAME_INTERVAL,
     return frames, duration, has_audio
 
 
-def one_frame(path: str, folder: Path, should_stop: Callable[[], bool] = _never) -> str | None:
-    """keyframes의 첫 장면 하나만. 영상이 없으면 None."""
-    duration, _, has_video = probe(path, should_stop)
-    if duration <= 0 or not has_video:
-        return None
-    frame = folder / f"frame-{uuid.uuid4().hex}.jpg"
-    scale = f"scale={FRAME_PIXELS}:{FRAME_PIXELS}:force_original_aspect_ratio=decrease"
-    with _Tool([_tool("ffmpeg"), "-v", "error", "-nostdin", "-ss", str(min(0.5, duration / 2)), "-i", path, "-an", "-vf", scale,
-                "-frames:v", "1", "-q:v", "3", str(frame)], STALL_SECONDS, should_stop, stdout=subprocess.DEVNULL) as tool:
-        code = tool.finish()
-    return str(frame) if code == 0 and frame.exists() else None
-
-
 def average_hash(path: Path) -> int:
     """8×8 평균 해시: 칸의 회색값이 전체 평균보다 밝으면 1 (원본 RGBImage.averageHash)."""
     with Image.open(path) as image:

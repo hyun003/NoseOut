@@ -379,6 +379,20 @@ def test_watch_service_follows_scope_changes(qt, tmp_path):
     svc.shutdown()
 
 
+def test_nothing_is_watched_again_after_shutdown(qt, tmp_path):
+    """앱을 끄는 중에는 먼저 시작한 일의 결과가 늦게 올 수 있다. 이미 끝낸 감시를 다시 띄우면 안 된다."""
+    a, b = (tmp_path / "a").resolve(), (tmp_path / "b").resolve()
+    a.mkdir(), b.mkdir()
+    late = {"usn": lambda s: s.set_usn_roots([str(b)]), "scope": lambda s: s.set_scope([str(a), str(b)], [], [str(b)]),
+            "enabled": lambda s: s.set_enabled(True)}
+    for name, result in late.items():
+        svc, _ = service(tmp_path, [a])
+        assert len(svc.watchers) == len(FakeWatcher.made) == 1
+        svc.shutdown()
+        result(svc)
+        assert not svc.watchers and len(FakeWatcher.made) == 1, name
+
+
 # IndexService.run_changes
 
 
@@ -449,6 +463,19 @@ def watched_app(qt, tmp_path, test_data, monkeypatch):
     yield make, root, base
     for application in made:
         application.quit()
+
+
+def test_late_name_result_while_quitting_does_not_start_watching(watched_app, monkeypatch):
+    """끄기를 시작해 감시를 끝낸 뒤, 진행 중이던 이름 등록의 결과가 도착한다."""
+    make, root, base = watched_app
+    application = make()
+    assert application.watch.watchers
+    stop = application.indexing.request_stop
+    monkeypatch.setattr(application.indexing, "request_stop", lambda: (stop(), application._name_method_state(
+        {"method": "auto", "roots": {}, "usn_roots": [str(root)]})))
+    application.quit()
+    assert application.watch.usn_roots and not application.watch.watchers
+    assert not [t for t in threading.enumerate() if t.name.startswith("watch:")]
 
 
 def test_app_reflects_changes_automatically(watched_app):
