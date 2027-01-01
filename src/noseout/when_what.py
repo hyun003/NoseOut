@@ -5,6 +5,7 @@
 - 날짜는 맨 끝이 파일을 가리킬 때만이다: 종류, "파일", 문서 이름("계약서", "회의록"). "지난달"처럼 오늘에서 세는 날짜뿐이어도 된다.
 - 날짜 바로 뒤가 "의", "대비", "부터"처럼 뜻을 바꾸는 말이면 날짜가 아니라 내용이다: "3월의 눈", "작년 대비 매출".
 - 날짜 없이 종류만으로 좁히는 것은 형식의 이름(PDF, 엑셀)이거나 "사진 파일", "이미지만"처럼 분명히 쓴 때뿐이다.
+- 계절은 해나 "지난", "이번", "올"이 앞에 있고 낱말이 거기서 끝날 때만이다: "작년 여름 사진", "지난겨울 영상". "여름휴가 계획서", "겨울왕국"은 내용이다.
 어느 날짜인지는 바로 뒤나 맨 끝 바로 앞의 동사가 정한다: 받은·만든(만들어진 날), 찍은(촬영 날짜), 나머지는 고친 날.
 
 달력은 이 컴퓨터의 시간대를 따르고 한 주는 월요일부터다. 범위는 [start, end)인 시각(초)이다."""
@@ -112,10 +113,12 @@ def _amount_words(name: str) -> str:
 
 
 RECENT_DAYS = 30                    # "최근"
+SEASONS = {"봄": 3, "여름": 6, "가을": 9, "겨울": 12}      # 시작하는 달. 석 달씩이고 겨울은 다음 해 2월까지다
+_SEASON = "|".join(SEASONS)
 YEARS = range(1980, 2201)           # 파일에 적힐 만한 해. 이 밖의 날짜("60년 전", "최근 100년")는 알아듣지 않는다
 # 날짜 바로 뒤에 오면 그 날짜의 파일이 아니라 내용을 말하는 것이거나, 우리가 모르는 범위다
-_CHANGES = re.compile(r"\s*(?:[~\-]|(?:대비|기준|부터|까지|이후|이전|이래|이내|전|후|뒤|안|안에|중|동안|내내|쯤|경|무렵|즈음|초|말|초순|중순|하순|중반|후반|상반기|하반기"
-                      r"|봄|여름|가을|겨울|주말|첫|첫째|둘째|셋째|넷째|다섯째|마지막)(?:에|에는|의)?(?!\S))")
+_CHANGES = re.compile(rf"\s*(?:[~\-]|(?:대비|기준|부터|까지|이후|이전|이래|이내|전|후|뒤|안|안에|중|동안|내내|쯤|경|무렵|즈음|초|말|초순|중순|하순|중반|후반|상반기|하반기"
+                      rf"|(?:{_SEASON})철?(?:부터|까지|이후|이전|전|후|초|말|쯤|경|무렵)?|주말|첫|첫째|둘째|셋째|넷째|다섯째|마지막)(?:에|에는|의)?(?!\S))")
 # 알아들은 날짜 밖에 날짜가 또 있으면 어느 것인지 알 수 없다
 _OTHER = re.compile(r"오늘|어제|그제|그저께|내일|모레|작년|올해|내년|지난\s*[주달해]|이번\s*[주달]|저번\s*[주달]|다음\s*[주달해]"
                     r"|매[일주달월년](?![가-힣])|(?<!\S)(?:다음|오는)(?!\S)|\d\s*[년월일](?!차)")
@@ -134,7 +137,8 @@ _DATE = re.compile(rf"""(?<!\S)(?P<date>
     | (?:최근|지난)\s*{_amount_words("last")}(?:\s*(?:간|동안))?
     | (?P<week>이번|지난|저번)\s*주(?:\s*(?P<weekday>[월화수목금토일])요일)?
     | (?P<month>이번|지난|저번)\s*달(?:\s*(?P<monthday>\d{{1,2}})\s*일)?
-    | (?P<year>재작년|작년|지난\s*해|올해|\d{{4}}\s*년)(?:\s*(?P<ymonth>\d{{1,2}})\s*월(?:\s*(?P<yday>\d{{1,2}})\s*일)?)?
+    | (?P<year>재작년|작년|지난\s*해|올해|\d{{4}}\s*년)(?:\s*(?P<ymonth>\d{{1,2}})\s*월(?:\s*(?P<yday>\d{{1,2}})\s*일)?|\s*(?P<yseason>{_SEASON})철?)?
+    | (?P<which>이번|지난|저번|올)\s*(?P<season>{_SEASON})철?
     | (?P<past>지난\s*)?(?P<bare>\d{{1,2}})\s*월(?:\s*(?P<bareday>\d{{1,2}})\s*일)?
     | (?P<day>오늘|어제|어저께|그제|그저께)
     | (?P<recent>최근)
@@ -326,9 +330,16 @@ def _span(found: re.Match, today: date) -> tuple[date, date] | None:
             year = int(re.match(r"\d+", word)[0]) if word[0].isdigit() else today.year - {"올해": 0, "재작년": 2}.get(word, 1)
             if year not in YEARS:
                 return None
+            if found["yseason"]:
+                return _season(year, found["yseason"]) if word != "올해" else _this_season(found["yseason"], today)
             if not found["ymonth"]:
                 return _whole(date(year, 1, 1), "year")
             return _in_month(year, int(found["ymonth"]), found["yday"])
+        if found["season"]:
+            if found["which"] in ("이번", "올"):
+                return _this_season(found["season"], today)
+            return next(span for year in (today.year, today.year - 1, today.year - 2)        # 이미 끝난 것 가운데 가장 가까운 것
+                        if (span := _season(year, found["season"]))[1] <= today)
         if found["bare"]:
             return _latest(found, today)
         if found["day"]:
@@ -340,6 +351,18 @@ def _span(found: re.Match, today: date) -> tuple[date, date] | None:
 
 def _in_month(year: int, month: int, day: str | None) -> tuple[date, date]:
     return _whole(date(year, month, int(day)), "day") if day else _month(year, month)
+
+
+def _season(year: int, name: str) -> tuple[date, date]:
+    """그해에 시작한 계절: 2025년 겨울은 2025년 12월부터 2026년 2월까지다."""
+    first = date(year, SEASONS[name], 1)
+    return first, _shift(first, 3)
+
+
+def _this_season(name: str, today: date) -> tuple[date, date]:
+    """올해의 계절. 겨울은 지금이거나 바로 앞에 지나간 것이다: 1월에 말하는 "올겨울"은 작년 12월에 시작했다."""
+    span = _season(today.year, name)
+    return span if name != "겨울" or span[0] <= today else _season(today.year - 1, name)
 
 
 def _latest(found: re.Match, today: date) -> tuple[date, date] | None:
@@ -360,18 +383,19 @@ def _latest(found: re.Match, today: date) -> tuple[date, date] | None:
 def _spoken(said: str, found: re.Match, span: tuple[date, date], today: date) -> str:
     """ "지난달(12월 1~31일)". 해를 말하지 않은 "3월"과 오래된 날짜에는 해를 함께 적는다."""
     first, last = span[0], span[1] - timedelta(1)
-    if found["year"] and found["year"][0].isdigit():
+    season = found["season"] or found["yseason"]
+    if found["year"] and found["year"][0].isdigit() and not season:
         return said
     if (first, last) == (date(first.year, 1, 1), date(first.year, 12, 31)):
         return f"{said}({first.year}년)"
     if found["recent"]:
         said = f"최근 {RECENT_DAYS}일"
-    year = f"{first.year}년 " if found["bare"] or found["year"] or (today - first).days > 183 else ""
+    year = f"{first.year}년 " if season or found["bare"] or found["year"] or (today - first).days > 183 else ""
     text = f"{year}{first.month}월 {first.day}"
     if first == last:
         text += "일"
     elif (first.year, first.month) == (last.year, last.month):
         text += f"~{last.day}일"
     else:
-        text += f"일~{last.month}월 {last.day}일"
+        text += f"일~{f'{last.year}년 ' if season and last.year != first.year else ''}{last.month}월 {last.day}일"
     return f"{said}({text})"
