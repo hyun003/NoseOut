@@ -12,6 +12,7 @@ import hashlib
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,12 +33,8 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def compiler(cache: Path) -> Path:
-    """고정한 Inno Setup의 ISCC.exe. 없으면 받아 해시를 확인하고 cache 안에만 푼다(레지스트리·시작 메뉴는 바꾸지 않음)."""
-    folder = cache / f"innosetup-{INNO_VERSION}"
-    iscc = folder / "ISCC.exe"
-    if iscc.is_file():
-        return iscc
+def compiler(cache: Path, folder: Path) -> Path:
+    """고정한 Inno Setup의 ISCC.exe. cache에 받아 둔 파일의 해시를 확인하고 folder에 새로 푼다(레지스트리·시작 메뉴는 바꾸지 않음)."""
     cache.mkdir(parents=True, exist_ok=True)
     setup = cache / INNO_URL.rsplit("/", 1)[1]
     if not setup.is_file() or setup.stat().st_size != INNO_BYTES or sha256(setup) != INNO_SHA256:
@@ -52,9 +49,9 @@ def compiler(cache: Path) -> Path:
         partial.replace(setup)
     subprocess.run([str(setup), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/PORTABLE=1",
                     f"/DIR={folder}"], check=True)
-    if not iscc.is_file():
+    if not (folder / "ISCC.exe").is_file():
         raise SystemExit("Inno Setup을 풀었지만 ISCC.exe가 없습니다.")
-    return iscc
+    return folder / "ISCC.exe"
 
 
 def check_bundle(bundle: Path) -> None:
@@ -95,14 +92,16 @@ def main() -> int:
     if target.exists():
         raise SystemExit(f"이미 있습니다. 옮기거나 지운 뒤 다시 실행하세요: {target}")
     output.mkdir(parents=True, exist_ok=True)
-    iscc = compiler(ROOT / ".tmp" / "tools")
     bundle = args.bundle.resolve() if args.bundle else output / "NoseOut"
     if not args.bundle:
         subprocess.run([sys.executable, str(ROOT / "scripts" / "build_exe.py"), "--public-candidate", "--output", str(output)],
                        check=True)
     check_bundle(bundle)
     icon = build_exe.make_icon(ROOT / ".tmp" / "installer-icon")
-    compile_installer(iscc, bundle, output, target.stem, icon, build_exe.VERSION)
+    tools = ROOT / ".tmp" / "tools"
+    tools.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=tools) as folder:
+        compile_installer(compiler(tools, Path(folder) / "inno"), bundle, output, target.stem, icon, build_exe.VERSION)
     installed = sum(p.stat().st_size for p in bundle.rglob("*") if p.is_file())
     print(f"설치 파일: {target}\n받는 크기: {target.stat().st_size:,}바이트\n설치 뒤 크기: {installed:,}바이트\nSHA-256: {sha256(target)}")
     return 0

@@ -197,6 +197,8 @@ procedure GetPointer(var Value: INT_PTR; Source: INT_PTR; Size: SIZE_T);
 external 'RtlMoveMemory@kernel32.dll stdcall';
 function PutText(Target: INT_PTR; Source: String): INT_PTR;
 external 'lstrcpyW@kernel32.dll stdcall';
+function GetText(Target: String; Source: INT_PTR; Count: Integer): INT_PTR;
+external 'lstrcpynW@kernel32.dll stdcall';
 
 function EnumProcesses(Ids: INT_PTR; Bytes: DWORD; var Used: DWORD): BOOL;
 external 'K32EnumProcesses@kernel32.dll stdcall';
@@ -1375,11 +1377,43 @@ begin
   end;
 end;
 
+// 파일 속성의 제품 이름
+function ProductName(const FileName: String): String;
+var
+  Info, Value: INT_PTR;
+  Ignored, Language: DWORD;
+  Size: UINT;
+  Table: String;
+begin
+  Result := '';
+  Size := GetFileVersionInfoSize(FileName, Ignored);
+  Info := LocalAlloc($40, Size + 2);
+  try
+    if GetFileVersionInfo(FileName, 0, Size, Info) then
+      if VerQueryValue(Info, '\VarFileInfo\Translation', Value, Size) then begin
+        GetDWORD(Language, Value, 4);
+        Table := Format('\StringFileInfo\%.4x%.4x\', [Integer(Language and $FFFF), Integer(Language shr 16)]);
+        if VerQueryValue(Info, Table + 'ProductName', Value, Size) then begin
+          SetLength(Result, Size);
+          GetText(Result, Value, Size);
+          Result := Copy(Result, 1, Size - 1);
+        end;
+      end;
+  finally
+    LocalFree(Info);
+  end;
+end;
+
+// Microsoft가 서명한 14.44 이상의 Visual C++ 재배포 패키지인가. 이름은 "Microsoft Visual C++ v14 Redistributable (x64) - 14.50.35719" 모양이다.
 function RuntimeFileTrusted(const FileName: String): Boolean;
 var
   Major, Minor: Cardinal;
+  Product: String;
 begin
-  Result := SignedByMicrosoft(FileName) and GetVersionNumbers(FileName, Major, Minor) and (Major >= (14 shl 16) or 44);
+  Product := ProductName(FileName);
+  Log('제품 이름: ' + Product);
+  Result := SignedByMicrosoft(FileName) and GetVersionNumbers(FileName, Major, Minor) and (Major >= (14 shl 16) or 44) and
+    (Pos('Microsoft Visual C++ ', Product) = 1) and (Pos('Redistributable (x64)', Product) > 0);
 end;
 
 function InstallRuntime: Integer;
@@ -1467,7 +1501,7 @@ begin
       end;
       rtUntrusted: begin
         Title := '받은 런타임 파일을 확인하지 못했습니다';
-        Text := Text + 'Microsoft가 서명한 14.44 이상의 파일이 아니어서 실행하지 않고 지웠습니다. ' +
+        Text := Text + 'Microsoft가 서명한 14.44 이상의 Visual C++ 런타임이 아니어서 실행하지 않고 지웠습니다. ' +
           '회사나 학교 네트워크라면 다른 네트워크에서 [다시 시도]를 누르세요.';
       end;
       rtDeclined: begin
