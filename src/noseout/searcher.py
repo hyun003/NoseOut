@@ -460,7 +460,7 @@ class Searcher:
                 if doubt[w] not in nouns:
                     ways[i] += [(" OR ".join(f'"{w}{particle}"' for particle in ("", *KO_PARTICLES)), BARE), (f'"{w}"*', LONGER)]
         if pats:
-            query = " OR ".join(pattern for way in ways for pattern, _ in way)
+            query = " OR ".join(pattern for way in ways for pattern, share in way if share != BARE)      # 홀로 쓰인 꼴은 LONGER가 덮는다
             # 파일마다 가장 잘 맞는 구간 하나로 순위를 매긴다. 구간 단위로 상위 N개를 자르면 페이지가 많은 PDF 하나가
             # 자리를 다 차지해 다른 파일이 후보에서 빠진다(Codex 검토). 종류 필터도 자르기 전에 SQL에서 건다.
             kind_filter, params = "", [query]

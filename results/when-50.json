@@ -454,7 +454,7 @@
  "after": {
   "range_right": "29/30",
   "content_right": "20/20",
-  "indexed": 50,
+  "indexed": 6,
   "range": [
    {
     "q": "지난달 PDF",
@@ -807,7 +807,7 @@
     "right": true,
     "rank": 1,
     "read_as": "",
-    "n": 3
+    "n": 2
    },
    {
     "q": "최근 연구 동향",

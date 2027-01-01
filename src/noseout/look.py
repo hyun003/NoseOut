@@ -99,7 +99,7 @@ def sheet(look: Look) -> str:
     selection-color: {look.chosen_ink}; }}
 #page #sub {{ color: {look.sub}; }}
 #page #top, #page #notice {{ border-bottom: 1px solid {look.edge}; }}
-#page #tools, #page #when, #page #jobs {{ border-bottom: 1px solid {look.line}; }}
+#page #tools, #page #jobs {{ border-bottom: 1px solid {look.line}; }}
 #page #jobs {{ border-bottom: 0; border-top: 1px solid {look.line}; }}
 #page #foot {{ border-top: 1px solid {look.edge}; }}
 #page #top QLabel, #page #tools QLabel, #page #when QLabel {{ border: 0; }}

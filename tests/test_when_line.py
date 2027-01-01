@@ -104,7 +104,7 @@ def test_only_a_date_and_a_kind_lists_the_files_without_the_engine(window):
     assert window.sent and not window.asked and window.status.text() == "찾는 중…"
     window.show_name_results(window.request, "지난달 PDF", [name_hit(r"C:\d\지난달 pdf.txt"), listed_hit(r"C:\d\나.pdf", "2026-12-30"),
                                                          listed_hit(r"C:\d\가.pdf", "2025-12-03")])
-    assert groups(window) == ["이름 일치 · 1개", "지난달(12월 1~31일) · PDF · 새것부터 2개"]
+    assert groups(window) == ["이름 일치 · 1개", "날짜와 종류가 맞음 · 2개"]
     assert [row[2] for row in rows(window)] == ["", when_line.day(window.hits[1].date), "2025년 12월 3일"]
     assert "해당하는 파일 2개" in window.status.text() and window.words == []
 
@@ -113,7 +113,7 @@ def test_nothing_found_says_how_to_turn_it_off(window):
     type_in(window, "지난달 PDF")
     window.set_dating(True)
     window.show_name_results(window.request, "지난달 PDF", [])
-    assert "지난달(12월 1~31일) · PDF" in window.status.text() and "끄기" in window.status.text()
+    assert window.status.text().startswith("일치하는 파일 없음") and "끄기" in window.status.text()
     assert "아직 일부" in window.status.text()          # 이름 목록의 날짜를 채우는 중
     window.set_dating(False)
     window._render(window.text)

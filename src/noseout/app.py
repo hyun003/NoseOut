@@ -1210,8 +1210,8 @@ class SearchWindow(QWidget):
             if named:
                 self.list.add(Row(f"이름 일치 · {named}개"), HEAD)
             for at, hit in enumerate(names_shown):
-                if at == len(names_shown) - listed:
-                    self.list.add(Row(f"{reading.label} · 새것부터 {listed}개" if reading else f"새것부터 {listed}개"), HEAD)
+                if named and at == len(names_shown) - listed:       # 이것뿐이면 제목 줄 없이 바로 보인다
+                    self.list.add(Row(f"날짜와 종류가 맞음 · {listed}개"), HEAD)
                 add(hit)
             if hidden:
                 self.nav.append(self.list.add(Row(f"이름 일치 {hidden}개 더 보기 (Enter)"), MORE))
@@ -1239,7 +1239,7 @@ class SearchWindow(QWidget):
             if self.content_state == "done":
                 self.status.setText("찾은 코드가 없습니다. 코드 폴더를 추가하고 색인했는지 확인하세요.")
         elif listed:
-            more = f"새것부터 {listed}개만 보입니다" if listed >= narrowing.LISTED else f"해당하는 파일 {listed}개"
+            more = f"해당하는 파일을 새것부터 {listed}개만 보입니다" if listed >= narrowing.LISTED else f"해당하는 파일 {listed}개, 새것부터"
             self.status.setText(" · ".join(t for t in (f"이름 일치 {named}개" if named else "", more, self.when.partial()) if t))
         elif name_count:
             tail = {"waiting": "내용은 찾는 중…" if self.engine_ready else "내용은 검색 엔진 준비 중",
