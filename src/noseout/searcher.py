@@ -12,9 +12,11 @@ CODE_WORD_WEIGHT, 결과마다 열 줄(focus)과 코드 문맥을 정한다. 일
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 
@@ -28,6 +30,10 @@ WORD_WEIGHT = 2.0
 # 코드의 단어는 어디에나 있다("app", "running"): 원본이 실제 코드 평가(2026-10-09, 27개 질의)로 정한 값. 코드 색인에만.
 CODE_WORD_WEIGHT = 1.0
 Z_GATE = 2.0
+# 눈금(평균과 표준편차)을 구할 구간이 이보다 적으면 평범한 글로 채워서도 잰다(Searcher._meaning). 구간 n개에서 나올 수 있는 가장 큰 z는 √(n−1)이라
+# 네 개까지는 아무리 잘 맞아도 Z_GATE를 넘지 못하고, 몇십 개까지도 잘 맞는 것 자신이 눈금을 벌려 놓는다(results/small-index.json).
+ENOUGH = 60
+ORDINARY = Path(__file__).parent / "assets" / "ordinary.npz"      # scripts/make_ordinary.py
 # 받아쓴 문장의 뜻 점수가 이 이상이어야 그 녹음을 찾은 것으로 본다. 한 시간 녹음이면 문장이 수백 개라 그중 가장 높은 값은 우연히도 커진다:
 # 두 시간 반 분량의 녹음을 함께 두고 문서를 찾는 질문 29개에서, 찾던 문서가 다섯 결과 밖으로 밀려나지 않는 가장 낮은 값(2027-01-01).
 # 따로 둔 질문 32개에서도 찾던 파일은 모두 남고, 찾던 것이 아닌 파일 하나가 밀려났다(results/transcripts-pc.json).
@@ -169,6 +175,13 @@ def spread(scores: np.ndarray, modality: np.ndarray,
         centered[mask] -= scores[counted].mean() if counted.sum() >= 20 else overall
     deviation = max(float(centered[scale].std()), 0.02)
     return centered, centered[scale].mean(), deviation
+
+
+@functools.cache
+def ordinary() -> np.ndarray:
+    """주제가 없는 평범한 글 ENOUGH개의 벡터."""
+    with np.load(ORDINARY) as saved:
+        return saved["vectors"].astype(np.float32)
 
 
 def join_moments(pieces: list[tuple[str, float, float]]) -> list[Moment]:
@@ -403,9 +416,7 @@ class Searcher:
         z, centre = None, None
         best: dict[int, tuple[float, float, int]] = {}   # file → (z, cosine, row)
         if query_vector is not None and len(self.row_file):
-            scores = self._scores(np.asarray(query_vector, np.float32))
-            centered, mean, deviation = spread(scores, self.row_modality, self.row_sets_scale)
-            z, centre = (centered - mean) / deviation, (float(mean), deviation)
+            scores, z, centre = self._meaning(np.asarray(query_vector, np.float32))
             for row in np.argsort(-z):
                 file = int(self.row_file[row])
                 if file not in best and allowed(file):
@@ -602,6 +613,20 @@ class Searcher:
         if body is None or not loc or loc[0] is None:
             return segment, None
         return segment, code_files.first_line([typed.lower()] if name else words, body, int(loc[0]))
+
+    def _meaning(self, query: np.ndarray) -> tuple[np.ndarray, np.ndarray, tuple[float, float]]:
+        """모든 벡터의 (코사인, z, 눈금). 눈금을 구할 구간이 ENOUGH개가 안 되면 평범한 글로 채운 눈금으로도 재어 높은 쪽을 쓴다:
+        전에 나오던 것은 모두 나오고, ENOUGH개부터는 점수가 그대로다."""
+        scores = self._scores(query)
+        centered, mean, deviation = spread(scores, self.row_modality, self.row_sets_scale)
+        z, scale = (centered - mean) / deviation, (float(mean), deviation)
+        lacking = max(0, ENOUGH - int(self.row_sets_scale.sum()))
+        if lacking:
+            filled, mean, deviation = spread(np.concatenate([scores, ordinary()[:lacking] @ query]),
+                                             np.concatenate([self.row_modality, np.full(lacking, "text")]),
+                                             np.concatenate([self.row_sets_scale, np.ones(lacking, bool)]))
+            z = np.maximum(z, (filled[:len(scores)] - mean) / deviation)
+        return scores, z, scale
 
     def _scores(self, query: np.ndarray) -> np.ndarray:
         """모든 벡터와의 코사인(모두 단위 길이). 원본처럼 블록씩 float32로 바꿔 곱한다: 10만 구간에서도 검색마다
