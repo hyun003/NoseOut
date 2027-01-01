@@ -197,7 +197,7 @@ class Card(QWidget):
 
 
 class PartsPanel(QScrollArea):
-    ready = Signal(str)                  # 묶음을 다 받았다. App이 이어서 할 일을 정하고 say로 알린다
+    ready = Signal(str)                  # 묶음을 다 받았다. App이 이어서 할 일을 정하고 tell로 알린다
     _get = Signal(str)
     _look = Signal()
 
@@ -205,7 +205,8 @@ class PartsPanel(QScrollArea):
         super().__init__(parent)
         self.root = root or parts.ROOT
         self.busy: dict[str, tuple[str, int, int]] = {}      # 받는 묶음 → (waiting | receiving | checking | stopping, 받은 바이트, 모두)
-        self.notes: dict[str, str] = {}
+        self.notes: dict[str, str] = {}                      # 받지 못한 까닭
+        self.after: dict[str, str] = {}                      # 받은 뒤에 하는 일이 어디까지 됐는지 (App이 바뀔 때마다 알린다)
         self._started: dict[str, tuple[float, int]] = {}     # 남은 시간을 재는 기준: 받기 시작한 때와 그때 받은 바이트
         self.ask_both = self._ask_both                       # 테스트가 바꾼다
         self.open_page = lambda url: QDesktopServices.openUrl(QUrl(url))
@@ -353,10 +354,11 @@ class PartsPanel(QScrollArea):
             self.ready.emit(key)
             self.refresh()
 
-    def say(self, key: str, text: str) -> None:
-        """다 받은 뒤에 이어지는 일을 그 자리에 알린다."""
-        self.notes[key] = text
-        self._show(key)
+    def tell(self, after: dict[str, str]) -> None:
+        """받은 뒤에 이어지는 일이 지금 어디까지 됐는지. 받은 묶음에만 보인다."""
+        if after != self.after:
+            self.after = after
+            self.refresh()
 
     # 보이기
 
@@ -382,8 +384,10 @@ class PartsPanel(QScrollArea):
         chosen = [parts.PARTS[name] for name in BUNDLES[key].parts]
         states = [parts.state(part, self.root) for part in chosen]
         if all(state == parts.READY for state in states):
-            card.show_state("사용 중" if key == "media" or usable_ffmpeg() else "받음",
-                            note or ("" if key == "media" or usable_ffmpeg() else "'영상·녹음 분석'도 받아야 시작합니다."))
+            if key == "media" or usable_ffmpeg():
+                card.show_state("사용 중", self.after.get(key, ""))
+            else:
+                card.show_state("받음", "'영상·녹음 분석'도 받아야 시작합니다.")
         elif key == "media" and usable_ffmpeg():
             card.show_state("사용 중", note or "이 PC에 따로 있는 FFmpeg를 쓰고 있습니다. 받으면 받은 것을 씁니다.", "받기")
         elif (received := sum(parts.part_received(p, self.root) for p, s in zip(chosen, states) if s != parts.READY)):

@@ -15,6 +15,8 @@ from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
+from . import parts
+
 FAILURE_LIMIT = 200
 
 
@@ -136,16 +138,30 @@ def unread_media(index: Path) -> list[str]:
         return []
 
 
+def _missed(index: Path, paths: list[str]) -> dict:
+    """FFmpeg가 없어 빠졌던 영상·녹음이 어떻게 됐는가. 그 사이 색인에서 없어진 파일은 세지 않는다."""
+    out = {"done": 0, "failed": 0, "left": 0}
+    if paths and _wal_ready(index):
+        with closing(_connect(index)) as db:
+            for path in paths:
+                if row := db.execute("SELECT state, detail FROM files WHERE path = ?", (path,)).fetchone():
+                    left = row[0] in ("pending", "partial") or parts.NO_TOOL in (row[1] or "")
+                    out["left" if left else "failed" if row[0] == "failed" else "done"] += 1
+    return out
+
+
 def collect(base: Path, folders: list[str], code_folders: list[str], extra_files: list[str],
-            exclusions: list[str], failures: bool = True) -> dict:
-    """설정 폴더(base)의 index.sqlite·code.sqlite·names.sqlite를 읽기만 해서 센다. 읽지 못한 색인은 그 칸에 'error'."""
+            exclusions: list[str], failures: bool = True, missed: list[str] | None = None) -> dict:
+    """설정 폴더(base)의 index.sqlite·code.sqlite·names.sqlite를 읽기만 해서 센다. 읽지 못한 색인은 그 칸에 'error'.
+    `missed`: 부품을 받은 뒤 이어서 분석하는 파일들. 어디까지 됐는지 센다."""
     started = time.perf_counter()
     base = Path(base)
     out: dict = {}
     for key, work in (("names", lambda: _names(base / "names.sqlite")),
                       ("ai", lambda: _ai(base / "index.sqlite", list(folders), list(exclusions), list(extra_files),
                                          failures)),
-                      ("code", lambda: _ai(base / "code.sqlite", list(code_folders), list(exclusions), [], False))):
+                      ("code", lambda: _ai(base / "code.sqlite", list(code_folders), list(exclusions), [], False)),
+                      ("missed", lambda: _missed(base / "index.sqlite", missed or []))):
         try:
             out[key] = work()
         except sqlite3.Error as error:

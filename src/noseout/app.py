@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
 from . import captures, code as code_files
-from . import hotkey, look, opener, paths, prefs, rules, runtime_setup, scope, speech, stats
+from . import hotkey, look, opener, parts, paths, prefs, rules, runtime_setup, scope, speech, stats
 from .loading import TOO_LONG, Job, Loader
 from .parts_panel import PartsPanel, usable_ffmpeg
 from .preview import Preview, duration_of, start_thread
@@ -2457,6 +2457,7 @@ class App(QObject):
         self.speech_job = {"state": "idle", "progress": None, "error": ""}
         self.speech_active = False             # 색인 스레드에서 받아쓰는 중이거나 큐에 넣었다
         self._parts_came = False               # 받아쓰기를 시작한 뒤에 부품을 받았다
+        self.missed: dict[str, str] = {}       # FFmpeg가 없어 빠졌다가, 받은 뒤 이어서 분석하는 영상·녹음 (비교용 경로 → 경로)
         self.folders.changed.connect(self._save_folders)
         self.folders.exclusions_changed.connect(self._save_exclusions)
         self.index_active = False
@@ -2856,7 +2857,9 @@ class App(QObject):
     def _names_failed(self, message: str) -> None:
         self.folders.log.appendPlainText(f"이름 목록: {message}")
 
-    def _index_progress(self, done: int = 0, total: int = 0, *_args) -> None:
+    def _index_progress(self, done: int = 0, total: int = 0, path: str = "", result: str = "") -> None:
+        if result.endswith(parts.NO_TOOL) and usable_ffmpeg():
+            self.missed[os.path.normcase(path)] = path      # 받기 바로 전에 차례였던 파일: 이 색인이 끝에서 다시 읽는다
         if self.ai_job["state"] in ("running", "paused"):
             self.ai_job.update(done=done, total=total, planned=True)
             self._update_jobs()
@@ -3024,7 +3027,8 @@ class App(QObject):
         self.stats_request.emit({"base": self.base, "folders": list(self.settings.folders),
                                  "code_folders": list(self.settings.code_folders),
                                  "extra_files": list(self.settings.extra_files),
-                                 "exclusions": list(self.settings.exclusions)})
+                                 "exclusions": list(self.settings.exclusions),
+                                 "missed": [path for path in self.missed.values() if self._ai_scope(path)]})
 
     def _stats_ready(self, data: dict) -> None:
         self._stats_busy = False
@@ -3035,6 +3039,7 @@ class App(QObject):
         if self._stats_again:
             self._stats_again = False
             self.refresh_stats()
+        self._tell_parts()
 
     def _job_texts(self) -> dict:
         names, ai = self.name_job, self.ai_job
@@ -3169,6 +3174,7 @@ class App(QObject):
         self.settings.watch = enabled
         self._persist()
         self.watch.set_enabled(enabled)
+        self._tell_parts()
 
     def _watch_state(self, text: str) -> None:
         self.folders.show_watch_state(text)
@@ -3250,28 +3256,68 @@ class App(QObject):
         """방금 받은 부품을 바로 쓴다. FFmpeg가 없어 빠졌던 영상·녹음만 이어서 분석하고, 그것이 끝나면 받아쓰기가 시작된다."""
         if self.quitting:
             return
-        note = ""
         if what == "media":
             self.folders.parts_button.hide()
             left = [path for path in stats.unread_media(self.db) if self._ai_scope(path)]
-            if left and self.settings.watch and not self.watch.held:
+            self.missed.update((os.path.normcase(path), path) for path in left)
+            if self.settings.watch and not self.watch.held:
                 for path in left:
                     self.watch.batcher.add(path)      # 다른 분석이 도는 중이면 끝난 뒤에 시작한다
-                note = f"빠졌던 영상·녹음 {len(left):,}개를 이어서 분석합니다."
-            elif left:
-                note = f"빠졌던 영상·녹음이 {len(left):,}개 있습니다. '검색 범위'에서 [색인 시작]을 누르면 분석합니다."
-        elif not self.settings.transcribe:
-            note = "받아쓰기가 꺼져 있습니다. '일반'에서 켜고 [적용]을 누르면 시작합니다."
-        elif usable_ffmpeg():
-            note = "다른 분석이 끝나면 말한 내용을 받아쓰기 시작합니다."
-        if note:
-            self.preferences.parts.say(what, note)
         self.preferences._show_speech_state()
         self._parts_came = True
         if self.speech_job["state"] == "failed":      # 없거나 틀린 부품 때문에 멈췄을 수 있다. 사용자가 멈춘 것은 그대로 둔다
             self.speech_job = {"state": "idle", "progress": None, "error": ""}
         self._start_speech()
         self.refresh_stats()
+
+    def _tell_parts(self) -> None:
+        """받은 뒤에 하는 일이 지금 어디까지 됐는지 '영상·녹음' 탭에 알린다. 세는 중이면 다 센 뒤에 한다: 끝난 일을 남았다고 하지 않게."""
+        if not self.quitting and not self._stats_busy:
+            self.preferences.parts.tell({"media": self._missed_text(), "speech": self._heard_text()})
+
+    def _missed_text(self) -> str:
+        done, failed, left = (self.last_stats.get("missed", {}).get(key, 0) for key in ("done", "failed", "left"))
+        every = done + failed + left
+        if not every:
+            return ""
+        if left and self.ai_job["state"] == "paused":
+            return f"빠졌던 영상·녹음 {every:,}개를 분석하다가 일시정지했습니다. '검색 범위'에서 이어할 수 있습니다."
+        if left and (self.index_active or self.settings.watch and not self.watch.held and len(self.watch.batcher)):
+            return f"빠졌던 영상·녹음 {every:,}개를 이어서 분석하고 있습니다." + (f" {done + failed:,}개를 마쳤습니다." if left < every else "")
+        if left:
+            return f"빠졌던 영상·녹음이 {left:,}개 있습니다. '검색 범위'에서 [색인 시작]을 누르면 분석합니다."
+        if failed:
+            return (f"빠졌던 영상·녹음 {every:,}개 가운데 {done:,}개를 분석했습니다. {failed:,}개는 읽지 못했습니다. "
+                    "까닭은 '색인 현황'에 있습니다.")
+        return f"빠졌던 영상·녹음 {every:,}개를 분석했습니다."
+
+    def _heard_text(self) -> str:
+        if not self.settings.transcribe:
+            return "받아쓰기가 꺼져 있습니다. '일반'에서 켜고 [적용]을 누르면 시작합니다."
+        if self.speech_missing():
+            return ""
+        state, progress = self.speech_job["state"], self.speech_job["progress"]
+        if state == "failed":
+            return self.speech_job["error"]
+        if state == "stopped":
+            return "받아쓰기를 중지했습니다. 다음에 색인하거나 앱을 켤 때 이어서 합니다."
+        if state == "paused":
+            return "받아쓰기를 일시정지했습니다. '검색 범위'에서 이어할 수 있습니다."
+        if progress is not None:
+            return f"말한 내용을 받아쓰고 있습니다({progress.file:,}/{progress.files:,})."
+        ai = self.last_stats.get("ai", {})
+        if not ai or ai.get("error") or ai.get("busy"):
+            return ""
+        counts = ai["speech"]
+        if self.index_active or self.last_stats.get("missed", {}).get("left"):
+            return "다른 분석이 끝나면 말한 내용을 받아쓰기 시작합니다."
+        if counts["waiting"]:
+            return "말한 내용을 받아쓸 준비를 하고 있습니다." if self.speech_active else \
+                f"받아쓸 영상·녹음이 {counts['waiting']:,}개 있습니다. 다음에 색인하거나 앱을 켤 때 받아씁니다."
+        if not (counts["done"] or counts["failed"]):
+            return "지금은 받아쓸 영상·녹음이 없습니다."
+        return f"영상·녹음 {counts['done']:,}개를 받아썼습니다." + (
+            f" {counts['failed']:,}개는 받아쓰지 못했습니다." if counts["failed"] else "")
 
     # 말한 내용 받아쓰기
 
@@ -3356,6 +3402,7 @@ class App(QObject):
             self.folders.show_speech("idle", text if job["state"] in ("failed", "stopped") else "받아쓰기를 마쳤습니다."
                                      if self.settings.transcribe else "대기 중")
         self._update_jobs()
+        self._tell_parts()
 
     def quit(self) -> None:
         """진행 중인 색인을 멈추고 엔진들을 끈 뒤 끝낸다."""

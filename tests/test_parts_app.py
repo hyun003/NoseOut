@@ -8,6 +8,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 from noseout import app, fetch, media, parts, parts_panel, prefs, services  # noqa: E402
 from parts_shop import CONTENT, cut, qt, shop, status  # noqa: E402,F401
+from speech_lab import RATE, Voices, said  # noqa: E402
 from test_review_fixes import FakeEmbedder  # noqa: E402
 
 
@@ -228,6 +230,11 @@ def home(shop, tmp_path, monkeypatch):
         def embed_audio(self, *args):
             return self.embed_texts(["소리"])[0]
 
+    voices = Voices(said((3, "다음 달 예산을 정합니다.")))
+    monkeypatch.setattr(media, "sound", lambda path, duration, start=0.0, should_stop=None: iter(
+        [(1000 + np.arange(int(start * RATE), int(duration * RATE)) // RATE).astype(np.int16)]))
+    monkeypatch.setattr(app.App, "speech_missing", staticmethod(
+        lambda: [key for key, part in parts.PARTS.items() if parts.state(part, shop.root) != parts.READY]))
     folder, base = tmp_path / "docs", tmp_path / "home"
     folder.mkdir()
     (folder / "메모.txt").write_text("예산 회의", encoding="utf-8")
@@ -236,16 +243,16 @@ def home(shop, tmp_path, monkeypatch):
     applications = []
 
     def start(**settings):
-        app.Settings(folders=[str(folder)], transcribe=False, **settings).save(base / "settings.json")
+        app.Settings(**{"folders": [str(folder)], "transcribe": False, **settings}).save(base / "settings.json")
         made = app.App(QApplication.instance(), base, index_factory=Embedder, register_hotkey=False, setup=False,
-                       startup=prefs.Startup(prefs.MemoryRun(), exe=""))
+                       startup=prefs.Startup(prefs.MemoryRun(), exe=""), speech_factory=(voices.recognizer, voices.embedder))
         made.preferences.parts.root = made.preferences.parts.receiver.root = shop.root
         made.preferences.parts.receiver.fetcher = shop.fetch
         made.preferences.parts.refresh()
         applications.append(made)
         made.start()
         return made
-    start.read, start.turns, start.folder, start.db = read, turns, folder, base / "index.sqlite"
+    start.voices, start.read, start.turns, start.folder, start.db = voices, read, turns, folder, base / "index.sqlite"
     yield start
     for made in applications:
         made.quit()
@@ -297,11 +304,21 @@ def test_only_what_was_missed_is_read_after_receiving(home, shop):
     application.folders.parts_button.click()                       # 안내가 나온 자리에서 바로 간다
     settings = application.preferences
     assert settings.isVisible() and settings.tabs.currentWidget() is settings.parts
+    first, second = Gate(), Gate()
+    home.turns += [first, second]
     settings.parts.cards["media"].get_button.click()
-    assert wait_for(lambda: words(settings.parts, "media")[0] == "사용 중")
-    assert "2개를 이어서 분석합니다" in words(settings.parts, "media")[1]
+    assert wait_for(first.reached.is_set)
+    assert wait_for(lambda: words(settings.parts, "media") == ("사용 중", "빠졌던 영상·녹음 2개를 이어서 분석하고 있습니다.", []))
     assert not application.folders.parts_button.isVisibleTo(application.folders)
+    first.open.set()
+    assert wait_for(second.reached.is_set)
+    assert wait_for(lambda: words(settings.parts, "media")[1] == "빠졌던 영상·녹음 2개를 이어서 분석하고 있습니다. 1개를 마쳤습니다.")
+    second.open.set()
     assert wait_for(lambda: {r[0] for r in rows(home).values()} == {"done"}, 30)
+    assert wait_for(lambda: words(settings.parts, "media")[1] == "빠졌던 영상·녹음 2개를 분석했습니다.")
+    settings.hide()
+    application.show_settings("parts")                             # 다시 열어도 끝난 것으로 보인다
+    assert wait_for(lambda: False, 0.3) is False and words(settings.parts, "media")[1] == "빠졌던 영상·녹음 2개를 분석했습니다."
     assert sorted(home.read) == ["강의.m4a", "회의.mp3"] and rows(home)["메모.txt"] == before["메모.txt"]
 
 
@@ -312,10 +329,11 @@ def test_with_watching_off_the_user_is_told_how_to_start(home, shop):
     panel = application.preferences.parts
     panel.start("media")
     assert wait_for(lambda: words(panel, "media")[0] == "사용 중")
-    assert "[색인 시작]을 누르면" in words(panel, "media")[1]
+    assert wait_for(lambda: "2개 있습니다" in words(panel, "media")[1] and "[색인 시작]을 누르면" in words(panel, "media")[1])
     assert not wait_for(lambda: home.read, 0.5)
     index_now(application)
     assert sorted(home.read) == ["강의.m4a", "회의.mp3"] and rows(home)["메모.txt"] == done
+    assert wait_for(lambda: words(panel, "media")[1] == "빠졌던 영상·녹음 2개를 분석했습니다.")
     home.read.clear()
     index_now(application)                                         # 다시 눌러도 다시 읽지 않는다
     assert home.read == []
@@ -339,6 +357,7 @@ def test_a_file_being_read_while_the_parts_arrive_is_not_left_out(home, shop, wa
     assert wait_for(lambda: not application.index_active and not len(application.watch.batcher))
     assert sorted(home.read) == ["강의.m4a", "회의.mp3"]             # 한 번씩만 읽었다
     assert not application.folders.parts_button.isVisibleTo(application.folders)
+    assert wait_for(lambda: "개를 분석했습니다." in words(panel, "media")[1])
 
 
 def test_files_missed_by_an_earlier_index_are_read_in_the_one_that_is_running(home, shop):
@@ -365,6 +384,24 @@ def test_parts_that_do_not_work_are_not_tried_forever(home, shop, monkeypatch):
     application.preferences.parts.start("media")
     assert wait_for(lambda: tried and not application.index_active)
     assert not wait_for(lambda: len(tried) > 4, 3) and len(tried) == 4
+    assert wait_for(lambda: "[색인 시작]을 누르면" in words(application.preferences.parts, "media")[1])
+
+
+def test_files_that_could_not_be_read_are_told_apart(home, shop, monkeypatch):
+    application = home(watch=True)
+    index_now(application)
+    real = media.probe
+
+    def probe(path, should_stop=None):
+        if path.endswith(".mp3"):
+            media._tool("ffprobe")
+            raise media.ExtractError("unreadable media: broken")
+        return real(path, should_stop)
+    monkeypatch.setattr(media, "probe", probe)
+    panel = application.preferences.parts
+    panel.start("media")
+    assert wait_for(lambda: words(panel, "media")[1] == "빠졌던 영상·녹음 2개 가운데 1개를 분석했습니다. 1개는 읽지 못했습니다. "
+                    "까닭은 '색인 현황'에 있습니다.")
 
 
 def test_the_status_tab_points_to_the_button(home):
@@ -393,11 +430,75 @@ def test_received_speech_parts_start_only_when_turned_on(home, shop, monkeypatch
     panel = application.preferences.parts
     panel.ask_both = lambda: True
     panel.start("speech")
-    assert wait_for(lambda: words(panel, "speech")[0] == "사용 중") and "받아쓰기가 꺼져 있습니다" in words(panel, "speech")[1]
+    assert wait_for(lambda: words(panel, "speech")[0] == "사용 중" and "받아쓰기가 꺼져 있습니다" in words(panel, "speech")[1])
     application.settings.transcribe = True
     application.speech_job["state"] = "failed"
     application._part_ready("speech")
-    assert application.speech_job["state"] == "idle" and "받아쓰기 시작합니다" in words(panel, "speech")[1] and started
+    assert application.speech_job["state"] == "idle" and started
     application.speech_job["state"] = "paused"                     # 사용자가 멈춘 것은 그대로 둔다
     application._part_ready("media")
     assert application.speech_job["state"] == "paused"
+
+
+def test_the_speech_card_says_what_is_going_on_now(home, shop):
+    """함께 받기부터 받아쓰기까지: 기다림, 받아쓰는 중, 끝남. 끝난 일을 시작한다고 하지 않는다."""
+    application, gate = home(watch=True, transcribe=True), Gate()
+    index_now(application)
+    panel = application.preferences.parts
+    panel.ask_both = lambda: True
+    home.turns += [gate]
+    home.voices.hold = threading.Event()
+    application.show_settings("parts")
+    panel.start("speech")
+    assert wait_for(lambda: gate.reached.is_set() and not panel.busy)
+    assert wait_for(lambda: words(panel, "speech") == ("사용 중", "다른 분석이 끝나면 말한 내용을 받아쓰기 시작합니다.", []))
+    gate.open.set()
+    assert wait_for(lambda: words(panel, "speech")[1] == "말한 내용을 받아쓰고 있습니다(1/2).")
+    assert wait_for(lambda: words(panel, "media")[1] == "빠졌던 영상·녹음 2개를 분석했습니다.")
+    application.folders.pause_speech.emit()
+    assert wait_for(lambda: words(panel, "speech")[1] == "받아쓰기를 일시정지했습니다. '검색 범위'에서 이어할 수 있습니다.")
+    application.folders.resume_speech.emit()
+    home.voices.hold.set()
+    assert wait_for(lambda: words(panel, "speech")[1] == "영상·녹음 2개를 받아썼습니다.")
+    application.preferences.hide()
+    application.show_settings("parts")
+    assert not wait_for(lambda: words(panel, "speech")[1] != "영상·녹음 2개를 받아썼습니다.", 0.3)
+
+
+def test_the_speech_card_says_when_it_was_stopped(home, shop):
+    application = home(watch=True, transcribe=True)
+    index_now(application)
+    panel = application.preferences.parts
+    panel.ask_both = lambda: True
+    home.voices.hold = threading.Event()
+    panel.start("speech")
+    assert wait_for(lambda: "받아쓰고 있습니다" in words(panel, "speech")[1])
+    application.folders.stop_speech.emit()
+    assert wait_for(lambda: words(panel, "speech")[1] == "받아쓰기를 중지했습니다. 다음에 색인하거나 앱을 켤 때 이어서 합니다.")
+
+
+def test_what_is_left_is_said_as_it_is(home, shop):
+    """이어서 분석하다가 멈추면, 하고 있다거나 끝났다고 하지 않는다."""
+    application, first = home(watch=True), Gate()
+    index_now(application)
+    panel = application.preferences.parts
+    home.turns += [first]
+    panel.start("media")
+    assert wait_for(first.reached.is_set)
+    application.folders.stop_indexing.emit()
+    first.open.set()
+    assert wait_for(lambda: words(panel, "media")[1] == "빠졌던 영상·녹음이 1개 있습니다. '검색 범위'에서 [색인 시작]을 누르면 분석합니다.")
+    index_now(application)
+    assert wait_for(lambda: words(panel, "media")[1] == "빠졌던 영상·녹음 2개를 분석했습니다.")
+
+
+def test_nothing_to_hear_is_not_called_waiting(home, shop):
+    for path in home.folder.glob("*.m*"):
+        path.unlink()
+    application = home(watch=True, transcribe=True)
+    index_now(application)
+    panel = application.preferences.parts
+    panel.ask_both = lambda: True
+    panel.start("speech")
+    assert wait_for(lambda: words(panel, "speech") == ("사용 중", "지금은 받아쓸 영상·녹음이 없습니다.", []))
+    assert words(panel, "media") == ("사용 중", "", [])
