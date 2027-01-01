@@ -4,6 +4,7 @@
 - 30초 이하 조각마다 문장과 어디까지 했는지를 한 트랜잭션으로 넣는다. 어디서 끊겨도 다음에 그 조각부터 이어진다.
 - 조각 앞에서마다, 그리고 문장을 넣기 직전과 다 했다고 적기 직전에 파일이 그대로인지 본다. 지워지거나 바뀌었으면 그만두고, 바뀐
   파일은 색인이 다시 읽은 뒤 처음부터 받아쓴다.
+- 엔진이 거듭 멈춘 조각은 비우고 넘어가되 어디를 비웠는지 적어 두고(speech_gaps), 시간을 두고 그 구간만 다시 한다.
 - 파일 탓에 안 되는 것은 실패로 적고 그 파일이 바뀔 때까지 다시 하지 않는다. 엔진 탓이면 아무 파일도 실패로 적지 않고 멈춘다.
 문장과 파일 이름은 로그에 남기지 않는다.
 """
@@ -24,12 +25,15 @@ from .engine import InputRejected
 from .extractors import ExtractError, Stopped
 from .indexer import priority
 from .original import Original
-from .store import CURRENT_TRANSCRIPTS, IndexStore
+from .store import CURRENT_TRANSCRIPTS, SPEECH_GAPS, IndexStore
 
 log = logging.getLogger("noseout")
 
 SHORT = 4                 # 글자가 이보다 적은 문장("네.")은 뜻 벡터를 만들지 않는다. 어떤 검색어와도 비슷하게 나온다
 SKIPS = 3                 # 한 파일에서 엔진을 거듭 멈추게 한 조각이 이만큼이면 그 파일은 그만둔다
+KEPT_STOPPING = "the speech engine kept stopping on this file"
+AGAIN = (600.0, 3600.0, 21600.0)     # 비운 구간을 이만큼(초) 지나 다시 해 본다. 그래도 안 되면 그 구간은 정말 받아쓸 수 없는 것으로 본다
+LATER = 10 * 86400.0      # 다시 할 때가 이보다 멀면 PC의 시계가 바뀐 것이다: 기다리지 않는다
 BACKGROUND_KEY = "transcripts.background"
 # 문장의 뜻 점수에서 뺄 기준. 짧은 문장은 어떤 검색어와도 코사인이 높아(1차 실험 0.590 대 0.556, docs/progress.md) 문서·그림과 그대로 견줄 수 없다.
 # 녹음의 내용과 관계없는 평범한 문장들의 평균을 빼면 받아쓴 문장이 하나뿐이어도 같은 기준이 된다(results/u1-asr2.json).
@@ -65,6 +69,8 @@ class Report:
     skipped: int = 0
     later: int = 0            # 지금은 열 수 없어 다음에 다시 볼 파일
     stopped: bool = False
+    left: float | None = None     # 비운 구간을 다시 해 볼 때까지 남은 시간(초). 다시 할 것이 없으면 None
+    trouble: bool = False         # 엔진 탓에 그만두었다: 시간이 지나 다시 하면 될 수 있다
 
 
 @dataclass
@@ -78,7 +84,8 @@ class Progress:
 
 
 def waiting(store, allowed: Callable[[str], bool] = lambda path: True) -> list[tuple[int, str]]:
-    """받아쓸 파일 (id, 경로). store는 IndexStore이거나, 읽기만 하는 연결을 담은 것(db, has_transcripts)이다. 하던 것 먼저, 그다음 최근·짧은 것부터."""
+    """받아쓸 파일 (id, 경로). store는 IndexStore이거나, 읽기만 하는 연결을 담은 것(db, has_transcripts)이다. 하던 것 먼저, 그다음 최근·짧은 것부터.
+    비운 구간만 남은 파일은 넣지 않는다(gaps)."""
     marks = "NULL" if not store.has_transcripts() else \
         f"(SELECT t.state FROM {CURRENT_TRANSCRIPTS} WHERE t.file = files.id)"
     rows = [row for row in store.db.execute(
@@ -88,6 +95,45 @@ def waiting(store, allowed: Callable[[str], bool] = lambda path: True) -> list[t
     now = time.time()
     rows.sort(key=lambda row: (row[5] is None, priority(row[2], row[3], row[4], now), row[1]))
     return [(row[0], row[1]) for row in rows]
+
+
+def gaps(store: IndexStore, allowed: Callable[[str], bool] = lambda path: True) -> tuple[list[tuple[int, str]], float | None]:
+    """비운 구간을 지금 다시 해 볼 파일 (id, 경로)들과, 그다음 것까지 남은 시간(초). 더 없으면 None."""
+    if not store.has_gaps():
+        return [], None
+    now, ready, left = time.time(), {}, None
+    for file, path, after in store.db.execute(
+            f"""SELECT f.id, f.path, g.after FROM {CURRENT_TRANSCRIPTS} JOIN speech_gaps g ON g.file = t.file
+                WHERE g.tries <= {len(AGAIN)} AND f.state = 'done' AND (t.state = 'done' OR t.state = 'failed' AND t.detail = ?)
+                ORDER BY g.after""", (KEPT_STOPPING,)):
+        if not allowed(path):
+            continue
+        if after <= now or after > now + LATER:
+            ready[file] = path
+        elif left is None:
+            left = after - now
+    return list(ready.items()), left
+
+
+def find_gaps(store: IndexStore) -> None:
+    """비운 구간을 적지 않던 버전이 남긴 것: 몇 조각을 비웠다고만 적혀 있다. 문장 사이가 한 조각(20초)보다 오래 빈 곳을 그 구간으로 보고 다시 한다
+    (말이 없던 곳도 들어가지만 결과는 같다). 거듭 멈춰 그만둔 파일은 멈춘 자리부터도 이어진다. 한 번만 한다."""
+    if store.has_gaps() or not store.has_transcripts():
+        return
+    store.db.execute("BEGIN IMMEDIATE")
+    try:
+        store.db.execute(SPEECH_GAPS)
+        for file, read_to in store.db.execute(
+                f"SELECT t.file, t.read_to FROM {CURRENT_TRANSCRIPTS} WHERE t.detail LIKE 'left out %' OR t.detail = ?", (KEPT_STOPPING,)).fetchall():
+            heard = 0.0
+            for start, stop, _ in [*store.lines(file), (read_to, read_to, "")]:
+                if start - heard >= (speech.LONGEST - speech.SEARCH if start < read_to else speech.PAUSE):
+                    store.set_gap(file, heard, start, 0, 0.0)
+                heard = max(heard, stop)
+        store.commit()
+    except BaseException:
+        store.db.rollback()
+        raise
 
 
 def counts(store, allowed: Callable[[str], bool] = lambda path: True) -> dict:
@@ -126,11 +172,12 @@ class Transcriber:
         self._stop, self._yield = should_stop, should_yield
         self._progress, self._allowed = progress, allowed
         store.ensure_transcripts()
+        find_gaps(store)
 
     def run(self) -> Report:
         report = Report()
         try:
-            files = waiting(self.store, self._allowed)
+            files = [*waiting(self.store, self._allowed), *gaps(self.store, self._allowed)[0]]
             for number, (file_id, path) in enumerate(files, 1):
                 if self._stop() or self._yield():
                     report.stopped = True
@@ -142,6 +189,7 @@ class Transcriber:
         finally:
             self.store.db.rollback()
             self.close()
+        report.left = gaps(self.store, self._allowed)[1]
         return report
 
     def close(self) -> None:
@@ -178,6 +226,15 @@ class Transcriber:
                     return self._finish(file, "skipped", "no sound")
                 self.store.commit()
             self._progress(Progress(number, total, file.path, file.read_to, file.duration))
+            if known and known[0] != "partial":           # 비운 구간만 다시 한다
+                done = self._fill(file)
+                if done is None:
+                    return "later"
+                if known[0] == "done" or not done:
+                    return self._finish(file, known[0], self._left_out(file) if known[0] == "done" else KEPT_STOPPING)
+                self.store.set_transcript(file.id, "partial", file.read_to, "closed")     # 거듭 멈추던 파일이 이제 된다: 멈춘 자리부터 잇는다
+                self.store.commit()
+                self._recall(file)
             for samples in self._chunks(file):
                 if self._stop() or self._yield():
                     raise Stopped
@@ -186,9 +243,9 @@ class Transcriber:
                 if not self._chunk(file, samples):
                     return "later"
                 if file.skips >= SKIPS:
-                    return self._finish(file, "failed", "the speech engine kept stopping on this file")
+                    return self._finish(file, "failed", KEPT_STOPPING)
                 self._progress(Progress(number, total, file.path, file.read_to, file.duration))
-            return self._finish(file, "done", f"left out {file.skips} parts" if file.skips else None)
+            return self._finish(file, "done", self._left_out(file))
         except ExtractError as error:
             self.store.db.rollback()
             if str(error).endswith(parts.NEEDED):       # 녹음 탓이 아니다: 실패로 적으면 FFmpeg를 다시 받아도 받아쓰지 않는다
@@ -200,6 +257,53 @@ class Transcriber:
             self.store.db.rollback()
             log.warning("a recording could not be opened for transcription", exc_info=False)
             return "later"
+
+    def _left_out(self, file: _File) -> str | None:
+        count = len(self.store.gaps(file.id))
+        return f"left out {count} parts" if count else None
+
+    def _fill(self, file: _File) -> bool | None:
+        """비운 구간을 다시 받아쓴다. 모두 되었으면 참, 또 멈춘 곳이 있으면 거짓, 그사이 파일이 지워지거나 바뀌었으면 None."""
+        whole = True
+        for start, stop, tries, after in self.store.gaps(file.id):
+            if tries > len(AGAIN) or time.time() < after <= time.time() + LATER:
+                continue
+            if file.skips >= SKIPS:                       # 엔진을 거듭 멈추게 하는 파일이다: 나머지는 해 보지 않고 미룬다
+                self._leave(file, start, stop - start, tries + 1)
+                self.store.commit()
+                continue
+            at = start
+            for samples in self._chunks(file, start, stop):
+                if self._stop() or self._yield():
+                    raise Stopped
+                length = len(samples) / media.SAMPLE_RATE
+                words = self._heard(file, samples, at)
+                before = [text for _, end, text in self.store.lines(file.id) if end <= at][-1:]
+                lines = [] if words is None else speech.trusted([speech.to_line(group) for group in speech.sentences(words)], before)
+                vectors = self._vectors_of(lines)
+                if not self._unchanged(file):
+                    self.store.db.rollback()
+                    return None
+                self._add(file, lines, vectors)
+                self.store.drop_gap(file.id, at)
+                if at + length < stop - 0.1:              # 길게 잡은 구간이면 남은 곳부터. 여기서 꺼져도 이어진다
+                    self.store.set_gap(file.id, at + length, stop, tries, after)
+                if words is None:
+                    whole = False
+                    self._leave(file, at, length, tries + 1)
+                self.store.commit()
+                at += length
+                if file.skips >= SKIPS:
+                    break
+            if file.skips < SKIPS:
+                self.store.drop_gap(file.id, at)          # 소리가 그 앞에서 끝났다
+            elif at < stop - 0.1:
+                self._leave(file, at, stop - at, tries + 1)
+            self.store.commit()
+        return whole
+
+    def _leave(self, file: _File, start: float, length: float, tries: int) -> None:
+        self.store.set_gap(file.id, start, start + length, tries, time.time() + (AGAIN[tries - 1] if tries <= len(AGAIN) else 0.0))
 
     def _finish(self, file: _File, state: str, detail: str | None) -> str:
         if not self._unchanged(file):                    # 마지막 조각을 받아쓰는 사이 지워졌거나 바뀌었다
@@ -224,16 +328,22 @@ class Transcriber:
         file.source = file.source or now
         return True
 
-    def _chunks(self, file: _File):
-        """이어서 받아쓸 소리를 30초 이하 조각으로. 조용한 곳에서 자른다."""
+    def _chunks(self, file: _File, start: float | None = None, stop: float | None = None):
+        """이어서 받아쓸 소리(또는 `start`초부터 `stop`초까지)를 30초 이하 조각으로. 조용한 곳에서 자른다."""
         longest = int(speech.LONGEST * media.SAMPLE_RATE)
         rest = np.zeros(0, np.int16)
-        for section in media.sound(file.source, file.duration, file.read_to, self._stop):
+        start, left = file.read_to if start is None else start, None if stop is None else round((stop - start) * media.SAMPLE_RATE)
+        for section in media.sound(file.source, file.duration if left is None or file.duration <= 0 else stop, start, self._stop):
+            if left is not None:
+                section = section[:left]
+                left -= len(section)
             rest = np.concatenate([rest, section])
             while len(rest) > longest:
                 cut = speech.first_cut(rest)
                 yield rest[:cut]
                 rest = rest[cut:]
+            if left == 0:
+                break
         if len(rest):
             yield rest
 
@@ -242,17 +352,16 @@ class Transcriber:
     def _chunk(self, file: _File, samples: np.ndarray) -> bool:
         """받아써서 넣는다. 받아쓰는 사이 파일이 지워지거나 바뀌었으면 아무것도 넣지 않고 False."""
         start, length = file.read_to, len(samples) / media.SAMPLE_RATE
-        words: list = []
-        if not speech.is_silent(samples):
-            words = self._words(file, samples)
-        words = [(start + a, start + min(b, length), text) for a, b, text in words if text.strip()]
+        heard = self._heard(file, samples, start)
+        words = heard or []
         lines = self._lines(file, words)
-        vectors = iter(self._vectors([line.text for line in lines if self._has_meaning(line.text)]))
+        vectors = self._vectors_of(lines)
         if not self._unchanged(file):
             self.store.db.rollback()       # 이어 붙이려고 지운 앞 문장도 돌아온다
             return False
-        for line in lines:
-            self.store.add_line(file.id, line.start, line.end, line.text, next(vectors) if self._has_meaning(line.text) else None)
+        self._add(file, lines, vectors)
+        if heard is None:
+            self._leave(file, start, length, 1)
         file.read_to = start + length
         # 마지막 문장이 아직 끝나지 않았으면 다음 조각의 말과 이어 붙인다. 이어 붙이기 전에 앱이 꺼져도 지금 넣은 문장은 남는다.
         last = speech.sentences(words)[-1] if words else []
@@ -261,6 +370,21 @@ class Transcriber:
         self.store.commit()
         self._recall(file)
         return True
+
+    def _heard(self, file: _File, samples: np.ndarray, start: float) -> list | None:
+        """`start`초부터인 조각에서 들은 (시작, 끝, 단어). 엔진이 이 조각에서 거듭 멈추면 None."""
+        length = len(samples) / media.SAMPLE_RATE
+        words = [] if speech.is_silent(samples) else self._words(file, samples)
+        return None if words is None else [(start + a, start + min(b, length), text) for a, b, text in words if text.strip()]
+
+    def _vectors_of(self, lines: list[speech.Line]) -> list:
+        """문장마다의 벡터. 뜻을 볼 만하지 않은 문장은 None."""
+        vectors = iter(self._vectors([line.text for line in lines if self._has_meaning(line.text)]))
+        return [next(vectors) if self._has_meaning(line.text) else None for line in lines]
+
+    def _add(self, file: _File, lines: list[speech.Line], vectors: list) -> None:
+        for line, vector in zip(lines, vectors):
+            self.store.add_line(file.id, line.start, line.end, line.text, vector)
 
     def _recall(self, file: _File) -> None:
         """앞 조각의 마지막 문장을 색인에서 읽는다. 이어서 할 때나 쭉 할 때나 같은 것을 보므로 어디서 멈췄든 결과가 같다."""
@@ -300,8 +424,8 @@ class Transcriber:
                 raise Stopped
         return found
 
-    def _words(self, file: _File, samples: np.ndarray) -> list[tuple[float, float, str]]:
-        """엔진이 죽으면 새로 띄워 한 번 더 해 본다. 또 죽으면 평범한 소리로 확인해, 엔진이 멀쩡하면 이 조각만 건너뛴다."""
+    def _words(self, file: _File, samples: np.ndarray) -> list[tuple[float, float, str]] | None:
+        """엔진이 죽으면 새로 띄워 한 번 더 해 본다. 또 죽으면 평범한 소리로 확인해, 엔진이 멀쩡하면 이 조각만 비운다(None)."""
         for _ in range(2):
             try:
                 return self._engine("speech").words(samples, self._stop)
@@ -322,7 +446,7 @@ class Transcriber:
                 raise Stopped from None
             raise EngineTrouble(str(error)) from error
         file.skips += 1
-        return []
+        return None
 
     def _vectors(self, texts: list[str]) -> list:
         out: list = []

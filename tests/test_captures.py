@@ -493,6 +493,18 @@ def test_the_original_and_the_video_that_shows_it_both_come(shelf, original):
     assert next(hit for hit in found if hit.kind == "video").moments == without[0].moments
 
 
+def test_only_near_videos_are_read_to_the_end_once_the_original_is_found(shelf, monkeypatch):
+    """원본 사진을 찾은 뒤 상관없는 영상까지 모두 훑으면 오래 걸린다."""
+    shown, read = scene(7, (1280, 720)), []
+    shelf.photo("기차.png", shown, seed=3)
+    shelf.film("가까운 것.mp4", [(0.0, slide(50)), (10.0, shown)], 40.0, seed=3)
+    shelf.film("먼 것.mp4", [(0.0, slide(51))], 40.0, seed=4)
+    monkeypatch.setattr(media, "scan", lambda path, start, length, step, side, keys_only, should_stop=None:
+                        (keys_only and read.append(Path(path).name), shelf.scan(path, start, length, step, side, keys_only))[1])
+    assert sorted(names(shelf.find(shown, seed=3).ordered())) == ["가까운 것.mp4", "기차.png"]
+    assert set(read) == {"가까운 것.mp4"}
+
+
 def test_words_in_the_capture_find_pages_without_the_image_engine(shelf):
     shelf.pdf("week3.pdf", [1, 2, 3], {2: "residual variance of the sample mean"})
     assert shelf.find(slide(2), None).ordered() == []

@@ -37,13 +37,14 @@ from . import (hangul, hotkey, look, narrowing, opener, parts, paths, prefs, rul
                when_line, when_what)
 from .loading import TOO_LONG, Job, Loader
 from .parts_panel import PartsPanel, usable_ffmpeg
-from .preview import Preview, duration_of, start_thread
+from .preview import Preview, duration_of, end_thread, start_thread
 from .results import HEAD, INDEX, MORE, MORE_LISTED, ROW, ResultList, Row, badge, find_words, held_enter, marked, numbers, whole_numbers
 from .searcher import doubtful, look_at, shown_at, terms
 from .services import (CaptureService, IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
                        check_folder, check_name_folder, said)
 from .watcher import WatchService
 from . import pathkey
+from .engine import _pc_seconds
 
 log = logging.getLogger("noseout")
 
@@ -52,6 +53,9 @@ NAME_PREVIEW = 8          # 내용 결과가 있을 때 이름 일치는 이만�
 LISTED_PREVIEW = 3        # 날짜와 상관없이 찾은 것이 있을 때, 그 위의 날짜와 종류가 맞는 것은 이만큼만 (arranged)
 REFRESH_MS = 3000         # AI 색인 중 의미 검색 벡터를 다시 읽는 간격 (다시 읽기 시간은 docs/progress.md)
 SPEECH_REFRESH_MS = 20_000   # 받아쓰는 중 새 문장을 검색에 반영하는 간격
+QUIT_SECONDS = 30.0          # 앱을 끌 때 하던 일을 모두 합쳐 이만큼만 기다린다. 창은 먼저 숨긴다. 보통은 1초 안에 끝난다
+SPEECH_AGAIN = (300, 900, 3600)     # 받아쓰기 엔진이 멈추면 이만큼(초) 지나 다시 해 본다. 거듭 멈추면 점점 뜸하게
+SPEECH_LOOK_MS = 30_000      # 다시 할 때가 되었고 PC가 한가한지 보는 간격
 SPEECH_WAIT_MS = 5000        # 앱을 켠 뒤 놓친 변경 확인을 기다렸다 받아쓰기를 시작하는 시간
 STATUS_LABELS = {"unavailable": "접근 불가", "unknown": "상태 미확인"}
 PLACEHOLDER = "찾고 싶은 것을 설명하거나 캡처를 붙여 넣으세요"
@@ -1826,13 +1830,14 @@ class SearchWindow(QWidget):
     def set_view(self, view: str) -> None:
         self.view_mode.setCurrentIndex(max(0, self.view_mode.findData(view)))
 
-    def shutdown(self) -> None:
-        """앱을 끝낼 때: 미리보기와 작은 그림을 읽던 스레드를 끝낸다."""
-        self.preview.shutdown()
+    def shutdown(self) -> bool:
+        """앱을 끝낼 때: 미리보기와 작은 그림을 읽던 스레드를 끝낸다. 5초 안에 모두 끝나면 True."""
+        until = time.monotonic() + 5
         self._drop_thumb_jobs()
         if self._thumb_loader is not None:
             self._thumb_thread.quit()
-            self._thumb_thread.wait(5000)
+        ended = self.preview.shutdown(until)
+        return (self._thumb_loader is None or end_thread(self._thumb_thread, until)) and ended
 
     # 결과 열기
 
@@ -3025,6 +3030,7 @@ class App(QObject):
         self.left_files: list | None = None      # 다 읽지 못하고 남은 파일(retries.Left). 안내에 나오는 수는 모두 이것이다. 아직 모르면 None
         # 받아쓰기: idle(할 일 없음) | running | paused | stopped(다음 색인 시작·앱 시작까지) | failed(위와 같음)
         self.speech_job = {"state": "idle", "progress": None, "error": ""}
+        self.left: list[str] = []              # 끌 때 제때 끝나지 않은 스레드 (main)
         self.speech_active = False             # 색인 스레드에서 받아쓰는 중이거나 큐에 넣었다
         self._parts_came = False               # 받아쓰기를 시작한 뒤에 부품을 받았다
         self.missed: dict[str, str] = {}       # FFmpeg가 없어 빠졌다가, 받은 뒤 이어서 분석하는 영상·녹음 (비교용 경로 → 경로)
@@ -3146,6 +3152,11 @@ class App(QObject):
         self._speech_refresh.setSingleShot(True)
         self._speech_refresh.setInterval(SPEECH_REFRESH_MS)
         self._speech_refresh.timeout.connect(self.search_refresh)
+        self._speech_due: float | None = None   # 멈춘 받아쓰기나 비운 구간을 이때(monotonic) 다시 한다
+        self._speech_troubles = 0
+        self._speech_look = QTimer(self)
+        self._speech_look.setInterval(SPEECH_LOOK_MS)
+        self._speech_look.timeout.connect(self._speech_again)
 
         # 폴더 감시 (6단계): 이벤트를 화면 스레드에서 모아, 색인 스레드가 쉬고 있을 때 같은 큐로 넘긴다.
         # 설정 폴더(색인·로그·임시 파일)의 변경은 듣지 않는다: 자기 쓰기로 감시가 다시 돌지 않게.
@@ -3169,6 +3180,10 @@ class App(QObject):
         self.stats_thread = QThread()
         self.stats_service = StatsService()
         self.stats_service.moveToThread(self.stats_thread)
+        # 끌 때 화면이 다른 스레드의 답을 기다리지 않게: 서비스는 제 스레드가 끝날 때 그 스레드에서 연결과 엔진을 닫는다(quit)
+        for thread, service in ((self.search_thread, self.search), (self.capture_thread, self.captures), (self.name_thread, self.names),
+                                (self.name_search_thread, self.name_search)):
+            thread.finished.connect(service.shutdown, Qt.ConnectionType.DirectConnection)
         self.stats_request.connect(self.stats_service.collect)
         self.stats_service.ready.connect(self._stats_ready)
         self._stats_busy = False
@@ -4034,7 +4049,8 @@ class App(QObject):
                 or self.speech_job["state"] in ("paused", "stopped", "failed") or self.speech_missing():
             self._show_speech()
             return
-        self.speech_active, self._parts_came = True, False
+        self.speech_active, self._parts_came, self._speech_due = True, False, None
+        self._speech_look.stop()
         self.indexing.prepare_transcripts()
         self._tell_indexing()
         self.run_transcripts.emit(list(self.settings.folders), list(self.settings.exclusions))
@@ -4042,6 +4058,9 @@ class App(QObject):
     def _speech_progress(self, progress) -> None:
         if self.quitting or not self.speech_active or self.speech_job["state"] not in ("idle", "running"):
             return       # 멈추는 중에 온 마지막 진행
+        before = self.speech_job["progress"]
+        if before is not None and before.path == progress.path and progress.read_to > before.read_to:
+            self._speech_troubles = 0       # 엔진이 일하고 있다
         self.speech_job.update(state="running", progress=progress)
         self._show_speech()
         if not self._speech_refresh.isActive():
@@ -4063,6 +4082,29 @@ class App(QObject):
         self._show_speech()
         if again or report is not None and report.stopped:
             self._start_speech()     # 물러난 까닭이 그 사이 없어졌으면(껐다 켬, 이어하기) 바로 잇는다
+        elif report is not None and report.trouble:
+            self._speech_later(SPEECH_AGAIN[min(self._speech_troubles, len(SPEECH_AGAIN) - 1)])
+            self._speech_troubles += 1
+        elif report is not None and report.left is not None:
+            self._speech_later(report.left)
+
+    def _speech_later(self, seconds: float) -> None:
+        """엔진 탓에 멈췄거나 비워 둔 구간이 있다: 그만큼 지나고 PC가 한가할 때 사용자가 손대지 않아도 이어 간다."""
+        self._speech_due, self._pc_before = time.monotonic() + seconds, _pc_seconds()
+        self._speech_look.start()
+
+    def _speech_again(self) -> None:
+        before, now = self._pc_before, _pc_seconds()
+        self._pc_before = now
+        if self.quitting or self._speech_due is None or self.speech_job["state"] not in ("idle", "failed") or not self.settings.transcribe \
+                or self.speech_missing():
+            self._speech_look.stop()         # 그 사이 사용자가 멈췄거나 껐거나, 이미 이어 갔다
+            return
+        busy = now is not None and before is not None and now[0] - before[0] < 0.3 * (now[1] - before[1])
+        if busy or time.monotonic() < self._speech_due or self.index_active:
+            return
+        self.speech_job = {"state": "idle", "progress": None, "error": ""}
+        self._start_speech()
 
     def _pause_speech(self) -> None:
         """지금 조각까지만 하고 엔진도 끈다. 이어하기를 누르면 그 자리부터 잇는다."""
@@ -4128,14 +4170,22 @@ class App(QObject):
         self.qt.removeNativeEventFilter(self.hotkey)
         self.tray.hide()
         self.window.hide()
-        self.window.shutdown()
         self.preferences.hide()
-        self.preferences.parts.close_down()      # 받던 부품은 다음에 이어 받는다
+        until = time.monotonic() + QUIT_SECONDS
+        # 먼저 모두에게 끝내라고 한 다음 기다린다. 서비스는 제 스레드가 끝날 때 스스로 닫는다(App.__init__의 thread.finished)
+        services = {"search": self.search_thread, "capture": self.capture_thread, "names": self.name_thread,
+                    "name search": self.name_search_thread, "stats": self.stats_thread}
+        for thread in services.values():
+            thread.quit()
+        self.left = [] if self.window.shutdown() else ["preview"]          # 이 셋은 저마다 5초까지만 기다린다
+        if not self.preferences.parts.close_down():      # 받던 부품은 다음에 이어 받는다
+            self.left.append("parts")
         self.updates.close()
         self._stats_timer.stop()
         self.watch.shutdown()
         self._refresh_timer.stop()
         self._speech_refresh.stop()
+        self._speech_look.stop()
         self._names_timer.stop()
         self._poll_timer.stop()
         if self.indexing.running:
@@ -4148,23 +4198,13 @@ class App(QObject):
                 waited += 50
             if self.indexing.running:
                 self.indexing.abort_engine()
-        self.index_thread.quit()
-        if not self.index_thread.wait(30000):
+        if not end_thread(self.index_thread, until):
             self.indexing.note.unfinished()    # 엔진·ffmpeg를 끊고도 그 파일에서 돌아오지 않는다: 다음에는 건너뛴다
-        from PySide6.QtCore import QMetaObject
-
-        if self.search_thread.isRunning():
-            QMetaObject.invokeMethod(self.search, "shutdown", Qt.ConnectionType.BlockingQueuedConnection)
-        self.search_thread.quit()
-        self.search_thread.wait(10000)
-        for thread, service in ((self.capture_thread, self.captures), (self.name_thread, self.names),
-                                (self.name_search_thread, self.name_search)):
-            if thread.isRunning():
-                QMetaObject.invokeMethod(service, "shutdown", Qt.ConnectionType.BlockingQueuedConnection)
-            thread.quit()
-            thread.wait(10000)
-        self.stats_thread.quit()      # 세는 중이면 그 한 번이 끝난 뒤 멈춘다(읽기만 함)
-        self.stats_thread.wait(10000)
+            self.left.append("index")
+        until = max(until, time.monotonic() + 1)
+        self.left += [name for name, thread in services.items() if not end_thread(thread, until)]
+        if self.left:
+            log.warning("still busy while quitting: %s", ", ".join(self.left))
         self.qt.quit()
 
 
@@ -4224,3 +4264,7 @@ def main() -> int:
         if app is not None:
             app.quit()
         lock.unlock()
+        if app is not None and app.left:
+            # 돌아오지 않는 스레드가 있으면 파이썬은 그것을 끝없이 기다린다. 커밋한 것은 남고, 띄운 엔진은 작업 개체가 함께 끝낸다
+            logging.shutdown()
+            os._exit(0)

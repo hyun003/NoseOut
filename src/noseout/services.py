@@ -1237,7 +1237,13 @@ class IndexService(QObject):
         try:
             if self.db.exists():
                 with IndexStore(self.db) as store:
-                    if not version_problem(store) and transcripts.waiting(store, allowed):
+                    ready, left = [], None
+                    if not version_problem(store):
+                        transcripts.find_gaps(store)
+                        ready, left = transcripts.gaps(store, allowed)
+                        ready += transcripts.waiting(store, allowed)
+                        report = None if left is None else transcripts.Report(left=left)
+                    if ready:
                         self._close_engine()     # 자동 갱신 뒤 남겨 둔 색인 엔진: 받아쓰는 동안은 필요 없다
                         self._transcriber = transcripts.Transcriber(
                             store, *self._speech_factory, should_stop=self._speech_stop.is_set,
@@ -1248,7 +1254,8 @@ class IndexService(QObject):
             problem = "받아쓰기에 쓰는 부품이 없거나 정해 둔 파일과 다릅니다. 설정 > 영상·녹음에서 다시 받으세요."
         except (speech.SpeechError, transcripts.EngineTrouble) as error:
             log.warning("transcription stopped: %s", error)
-            problem = "받아쓰기 엔진이 멈췄습니다. 다음에 앱을 켜거나 색인할 때 이어서 합니다."
+            report = transcripts.Report(trouble=True)
+            problem = "받아쓰기 엔진이 멈췄습니다. PC가 한가해지면 이어서 합니다."
         except Exception as error:  # noqa: BLE001
             log.exception("transcription failed")
             problem = friendly(error)

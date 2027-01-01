@@ -325,21 +325,22 @@ class Finder:
         closest = max((file.near[0][0] for file in files if file.near), default=0.0)
         videos = [video for file in files if (video := self._guarded(self._around, file, closest)) is not None]
         videos.sort(key=lambda video: -video.best)
-        scanned = []
+        scanned, original = [], any(hit.sure and hit.kind not in ("pdf", "video") for hit in self.hits)
         for number, video in enumerate(videos):
-            # 영상끼리만 본다: 같은 그림의 원본 사진이나 PDF를 찾았어도 그 장면이 나오는 영상은 따로 보여야 한다
-            found = any(hit.sure and hit.kind == "video" for hit in self.hits)
-            if number >= SCANS and (video.file.near[0][0] < closest - FAR or found):
+            if number >= SCANS and (video.file.near[0][0] < closest - FAR or any(hit.sure for hit in self.hits)):
                 continue
-            if video.best < HINT and found:
-                continue           # 다른 영상에서 이미 찾았고, 이 영상에는 비슷한 틀도 없다
+            # 이 영상의 가까운 장면 둘레에는 비슷한 틀도 없다. 다른 영상에서 이미 찾았으면 그만둔다. 원본 사진만 찾았으면 가장 가까운 영상은 훑는다:
+            # 같은 그림이 나오는 장면이 다른 장면과 합쳐져 있을 수 있고, 사진과 영상이 모두 나와야 한다
+            if video.best < HINT and (any(hit.sure and hit.kind == "video" for hit in self.hits)
+                                      or original and video.file.near[0][0] < closest - CLOSE):
+                continue
             if self._guarded(self._scan, video.file, video) is not None:
                 scanned.append(video)
                 self._place_moments(video)
                 yield
         most = max((video.best for video in scanned), default=0.0)
         for video in sorted(scanned, key=lambda video: -video.best):
-            likely = video.best >= max(most - APART, HINT) or (most < SURE and video.file.near[0][0] >= closest - CLOSE)
+            likely = video.best >= max(most - APART, HINT) or (most < SURE and not original and video.file.near[0][0] >= closest - CLOSE)
             if likely and self._guarded(self._between, video.file, video):
                 most = max(most, video.best)
                 self.hits = [hit for hit in self.hits if hit.path != video.file.path]

@@ -46,6 +46,10 @@ TRANSCRIPT_TABLES = (
     """CREATE TRIGGER IF NOT EXISTS lines_gone AFTER DELETE ON lines
        BEGIN DELETE FROM lines_fts WHERE rowid = old.id; END""",
 )
+# 받아쓰지 못하고 비운 구간. 나중에 그 구간만 다시 한다(transcripts.py). tries: 몇 번 해 보았는지, after: 이때가 지나면 다시 해 본다(1970년부터 센 초)
+SPEECH_GAPS = """CREATE TABLE IF NOT EXISTS speech_gaps(
+    file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    start REAL NOT NULL, stop REAL NOT NULL, tries INTEGER NOT NULL, after REAL NOT NULL, PRIMARY KEY(file, start))"""
 CURRENT_TRANSCRIPTS = """transcripts t JOIN files f ON f.id = t.file AND f.size = t.size AND f.mtime = t.mtime
                          AND f.inode = t.inode"""
 FTS_COLUMNS = f"name, body, original UNINDEXED, tokenize = \"{TOKENIZER}\""
@@ -63,7 +67,7 @@ class IndexStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path)
-        self._transcripts = self._keyed = False
+        self._transcripts = self._keyed = self._gaps = False
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA journal_mode = WAL")
         if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
@@ -276,6 +280,8 @@ class IndexStore:
         if self.has_transcripts():
             self.db.execute("DELETE FROM lines WHERE file = ?", (file_id,))      # lines_fts는 방아쇠가 지운다
             self.db.execute("DELETE FROM transcripts WHERE file = ?", (file_id,))
+        if self.has_gaps():
+            self.db.execute("DELETE FROM speech_gaps WHERE file = ?", (file_id,))
 
     def begin_transcript(self, file_id: int, model: str, duration: float) -> None:
         self.drop_transcript(file_id)
@@ -302,9 +308,9 @@ class IndexStore:
         return line
 
     def last_line(self, file_id: int) -> tuple[int, float, float, str, bool] | None:
-        """마지막에 넣은 문장 (번호, 시작, 끝, 글, 다음 조각의 말이 이어질 수 있는가). 이것을 적지 않던 버전의 색인이면 이어질 수 있다고 본다."""
+        """가장 뒤의 문장 (번호, 시작, 끝, 글, 다음 조각의 말이 이어질 수 있는가). 이것을 적지 않던 버전의 색인이면 이어질 수 있다고 본다."""
         return self.db.execute("""SELECT l.id, l.start, l.stop, l.text, t.detail IS NOT 'closed' FROM lines l
-                                  JOIN transcripts t ON t.file = l.file WHERE l.file = ? ORDER BY l.id DESC LIMIT 1""",
+                                  JOIN transcripts t ON t.file = l.file WHERE l.file = ? ORDER BY l.start DESC, l.id DESC LIMIT 1""",
                                (file_id,)).fetchone()
 
     def remove_line(self, line: int) -> None:
@@ -316,6 +322,23 @@ class IndexStore:
             return []
         return self.db.execute(f"""SELECT l.start, l.stop, l.text FROM {CURRENT_TRANSCRIPTS}
                                    JOIN lines l ON l.file = t.file WHERE t.file = ? ORDER BY l.start, l.id""", (file_id,)).fetchall()
+
+    def has_gaps(self) -> bool:
+        """비운 구간의 표가 있는가. 다른 연결이 더할 수 있어 없으면 그때마다 다시 본다."""
+        if not self._gaps:
+            self._gaps = self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'speech_gaps'").fetchone() is not None
+        return self._gaps
+
+    def gaps(self, file_id: int) -> list[tuple[float, float, int, float]]:
+        """받아쓰지 못하고 비운 구간 (시작, 끝, 해 본 횟수, 다시 할 때)."""
+        return self.db.execute("SELECT start, stop, tries, after FROM speech_gaps WHERE file = ? ORDER BY start", (file_id,)).fetchall()
+
+    def set_gap(self, file_id: int, start: float, stop: float, tries: int, after: float) -> None:
+        self.db.execute("INSERT OR REPLACE INTO speech_gaps(file, start, stop, tries, after) VALUES(?, ?, ?, ?, ?)",
+                        (file_id, start, stop, tries, after))
+
+    def drop_gap(self, file_id: int, start: float) -> None:
+        self.db.execute("DELETE FROM speech_gaps WHERE file = ? AND start = ?", (file_id, start))
 
     def commit(self) -> None:
         self.db.commit()

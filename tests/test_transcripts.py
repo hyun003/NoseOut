@@ -3,6 +3,7 @@
 import logging
 import random
 import sqlite3
+import time
 import tracemalloc
 from dataclasses import replace
 
@@ -12,6 +13,7 @@ import requests
 
 from noseout import media, prompts, rules, saying, speech, transcripts
 from noseout.engine import InputRejected
+from noseout.extractors import Stopped
 from noseout.searcher import NOUN_ENDINGS, STOPWORDS, Moment, Searcher, Spoken, strip_particle
 from noseout.store import DIM
 from noseout.transcripts import EngineTrouble, Transcriber
@@ -299,6 +301,126 @@ def test_file_that_keeps_killing_the_engine_fails(lab):
     voices = Voices([], kills=lambda s: True)
     assert lab.run(voices).failed == 1 and lab.store.transcript(file)[0] == "failed"
     assert len(voices.asked) == 2 * transcripts.SKIPS
+
+
+SPOKEN = said((3, "첫 문장입니다."), (23, "둘째 문장입니다."), (33, "얼룩말 이야기입니다."), (47, "셋째 문장입니다."), (70, "넷째 문장입니다."))
+
+
+def later(monkeypatch, seconds=transcripts.AGAIN[0] + 1):
+    now = time.time() + seconds
+    monkeypatch.setattr(transcripts.time, "time", lambda: now)
+
+
+def test_only_the_part_left_out_is_heard_again_later(lab, monkeypatch):
+    """비운 구간만 다시 하고, 결과는 처음부터 잘된 것과 같다."""
+    file = lab.record(content="100")
+    voices = Voices(SPOKEN, kills=lambda s: s == 20)
+    report = lab.run(voices)
+    assert report.done == 1 and transcripts.AGAIN[0] - 5 < report.left <= transcripts.AGAIN[0]
+    assert [line[0] for line in lab.store.lines(file)] == [3, 47, 70]
+    assert transcripts.counts(lab.store) == {"done": 1, "waiting": 0, "failed": 0}
+    voices.kills, voices.asked = lambda s: False, []
+    assert lab.run(voices) == transcripts.Report(left=pytest.approx(transcripts.AGAIN[0], abs=5)) and not voices.asked      # 아직 때가 아니다
+    later(monkeypatch)
+    assert lab.run(voices) == transcripts.Report(done=1)
+    assert voices.asked == [(20, 20.0)]
+    assert [line[0] for line in lab.store.lines(file)] == [3, 23, 33, 47, 70]
+    assert Searcher(lab.store).search("얼룩말", None)[0].loc == 33
+    assert lab.store.db.execute("SELECT state, detail, read_to FROM transcripts").fetchall() == [("done", None, 100.0)]
+    voices.asked = []
+    assert lab.run(voices) == transcripts.Report() and not voices.asked
+
+
+def test_a_part_that_never_works_is_given_up(lab, monkeypatch):
+    lab.record(content="100")
+    voices = Voices(SPOKEN, kills=lambda s: s == 20)
+    lab.run(voices)
+    for wait in transcripts.AGAIN:
+        voices.asked = []
+        later(monkeypatch, wait + 1)
+        report = lab.run(voices)
+        assert [s for s, _ in voices.asked] == [20, 20]
+    assert report.left is None
+    voices.asked = []
+    later(monkeypatch, 10 ** 6)
+    assert lab.run(voices) == transcripts.Report() and not voices.asked
+    assert lab.store.db.execute("SELECT state, detail FROM transcripts").fetchall() == [("done", "left out 1 parts")]
+
+
+def test_a_file_that_kept_stopping_continues_when_the_engine_works_again(lab, monkeypatch):
+    file = lab.record(content="300")
+    script = said((5, "첫 문장입니다."), (45, "둘째 문장입니다."), (130, "셋째 문장입니다."), (290, "끝 문장입니다."))
+    voices = Voices(script, kills=lambda s: True)
+    assert lab.run(voices).failed == 1
+    later(monkeypatch)
+    assert lab.run(voices).failed == 1                       # 아직 안 된다
+    assert transcripts.counts(lab.store)["failed"] == 1
+    later(monkeypatch, transcripts.AGAIN[1] + 1)
+    voices.kills = lambda s: False
+    assert lab.run(voices).done == 1
+    assert [line[0] for line in lab.store.lines(file)] == [5, 45, 130, 290]
+    assert lab.store.db.execute("SELECT state, detail FROM transcripts").fetchall() == [("done", None)]
+
+
+@pytest.mark.parametrize("how", ["stop", "change"])
+def test_stopping_or_changing_while_a_part_is_heard_again(lab, monkeypatch, how):
+    file = lab.record(content="100")
+    voices = Voices(SPOKEN, kills=lambda s: s == 20)
+    lab.run(voices)
+    later(monkeypatch)
+    voices.kills = lambda s: False
+    real, stop = voices._words, []
+
+    def words(samples, should_stop=lambda: False):
+        heard = real(samples, should_stop)
+        if how == "stop":
+            stop.append(1)
+            raise Stopped
+        (lab.folder / "강의.m4a").write_text("101 changed")
+        return heard
+    voices._words = words
+    report = lab.run(voices, should_stop=lambda: bool(stop))
+    assert (report.stopped, report.later) == ((True, 0) if how == "stop" else (False, 1))
+    assert [line[0] for line in lab.store.lines(file)] == [3, 47, 70] and len(lab.store.gaps(file)) == 1
+    if how == "stop":
+        voices._words = real
+        assert lab.run(voices).done == 1 and len(lab.store.lines(file)) == 5
+
+
+def test_parts_left_out_by_an_older_version_are_found_and_heard(lab):
+    """예전 버전은 어디를 비웠는지 적지 않았다. 처음부터 다시 받아쓰지 않는다."""
+    done, stopped = lab.record("a.m4a", "200"), lab.record("b.m4a", "400")
+    for file, state, detail, read_to, lines in (
+            (done, "done", "left out 1 parts", 200.0, [(3, 18), (22, 38), (62, 99), (101, 139), (141, 199.5)]),
+            (stopped, "failed", transcripts.KEPT_STOPPING, 80.0, [(2, 19)])):
+        lab.store.ensure_transcripts()
+        lab.store.begin_transcript(file, speech.MODEL_NAME, 0)
+        for start, stop in lines:
+            lab.store.add_line(file, start, stop, "전에 받아쓴 문장입니다.", None)
+        lab.store.db.execute("UPDATE transcripts SET duration = ? WHERE file = ?", (200.0 if file == done else 400.0, file))
+        lab.store.set_transcript(file, state, read_to, detail)
+    lab.store.db.execute("DROP TABLE IF EXISTS speech_gaps")
+    lab.store._gaps = False
+    lab.store.commit()
+    voices = Voices(said((45, "얼룩말 이야기입니다."), (150, "뒤의 문장입니다.")))
+    assert lab.run(voices).done == 2
+    assert [(s, n) for s, n in voices.asked if s < 62][:1] == [(38, 24.0)]
+    assert min(s for s, _ in voices.asked[1:]) == 19         # 그만둔 파일: 비운 구간, 그리고 멈춘 80초부터 끝까지
+    assert sum(n for _, n in voices.asked[1:]) == 400 - 19
+    assert [line[0] for line in lab.store.lines(done)] == [3, 22, 45, 62, 101, 141]
+    assert [line[0] for line in lab.store.lines(stopped)] == [2, 45, 150]
+
+
+def test_a_changed_or_removed_file_takes_its_gaps_with_it(lab):
+    file = lab.record(content="100")
+    lab.run(Voices(SPOKEN, kills=lambda s: s == 20))
+    assert lab.rows("speech_gaps") == 1
+    lab.record(content="101")
+    assert lab.rows("speech_gaps") == 0
+    lab.run(Voices(SPOKEN, kills=lambda s: s == 20))
+    lab.store.db.execute("DELETE FROM files WHERE id = ?", (file,))      # 이 표를 모르는 이전 버전이 지워도
+    lab.store.commit()
+    assert lab.rows("speech_gaps") == 0
 
 
 def test_dead_engine_blames_no_file(lab):

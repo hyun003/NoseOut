@@ -56,13 +56,20 @@ def start_thread(owner: QWidget, loader: Loader | FrameReader) -> QThread:
     return thread
 
 
+def end_thread(thread: QThread, until: float) -> bool:
+    """스레드에 끝내라고 하고 `until`(time.monotonic)까지만 기다린다. 그때까지 끝나지 않으면 False."""
+    thread.quit()
+    return thread.wait(max(0, int((until - time.monotonic()) * 1000)))
+
+
 @atexit.register
 def _stop_threads() -> None:
     for thread, loader in _threads:
         loader.latest = sys.maxsize
         thread.quit()
+    until = time.monotonic() + 3
     for thread, _ in _threads:
-        thread.wait(3000)
+        end_thread(thread, until)
 
 
 class TimeBar(QWidget):
@@ -872,13 +879,14 @@ class Preview(QWidget):
         if event.type() == QEvent.Type.FontChange:
             self.path._fit()
 
-    def shutdown(self) -> None:
-        """앱을 끝낼 때: 읽던 것을 버리고 스레드를 끝낸다."""
+    def shutdown(self, until: float | None = None) -> bool:
+        """앱을 끝낼 때: 읽던 것을 버리고 스레드를 끝낸다. `until`(time.monotonic, 없으면 5초 뒤)까지 모두 끝나면 True."""
         self.clear("")
-        for thread in (self.thread_, self.media.thread_):
-            if thread is not None:
-                thread.quit()
-                thread.wait(5000)
+        threads = [thread for thread in (self.thread_, self.media.thread_) if thread is not None]
+        for thread in threads:
+            thread.quit()
+        until = time.monotonic() + 5 if until is None else until
+        return all([end_thread(thread, until) for thread in threads])
 
 
 def _moments(hit) -> list[Moment]:
