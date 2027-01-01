@@ -8,6 +8,7 @@ PyInstaller는 .venv에 별도로 설치한다. --public-candidate는 HEIC 코�
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -66,6 +67,21 @@ def version_resource(version: str) -> str:
     return (f"VSVersionInfo(ffi=FixedFileInfo(filevers={numbers}, prodvers={numbers}),\n"
             f"  kids=[StringFileInfo([StringTable('041204B0', [{strings}])]),\n"
             f"        VarFileInfo([VarStruct('Translation', [0x0412, 1200])])])\n")
+
+
+def file_list(bundle: Path, version: str = VERSION, name: str = "NoseOut") -> list[str]:
+    """폴더에 든 파일의 목록. 첫 줄은 "이름|버전|나머지 줄의 SHA-256", 나머지는 "크기|SHA-256|경로"다.
+
+    설치 파일에 넣어도 되는 폴더인지 확인할 때와, 설치한 PC에서 우리 파일을 가려낼 때(installer/noseout.iss) 쓴다.
+    """
+    lines = []
+    for path in sorted(p for p in bundle.rglob("*") if p.is_file()):
+        with open(path, "rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        relative = str(path.relative_to(bundle)).replace("/", "\\")
+        lines.append(f"{path.stat().st_size}|{digest}|{relative}")
+    body = "".join(f"{line}\n" for line in lines)
+    return [f"{name}|{version}|{hashlib.sha256(body.encode('utf-16-le')).hexdigest()}", *lines]
 
 
 def make_icon(folder: Path) -> Path:

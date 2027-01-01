@@ -20,7 +20,6 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import build_exe  # noqa: E402
 
 SCRIPT = ROOT / "installer" / "noseout.iss"
-LIST = "installed-files.txt"
 # 공식 배포처(jrsoftware.org가 연결하는 GitHub 릴리스)의 파일. 버전을 올릴 때는 크기·해시·licenses/InnoSetup-*을 함께 바꾼다.
 INNO_VERSION = "7.1.1"
 INNO_URL = "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe"
@@ -77,26 +76,13 @@ def check_bundle(bundle: Path) -> None:
         raise SystemExit(f"설치 파일에 넣지 않는 것이 있습니다. 새로 만든 폴더를 쓰세요: {', '.join(sorted(problems))}")
 
 
-def write_list(bundle: Path, target: Path, version: str, name: str = "NoseOut") -> int:
-    """설치할 파일의 목록(크기와 경로). 설치·업데이트·제거가 이 목록만 보고 파일을 옮기고 지운다. 전체 크기를 돌려준다."""
-    total, lines = 0, [f"{name}|{version}"]
-    for path in sorted(p for p in bundle.rglob("*") if p.is_file()):
-        relative = str(path.relative_to(bundle)).replace("/", "\\")
-        size = path.stat().st_size
-        if relative.lower() == LIST or "|" in relative:
-            raise SystemExit(f"목록에 적을 수 없는 이름입니다: {relative}")
-        lines.append(f"{size}|{relative}")
-        total += size
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return total
-
-
 def compile_installer(iscc: Path, bundle: Path, output: Path, name: str, icon: Path, version: str,
                       compression: str = "lzma2/max", app: str = "NoseOut", **defines: object) -> Path:
     """설치 파일을 만들어 그 경로를 돌려준다. app과 defines는 테스트가 실제 설치와 겹치지 않는 이름을 주려고 쓴다."""
-    listing = output / f"{name}.files.txt"
-    total = write_list(bundle, listing, version, app)
+    listing = output / f"{name}.list"
+    lines = build_exe.file_list(bundle, version, app)
+    listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    total = sum(int(line.split("|")[0]) for line in lines[1:])
     values = {"AppVersion": version, "AppName": app, "BundleDir": bundle, "ListSource": listing, "PayloadBytes": total,
               "OutputDir": output, "OutputName": name, "IconFile": icon, "Compression": compression, **defines}
     try:

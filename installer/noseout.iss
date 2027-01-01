@@ -20,6 +20,9 @@
 #ifndef RuntimeUrl
   #define RuntimeUrl "https://aka.ms/vc14/vc_redist.x64.exe"
 #endif
+#ifndef PartsSource
+  #define PartsSource AddBackslash(SourcePath) + "downloaded-parts.txt"
+#endif
 #define ListFile "installed-files.txt"
 ; 설치를 시작할 때 .setup에 가장 먼저 만드는 표식. 이것이 있어야 끊긴 설치로 보고 정리한다.
 #define MarkFile "noseout-setup"
@@ -113,14 +116,14 @@ FinishedLabel=시작 메뉴에서 [name]을 열 수 있습니다.%n제거는 Win
 ClickFinish=
 ConfirmUninstall=%1을 제거할까요?%n%n검색하던 내 파일은 그대로 남습니다.
 UninstallStatusLabel=%1을 제거하고 있습니다.
-UninstalledAll=%1을 제거했습니다.
-UninstalledMost=%1을 제거했습니다.%n%n설치 폴더에 파일이 남아 있으면 직접 넣었거나 다른 프로그램이 쓰고 있는 파일입니다.
+UninstalledAll=%1을 제거했습니다.%n%n설치 폴더에 직접 넣거나 바꾼 파일이 있으면 그대로 두었습니다.
+UninstalledMost=%1을 제거했습니다.%n%n설치 폴더에 파일이 남아 있으면 직접 넣거나 바꿨거나 다른 프로그램이 쓰고 있는 파일입니다.
 StatusUninstalling=%1을 제거하는 중...
 
 [Dirs]
-; 먼저 만들어 둔 빈 폴더에 설치했더라도 제거할 때 비어 있으면 지운다.
-Name: "{app}"; Flags: uninsalwaysuninstall
-Name: "{app}\uninstall"; Flags: uninsalwaysuninstall
+; 폴더는 [Code]의 RemoveEmpty가 지운다. Inno는 다른 곳을 가리키는 폴더(junction)의 연결을 안에 파일이 있어도 지운다.
+Name: "{app}"; Flags: uninsneveruninstall
+Name: "{app}\uninstall"; Flags: uninsneveruninstall
 Name: "{app}\.setup"; Attribs: hidden; Flags: uninsneveruninstall
 
 [Files]
@@ -369,17 +372,34 @@ end;
 
 // ---------------------------------------------------------------- 설치한 파일의 목록
 
-// 첫 줄은 "NoseOut|버전", 나머지는 "크기|설치 폴더에서의 경로". 우리가 지워도 되는 파일은 이 목록에 있는 것뿐이다.
-function ReadList(const FileName: String; const Paths, Sizes: TStringList; var Version: String): Boolean;
+// 한 줄은 "크기|SHA-256|설치 폴더에서의 경로"다.
+function AddFile(const Line: String; const Paths, Sums: TStringList): Boolean;
+var
+  P: Integer;
+  Path: String;
+begin
+  P := Pos('|', Line) + 65;
+  Path := Copy(Line, P + 1, Length(Line));
+  Result := (P > 66) and (Copy(Line, P, 1) = '|') and (Path <> '') and (Path[1] <> '\') and (Pos(':', Path) = 0) and
+    (Pos('/', Path) = 0) and (Pos('\..\', '\' + Path + '\') = 0);
+  if Result then begin
+    Sums.Add(Copy(Line, 1, P - 1));
+    Paths.Add(Path);
+  end else
+    Log('잘못된 목록: ' + Line);
+end;
+
+// 설치한 파일의 목록. 첫 줄은 "NoseOut|버전|나머지 줄의 SHA-256"이다. 한 글자라도 없어지거나 바뀌었으면 목록이 없는 것으로 본다.
+function ReadList(const FileName: String; const Paths, Sums: TStringList; var Version: String): Boolean;
 var
   Lines: TArrayOfString;
-  I, P, Tries: Integer;
-  Path: String;
+  Body: String;
+  I, Tries: Integer;
 begin
   Result := False;
   Version := '';
   Paths.Clear;
-  Sizes.Clear;
+  Sums.Clear;
   // 백신 등이 잠깐 붙들고 있으면 기다린다. 목록이 없는 것으로 잘못 보면 안 된다.
   Tries := 1;
   while not LoadStringsFromFile(FileName, Lines) do begin
@@ -388,24 +408,59 @@ begin
     Tries := Tries + 1;
     Sleep(250);
   end;
-  if (GetArrayLength(Lines) < 2) or (Pos('{#AppName}|', Lines[0]) <> 1) then
+  if GetArrayLength(Lines) < 2 then
     Exit;
-  Version := Copy(Lines[0], Length('{#AppName}|') + 1, 50);
-  for I := 1 to GetArrayLength(Lines) - 1 do begin
-    if Lines[I] = '' then
-      Continue;
-    P := Pos('|', Lines[I]);
-    Path := Copy(Lines[I], P + 1, Length(Lines[I]));
-    if (P < 2) or (Path = '') or (Path[1] = '\') or (Pos(':', Path) > 0) or (Pos('/', Path) > 0) or
-       (Pos('\..\', '\' + Path + '\') > 0) then begin
-      Log('잘못된 목록: ' + Lines[I]);
-      Paths.Clear;
-      Exit;
-    end;
-    Sizes.Add(Copy(Lines[I], 1, P - 1));
-    Paths.Add(Path);
+  for I := 1 to GetArrayLength(Lines) - 1 do
+    Body := Body + Lines[I] + #10;
+  Version := Copy(Lines[0], Length('{#AppName}|') + 1, Length(Lines[0]) - Length('{#AppName}|') - 65);
+  Result := Lines[0] = '{#AppName}|' + Version + '|' + GetSHA256OfUnicodeString(Body);
+  for I := 1 to GetArrayLength(Lines) - 1 do
+    Result := Result and AddFile(Lines[I], Paths, Sums);
+  if not Result then begin
+    Log('목록이 온전하지 않음: ' + FileName);
+    Version := '';
+    Paths.Clear;
+    Sums.Clear;
   end;
-  Result := Paths.Count > 0;
+end;
+
+// 설치한 뒤 "FFmpeg 다운로드.ps1"과 "받아쓰기 다운로드.ps1"로 받는 파일(downloaded-parts.txt)
+procedure ReadParts(const Paths, Sums: TStringList);
+begin
+  Paths.Clear;
+  Sums.Clear;
+#define PartsFile FileOpen(PartsSource)
+#define Part
+#sub AddPart
+  #define Part Trim(FileRead(PartsFile))
+  #if Part != ""
+  AddFile('{#Part}', Paths, Sums);
+  #endif
+#endsub
+#for {0; !FileEof(PartsFile); 0} AddPart
+#expr FileClose(PartsFile)
+end;
+
+// 파일의 내용이 목록에 적힌 그대로인가. 끝내 읽지 못하면 Unread가 True다.
+function IsIntact(const FileName, Sum: String; var Unread: Boolean): Boolean;
+var
+  Size: Int64;
+  Tries: Integer;
+begin
+  Result := False;
+  Unread := False;
+  if not FileSize64(FileName, Size) or (Pos(IntToStr(Size) + '|', Sum) <> 1) then
+    Exit;
+  for Tries := 1 to RetrySeconds * 4 do begin
+    try
+      Result := IntToStr(Size) + '|' + GetSHA256OfFile(FileName) = Sum;
+      Exit;
+    except
+      Log('읽지 못함: ' + GetExceptionMessage);
+    end;
+    Sleep(250);
+  end;
+  Unread := True;
 end;
 
 // 한 번에 옮기는 단위. models와 vendor에는 나중에 받은 부품이 함께 있으므로 그 아래에서 나눈다.
@@ -685,24 +740,41 @@ const
   RuntimeCopies = 'msvcp140-<h32>.dll|msvcp140-<h32>.dll.<d1>-<h8>.tmp';
   Uninstaller = 'unins<d3>.exe|unins<d3>.dat|unins<d3>.msg';
 
-// 목록에 있는 파일과, 앱이 실행되면서 만든 런타임 사본만 지운다. 목록 자체는 다른 일이 다 끝난 뒤에 지운다.
-function DeleteListed(const Root: String; const Paths: TStringList): Boolean;
+// 목록에 있고 내용도 그대로인 파일만 지운다. 내용이 바뀐 파일은 사용자의 것으로 보고 남긴다.
+function DeleteIntact(const Root: String; const Paths, Sums: TStringList): Boolean;
+var
+  Mine: TStringList;
+  Unread: Boolean;
+  I: Integer;
 begin
-  Result := DeleteOnly(Root, '{#RuntimeFolder}', RuntimeCopies);
-  Result := DeleteFiles(Root, Paths) and Result;
+  Result := True;
+  Mine := TStringList.Create;
+  try
+    for I := 0 to Paths.Count - 1 do
+      if FileExists(Root + '\' + Paths[I]) and not BehindLink(Root, Paths[I]) then begin
+        if IsIntact(Root + '\' + Paths[I], Sums[I], Unread) then
+          Mine.Add(Paths[I]);
+        Result := Result and not Unread;
+      end;
+    Result := DeleteFiles(Root, Mine) and Result;
+  finally
+    Mine.Free;
+  end;
+  for I := 0 to Paths.Count - 1 do
+    RemoveEmptyParents(Root, Paths[I]);
 end;
 
 // ---------------------------------------------------------------- 새 버전으로 바꾸기와 되돌리기
 
-// .setup에서 쓰는 폴더: new(방금 푼 새 버전), old(옛 버전), trash1, trash2...(옮길 수는 있어도 아직 지울 수 없는 옛 파일)
+// .setup에서 쓰는 폴더: new(방금 푼 새 버전), old(옛 버전), trash\1, trash\2...(지울 옛 파일)
 function NewTrash: String;
 var
   I: Integer;
 begin
   I := 1;
-  while Exists(Staging('trash' + IntToStr(I))) do
+  while Exists(Staging('trash\' + IntToStr(I))) do
     I := I + 1;
-  Result := Staging('trash' + IntToStr(I));
+  Result := Staging('trash\' + IntToStr(I));
 end;
 
 function SameFile(const A, B: String): Boolean;
@@ -770,13 +842,15 @@ begin
   Gathered := False;
 end;
 
-// .setup\new나 .setup\old(Stage)에 남은 것을 하나씩 본다. 목록(Ours)에 있는 우리 파일은 Trash로 치우고(Trash가 없으면 그대로 두고),
-// 나머지는 사용자의 것이므로 Home에 돌려놓는다. 이름이 겹치면 이름을 바꿔 남기고, 내용까지 같으면 하나만 둔다.
+// .setup\new나 .setup\old(Stage)에 있는 것을 하나씩 본다. 설치한 그대로인 우리 파일은 Trash로 치우고(Trash가 없으면 그대로 두고),
+// 나머지는 사용자가 넣거나 바꾼 것이므로 Home에 돌려놓는다. 이름이 겹치면 이름을 바꿔 남기고, 내용까지 같으면 하나만 둔다.
 // 하나라도 옮기지 못하면 False를 돌려준다. 그때는 Stage를 지우면 안 된다.
-function SortOut(const Stage, Folder, Home, Trash: String; const Ours: TStringList): Boolean;
+function SortOut(const Stage, Folder, Home, Trash: String; const Paths, Sums: TStringList): Boolean;
 var
   Find: TFindRec;
   Path: String;
+  Unread: Boolean;
+  I: Integer;
 begin
   Result := True;
   if not FindFirst(Stage + Folder + '\*', Find) then
@@ -789,9 +863,12 @@ begin
       if CompareText(Path, '\{#ListFile}') = 0 then
         Continue;
       if IsFolder(Find, Stage + Path) then begin
-        Result := SortOut(Stage, Path, Home, Trash, Ours) and Result;
+        Result := SortOut(Stage, Path, Home, Trash, Paths, Sums) and Result;
         RemoveEmpty(Stage + Path);
-      end else if (Ours.IndexOf(Copy(Path, 2, Length(Path))) >= 0) or
+        Continue;
+      end;
+      I := Paths.IndexOf(Copy(Path, 2, Length(Path)));
+      if ((I >= 0) and IsIntact(Stage + Path, Sums[I], Unread)) or
           ((CompareText(Folder, '\{#RuntimeFolder}') = 0) and FitsAny(Find.Name, RuntimeCopies)) then begin
         if Trash <> '' then
           Result := Move(Stage + Path, Trash + Path) and Result;
@@ -808,8 +885,6 @@ end;
 // .setup을 치운다. 도중에 끊겨도 다음에 이어서 할 수 있게 old, new의 목록, new, 표식 순서로 지운다.
 // old는 앞에서 하나씩 정리해 비어 있어야 한다. 남은 것이 있으면 지우지 않고 False를 돌려준다.
 function ClearSetup: Boolean;
-var
-  I: Integer;
 begin
   RemoveEmpty(Staging('old\models'));
   RemoveEmpty(Staging('old\vendor'));
@@ -821,8 +896,7 @@ begin
   DeleteOne(AppDir, '.setup\new\{#ListFile}');
   TestPoint('cleared-list');
   Result := DeleteTree(Staging('new'));
-  for I := 1 to 99 do
-    DelTree(Staging('trash' + IntToStr(I)), True, True, True);
+  DeleteTree(Staging('trash'));
   // 아직 지울 수 없는 것이 trash에 있으면 표식과 함께 두고 다음에 지운다.
   if OnlyHas(AppDir + '\.setup', '{#MarkFile}') then begin
     DeleteOne(AppDir, '.setup\{#MarkFile}');
@@ -835,13 +909,13 @@ end;
 // 돌려주는 값은 .setup까지 정리했는가이다.
 function RollBack: Boolean;
 var
-  Paths, Sizes, NewUnits, OldUnits, Saved: TStringList;
+  Paths, Sums, NewUnits, OldUnits, Saved: TStringList;
   Version, Name: String;
   I: Integer;
 begin
   Result := True;
   Paths := TStringList.Create;
-  Sizes := TStringList.Create;
+  Sums := TStringList.Create;
   NewUnits := TStringList.Create;
   OldUnits := TStringList.Create;
   Saved := TStringList.Create;
@@ -854,10 +928,10 @@ begin
     // .setup\old는 바꾸기 직전에 만든다. 없으면 제자리의 파일은 아직 하나도 건드리지 않았다.
     if DirExists(Staging('old')) then begin
       ScanUnits(Saved, Staging('old'));
-      if ReadList(AppDir + '\{#ListFile}', Paths, Sizes, Version) or
-         ReadList(Staging('old\{#ListFile}'), Paths, Sizes, Version) then
+      if ReadList(AppDir + '\{#ListFile}', Paths, Sums, Version) or
+         ReadList(Staging('old\{#ListFile}'), Paths, Sums, Version) then
         AddUnits(OldUnits, Paths);
-      ReadList(Staging('new\{#ListFile}'), Paths, Sizes, Version);
+      ReadList(Staging('new\{#ListFile}'), Paths, Sums, Version);
       AddUnits(NewUnits, Paths);
       for I := 0 to NewUnits.Count - 1 do begin
         Name := NewUnits[I];
@@ -872,7 +946,7 @@ begin
     Swapped := False;
     // 새 버전의 폴더에 그 사이 사용자가 넣은 파일이 있으면 제자리에 돌려놓는다. Paths는 새 버전의 목록이다.
     if Result and DirExists(Staging('old')) and (Paths.Count > 0) then
-      Result := SortOut(Staging('new'), '', AppDir, '', Paths);
+      Result := SortOut(Staging('new'), '', AppDir, '', Paths, Sums);
     if Result then
       Result := ClearSetup
     else
@@ -880,7 +954,7 @@ begin
     TellGathered;
   finally
     Paths.Free;
-    Sizes.Free;
+    Sums.Free;
     NewUnits.Free;
     OldUnits.Free;
     Saved.Free;
@@ -890,20 +964,18 @@ end;
 // 새 버전이 자리를 잡은 뒤 옛 버전을 지운다. 여기서 못 지운 것은 다음 설치나 제거 때 지운다.
 function RemoveOldVersion: Boolean;
 var
-  Paths, Sizes: TStringList;
+  Paths, Sums: TStringList;
   Version, Home: String;
 begin
   Paths := TStringList.Create;
-  Sizes := TStringList.Create;
+  Sums := TStringList.Create;
   try
     if DirExists(Staging('old')) then begin
       Home := AppDir;
-      if ReadList(Staging('old\{#ListFile}'), Paths, Sizes, Version) then
-        DeleteListed(Staging('old'), Paths)
-      else
-        // 옛 버전의 목록이 없으면 무엇이 우리 것인지 알 수 없다. 지우지 않고 한곳에 모아 둔다.
+      // 옛 버전의 목록이 없으면 무엇이 우리 것인지 알 수 없다. 지우지 않고 한곳에 모아 둔다.
+      if not ReadList(Staging('old\{#ListFile}'), Paths, Sums, Version) then
         Home := GatherFolder;
-      SortOut(Staging('old'), '', Home, NewTrash, Paths);
+      SortOut(Staging('old'), '', Home, NewTrash, Paths, Sums);
       TestPoint('sorted-old');
       if OnlyHas(Staging('old'), '{#ListFile}') then
         DeleteOne(AppDir, '.setup\old\{#ListFile}');
@@ -912,13 +984,15 @@ begin
     end;
   finally
     Paths.Free;
-    Sizes.Free;
+    Sums.Free;
   end;
   Result := ClearSetup;
 end;
 
-// 설치를 시작했다는 표식. 이것이 없는 .setup은 우리가 만든 것이 아니므로 건드리지 않는다.
+// 설치를 시작했다는 표식. 내용까지 같아야 한다. 아니면 우리가 만든 .setup이 아니므로 건드리지 않는다.
 function HasMark(const Folder: String): Boolean;
+var
+  Text: AnsiString;
 begin
   Result := FileExists(Folder + '\.setup\{#MarkFile}') and not IsLink(Folder + '\.setup');
 end;
@@ -1382,15 +1456,15 @@ end;
 
 function HasList(const Folder: String; var Version: String): Boolean;
 var
-  Paths, Sizes: TStringList;
+  Paths, Sums: TStringList;
 begin
   Paths := TStringList.Create;
-  Sizes := TStringList.Create;
+  Sums := TStringList.Create;
   try
-    Result := ReadList(Folder + '\{#ListFile}', Paths, Sizes, Version);
+    Result := ReadList(Folder + '\{#ListFile}', Paths, Sums, Version);
   finally
     Paths.Free;
-    Sizes.Free;
+    Sums.Free;
   end;
 end;
 
@@ -1658,9 +1732,37 @@ begin
   Abort;
 end;
 
+// 목록이 없으면 무엇이 우리 것인지 알 수 없다. 받은 부품만 두고 있던 것을 모두 바꿀 대상에 넣는다. 나중에 '이전 파일'에 모은다.
+procedure AddUnknown(const Units: TStringList);
+var
+  Found, Keep, Sums: TStringList;
+  I: Integer;
+begin
+  Found := TStringList.Create;
+  Keep := TStringList.Create;
+  Sums := TStringList.Create;
+  try
+    ReadParts(Found, Sums);
+    AddUnits(Keep, Found);
+    Keep.Add('.setup');
+    Keep.Add('uninstall');
+    Keep.Add('{#ListFile}');
+    Keep.Add(ExtractFileName(GatherFolder));
+    Found.Clear;
+    ScanUnits(Found, AppDir);
+    for I := 0 to Found.Count - 1 do
+      if (Keep.IndexOf(Found[I]) < 0) and (Units.IndexOf(Found[I]) < 0) then
+        Units.Add(Found[I]);
+  finally
+    Found.Free;
+    Keep.Free;
+    Sums.Free;
+  end;
+end;
+
 procedure SwapIn;
 var
-  NewPaths, NewSizes, OldPaths, OldSizes, Units: TStringList;
+  NewPaths, NewSums, OldPaths, OldSums, Units: TStringList;
   NewCount: Integer;
   Version: String;
   Size: Int64;
@@ -1670,20 +1772,22 @@ begin
   if not EnsureClosed('설치를 마치려면 {#AppName}을 닫아야 합니다. 설정과 색인은 그대로 남습니다.', WizardSilent) then
     Abort;
   NewPaths := TStringList.Create;
-  NewSizes := TStringList.Create;
+  NewSums := TStringList.Create;
   OldPaths := TStringList.Create;
-  OldSizes := TStringList.Create;
+  OldSums := TStringList.Create;
   Units := TStringList.Create;
   try
-    if not ReadList(Staging('new\{#ListFile}'), NewPaths, NewSizes, Version) then
+    if not ReadList(Staging('new\{#ListFile}'), NewPaths, NewSums, Version) then
       SwapFailed('설치 파일이 손상되었습니다. 다시 받아 실행하세요.');
     for I := 0 to NewPaths.Count - 1 do
-      if not FileSize64(Staging('new\' + NewPaths[I]), Size) or (IntToStr(Size) <> NewSizes[I]) then
+      if not FileSize64(Staging('new\' + NewPaths[I]), Size) or (Pos(IntToStr(Size) + '|', NewSums[I]) <> 1) then
         SwapFailed('방금 푼 파일이 없어졌거나 바뀌었습니다. 백신 프로그램이 막았는지 확인하세요.'#13#10#13#10 + NewPaths[I]);
-    ReadList(AppDir + '\{#ListFile}', OldPaths, OldSizes, Version);
     AddUnits(Units, NewPaths);
     NewCount := Units.Count;
-    AddUnits(Units, OldPaths);
+    if ReadList(AppDir + '\{#ListFile}', OldPaths, OldSums, Version) then
+      AddUnits(Units, OldPaths)
+    else
+      AddUnknown(Units);
     // 목록은 맨 나중에 바꾼다. .setup\new에 목록이 남아 있으면 바꾸던 중에 끊긴 것이다.
     Units.Add('{#ListFile}');
     ForceDirectories(Staging('old'));
@@ -1698,9 +1802,9 @@ begin
     Swapped := True;
   finally
     NewPaths.Free;
-    NewSizes.Free;
+    NewSums.Free;
     OldPaths.Free;
-    OldSizes.Free;
+    OldSums.Free;
     Units.Free;
   end;
 end;
@@ -1791,9 +1895,10 @@ begin
     Exit;
   end;
   // 앱을 손으로 지운 뒤라면 목록이 없어도 등록과 바로 가기는 지울 수 있게 한다. 표식이 있으면 끊긴 설치를 되돌려 목록을 되찾는다.
-  Result := HasList(AppDir, Version) or HasMark(AppDir) or not FileExists(AppDir + '\{#AppExe}');
+  Result := HasList(AppDir, Version) or HasMark(AppDir) or not (FileExists(AppDir + '\{#AppExe}') or FileExists(AppDir + '\{#ListFile}'));
   if not Result then
-    Tell('설치한 파일의 목록이 없습니다', '무엇을 지워야 하는지 알 수 없어 멈췄습니다. 설치 파일을 다시 실행해 덮어 설치한 뒤 제거하세요.');
+    Tell('설치한 파일의 목록이 없거나 손상되었습니다', '무엇을 지워야 하는지 알 수 없어 아무것도 지우지 않고 멈췄습니다. ' +
+      '{#AppName} 설치 파일을 다시 실행해 덮어 설치한 뒤 제거하세요.');
 end;
 
 function FolderBytes(const Folder: String): Int64;
@@ -1849,31 +1954,23 @@ begin
   end;
 end;
 
-// 설치한 뒤 "FFmpeg 다운로드.ps1"과 "받아쓰기 다운로드.ps1"로 받은 것. downloaded-parts.txt에 적힌 파일만 지운다.
+// 받은 부품과, 받다가 끊긴 임시 폴더를 지운다.
 function RemoveDownloads: Boolean;
 var
-  Names: TStringList;
+  Paths, Sums: TStringList;
   I: Integer;
 begin
-  Names := TStringList.Create;
+  Paths := TStringList.Create;
+  Sums := TStringList.Create;
   try
-#define PartsFile FileOpen(AddBackslash(SourcePath) + "downloaded-parts.txt")
-#define Part
-#sub AddPart
-  #define Part Trim(FileRead(PartsFile))
-  #if Part != ""
-    Names.Add('{#Part}');
-  #endif
-#endsub
-#for {0; !FileEof(PartsFile); 0} AddPart
-#expr FileClose(PartsFile)
-    Result := DeleteFiles(AppDir, Names);
-    // 받다가 끊긴 임시 폴더
-    ListFolders(AppDir, '.ffmpeg-download-<h32>|.transcribe-download-<h32>', Names);
-    for I := 0 to Names.Count - 1 do
-      Result := DeleteTree(AppDir + '\' + Names[I]) and Result;
+    ReadParts(Paths, Sums);
+    Result := DeleteIntact(AppDir, Paths, Sums);
+    ListFolders(AppDir, '.ffmpeg-download-<h32>|.transcribe-download-<h32>', Paths);
+    for I := 0 to Paths.Count - 1 do
+      Result := DeleteTree(AppDir + '\' + Paths[I]) and Result;
   finally
-    Names.Free;
+    Paths.Free;
+    Sums.Free;
   end;
 end;
 
@@ -1912,7 +2009,7 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Paths, Sizes: TStringList;
+  Paths, Sums: TStringList;
   Version, Left: String;
   Clean: Boolean;
   I: Integer;
@@ -1927,17 +2024,20 @@ begin
     Updating := True;
     Clean := CleanInterrupted and not HasMark(AppDir);
     Paths := TStringList.Create;
-    Sizes := TStringList.Create;
+    Sums := TStringList.Create;
     try
-      if ReadList(AppDir + '\{#ListFile}', Paths, Sizes, Version) then
-        Clean := DeleteListed(AppDir, Paths) and Clean
-      else
-        Clean := Clean and not FileExists(AppDir + '\{#ListFile}');
+      if ReadList(AppDir + '\{#ListFile}', Paths, Sums, Version) then begin
+        Clean := DeleteOnly(AppDir, '{#RuntimeFolder}', RuntimeCopies) and Clean;
+        Clean := DeleteIntact(AppDir, Paths, Sums) and Clean;
+      end else begin
+        // 앱을 손으로 지운 뒤다. 제거 프로그램 말고 남은 것이 있으면 알린다.
+        ScanUnits(Paths, AppDir);
+        Clean := Clean and (Paths.Count <= 1);
+      end;
     finally
       Paths.Free;
-      Sizes.Free;
+      Sums.Free;
     end;
-    Clean := RemoveDownloads and Clean;
     // 못 지운 것이 있으면 목록도 남긴다. 그래야 다음 설치나 제거가 우리 파일인 것을 안다.
     if Clean then
       DeleteOne(AppDir, '{#ListFile}')
@@ -1946,7 +2046,8 @@ begin
     if RemoveData and not RemoveSettings then
       Left := Left + #13#10 + DataDir;
     if Left <> '' then
-      Tell('지우지 못한 파일이 있습니다', '다른 프로그램이 쓰고 있는 파일이 남았습니다. Windows를 다시 시작한 뒤 아래 폴더에 남은 것을 확인하고 지우세요.'#13#10 + Left);
+      Tell('지우지 못한 파일이 있습니다', '다른 프로그램이 쓰고 있거나 무엇인지 알 수 없는 파일이 남았습니다. ' +
+        'Windows를 다시 시작한 뒤 아래 폴더를 열어 필요 없는 것을 직접 지우세요.'#13#10 + Left);
   end else if CurUninstallStep = usPostUninstall then begin
     // Inno는 제거 프로그램 자신을 3초쯤만 지워 본다. PC가 바쁘거나 백신이 검사하는 동안에는 모자라서 15초까지 더 해 본다.
     for I := 1 to 60 do begin
