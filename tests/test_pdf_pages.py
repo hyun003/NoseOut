@@ -93,12 +93,22 @@ HEADS = {
 }
 
 
-@pytest.mark.parametrize("name, turn", [*((name, 0) for name in HEADS), ("page number", 90), ("page number", 180), ("page number", 270)])
+@pytest.mark.parametrize("turn", [0, 90, 180, 270])
+@pytest.mark.parametrize("name", HEADS)
 def test_headers_and_footers_are_not_the_page_itself(own, name, turn):
     """`turn`: 돌려서 보이는 쪽은 보이는 대로의 위아래를 본다."""
     notice = {3: "Parking garage closed for repainting on Monday", 12: "Water will be off from nine until noon"}
     pages = [{**head, "turn": turn, **({MIDDLE: notice[n]} if n in notice else {})} for n, head in enumerate(HEADS[name], 1)]
     assert own(pages) == notice
+
+
+def test_a_line_across_the_boundary_is_read_once(own):
+    """맨 위 15%의 경계에 걸친 줄은 잘리지 않고 어느 한쪽의 것이다."""
+    for height in range(660, 685):
+        assert own([{height: "School closed this Friday"}]) == {}        # 네 단어: 두 번 세면 글이 된다
+        line = "Guests quickly judge good food by this page"
+        assert own([{height: line}]) == {1: line}
+        assert own([{height: line, height - 13: "gypsy"}]) == {1: f"{line}\ngypsy"}
 
 
 def test_a_header_over_full_pages(own):

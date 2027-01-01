@@ -705,7 +705,7 @@ class Indexer:
                 if not page.own or page.pictured:
                     seen = ocr.text_of_image(page.image_path)
                     read_by_ocr += bool(seen)
-                    words = "\n".join(text for text in (seen, words) if text)
+                    words = "\n".join(text for text in ((words, seen) if page.own else (seen, words)) if text)      # 발췌는 앞에서 딴다
                 excerpt = search_text.excerpt(words) if words else None
                 if page.own:                  # 글로도 찾는 쪽. 단어는 글 구간에만 둔다(같은 쪽이 두 번 세어지지 않게)
                     self.store.add_segment(file_id, "page", "text", loc=page.number, excerpt=excerpt, text=words,

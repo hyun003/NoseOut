@@ -159,6 +159,8 @@ class _HTMLText(HTMLParser):
         self.closes = {tag: (source.count("\n", 0, at) + 1, at - source.rfind("\n", 0, at) - 1) for tag, at in last.items()}
         self.feed(source)
         self.close()
+        if self.head:                          # 본문이 없다
+            self._end_head()
 
     def handle_startendtag(self, tag, attrs):
         """`<script/>`는 브라우저에서 닫힌 태그가 아니라 여는 태그다: 닫는 태그까지가 코드다. 뒤에 닫는 태그가 없으면 닫힌 것으로 본다
@@ -298,7 +300,7 @@ class Page:
     number: int              # 1부터
     text: str
     image_path: str | None   # 글자가 적어 렌더링했을 때
-    edges: tuple[list[str], list[str]] = ((), ())     # 머리글과 바닥글이 있을 자리의 줄 (_edges)
+    parts: tuple[list[str], list[str], list[str]] = ((), (), ())     # 맨 위, 가운데, 맨 아래의 줄 (_parts)
     # 렌더링한 쪽만:
     pictured: bool = False   # 그림이 쪽의 절반을 넘는다: 글자가 있어도 그림 속 글자를 함께 읽는다
     own: str = ""            # 글로도 찾을 글 (_own_text)
@@ -321,11 +323,11 @@ def pdf_pages(source: str | BinaryIO, render_to: Path, start: int = 0, stop: int
                 pages.append(_read_page(page, index, render_to))
         short = [page for page in pages if page.image_path is not None and page.text]
         if short:
-            edges = {page.number: page.edges for page in pages}
+            parts = {page.number: page.parts for page in pages}
             for index in (*range(max(0, start - NEARBY), start), *range(stop, min(total, stop + NEARBY))):
-                edges[index + 1] = _edges_at(pdf, index)
+                parts[index + 1] = _parts_at(pdf, index)
             for page in short:
-                page.own = _own_text(page, edges)
+                page.own = _own_text(page, parts)
         return pages, total, title
 
 
@@ -359,7 +361,7 @@ def _page(pdf, index: int) -> Iterator:
 
 def _read_page(page, index: int, render_to: Path) -> Page:
     with _letters(page) as letters:
-        found = Page(index + 1, _clean(letters.get_text_bounded()), None, _edges(page, letters))
+        found = Page(index + 1, letters.get_text_bounded().replace("\r\n", "\n").strip(), None, _parts(page, letters))
     if len(found.text) < MIN_PAGE_TEXT:
         width, height = page.get_size()
         bitmap = page.render(scale=RENDER_PIXELS / max(width, height))
@@ -380,43 +382,48 @@ def _letters(page) -> Iterator:
         textpage.close()
 
 
-def _clean(text: str) -> str:
-    return text.replace("\r\n", "\n").strip()
-
-
-def _lines(text: str) -> list[str]:
-    return [" ".join(line.split()) for line in _clean(text).splitlines() if line.strip()]
-
-
-def _edges(page, letters) -> tuple[list[str], list[str]]:
-    """쪽의 맨 위와 맨 아래 EDGE 안의 줄들. 쪽을 돌려서 보이는 PDF는 보이는 대로의 위아래다."""
+def _parts(page, letters) -> tuple[list[str], list[str], list[str]]:
+    """쪽의 맨 위 EDGE 안, 가운데, 맨 아래 EDGE 안의 줄들. 쪽을 돌려서 보이는 PDF는 보이는 대로의 위아래다."""
     left, bottom, right, top = page.get_bbox()
-    across, up = EDGE * (right - left), EDGE * (top - bottom)
-    bands = {0: ((left, top - up, right, top), (left, bottom, right, bottom + up)),
-             90: ((left, bottom, left + across, top), (right - across, bottom, right, top))}
-    first, last = bands[page.get_rotation() % 180]
-    found = _lines(letters.get_text_bounded(*first)), _lines(letters.get_text_bounded(*last))
-    return found if page.get_rotation() < 180 else found[::-1]
+    turned = page.get_rotation() % 180 != 0
+    low, high = (left, right) if turned else (bottom, top)
+    edge = EDGE * (high - low)
+    lines = [(box[0], box[2]) if turned else (box[1], box[3]) for box in map(letters.get_rect, range(letters.count_rects()))]
+
+    def between(at: float) -> float:
+        """`at`에서 가장 가까운, 줄을 자르지 않는 자리. 걸친 줄은 가운데가 있는 쪽의 것이다."""
+        across = [line for line in lines if line[0] < at < line[1] and line[1] - line[0] < edge]
+        start, end = min((line[0] for line in across), default=at), max((line[1] for line in across), default=at)
+        return start if at < (start + end) / 2 else end
+
+    places = low, between(low + edge), between(high - edge), high
+    found = []
+    for start, end in zip(places, places[1:]):
+        text = letters.get_text_bounded(*((start, bottom, end, top) if turned else (left, start, right, end)))
+        found.append([" ".join(line.split()) for line in text.splitlines() if line.strip()])
+    return tuple(found if page.get_rotation() in (90, 180) else found[::-1])
 
 
-def _edges_at(pdf, index: int) -> tuple[list[str], list[str]]:
-    """앞뒤 쪽의 _edges. 그 쪽이 깨졌어도 읽는 쪽은 그대로 읽는다."""
+def _parts_at(pdf, index: int) -> tuple[list[str], list[str], list[str]]:
+    """앞뒤 쪽의 _parts. 그 쪽이 깨졌어도 읽는 쪽은 그대로 읽는다."""
     import pypdfium2 as pdfium
 
     try:
         with PDFIUM, _page(pdf, index) as page, _letters(page) as letters:
-            return _edges(page, letters)
+            return _parts(page, letters)
     except pdfium.PdfiumError:
-        return [], []
+        return [], [], []
 
 
-def _own_text(page: Page, edges: dict[int, tuple[list[str], list[str]]]) -> str:
+def _own_text(page: Page, parts: dict[int, tuple[list[str], list[str], list[str]]]) -> str:
     """글자가 적어 그림으로 읽는 쪽에서 뜻으로도 찾을 글. 머리글과 바닥글을 빼고도 단어가 SHORT_PAGE_WORDS개는 있어야 한다: 쪽 번호나
     머리글만인 쪽의 벡터는 아무 질문에나 걸린다."""
-    near = [number for number in range(page.number - NEARBY, page.number + NEARBY + 1) if number in edges]
-    repeated = {line for place in (0, 1) for line in page.edges[place]
-                if sum(any(_same_line(line, other, number - page.number) for other in edges[number][place]) for number in near) >= REPEATED}
-    text = "\n".join(line for line in _lines(page.text) if line not in repeated)
+    near = [number for number in range(page.number - NEARBY, page.number + NEARBY + 1) if number in parts]
+
+    def repeated(line: str, place: int) -> bool:
+        return sum(any(_same_line(line, other, number - page.number) for other in parts[number][place]) for number in near) >= REPEATED
+
+    text = "\n".join(line for place in range(3) for line in page.parts[place] if place == 1 or not repeated(line, place))
     return text if sum(any(ch.isalpha() for ch in word) for word in search_text.words(text)) >= SHORT_PAGE_WORDS else ""
 
 

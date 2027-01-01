@@ -176,6 +176,7 @@ def test_html_with_a_closed_head_reads_as_before(tmp_path):
     ("<p>앞<template><p>가림<template>속</template>가림</template>뒤</template>끝", "앞 뒤 끝"),
     ("<p>앞<template>닫지 않음<p>본문", "앞 닫지 않음 본문"),
     ("<head><template><noscript>가림</template><p>본문", "본문"),
+    ("<head><template>가림", ""),
     ("<head><noscript><template>가림</template>가림</noscript><p>본문", "본문"),
     ("<div><template shadowrootmode=open><p>보임</p></template>본문</div>", "보임 본문"),
     ("<head><script src='a.js'/><title>제목</title></head><p>본문", "본문"),       # 닫는 태그가 없으면 나머지를 버리지 않는다
@@ -212,7 +213,7 @@ def test_pdf_text_pages(test_data, tmp_path):
     ("- 4 -", ""), ("", ""), ("목차", ""), ("1234 5678 90 11 12 13 14 15\n16 17 18", "")])
 def test_short_page_has_words_of_its_own(text, own):
     """쪽 번호나 제목만으로는 글이 아니다. 머리글은 tests/test_pdf_pages.py에서 본다."""
-    assert extractors._own_text(extractors.Page(1, text, "page-1.png"), {}) == own
+    assert extractors._own_text(extractors.Page(1, text, "page-1.png", ([], text.splitlines(), [])), {}) == own
 
 
 def test_pdf_scanned_page_is_rendered(test_data, tmp_path):
