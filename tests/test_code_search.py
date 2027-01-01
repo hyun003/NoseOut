@@ -292,7 +292,8 @@ class RecordingEmbedder(FakeEmbedder):
         pass
 
 
-def test_search_service_routes_prefix_to_code_index(qt, tmp_path, test_data):
+def test_search_service_routes_prefix_to_code_index(qt, tmp_path, test_data, monkeypatch):
+    monkeypatch.setattr(searcher_module, "ENOUGH", 0)      # 가짜 벡터는 무작위라 평범한 글의 벡터와 견주면 아무 파일이나 뜻이 맞는 것이 된다
     repo = make_repo(tmp_path)
     db = index_code(tmp_path, repo)
     docs = tmp_path / "docs"
