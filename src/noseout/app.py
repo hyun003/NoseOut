@@ -1106,9 +1106,10 @@ class SearchWindow(QWidget):
             self._render()
             self.capture_query.emit(self.request, self.capture)
             return
-        self.names_expanded = False
-        self.name_hits, self.content_hits, self.content_error = [], [], ""
-        if text != self.text:            # 새 검색: 고른 것이 없는 상태로 돌아간다. 같은 검색을 다시 보내면 고른 줄을 지킨다
+        self.content_error = ""
+        if text != self.text:            # 새 검색: 처음 상태로 돌아간다. 같은 말을 다시 보내면 새 답이 올 때까지 결과와 고른 줄을 지킨다
+            self.names_expanded = False
+            self.name_hits, self.content_hits = [], []
             self.touched, self.picked = False, None
         if not text:
             self.content_state = "idle"

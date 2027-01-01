@@ -297,6 +297,20 @@ def test_what_opens_is_what_the_preview_shows(window, used):
     assert used == ["늘푸른.txt"]
 
 
+def test_the_picked_file_stays_when_the_engine_returns(window, used):
+    """미리보기를 보는 동안 엔진이 다시 준비돼 같은 말을 다시 찾는다: 새 답이 올 때까지 목록과 고른 줄을 그대로 둔다."""
+    press(window.box, Qt.Key.Key_Down)
+    press(window.box, Qt.Key.Key_Down)
+    window.engine_is_ready("준비됨")
+    wait_is_over(window)
+    window.show_name_results(window.request, "새벽", files("이름.txt"))
+    assert window.sent == ["새벽"] and shown(window) == ["이름.txt", "옛것.txt", "옛것2.txt"]
+    assert window.preview.hit.path.endswith("옛것2.txt") and window.current_hit().path.endswith("옛것2.txt")
+    window.show_results(window.request, "새벽", files("옛것2.txt", "새것.txt"))
+    press(window.box, Qt.Key.Key_Return)
+    assert used == ["옛것2.txt"] and window.preview.hit.path.endswith("옛것2.txt")
+
+
 def test_more_names_after_going_back(window, used):
     """다른 말을 보냈다가 되돌아와 '더 보기'를 누른다: 그때 비운 이름 결과를 다시 받아 모두 펼친다."""
     many = files(*(f"{i}.txt" for i in range(20)))
@@ -399,6 +413,10 @@ class Steps:
         self.window.invalidate_results()
         self.window._send()
 
+    def engine_returns(self) -> None:
+        """엔진이 다시 준비되면 같은 말을 다시 보낸다."""
+        self.window.engine_is_ready("준비됨")
+
     def wait_is_over(self) -> None:
         if self.window._hold.isActive():
             wait_is_over(self.window)
@@ -422,12 +440,13 @@ class Steps:
 
 
 def test_whatever_the_order_only_files_found_for_the_words_on_screen_open(window, used):
-    """입력, 검색 보내기, 이름과 내용의 도착, 자동 갱신, 범위 바꾸기, 기다림이 끝남, 고르기, 열기를 가능한 모든 차례로 섞는다.
-    여기서는 여섯 번까지다. 새로운 상태가 더 나오지 않을 때까지 돌리면 몇 분 걸린다(longest를 크게)."""
+    """입력, 검색 보내기, 이름과 내용의 도착, 자동 갱신, 범위 바꾸기, 엔진이 돌아옴, 기다림이 끝남, 고르기, 열기를 가능한 모든 차례로 섞는다.
+    여기서는 다섯 번까지다. 새로운 상태가 더 나오지 않을 때까지 돌리면 몇 분 걸린다(longest를 크게)."""
     steps = Steps(window)
     steps.scope = 100        # 줄 번호와 헷갈리지 않는 수
-    happenings = ["type", "typing_stops", "names_come", "content_comes", "names_refresh", "scope_changes", "wait_is_over", "pick", "open"]
-    longest = 6
+    happenings = ["type", "typing_stops", "names_come", "content_comes", "names_refresh", "scope_changes", "engine_returns",
+                  "wait_is_over", "pick", "open"]
+    longest = 5
     seen, paths = set(), [[]]
 
     def do(name: str) -> None:
