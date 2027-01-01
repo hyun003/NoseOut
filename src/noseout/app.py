@@ -1613,6 +1613,7 @@ class FoldersDialog(QWidget):
         self.paused = False
         self.auto = False
         self._before_auto = ""
+        self._unread: set[str] = set()           # 마지막으로 마친 색인이 다 읽지 못한 파일
         intro = QLabel("<b>이 탭의 변경은 누르는 즉시 저장됩니다</b>(아래 적용·취소·기본값 복원과 무관). "
                        "<b>이름 검색 범위</b>는 파일 이름·경로만 등록하고, <b>AI 분석</b> 폴더·개별 파일은 내용까지 읽습니다. "
                        "파일은 바꾸지 않습니다. AI 분석 폴더로 드라이브 전체·사용자 폴더 전체·Windows와 프로그램 폴더는 "
@@ -2090,8 +2091,13 @@ class FoldersDialog(QWidget):
     def _log_problems(self, summary: dict) -> None:
         for line in summary.get("errors", [])[:50]:
             self.log.appendPlainText(f"실패: {line}")
-        for file in (summary.get("left") or [])[:50]:
-            self.log.appendPlainText(f"다 읽지 못함: {Path(file.path).name}")
+        if summary.get("stopped"):
+            return
+        left = [file.path for file in summary.get("left") or []]
+        # 자동 반영은 자주 돈다: 지난번에 이미 적은 파일은 되풀이해서 적지 않는다
+        for path in [path for path in left if not summary.get("auto") or path not in self._unread][:50]:
+            self.log.appendPlainText(f"다 읽지 못함: {Path(path).name}")
+        self._unread = set(left)
 
     def _auto_finished(self, summary: dict) -> None:
         note = left_note(summary)

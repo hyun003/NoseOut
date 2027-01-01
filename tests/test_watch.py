@@ -362,7 +362,12 @@ def test_no_index_means_no_automatic_jobs_and_noop_keeps_status(qt, tmp_path):
         text = dialog.state.text()
         assert ("색인을 마쳤지만" if not auto else "자동 반영을 마쳤지만") in text and "색인을 마쳤습니다" not in text
         assert "다 읽지 못한 파일이 2개 있습니다. '색인 시작'을 누르면 다시 읽습니다. 그중 1개는" in text and "3월 5일" in text and "엔진" not in text
-    assert "다 읽지 못함: a.txt" in dialog.log.toPlainText()
+    told = lambda: dialog.log.toPlainText().count("다 읽지 못함: a.txt")          # noqa: E731
+    assert told() == 1                               # 자동 반영이 되풀이되어도 같은 파일을 또 적지 않는다
+    dialog.indexing_finished({**services.IndexService._summary(auto=True), "left": [*left["left"], retries.Left("C:\\x\\c.txt", 0.0)]})
+    assert told() == 1 and "다 읽지 못함: c.txt" in dialog.log.toPlainText()
+    dialog.indexing_finished({**services.IndexService._summary(), **left})
+    assert told() == 2                               # 사용자가 시킨 색인은 모두 적는다
     dialog.indexing_finished({**services.IndexService._summary(), "left": left["left"][1:], "engine_trouble": True})
     assert "'색인 시작'" not in dialog.state.text() and "분석 엔진이 되풀이해서 멈췄습니다" in dialog.state.text()
     # 부모 없는 대화상자가 Python 종료 단계까지 남으면 QApplication보다 늦게 정리되며 프로세스가 간헐적으로 죽는다
