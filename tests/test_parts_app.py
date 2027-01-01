@@ -354,15 +354,21 @@ def test_with_watching_off_the_user_is_told_how_to_start(home, shop):
     panel = application.preferences.parts
     panel.start("media")
     assert wait_for(lambda: words(panel, "media")[0] == "사용 중")
-    waiting = "읽지 못했던 영상·녹음 2개를 이제 읽을 수 있습니다."
+    waiting, line = "읽지 못했던 영상·녹음 2개를 이제 읽을 수 있습니다.", application.window.jobs
     assert wait_for(lambda: words(panel, "media") == ("사용 중", waiting, ["지금 읽기"]))
-    assert application.window.jobs.text.text() == waiting and application.window.jobs.button.text() == "이어서 읽기"      # 두 곳의 말이 같다
+    application.window.show()
+    assert wait_for(lambda: line.isVisible() and line.text.text() == waiting) and line.button.text() == "이어서 읽기"
+    application.show_settings("parts")                             # 설정 창이 열려 있으면 부품 아래에서만 말한다
+    assert words(panel, "media") == ("사용 중", waiting, ["지금 읽기"]) and panel.isVisible() and line.isHidden()
+    assert not wait_for(lambda: not line.isHidden(), 0.5)
+    application.preferences.close()
+    assert line.isVisible() and line.text.text() == waiting        # 닫으면 바로 검색 창에서
     assert not wait_for(lambda: home.read, 0.5)
     application.quit()
     application = home(watch=False)                                # 껐다 켜도 알린다
     panel = application.preferences.parts
     assert wait_for(lambda: words(panel, "media") == ("사용 중", waiting, ["지금 읽기"]))
-    assert application.window.jobs.text.text() == waiting and not home.read
+    assert wait_for(lambda: application.window.jobs.text.text() == waiting) and not home.read
     panel.cards["media"].read_button.click()
     assert wait_for(lambda: not application.index_active and application.ai_job["state"] != "running", 30)
     assert sorted(home.read) == ["강의.m4a", "회의.mp3"] and rows(home)["메모.txt"] == done
@@ -370,6 +376,46 @@ def test_with_watching_off_the_user_is_told_how_to_start(home, shop):
     home.read.clear()
     index_now(application)                                         # 다시 눌러도 다시 읽지 않는다
     assert home.read == []
+
+
+def test_the_next_part_is_asked_for_once_after_everything_is_read(home, shop, monkeypatch):
+    """받은 바로 뒤, 그것으로 읽기를 시작하기 전의 잠깐에 다음 물음이 스쳐 지나가지 않는다. 다 읽고 조용해진 뒤 한 번만 묻는다."""
+    monkeypatch.setattr(app, "QUIET_SECONDS", 1.0)
+    application = home(watch=True, transcribe=True)
+    line, window, seen = application.window.ask, application.window, []
+    window.show()
+
+    def look():
+        now = (line.now.key, line.now.get) if line.isVisible() else None
+        if not seen or seen[-1][1] != now:
+            seen.append((time.monotonic(), now))
+        return now
+    index_now(application)
+    assert wait_for(lambda: look() == ("media", "받기"))
+    seen.clear()
+    line.get.click()
+    assert wait_for(lambda: (look() or "")[:1] == ("speech",), 30)
+    assert {row[0] for row in rows(home).values()} == {"done"} and sorted(home.read) == ["강의.m4a", "회의.mp3"]
+    ended = max(row[2] for row in rows(home).values())
+    assert time.time() - ended >= 0.9                              # 마지막 파일을 읽은 뒤 조용해진 다음이다
+    wait_for(lambda: look() and False, 1.5)
+    assert [now for _, now in seen if now and now[0] == "speech"] == [("speech", "받기")]
+
+
+def test_a_question_stays_while_a_small_job_goes_by(home, shop, monkeypatch):
+    """물음이 보이는 동안 파일 하나가 바뀌어 저절로 읽어도, 숨었다 다시 나오지 않는다."""
+    monkeypatch.setattr(app, "QUIET_SECONDS", 0.5)
+    application = home(watch=True)
+    line = application.window.ask
+    application.window.show()
+    index_now(application)
+    assert wait_for(line.isVisible)
+    hidden = []
+    (home.folder / "새 글.txt").write_text("새로 쓴 글", encoding="utf-8")
+    application.watch.batcher.add(str(home.folder / "새 글.txt"))
+    assert wait_for(lambda: hidden.append(line.isHidden()) or rows(home).get("새 글.txt", ("",))[0] == "done", 20)
+    wait_for(lambda: hidden.append(line.isHidden()), 0.8)
+    assert not any(hidden)
 
 
 @pytest.mark.parametrize("watch", [True, False])

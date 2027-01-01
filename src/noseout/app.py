@@ -62,6 +62,7 @@ THEMES = {"system": "시스템 설정 따르기", "light": "밝게", "dark": "�
 VIEWS = {"list": "목록", "grid": "그림 격자"}          # 검색 결과의 보기
 SMALL_SIZE, LARGE_SIZE = (560, 460), (960, 640)      # 검색 창의 기본 크기: 처음, 미리보기를 열었을 때
 OLD_SIZES = ([820, 540], [1180, 760])                # 창이 둘이던 때의 기본 크기: 사용자가 정한 크기가 아니다
+SOON_SECONDS = 30.0       # 곧 읽을 파일이 있으면 이만큼까지 더 기다렸다 묻는다 (App._reading_soon)
 QUIET_SECONDS = 3.0       # 일이 끝나고 이만큼 조용해야 검색 창 아래에서 묻거나 알린다 (App._one_line)
 SETTLE_SECONDS = 0.5      # 창을 띄우거나 놓은 뒤 Windows가 자리를 다듬는 시간
 HOLD_MS = 150             # 새 결과를 기다리며 이전 결과를 그대로 두는 시간
@@ -3212,6 +3213,7 @@ class App(QObject):
         self.window.ask.put_off.connect(self._parts_later)
         self.window.ask.source.clicked.connect(lambda: self.show_settings("parts"))
         self.preferences.parts.changed.connect(self._ask_parts)
+        self.preferences.closed.connect(self._one_line)
         self.window.open_settings.connect(self.show_settings)
         self.window.open_parts.connect(lambda: self.show_settings("parts"))
         self.folders.open_parts.connect(lambda: self.show_settings("parts"))
@@ -3395,7 +3397,8 @@ class App(QObject):
         self._stats_old = False           # 작업이 끝났는데 아직 다시 세지 않았다: 그 전에 센 남은 수를 말하지 않는다
         self._ask = start.Ask()           # 부품을 받을지 물을 것. 차례가 되어야 보인다(_one_line)
         self._counted = False             # 켠 뒤 한 번은 세어 보았다
-        self._busy_at = time.monotonic()
+        self._busy_at = self._got_at = time.monotonic()      # 마지막으로 일하고 있던 때, 부품을 받고 있던 때
+        self._soon_since: float | None = None
         self._settle = QTimer(self)
         self._settle.setSingleShot(True)
         self._settle.timeout.connect(self._one_line)
@@ -3708,23 +3711,29 @@ class App(QObject):
 
     def _one_line(self) -> None:
         """한 번에 한 줄만 보인다. 차례: 하고 있는 일, 부품을 받을지, 새 버전, 일이 끝난 뒤에 남은 안내. 남은 안내는 치울 수 없어 맨 뒤다: 앞에 두면
-        답을 기다리는 줄이 나오지 못한다. 작업과 작업 사이의 잠깐에 물음이 스쳐 지나가지 않게(그래도 물은 것이 된다) 조용해진 뒤에 보인다."""
+        답을 기다리는 줄이 나오지 못한다. 작업과 작업 사이의 잠깐에 물음이 스쳐 지나가지 않게(그래도 물은 것이 된다) 조용해진 뒤에 보인다: 부품을 받은
+        뒤라면 그것으로 읽는 일까지 끝난 뒤다. 이미 보이는 물음은 짧은 작업이 지나간다고 숨겼다 다시 보이지 않는다."""
         if self.quitting:
             return
         window, doing, now = self.window, self._doing(), time.monotonic()
         planning = self.ai_job["state"] == "running" and not self.ai_job["planned"]
-        busy = doing.going or planning or self.name_job["state"] == "running" or not self._counted
+        receiving = bool(self.preferences.parts.busy)
+        busy = doing.going or planning or self.name_job["state"] == "running" or not self._counted or self._reading_soon()
         if busy:
             self._busy_at = now
-        rest = self._busy_at + QUIET_SECONDS - now
+        if receiving:
+            self._got_at = now
+        rest = (self._busy_at if receiving else max(self._busy_at, self._got_at)) + QUIET_SECONDS - now
         asks = bool(self._ask.key)
+        line = window.ask if asks else window.update_line
+        staying = not line.isHidden() and (not asks or window.ask.now.key == self._ask.key)
         if doing.going or not (asks or window.update_line.wants()):
             turn = window.jobs
-        elif busy or rest > 0:
+        elif (busy or rest > 0) and not staying:
             turn = None
             self._settle.start(max(50, math.ceil(rest * 1000)))
         else:
-            turn = window.ask if asks else window.update_line
+            turn = line
         focus = window.focusWidget()
         if focus is not None and any(line is not turn and line.isAncestorOf(focus) for line in window.lines):
             window.box.setFocus()
@@ -3737,6 +3746,14 @@ class App(QObject):
             turn.allow(True)
             if turn.isHidden():              # 물은 횟수를 적지 못해 지금은 묻지 않는다: 남은 안내를 가리지 않는다
                 window.jobs.show_doing(doing)
+
+    def _reading_soon(self) -> bool:
+        """바뀐 파일이 있어 곧 저절로 읽는다. 쓰는 중이라 오래 기다리는 파일 하나가 물음을 언제까지나 막지는 않는다."""
+        if not self.settings.watch or self.watch.held or not len(self.watch.batcher):
+            self._soon_since = None
+            return False
+        self._soon_since = self._soon_since or time.monotonic()
+        return time.monotonic() - self._soon_since < SOON_SECONDS
 
     def _ask_parts(self) -> None:
         if self.quitting:
@@ -3945,6 +3962,7 @@ class App(QObject):
         self.preferences.show()
         self.preferences.raise_()
         self.preferences.activateWindow()
+        self._one_line()
         self.refresh_stats()
 
     # 설정 저장·적용
@@ -4216,8 +4234,8 @@ class App(QObject):
         if speech_["state"] == "failed":
             return start.Doing("말한 내용을 받아쓰지 못했습니다", "status")
         counts = self.last_stats.get("ai", {})
-        if self._missed_waiting():
-            return start.Doing(self._missed_text(), "read")
+        if self._missed_waiting():         # 설정 창이 열려 있으면 부품 아래에서 말한다(_tell_parts): 같은 말을 두 곳에 두지 않는다
+            return start.Doing() if self.preferences.isVisible() else start.Doing(self._missed_text(), "read")
         if ai not in ("running", "paused") and not self.index_active and not self._stats_old and not counts.get("busy") and not counts.get("error"):
             if left := self._remaining():
                 return start.Doing(f"아직 다 읽지 않은 파일이 {left:,}개 있습니다", "read")
