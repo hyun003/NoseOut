@@ -48,6 +48,7 @@ SLOWEST_SECONDS = 1800.0    # CPU를 쓰고 있어도 요청 하나를 이보다
 PATIENCE = 30.0             # 앞 요청들의 속도로 셈한 시간의 이 배까지 기다린다. IDLE_SECONDS보다 짧게, SLOWEST_SECONDS보다 길게 잡지는 않는다
 MEDIA_WORK = 8000           # 그림 한 장·30초 소리를 글로 치면 몇 토큰만큼 걸리는가 (위 측정에서 가장 오래 걸린 소리를 넉넉히 덮는다)
 STARTUP_IDLE_SECONDS = 120.0
+RECENT = 32                 # 다른 입력에 똑같은 답이 오는지 견줄 앞 답의 수
 
 
 @dataclass
@@ -62,7 +63,7 @@ class ServerConfig:
 
 
 class BadAnswer(requests.RequestException):
-    """엔진이 답은 했지만 벡터가 아니다."""
+    """엔진이 답은 했지만 쓸 수 없다: 벡터가 아니거나, 잘못 셈한 것이다."""
 
 
 class InputRejected(RuntimeError):
@@ -169,6 +170,8 @@ class Embedder:
     process = None
     closed = False
     cancelled: Callable[[], bool] = staticmethod(lambda: False)     # 앱을 끄는 중인가. 부른 쪽이 넣는다
+    doubted: tuple[bytes, ...] = ()      # 맞는 답으로 받았는데 뒤에 다른 입력에도 똑같이 온 벡터 (doubts)
+    _recent: dict[bytes, set[int]] | None = None     # 최근의 답 → 그 답이 나온 입력들
     _pace = 0.0              # 지금까지 가장 느렸던 요청이 글 한 토큰에 쓴 시간(초). 아직 재지 못했으면 0
 
     def __init__(self, config: ServerConfig | None = None, startup_timeout: float = 600,
@@ -297,10 +300,36 @@ class Embedder:
         reply.raise_for_status()
         try:
             return reply.json()
-        except ValueError as error:
+        except Exception as error:      # 끝없이 겹친 괄호는 RecursionError다
             raise BadAnswer("the engine sent something that is not JSON") from error
 
     def _embed(self, content) -> np.ndarray:
+        """엔진의 답을 받는 한 곳. 여기서 돌려주는 벡터는 모두 그대로 색인에 적을 수 있다. 아니면 BadAnswer."""
+        out, recent = self._vectors(content), self._recent if self._recent is not None else {}
+        asked = [hash(one if isinstance(one, str) else tuple(one)) for one in (
+            content if isinstance(content, list) else [content.get("multimodal_data", ())])]
+        rows = list(zip([row.tobytes() for row in out], asked))
+        now: dict[bytes, set[int]] = {}
+        for vector, key in rows:
+            now.setdefault(vector, set()).add(key)
+        same = [vector for vector, keys in now.items() if len(keys | recent.get(vector, set())) > max(1, len(recent.get(vector, ())))]
+        if same and not self._differs(content, same):
+            self.doubted += tuple(np.frombuffer(vector, np.float32).astype(np.float16).tobytes() for vector in same if vector in recent)
+            raise BadAnswer("the engine gives the same vector for different inputs")
+        for vector, key in rows:
+            recent[vector] = recent.pop(vector, set()) | {key}
+        while len(recent) > RECENT:
+            del recent[next(iter(recent))]
+        self._recent = recent
+        return out
+
+    def _differs(self, content, same: list[bytes]) -> bool:
+        """다른 입력에 바이트까지 같은 답이 왔다. 소리 없는 녹음 둘처럼 정말 같은 답일 수 있어 평범한 글과 이 입력을 한 번씩 더 보낸다:
+        평범한 글에는 다른 답을, 이 입력에는 같은 답을 해야 맞다."""
+        other = self._vectors(["ok" if content != ["ok"] else "no"])[0].tobytes()
+        return other not in same and set(same) <= {row.tobytes() for row in self._vectors(content)}
+
+    def _vectors(self, content) -> np.ndarray:
         # 일의 양(글은 토큰 수)과 앞 요청들의 속도로 얼마나 기다릴지 정한다. 짧은 요청은 오가는 시간이 대부분이라 속도를 알 수 없다
         work = max(sum(map(len, content)), MAX_TOKENS // 4) if isinstance(content, list) else MEDIA_WORK
         limit = min(max(PATIENCE * self._pace * work, IDLE_SECONDS), SLOWEST_SECONDS) if self._pace else SLOWEST_SECONDS
@@ -308,19 +337,20 @@ class Embedder:
         rows = self._ask("/embedding", {"content": content, "embd_normalize": 2}, limit)
         self._pace = max(self._pace, (time.perf_counter() - started) / work)
         try:
-            vectors, asked = [], len(content) if isinstance(content, list) else 1
-            if sorted(row["index"] for row in rows) != list(range(asked)):
+            rows = sorted(rows, key=lambda row: row["index"])
+            if [row["index"] for row in rows] != list(range(len(content) if isinstance(content, list) else 1)):
                 raise BadAnswer("the engine sent the wrong number of vectors")
-            for row in sorted(rows, key=lambda r: r["index"]):
-                embedding = np.asarray(row["embedding"], dtype=np.float32)
-                vectors.append(embedding.reshape(-1, embedding.shape[-1])[0])  # pooled: 한 행
-            out = np.stack(vectors)
-        except (KeyError, IndexError, TypeError, ValueError) as error:
+            with np.errstate(all="ignore"):
+                out = np.stack([np.asarray(row["embedding"], dtype=np.float32).reshape(DIM) for row in rows])
+                stored = out.astype(np.float16)         # 색인에 적는 꼴. 엔진은 길이를 1로 맞춰 보낸다: 여기서 1이 아니면 잘못 셈한 것이다
+                right = np.abs(np.linalg.norm(stored.astype(np.float32), axis=1) - 1) <= 0.01
+        except BadAnswer:
+            raise
+        except Exception as error:      # 어떤 모양의 답이 와도 이 오류 하나로 바꾼다
             raise BadAnswer("the engine sent something that is not a vector") from error
-        lengths = np.linalg.norm(out, axis=1, keepdims=True)
-        if not (np.isfinite(out).all() and lengths.all()):        # 드라이버가 잘못 셈했다: 이대로 적으면 그 파일은 영영 찾을 수 없다
-            raise BadAnswer("the engine sent a vector that is not made of numbers")
-        return out / lengths
+        if not right.all() or (stored == stored[:, :1]).all(axis=1).any():      # 이대로 적으면 그 파일은 영영 찾을 수 없다
+            raise BadAnswer("the engine sent a vector that was not computed right")
+        return out / np.linalg.norm(out, axis=1, keepdims=True)
 
     def _embed_or_reject(self, send: Callable[[], np.ndarray], probe: Callable[[], object]) -> np.ndarray:
         """HTTP 오류 응답이 입력 탓인지 엔진 탓인지 가른다. 상태 코드로는 알 수 없어(입력이 문제여도 500이 온다) 같은 종류의
@@ -336,10 +366,10 @@ class Embedder:
 
     def _tokenize(self, text: str) -> list[int]:
         answer = self._ask("/tokenize", {"content": text, "add_special": True, "parse_special": True}, SLOWEST_SECONDS)
-        try:
-            return list(answer["tokens"])
-        except (KeyError, TypeError) as error:
-            raise BadAnswer("the engine sent something that is not tokens") from error
+        tokens = answer.get("tokens") if isinstance(answer, dict) else None
+        if not isinstance(tokens, list) or not tokens or not all(type(token) is int and 0 <= token < 1 << 31 for token in tokens):
+            raise BadAnswer("the engine sent something that is not tokens")
+        return tokens
 
     def tokens(self, text: str) -> list[int]:
         """`<bos> text <eos>`, MAX_TOKENS를 넘으면 원본(transformers)처럼 앞부분 + `<eos>`로 자른다."""
@@ -379,6 +409,13 @@ def launch(pictures: bool = True, should_stop: Callable[[], bool] | None = None,
             chooser.settle(should_stop)
         return chooser.launch(pictures, should_stop)
     return Embedder(config or ServerConfig(media_model=MEDIA_MODEL if pictures else None), should_stop=should_stop)
+
+
+def doubts(running) -> tuple[bytes, ...]:
+    """앞서 맞는 답으로 받았지만 믿을 수 없게 된 벡터들, 색인에 적은 꼴로. 한 번만 준다: 받은 쪽은 그 벡터를 적은 곳을 다시 읽는다."""
+    if found := getattr(running, "doubted", ()):
+        running.doubted = ()
+    return found
 
 
 def device_env(device: str) -> dict[str, str]:
