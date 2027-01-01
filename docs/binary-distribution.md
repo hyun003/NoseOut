@@ -72,7 +72,7 @@ EmbeddingGemma 2 모델 카드는 배포·사용이 [Gemma Prohibited Use Policy
 사용자는 LGPL 라이브러리를 수정·교체하고 수정본을 디버깅하기 위해 필요한 역공학을 할 수 있다.
 NoseOut은 Qt 교체를 막는 서명·무결성 검사를 두지 않는다. 앱을 종료하고 `_internal/PySide6`, `_internal/shiboken6`의
 해당 DLL/PYD를 호환되는 x64·Qt 6.12 ABI 빌드로 교체할 수 있다. 설치 파일로 설치해도 같은 파일이 설치 폴더(`%LOCALAPPDATA%\Programs\NoseOut`)에
-따로 놓이고 관리자 권한 없이 바꿀 수 있다. 덮어 설치하면 새 버전의 파일로 돌아가므로 교체본은 따로 보관한다. FFmpeg DLL도 같은 이름의 호환 빌드로 교체할 수 있다. 다른 ABI로 변경하면 공개된 앱 소스로 다시 패키징할 수 있다.
+따로 놓이고 관리자 권한 없이 바꿀 수 있다. 덮어 설치하면 새 버전의 파일로 돌아가고 교체본은 이름 뒤에 `.이전`을 붙여 남기므로 다시 바꿔 넣으면 된다. FFmpeg DLL도 같은 이름의 호환 빌드로 교체할 수 있다. 다른 ABI로 변경하면 공개된 앱 소스로 다시 패키징할 수 있다.
 
 실행 파일 ZIP이나 설치 파일과 **같은 공개 배포 위치에서** 같은 버전의 `NoseOut-<버전>-corresponding-sources.zip`도 제공해야 한다
 (현재 묶음 이름은 `licenses/corresponding-sources.json`의 `archive`).
@@ -91,7 +91,7 @@ Qt와 바인딩 소스의 내부 빌드 도구 및 제3자 원문은 원 소스 
 준비 도구와 파일 목록이 있어야 한다.
 HEIC/GPL 코덱·FFmpeg 실행 파일(`ffmpeg.exe`, `ffprobe.exe`)·받아쓰기 엔진과 모델(`vendor/transcribe`, `koasr-*.gguf`)·독립 Microsoft 런타임 DLL(`msvcp140*`·`vcruntime140*`·`concrt140*`·`vcomp140*`, 자동 준비로
 생긴 별칭 포함)이 들어 있으면 이 공개 구성과 다른 패키지다.
-`NoseOut.exe`를 한 번이라도 실행했거나 다운로드 도구로 파일을 추가한 폴더를 공개 ZIP이나 설치 파일 제작에 다시 사용하지 않는다. `scripts/build_installer.py`는 그런 폴더를 거부한다.
+`NoseOut.exe`를 한 번이라도 실행했거나 다운로드 도구로 파일을 추가한 폴더를 공개 ZIP이나 설치 파일 제작에 다시 사용하지 않는다. 만들 때 폴더 옆에 남는 `NoseOut.files.txt`와 다르면 `scripts/build_installer.py`가 거부한다.
 `licenses/Qt-6.12.0`은 `scripts/collect_qt_notices.py`로 공식 소스 묶음에서 고지 원문만 꺼낸 것이다(예제·도구·설정 제외).
 
 공개 전에 정할 것: FFmpeg의 LGPL 허가는 H.264, HEVC, AAC 같은 형식의 특허 사용권을 포함하지 않는다. 배포 지역과 방식에 맞는지
