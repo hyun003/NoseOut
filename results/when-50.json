@@ -1,14 +1,17 @@
 {
  "before": {
   "range_right": "2/30",
+  "range_right_in_range": "2/30",
   "content_right": "20/20",
   "indexed": 50,
   "range": [
    {
     "q": "지난달 PDF",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "자료실/a13.txt"
     ]
@@ -16,8 +19,10 @@
    {
     "q": "작년에 찍은 바다 사진",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 3,
+    "n_in_range": 3,
     "shown": [
      "사진/DSC_0087.jpg",
      "사진/DSC_0102.jpg",
@@ -27,8 +32,10 @@
    {
     "q": "어제 받은 파일",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 4,
+    "n_in_range": 4,
     "shown": [
      "집/시계가 틀린 파일.pdf",
      "자료실/a18.txt",
@@ -39,8 +46,10 @@
    {
     "q": "3월 회의 녹음",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 6,
+    "n_in_range": 6,
     "shown": [
      "회사/0107 주간.docx",
      "회사/0114 주간.docx",
@@ -53,8 +62,10 @@
    {
     "q": "이번 주에 고친 엑셀",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 2,
+    "n_in_range": 2,
     "shown": [
      "자료실/a05.txt",
      "자료실/a15.txt"
@@ -63,8 +74,10 @@
    {
     "q": "2025년 계약서",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 2,
+    "n_in_range": 2,
     "shown": [
      "회사/임대차.docx",
      "회사/용역.docx"
@@ -73,8 +86,10 @@
    {
     "q": "어제 고친 코드",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "자료실/a18.txt"
     ]
@@ -82,8 +97,10 @@
    {
     "q": "지난주 회의록",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 2,
+    "n_in_range": 2,
     "shown": [
      "회사/0107 주간.docx",
      "회사/0114 주간.docx"
@@ -92,8 +109,10 @@
    {
     "q": "오늘 고친 파일",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 4,
+    "n_in_range": 4,
     "shown": [
      "자료실/a18.txt",
      "자료실/a05.txt",
@@ -104,8 +123,10 @@
    {
     "q": "작년 12월 PDF",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 2,
+    "n_in_range": 2,
     "shown": [
      "회사/매출.pdf",
      "자료실/a03.txt"
@@ -114,8 +135,10 @@
    {
     "q": "2025년 12월 PDF",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 2,
+    "n_in_range": 2,
     "shown": [
      "자료실/a01.txt",
      "자료실/a13.txt"
@@ -124,8 +147,10 @@
    {
     "q": "지난 달 한글 문서",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 4,
+    "n_in_range": 4,
     "shown": [
      "자료실/a13.txt",
      "자료실/a03.txt",
@@ -136,8 +161,10 @@
    {
     "q": "이번달 사진",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "자료실/a13.txt"
     ]
@@ -145,8 +172,10 @@
    {
     "q": "이번 달에 찍은 사진",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 2,
+    "n_in_range": 2,
     "shown": [
      "자료실/a02.txt",
      "자료실/a13.txt"
@@ -155,8 +184,10 @@
    {
     "q": "지난달에 찍은 고양이 사진",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 2,
+    "n_in_range": 2,
     "shown": [
      "자료실/a02.txt",
      "자료실/a03.txt"
@@ -165,8 +196,10 @@
    {
     "q": "최근 PPT",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 2,
+    "n_in_range": 2,
     "shown": [
      "자료실/a09.txt",
      "자료실/a19.txt"
@@ -175,8 +208,10 @@
    {
     "q": "그제 고친 엑셀",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "자료실/a05.txt"
     ]
@@ -184,8 +219,10 @@
    {
     "q": "작년 3월 PDF",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 3,
+    "n_in_range": 3,
     "shown": [
      "자료실/a03.txt",
      "회사/매출.pdf",
@@ -195,8 +232,10 @@
    {
     "q": "3월 녹음",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 3,
+    "n_in_range": 3,
     "shown": [
      "자료실/a03.txt",
      "자료실/a17.txt",
@@ -206,8 +245,10 @@
    {
     "q": "3일 전 영상",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "자료실/a18.txt"
     ]
@@ -215,22 +256,28 @@
    {
     "q": "2주 전 문서",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 0,
+    "n_in_range": 0,
     "shown": []
    },
    {
     "q": "지난주에 쓴 워드 문서",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 0,
+    "n_in_range": 0,
     "shown": []
    },
    {
     "q": "지난주 받은 파일",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 4,
+    "n_in_range": 4,
     "shown": [
      "집/시계가 틀린 파일.pdf",
      "회사/0114 주간.docx",
@@ -241,8 +288,10 @@
    {
     "q": "올해 고친 파워포인트",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "자료실/a19.txt"
     ]
@@ -250,8 +299,10 @@
    {
     "q": "작년 엑셀",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 2,
+    "n_in_range": 2,
     "shown": [
      "자료실/a05.txt",
      "회사/매출.pdf"
@@ -260,8 +311,10 @@
    {
     "q": "12월 24일 사진",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "자료실/a20.txt"
     ]
@@ -269,8 +322,10 @@
    {
     "q": "2025년 보험 PDF",
     "right": true,
+    "right_in_range": true,
     "read_as": "",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "집/보험 증권.pdf"
     ]
@@ -278,8 +333,10 @@
    {
     "q": "계약서 워드 파일",
     "right": true,
+    "right_in_range": true,
     "read_as": "",
     "n": 2,
+    "n_in_range": 2,
     "shown": [
      "회사/임대차.docx",
      "회사/용역.docx"
@@ -288,8 +345,10 @@
    {
     "q": "한 달 전에 쓴 PDF",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 4,
+    "n_in_range": 4,
     "shown": [
      "자료실/a18.txt",
      "자료실/a10.txt",
@@ -300,8 +359,10 @@
    {
     "q": "어제 PDF",
     "right": false,
+    "right_in_range": false,
     "read_as": "",
     "n": 2,
+    "n_in_range": 2,
     "shown": [
      "자료실/a18.txt",
      "자료실/a01.txt"
@@ -452,15 +513,18 @@
   ]
  },
  "after": {
-  "range_right": "29/30",
+  "range_right": "26/30",
+  "range_right_in_range": "29/30",
   "content_right": "20/20",
-  "indexed": 6,
+  "indexed": 50,
   "range": [
    {
     "q": "지난달 PDF",
     "right": true,
+    "right_in_range": true,
     "read_as": "지난달(12월 1~31일) · PDF",
     "n": 3,
+    "n_in_range": 3,
     "shown": [
      "회사/매출.pdf",
      "회사/안전수칙.pdf",
@@ -470,17 +534,23 @@
    {
     "q": "작년에 찍은 바다 사진",
     "right": false,
+    "right_in_range": false,
     "read_as": "작년(2026년) · 사진 · 찍은 날 기준",
-    "n": 1,
+    "n": 3,
+    "n_in_range": 1,
     "shown": [
-     "사진/DSC_0102.jpg"
+     "사진/DSC_0102.jpg",
+     "사진/DSC_0087.jpg",
+     "자료실/a16.txt"
     ]
    },
    {
     "q": "어제 받은 파일",
     "right": true,
+    "right_in_range": true,
     "read_as": "어제(1월 19일) · 만들어진 날 기준",
     "n": 3,
+    "n_in_range": 3,
     "shown": [
      "학교/sort.py",
      "받은 파일/setup_printer.zip",
@@ -489,18 +559,27 @@
    },
    {
     "q": "3월 회의 녹음",
-    "right": true,
+    "right": false,
+    "right_in_range": true,
     "read_as": "3월(2026년 3월 1~31일) · 녹음",
-    "n": 1,
+    "n": 6,
+    "n_in_range": 1,
     "shown": [
-     "녹음/회의 0318.m4a"
+     "녹음/회의 0318.m4a",
+     "회사/0107 주간.docx",
+     "회사/0114 주간.docx",
+     "자료실/a03.txt",
+     "자료실/a17.txt",
+     "녹음/회의 0922.m4a"
     ]
    },
    {
     "q": "이번 주에 고친 엑셀",
     "right": true,
+    "right_in_range": true,
     "read_as": "이번 주(1월 18~24일) · 엑셀",
     "n": 2,
+    "n_in_range": 2,
     "shown": [
      "회사/예산_최종.xlsx",
      "회사/거래처 목록.xlsx"
@@ -508,37 +587,47 @@
    },
    {
     "q": "2025년 계약서",
-    "right": true,
+    "right": false,
+    "right_in_range": true,
     "read_as": "2025년",
-    "n": 2,
+    "n": 3,
+    "n_in_range": 2,
     "shown": [
      "회사/임대차.docx",
-     "회사/old/거래명세.pdf"
+     "회사/old/거래명세.pdf",
+     "회사/용역.docx"
     ]
    },
    {
     "q": "어제 고친 코드",
     "right": true,
+    "right_in_range": true,
     "read_as": "어제(1월 19일) · 코드",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "학교/sort.py"
     ]
    },
    {
     "q": "지난주 회의록",
-    "right": true,
+    "right": false,
+    "right_in_range": true,
     "read_as": "지난주(1월 11~17일)",
-    "n": 1,
+    "n": 2,
+    "n_in_range": 1,
     "shown": [
-     "회사/0114 주간.docx"
+     "회사/0114 주간.docx",
+     "회사/0107 주간.docx"
     ]
    },
    {
     "q": "오늘 고친 파일",
     "right": true,
+    "right_in_range": true,
     "read_as": "오늘(1월 20일)",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "학교/졸업논문.docx"
     ]
@@ -546,8 +635,10 @@
    {
     "q": "작년 12월 PDF",
     "right": true,
+    "right_in_range": true,
     "read_as": "작년 12월(2026년 12월 1~31일) · PDF",
     "n": 3,
+    "n_in_range": 3,
     "shown": [
      "회사/매출.pdf",
      "회사/안전수칙.pdf",
@@ -557,8 +648,10 @@
    {
     "q": "2025년 12월 PDF",
     "right": true,
+    "right_in_range": true,
     "read_as": "2025년 12월 · PDF",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "회사/old/거래명세.pdf"
     ]
@@ -566,8 +659,10 @@
    {
     "q": "지난 달 한글 문서",
     "right": true,
+    "right_in_range": true,
     "read_as": "지난 달(12월 1~31일) · 한글 문서",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "회사/사내 교육.hwpx"
     ]
@@ -575,8 +670,10 @@
    {
     "q": "이번달 사진",
     "right": true,
+    "right_in_range": true,
     "read_as": "이번달(1월 1~31일) · 사진",
     "n": 3,
+    "n_in_range": 3,
     "shown": [
      "사진/DSC_0120.jpg",
      "사진/DSC_0111.jpg",
@@ -586,8 +683,10 @@
    {
     "q": "이번 달에 찍은 사진",
     "right": true,
+    "right_in_range": true,
     "read_as": "이번 달(1월 1~31일) · 사진 · 찍은 날 기준",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "사진/DSC_0120.jpg"
     ]
@@ -595,17 +694,23 @@
    {
     "q": "지난달에 찍은 고양이 사진",
     "right": true,
+    "right_in_range": true,
     "read_as": "지난달(12월 1~31일) · 사진 · 찍은 날 기준",
-    "n": 1,
+    "n": 3,
+    "n_in_range": 1,
     "shown": [
-     "사진/DSC_0111.jpg"
+     "사진/DSC_0111.jpg",
+     "자료실/a02.txt",
+     "자료실/a03.txt"
     ]
    },
    {
     "q": "최근 PPT",
     "right": true,
+    "right_in_range": true,
     "read_as": "최근 30일(12월 22일~1월 20일) · 파워포인트",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "회사/신제품 발표.pptx"
     ]
@@ -613,8 +718,10 @@
    {
     "q": "그제 고친 엑셀",
     "right": true,
+    "right_in_range": true,
     "read_as": "그제(1월 18일) · 엑셀",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "회사/거래처 목록.xlsx"
     ]
@@ -622,8 +729,10 @@
    {
     "q": "작년 3월 PDF",
     "right": true,
+    "right_in_range": true,
     "read_as": "작년 3월(2026년 3월 1~31일) · PDF",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "집/전기요금.pdf"
     ]
@@ -631,8 +740,10 @@
    {
     "q": "3월 녹음",
     "right": true,
+    "right_in_range": true,
     "read_as": "3월(2026년 3월 1~31일) · 녹음",
     "n": 2,
+    "n_in_range": 2,
     "shown": [
      "녹음/회의 0318.m4a",
      "녹음/통화 0311.m4a"
@@ -641,8 +752,10 @@
    {
     "q": "3일 전 영상",
     "right": true,
+    "right_in_range": true,
     "read_as": "3일 전(1월 17일) · 영상",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "영상/발표 연습.mp4"
     ]
@@ -650,8 +763,10 @@
    {
     "q": "2주 전 문서",
     "right": true,
+    "right_in_range": true,
     "read_as": "2주 전(1월 4~10일) · 문서",
     "n": 2,
+    "n_in_range": 2,
     "shown": [
      "회사/0107 주간.docx",
      "학교/실험 결과.txt"
@@ -660,8 +775,10 @@
    {
     "q": "지난주에 쓴 워드 문서",
     "right": true,
+    "right_in_range": true,
     "read_as": "지난주(1월 11~17일) · 워드",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "회사/0114 주간.docx"
     ]
@@ -669,8 +786,10 @@
    {
     "q": "지난주 받은 파일",
     "right": true,
+    "right_in_range": true,
     "read_as": "지난주(1월 11~17일) · 만들어진 날 기준",
     "n": 5,
+    "n_in_range": 5,
     "shown": [
      "영상/발표 연습.mp4",
      "녹음/노래 연습.m4a",
@@ -682,8 +801,10 @@
    {
     "q": "올해 고친 파워포인트",
     "right": true,
+    "right_in_range": true,
     "read_as": "올해(2027년) · 파워포인트",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "회사/신제품 발표.pptx"
     ]
@@ -691,8 +812,10 @@
    {
     "q": "작년 엑셀",
     "right": true,
+    "right_in_range": true,
     "read_as": "작년(2026년) · 엑셀",
     "n": 2,
+    "n_in_range": 2,
     "shown": [
      "집/가계부.xlsx",
      "회사/출장비.xlsx"
@@ -701,8 +824,10 @@
    {
     "q": "12월 24일 사진",
     "right": true,
+    "right_in_range": true,
     "read_as": "12월 24일(2026년 12월 24일) · 사진",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "사진/DSC_0110.jpg"
     ]
@@ -710,8 +835,10 @@
    {
     "q": "2025년 보험 PDF",
     "right": true,
+    "right_in_range": true,
     "read_as": "2025년 · PDF",
     "n": 1,
+    "n_in_range": 1,
     "shown": [
      "집/보험 증권.pdf"
     ]
@@ -719,8 +846,10 @@
    {
     "q": "계약서 워드 파일",
     "right": true,
+    "right_in_range": true,
     "read_as": "워드",
     "n": 2,
+    "n_in_range": 2,
     "shown": [
      "회사/임대차.docx",
      "회사/용역.docx"
@@ -729,8 +858,10 @@
    {
     "q": "한 달 전에 쓴 PDF",
     "right": true,
+    "right_in_range": true,
     "read_as": "한 달 전(12월 1~31일) · PDF",
     "n": 3,
+    "n_in_range": 3,
     "shown": [
      "회사/매출.pdf",
      "회사/안전수칙.pdf",
@@ -740,8 +871,10 @@
    {
     "q": "어제 PDF",
     "right": true,
+    "right_in_range": true,
     "read_as": "어제(1월 19일) · PDF",
     "n": 0,
+    "n_in_range": 0,
     "shown": []
    }
   ],

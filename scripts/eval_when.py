@@ -59,31 +59,39 @@ def main() -> int:
     service.failed.connect(lambda _request, message: sys.exit(message))
     service.start()
 
-    def ask(text: str) -> tuple[list[str], str]:
-        """(보이는 파일들, 알아들은 것)."""
+    def ask(text: str) -> tuple[list[str], str, int]:
+        """(보이는 파일들, 알아들은 것, 그 가운데 "날짜와 상관없이" 묶음 앞까지의 수)."""
         got.update(names=[], content=[])
         reading = when_what.read(text, now) if when_what else None
         extra = (None, reading) if when_what else ()
         name_service.search(1, text, *extra)
         if reading is None or reading.rest:
             service.search(1, text, *extra)
-        shown, content, _, _ = app.merge(got["names"], got["content"], True)
-        paths = [Path(hit.path).relative_to(base.resolve()).as_posix() for hit in shown + content]
-        return paths, reading.label if reading else ""
+        if reading is not None and hasattr(app, "arranged"):        # 화면에 처음 보이는 그대로 (접힌 줄은 넣지 않는다)
+            groups = app.arranged(reading, got["names"], got["content"])
+            hits, apart = [hit for group in groups for hit in group.hits], sum(len(group.hits) for group in groups if group.apart)
+        else:
+            shown, content, _, _ = app.merge(got["names"], got["content"], True)
+            hits, apart = shown + content, 0
+        paths = [Path(hit.path).relative_to(base.resolve()).as_posix() for hit in hits]
+        return paths, reading.label if reading else "", len(paths) - apart
 
     started = time.perf_counter()
     earlier = {row["q"]: row["rank"] for row in kept(args.out).get("before", {}).get("content", [])}
     rows = []
     for q in evals["range"]:
-        shown, label = ask(q["q"])
-        if q["how"] == "list":
-            right = shown == q["expect"]
-        else:
-            right = set(q["expect"]) <= set(shown[:3]) and not set(q["never"]) & set(shown)
-        rows.append({"q": q["q"], "right": right, "read_as": label, "n": len(shown), "shown": shown[:6]})
+        shown, label, matching = ask(q["q"])
+
+        def judge(shown: list[str], q=q) -> bool:
+            if q["how"] == "list":
+                return shown == q["expect"]
+            return set(q["expect"]) <= set(shown[:3]) and not set(q["never"]) & set(shown)
+
+        rows.append({"q": q["q"], "right": judge(shown), "right_in_range": judge(shown[:matching]), "read_as": label, "n": len(shown),
+                     "n_in_range": matching, "shown": shown[:6]})
     content = []
     for q in evals["content"]:
-        shown, label = ask(q["q"])
+        shown, label, _ = ask(q["q"])
         rank = shown.index(q["expect"]) + 1 if q["expect"] in shown else None
         before = earlier.get(q["q"]) if args.label != "before" else rank
         right = rank is not None and rank <= 3 and not label and (before is None or rank <= before)
@@ -91,9 +99,11 @@ def main() -> int:
     seconds = time.perf_counter() - started
     service.shutdown()
     name_service.shutdown()
-    result = {"range_right": f"{sum(r['right'] for r in rows)}/{len(rows)}", "content_right": f"{sum(r['right'] for r in content)}/{len(content)}",
+    result = {"range_right": f"{sum(r['right'] for r in rows)}/{len(rows)}",
+              "range_right_in_range": f"{sum(r['right_in_range'] for r in rows)}/{len(rows)}",       # "날짜와 상관없이" 묶음을 빼고 본 것
+              "content_right": f"{sum(r['right'] for r in content)}/{len(content)}",
               "indexed": len(report.results), "range": rows, "content": content}
-    print(f"== {args.label}: 날짜·종류 {result['range_right']}, 내용 {result['content_right']} ({seconds:.0f}초)")
+    print(f"== {args.label}: 날짜·종류 {result['range_right']} (맞는 묶음까지만 {result['range_right_in_range']}), 내용 {result['content_right']} ({seconds:.0f}초)")
     for row in rows + content:
         if not row["right"]:
             print(f"   틀림: {row['q']}  알아들은 것: {row['read_as'] or '없음'}  {row.get('shown', row.get('rank'))}")
