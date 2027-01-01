@@ -96,6 +96,18 @@ def test_removing_settings_knows_the_working_folders():
             assert fits(name, shape) == bool(re.fullmatch(workdir.FILES[kind], name)), (kind, name)
 
 
+def test_every_place_that_deletes_is_in_the_document():
+    """지우는 함수를 부르는 줄에는 모두 '표: 이름'이 있고, 그 이름들이 docs/installer.md의 지우는 자리 표와 같다."""
+    tools, rest = re.search(r"-- 파일 지우기\n.+?(?=// -{60,} )", SCRIPT, re.S)[0], SCRIPT
+    calls = r"\b(DelTree|DeleteFile|RemoveDir|RegDeleteValue|DeleteOne|DeleteOnly|DeleteTree|DeleteIntact|DeleteFiles)\("
+    sites = [line for line in rest.replace(tools, "").splitlines() if re.search(calls, line)]
+    assert len(sites) > 15 and [line for line in sites if "// 표: " not in line] == []
+    assert tools.count("RemoveDir(") == 1 and "[InstallDelete]" not in SCRIPT and "[UninstallDelete]" not in SCRIPT
+    table = (ROOT / "docs" / "installer.md").read_text(encoding="utf-8").split("| 지우는 것 |")[1].split("\n\n")[0]
+    rows = {line.split("|")[1].split("(")[0].strip() for line in table.splitlines()[2:]}
+    assert set(re.findall(r"(?:;|//) 표: (.+)", SCRIPT)) == rows
+
+
 def test_runtime_rule_is_the_same_as_the_app():
     names = re.search(r"Names := \[('vcruntime.+)\];", SCRIPT)[1]
     assert tuple(re.findall(r"'([^']+)'", names)) == runtime_setup.REQUIRED

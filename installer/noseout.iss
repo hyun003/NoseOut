@@ -137,6 +137,7 @@ Name: "{app}\.setup"; Attribs: hidden; Flags: uninsneveruninstall
 Source: "{#ListSource}"; DestDir: "{app}\.setup\new"; DestName: "{#ListFile}"; {#PackFlags}
 
 [Icons]
+; 표: 바로 가기와 앱 목록의 등록
 ; {code:NewVersionExe}가 새 버전을 제자리에 넣는다. 실패하면 Abort로 설치 전체를 되돌린다.
 Name: "{userprograms}\{#AppName}"; Filename: "{code:NewVersionExe}"; WorkingDir: "{app}"
 Name: "{userdesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Check: WantsDesktopIcon
@@ -335,21 +336,6 @@ begin
   Attributes := GetFileAttributes(Path);
   if (Attributes <> $FFFFFFFF) and ((Attributes and FILE_ATTRIBUTE_READONLY) <> 0) then
     SetFileAttributes(Path, Attributes and not FILE_ATTRIBUTE_READONLY);
-end;
-
-// 빈 폴더만 지운다. 다른 곳을 가리키는 폴더는 안에 파일이 있어도 지워지므로 거른다. 읽기 전용 표시가 있어도 지우고, 못 지우면 되돌려 놓는다.
-function RemoveEmpty(const Folder: String): Boolean;
-var
-  Attributes: DWORD;
-begin
-  Attributes := GetFileAttributes(Folder);
-  Result := (Attributes <> $FFFFFFFF) and not IsLink(Folder);
-  if not Result then
-    Exit;
-  MakeWritable(Folder);
-  Result := RemoveDir(Folder);
-  if not Result and ((Attributes and FILE_ATTRIBUTE_READONLY) <> 0) then
-    SetFileAttributes(Folder, Attributes);
 end;
 
 function Staging(const Path: String): String;
@@ -586,6 +572,23 @@ begin
 end;
 
 // ---------------------------------------------------------------- 파일 지우기
+
+// 지우는 함수는 여기에만 둔다. 이 함수들을 부르는 줄에는 '표: 이름'을 적는다. 이름은 docs/installer.md의 지우는 자리 표에 있는 것과 같아야 한다.
+
+// 빈 폴더만 지운다. 다른 곳을 가리키는 폴더는 안에 파일이 있어도 지워지므로 거른다. 읽기 전용 표시가 있어도 지우고, 못 지우면 되돌려 놓는다.
+function RemoveEmpty(const Folder: String): Boolean;
+var
+  Attributes: DWORD;
+begin
+  Attributes := GetFileAttributes(Folder);
+  Result := (Attributes <> $FFFFFFFF) and not IsLink(Folder);
+  if not Result then
+    Exit;
+  MakeWritable(Folder);
+  Result := RemoveDir(Folder);     // 표: 빈 폴더
+  if not Result and ((Attributes and FILE_ATTRIBUTE_READONLY) <> 0) then
+    SetFileAttributes(Folder, Attributes);
+end;
 
 // 이름이 틀과 꼭 맞는가. 틀에서 <h32>는 16진수 32자, <r8>은 a-z0-9_ 8자, <u10>은 A-Z0-9 10자, <d6>은 숫자 6자 이상이다.
 // Windows의 *와 ?는 짧은 이름(8.3)이나 없는 글자와도 맞으므로 지울 파일을 고르는 데 쓰지 않는다.
@@ -919,7 +922,7 @@ begin
         if Trash <> '' then
           Result := Move(Stage + Path, Trash + Path) and Result;
       end else if SameFile(Stage + Path, AppDir + Path) then
-        Result := DeleteOne(Stage, Copy(Path, 2, Length(Path))) and Result
+        Result := DeleteOne(Stage, Copy(Path, 2, Length(Path))) and Result     // 표: 이름이 겹친 사용자 파일
       else
         Result := GiveBack(Stage + Path, Home + Path) and Result;
     until not FindNext(Find);
@@ -939,13 +942,13 @@ begin
   if not Result then
     Exit;
   TestPoint('cleared-old');
-  DeleteOne(AppDir, '.setup\new\{#ListFile}');
+  DeleteOne(AppDir, '.setup\new\{#ListFile}');     // 표: 푼 새 버전의 목록
   TestPoint('cleared-list');
-  Result := DeleteTree(Staging('new'));
-  DeleteTree(Staging('trash'));
+  Result := DeleteTree(Staging('new'));     // 표: 푼 새 버전
+  DeleteTree(Staging('trash'));     // 표: 치워 둔 옛 버전
   // 아직 지울 수 없는 것이 trash에 있으면 표식과 함께 두고 다음에 지운다.
   if OnlyHas(AppDir + '\.setup', '{#MarkFile}') then begin
-    DeleteOne(AppDir, '.setup\{#MarkFile}');
+    DeleteOne(AppDir, '.setup\{#MarkFile}');     // 표: 표식 파일
     RemoveEmpty(AppDir + '\.setup');
   end;
 end;
@@ -1024,7 +1027,7 @@ begin
       SortOut(Staging('old'), '', Home, NewTrash, Paths, Sums);
       TestPoint('sorted-old');
       if OnlyHas(Staging('old'), '{#ListFile}') then
-        DeleteOne(AppDir, '.setup\old\{#ListFile}');
+        DeleteOne(AppDir, '.setup\old\{#ListFile}');     // 표: 옛 버전의 목록
       Gathered := Gathered or ((Home <> AppDir) and DirExists(Home));
       TellGathered;
     end;
@@ -1094,7 +1097,7 @@ begin
   Leftover := 'is-<u10>.tmp';
   if not Updating then
     Leftover := Leftover + '|' + Uninstaller;
-  DeleteOnly(AppDir, 'uninstall', Leftover);
+  DeleteOnly(AppDir, 'uninstall', Leftover);     // 표: 끊긴 설치가 남긴 제거 프로그램
 end;
 
 // ---------------------------------------------------------------- 켜져 있는 앱
@@ -1592,7 +1595,7 @@ begin
     end;
   finally
     Guard.Free;
-    DeleteFile(FileName);
+    DeleteFile(FileName);     // 표: 받은 Microsoft 런타임 설치 파일
   end;
   Log(Format('런타임 설치 종료 코드: %d', [Code]));
   if RuntimeReady then
@@ -1718,7 +1721,7 @@ begin
   Result := False;
   try
     Probe := GenerateUniqueName(NearestFolder(Folder), '.tmp');
-    Result := not FileExists(Folder) and CreateDir(Probe) and RemoveDir(Probe);
+    Result := not FileExists(Folder) and CreateDir(Probe) and RemoveDir(Probe);     // 표: 쓸 수 있는지 보려고 만든 폴더
   except
     Log('쓸 수 없음: ' + GetExceptionMessage);
   end;
@@ -2082,9 +2085,9 @@ begin
       Log('바로 가기를 다시 만들지 못함: ' + GetExceptionMessage);
     end;
   end else begin
-    RemoveDir(AppDir + '\uninstall');
+    RemoveEmpty(AppDir + '\uninstall');
     if not AppDirExisted then
-      RemoveDir(AppDir);
+      RemoveEmpty(AppDir);
   end;
 end;
 
@@ -2164,8 +2167,8 @@ var
 begin
   if RegQueryStringValue(HKCU, RunKey, '{#AppName}', Value) and
      (CompareText(Trim(Value), '"' + AppDir + '\{#AppExe}" --startup') = 0) then begin
-    RegDeleteValue(HKCU, RunKey, '{#AppName}');
-    RegDeleteValue(HKCU, ApprovedKey, '{#AppName}');
+    RegDeleteValue(HKCU, RunKey, '{#AppName}');     // 표: 로그인 시 실행 항목
+    RegDeleteValue(HKCU, ApprovedKey, '{#AppName}');     // 표: 로그인 시 실행 항목
   end;
 end;
 
@@ -2179,10 +2182,10 @@ begin
   Sums := TStringList.Create;
   try
     ReadParts(Paths, Sums);
-    Result := DeleteIntact(AppDir, Paths, Sums);
+    Result := DeleteIntact(AppDir, Paths, Sums);     // 표: 받은 부품
     ListFolders(AppDir, '.ffmpeg-download-<h32>|.transcribe-download-<h32>', Paths);
     for I := 0 to Paths.Count - 1 do
-      Result := DeleteTree(AppDir + '\' + Paths[I]) and Result;
+      Result := DeleteTree(AppDir + '\' + Paths[I]) and Result;     // 표: 받다가 끊긴 폴더
   finally
     Paths.Free;
     Sums.Free;
@@ -2224,13 +2227,13 @@ begin
       ListFolders(DataDir, 'noseout-' + Kinds[K] + '-<r8>', Folders);
       for I := 0 to Folders.Count - 1 do
         if OnlyHas(DataDir + '\' + Folders[I], 'noseout-working|' + Shapes[K]) then
-          Result := DeleteOnly(DataDir, Folders[I], 'noseout-working|' + Shapes[K]) and Result;
+          Result := DeleteOnly(DataDir, Folders[I], 'noseout-working|' + Shapes[K]) and Result;     // 표: 설정 폴더의 임시 폴더
     end;
   finally
     Folders.Free;
   end;
-  Result := DeleteOnly(DataDir, 'runtime', RuntimeCopies) and Result;
-  Result := DeleteOnly(DataDir, '', DataFiles) and Result;
+  Result := DeleteOnly(DataDir, 'runtime', RuntimeCopies) and Result;     // 표: 설정과 색인
+  Result := DeleteOnly(DataDir, '', DataFiles) and Result;     // 표: 설정과 색인
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -2255,8 +2258,8 @@ begin
     Sums := TStringList.Create;
     try
       if ReadList(AppDir + '\{#ListFile}', Paths, Sums, Version) then begin
-        Clean := DeleteOnly(AppDir, '{#RuntimeFolder}', RuntimeCopies) and Clean;
-        Clean := DeleteIntact(AppDir, Paths, Sums) and Clean;
+        Clean := DeleteOnly(AppDir, '{#RuntimeFolder}', RuntimeCopies) and Clean;     // 표: 런타임 사본
+        Clean := DeleteIntact(AppDir, Paths, Sums) and Clean;     // 표: 설치한 앱 파일
       end else begin
         // 앱을 손으로 지운 뒤다. 제거 프로그램 말고 남은 것이 있으면 알린다.
         ScanUnits(Paths, AppDir);
@@ -2268,7 +2271,7 @@ begin
     end;
     // 못 지운 것이 있으면 목록도 남긴다. 그래야 다음 설치나 제거가 우리 파일인 것을 안다.
     if Clean then
-      DeleteOne(AppDir, '{#ListFile}')
+      DeleteOne(AppDir, '{#ListFile}')     // 표: 설치 목록
     else
       Left := #13#10 + AppDir;
     if RemoveData and not RemoveSettings then
@@ -2279,7 +2282,7 @@ begin
   end else if CurUninstallStep = usPostUninstall then begin
     // Inno는 제거 프로그램 자신을 3초쯤만 지워 본다. PC가 바쁘거나 백신이 검사하는 동안에는 모자라서 15초까지 더 해 본다.
     for I := 1 to 60 do begin
-      if not FileExists(ExpandConstant('{uninstallexe}')) or DeleteFile(ExpandConstant('{uninstallexe}')) then
+      if not FileExists(ExpandConstant('{uninstallexe}')) or DeleteFile(ExpandConstant('{uninstallexe}')) then     // 표: 제거 프로그램 자신
         Break;
       Sleep(250);
     end;
