@@ -100,7 +100,8 @@ def main() -> int:
     icon = build_exe.make_icon(ROOT / ".tmp" / "installer-icon")
     tools = ROOT / ".tmp" / "tools"
     tools.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=tools) as folder:
+    # 방금 끝난 ISCC.exe를 백신이 잠깐 붙들고 있을 수 있다. 못 지운 것은 .tmp에 남는다.
+    with tempfile.TemporaryDirectory(dir=tools, ignore_cleanup_errors=True) as folder:
         compile_installer(compiler(tools, Path(folder) / "inno"), bundle, output, target.stem, icon, build_exe.VERSION)
     installed = sum(p.stat().st_size for p in bundle.rglob("*") if p.is_file())
     print(f"설치 파일: {target}\n받는 크기: {target.stat().st_size:,}바이트\n설치 뒤 크기: {installed:,}바이트\nSHA-256: {sha256(target)}")
