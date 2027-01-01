@@ -21,7 +21,7 @@ from . import crawler, extractors, image_sizing, media, ocr, original, prompts, 
 from .engine import BadAnswer, Embedder, InputRejected, control
 from .original import Original
 from .retries import DOUBT_REST, ENGINE_DOUBT, ENGINE_SILENT, ENGINE_STOPPED, EngineUnstable  # noqa: F401 (시험이 여기서 가져간다)
-from .store import IndexStore, signed64
+from .store import IndexStore, signed64, unusable
 from .workdir import working_folder
 
 log = logging.getLogger("noseout")
@@ -267,6 +267,7 @@ class Indexer:
         self.code = code
         self.versions = check_versions(store, CODE_COMPONENTS if code else COMPONENTS)
         store.ensure_path_index()
+        self._find_unusable()
         self._shared = job
         self.job = job or retries.Job()
         self._start_error: Exception | None = None
@@ -592,6 +593,19 @@ class Indexer:
             if self._cancelled():          # 기다리는 사이 앱을 끄며 엔진을 닫았다
                 raise extractors.Stopped from None
             raise
+
+    def _find_unusable(self) -> None:
+        """이전 버전이 저장한, 쓸 수 없는 벡터가 든 파일을 처음부터 다시 읽게 한다. 벡터는 한 번씩만 살핀다: 어디까지 봤는지(구간 번호) 적어 둔다."""
+        last = before = int(self.store.meta("vectors_checked") or 0)
+        rows, files = self.store.db.execute("SELECT id, file, vec FROM segments WHERE id > ? AND vec IS NOT NULL ORDER BY id", (last,)), set()
+        while part := rows.fetchmany(4096):
+            files |= {row[1] for row, bad in zip(part, unusable([row[2] for row in part])) if bad}
+            last = part[-1][0]
+        if files:
+            log.warning("%d files have stored vectors that cannot be used; reading them again", len(files))
+            self.store.db.executemany("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", [(file,) for file in files])
+        if last != before:
+            self.store.set_meta("vectors_checked", str(last))      # 커밋한다
 
     def _tools_came(self, seen: set[str]) -> None:
         """FFmpeg가 없어 읽지 못한 영상과 녹음은 FFmpeg가 생기면 처음 보는 파일처럼 읽는다."""

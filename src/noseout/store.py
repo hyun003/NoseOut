@@ -57,6 +57,17 @@ def signed64(value: int) -> int:
     return value - (1 << 64) if value >= 1 << 63 else value
 
 
+def unusable(vectors: list[bytes]) -> np.ndarray:
+    """저장된 벡터마다, 길이가 틀리거나 숫자가 아닌 것(NaN, 무한대)이 섞여 쓸 수 없는가. 이전 버전은 엔진의 답을 확인하지 않고 저장했다."""
+    bad = np.array([len(vector) != 2 * DIM for vector in vectors], bool)
+    whole = np.flatnonzero(~bad)
+    for start in range(0, len(whole), 4096):
+        rows = whole[start:start + 4096]
+        bits = np.frombuffer(b"".join([vectors[row] for row in rows]), np.uint16).reshape(-1, DIM)
+        bad[rows] = ((bits & 0x7C00) == 0x7C00).any(axis=1)      # float16의 지수가 모두 1이면 숫자가 아니다
+    return bad
+
+
 class IndexStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)

@@ -24,7 +24,7 @@ from PIL import Image, ImageOps
 
 from . import extractors, matching, media, rules, scope, search_text
 from .searcher import Hit, Moment
-from .store import IndexStore
+from .store import DIM, IndexStore, unusable
 
 log = logging.getLogger("noseout")
 
@@ -250,7 +250,9 @@ class Finder:
             while part := rows.fetchmany(8192):
                 if self.should_stop():
                     raise Stopped
-                scores = np.frombuffer(b"".join(row[2] for row in part), np.float16).reshape(len(part), -1).astype(np.float32) @ vector
+                bad = unusable([row[2] for row in part])
+                part = [row for row, out in zip(part, bad) if not out]
+                scores = np.frombuffer(b"".join(row[2] for row in part), np.float16).reshape(-1, DIM).astype(np.float32) @ vector
                 top = heapq.nlargest(400, top + [(float(score), row[0], files[row[0]].kind, row[1], row[3])
                                                  for score, row in zip(scores, part) if row[0] in files])
             out[kind] = top

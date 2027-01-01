@@ -118,7 +118,7 @@ def test_waiting_time_follows_the_measured_speed(pace, tokens, limit, monkeypatc
     asked = []
     embedder = engine.Embedder.__new__(engine.Embedder)
     embedder._pace = pace
-    monkeypatch.setattr(embedder, "_post", lambda path, body, limit: asked.append(limit) or [{"index": 0, "embedding": [1.0]}])
+    monkeypatch.setattr(embedder, "_post", lambda path, body, limit: asked.append(limit) or [{"index": 0, "embedding": [1.0] * 768}])
     embedder._embed([[1] * tokens] if tokens else {"multimodal_data": []})      # None: 그림이나 소리
     assert asked == [pytest.approx(limit, rel=0.01)]
 

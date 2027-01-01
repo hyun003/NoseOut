@@ -59,7 +59,7 @@ class ServerConfig:
 
 
 class BadAnswer(requests.RequestException):
-    """엔진이 답은 했지만 벡터가 아니다."""
+    """엔진이 답은 했지만 쓸 수 있는 벡터가 아니다."""
 
 
 class InputRejected(RuntimeError):
@@ -310,9 +310,12 @@ class Embedder:
                 embedding = np.asarray(row["embedding"], dtype=np.float32)
                 vectors.append(embedding.reshape(-1, embedding.shape[-1])[0])  # pooled: 한 행
             out = np.stack(vectors)
+            size = np.linalg.norm(out, axis=1, keepdims=True)
+            if out.shape[1] != DIM or not np.isfinite(size).all() or not size.all():      # 길이가 틀렸거나, NaN·무한대가 섞였거나, 모두 0이다
+                raise BadAnswer("the engine sent a vector that cannot be used")
         except (KeyError, IndexError, TypeError, ValueError) as error:
             raise BadAnswer("the engine sent something that is not a vector") from error
-        return out / np.linalg.norm(out, axis=1, keepdims=True)
+        return out / size
 
     def _embed_or_reject(self, send: Callable[[], np.ndarray], probe: Callable[[], object]) -> np.ndarray:
         """HTTP 오류 응답이 입력 탓인지 엔진 탓인지 가른다. 상태 코드로는 알 수 없어(입력이 문제여도 500이 온다) 같은 종류의

@@ -13,6 +13,7 @@ CODE_WORD_WEIGHT, 결과마다 열 줄(focus)과 코드 문맥을 정한다. 일
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -21,7 +22,9 @@ from . import code as code_files
 from . import saying, search_text, transcripts
 from .indexer import BIG_PDF_PAGES, DOC_STEP, PDF_STEP
 from .media import FRAME_INTERVAL, MAX_FRAMES
-from .store import CURRENT_TRANSCRIPTS, DIM, IndexStore
+from .store import CURRENT_TRANSCRIPTS, DIM, IndexStore, unusable
+
+log = logging.getLogger("noseout")
 
 WORD_WEIGHT = 2.0
 # 코드의 단어는 어디에나 있다("app", "running"): 원본이 실제 코드 평가(2026-10-09, 27개 질의)로 정한 값. 코드 색인에만.
@@ -208,10 +211,10 @@ class Spoken:
         self.span = [(r[2], r[3]) for r in rows]
         self.body = [r[5] for r in rows]
         self.squeezed = [saying.squeezed(body) for body in self.body]
-        self.voiced = np.array([r[4] is not None for r in rows], bool)
+        self.voiced = ~unusable([r[4] or b"" for r in rows])       # 벡터가 없거나 쓸 수 없는 문장은 단어로만 찾는다
         self.matrix = np.zeros((len(rows), DIM), np.float16)
         for i, r in enumerate(rows):
-            if r[4] is not None:
+            if self.voiced[i]:
                 self.matrix[i] = np.frombuffer(r[4], np.float16)
         self.background = transcripts.background(store) if rows else None
         # 문장이 있고 다 받아쓴 파일. 소리는 있어도 말이 없는 파일(연주)은 넣지 않는다
@@ -288,8 +291,8 @@ class Spoken:
     def text(self, row: int, query: str) -> str | None:
         """찾은 단어를 «»로 감싼 문장. 그 사이 지워졌거나 다른 문장이 되었으면 None (Searcher._still_there와 같은 이유)."""
         found = self.store.db.execute("SELECT file, start, vec, text FROM lines WHERE id = ?", (int(self.line[row]),)).fetchone()
-        vec = self.matrix[row].tobytes() if self.voiced[row] else None
-        if found is None or found[:3] != (int(self.file[row]), self.span[row][0], vec):
+        if found is None or found[:2] != (int(self.file[row]), self.span[row][0]) \
+                or (self.matrix[row].tobytes() != found[2] if self.voiced[row] else not unusable([found[2] or b""])[0]):
             return None
         marked = self.store.db.execute(
             "SELECT highlight(lines_fts, 0, '«', '»') FROM lines_fts WHERE lines_fts MATCH ? AND rowid = ?",
@@ -348,6 +351,10 @@ class Searcher:
             """SELECT s.id, s.file, s.modality, s.vec, s.kind, s.loc, f.kind,
                       CAST(json_extract(f.info, '$.pages') AS INTEGER)
                FROM segments s JOIN files f ON f.id = s.file WHERE s.vec IS NOT NULL ORDER BY s.id""").fetchall()
+        bad = unusable([r[3] for r in rows])
+        if bad.any():              # 이것만 빼고 나머지로 찾는다. 그 파일은 다음 색인이 다시 읽는다(Indexer._find_unusable)
+            log.warning("%d stored vectors cannot be used", bad.sum())
+            rows = [row for row, out in zip(rows, bad) if not out]
         self.row_segment = np.array([r[0] for r in rows], dtype=np.int64)
         self.row_file = np.array([r[1] for r in rows], dtype=np.int64)
         self.row_modality = np.array([r[2] for r in rows])

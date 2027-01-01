@@ -24,7 +24,7 @@ from .engine import InputRejected
 from .extractors import ExtractError, Stopped
 from .indexer import priority
 from .original import Original
-from .store import CURRENT_TRANSCRIPTS, IndexStore
+from .store import CURRENT_TRANSCRIPTS, DIM, IndexStore
 
 log = logging.getLogger("noseout")
 
@@ -350,7 +350,7 @@ class Transcriber:
 
     def _background(self, text_engine) -> None:
         """평범한 문장들의 평균 벡터를 한 번 만들어 색인에 적어 둔다. 검색은 이 벡터 하나만 읽는다."""
-        if self.store.meta(BACKGROUND_KEY) is None:
+        if background(self.store) is None:
             vectors = text_engine.embed_texts([prompts.document(text) for text in BACKGROUND])
             self.store.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
                                   (BACKGROUND_KEY, np.mean(vectors, axis=0).astype("<f4").tobytes().hex()))
@@ -380,5 +380,6 @@ def read(index, path: str) -> tuple[list[tuple[float, float, str]], float | None
 
 
 def background(store: IndexStore) -> np.ndarray | None:
-    value = store.meta(BACKGROUND_KEY)
-    return np.frombuffer(bytes.fromhex(value), "<f4") if value else None
+    """없거나 쓸 수 없으면(이전 버전이 저장한 틀린 벡터) None: 다음 받아쓰기가 다시 만든다."""
+    vector = np.frombuffer(bytes.fromhex(store.meta(BACKGROUND_KEY) or ""), "<f4")
+    return vector if len(vector) == DIM and np.isfinite(vector).all() else None
