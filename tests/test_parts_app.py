@@ -18,7 +18,7 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
-from noseout import app, fetch, media, parts, parts_panel, prefs, services  # noqa: E402
+from noseout import app, crawler, fetch, media, parts, parts_panel, prefs, services  # noqa: E402
 from parts_shop import CONTENT, cut, qt, shop, status  # noqa: E402,F401
 from speech_lab import RATE, Voices, said  # noqa: E402
 from test_review_fixes import FakeEmbedder  # noqa: E402
@@ -381,6 +381,34 @@ def test_a_file_being_read_while_the_parts_arrive_is_not_left_out(home, shop, wa
     assert sorted(home.read) == ["강의.m4a", "회의.mp3"]             # 한 번씩만 읽었다
     assert not application.folders.parts_button.isVisibleTo(application.folders)
     assert wait_for(lambda: "개를 분석했습니다." in words(panel, "media")[1])
+
+
+@pytest.mark.skipif(crawler.GIT is None, reason="git not installed")
+@pytest.mark.parametrize("when", ["watching", "started", "running"])
+def test_what_git_ignores_by_now_is_not_read_after_receiving(home, shop, tmp_path, when):
+    """FFmpeg가 없어 빠진 뒤에 Git이 무시하게 된 녹음. 받은 것을 이어서 읽는 세 길(자동 반영, [색인 시작], 돌고 있는 색인)이 모두 무시 규칙을 지난다.
+    규칙은 고른 폴더 위에 적는다: 거기는 감시하지 않아 받기 전에 다시 살피지 않는다."""
+    subprocess.run([crawler.GIT, "init", "-q", str(tmp_path)], check=True, capture_output=True)
+    (home.folder / "private").mkdir()
+    (home.folder / "private" / "상담.m4a").write_bytes(b"sound")
+    application, gate = home(watch=when == "watching"), Gate()
+    index_now(application)
+    assert rows(home)["상담.m4a"][0] == "failed"
+    (tmp_path / ".gitignore").write_text("private/\n", encoding="utf-8")
+    if when == "running":
+        (home.folder / "새 녹음.m4a").write_bytes(b"new")
+        home.turns += [gate]
+        application.folders.start_button.click()
+        assert wait_for(gate.reached.is_set)
+    panel = application.preferences.parts
+    panel.start("media")
+    assert wait_for(lambda: not panel.busy)
+    gate.open.set()
+    if when == "started":
+        index_now(application)
+    assert wait_for(lambda: {row[0] for row in rows(home).values()} == {"done"} and not application.index_active, 30), rows(home)
+    assert "상담.m4a" not in home.read and "상담.m4a" not in rows(home) and {"강의.m4a", "회의.mp3"} <= set(home.read)
+    assert wait_for(lambda: "개를 분석했습니다." in words(panel, "media")[1]), words(panel, "media")
 
 
 def test_files_missed_by_an_earlier_index_are_read_in_the_one_that_is_running(home, shop):

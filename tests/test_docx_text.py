@@ -1,6 +1,7 @@
 """DOCX에서 꺼내는 글: 넣은 글, 콘텐츠 컨트롤, 머리말과 꼬리말, 표의 빈 칸 (모델 없이)."""
 
 import re
+import sys
 import tracemalloc
 
 import docx
@@ -10,7 +11,7 @@ from docx.opc.part import Part
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
 
-from noseout import extractors, hangul
+from noseout import docx_text, extractors, hangul
 from noseout.indexer import Indexer
 from noseout.store import IndexStore
 from test_review_fixes import LONG, FakeEmbedder
@@ -199,6 +200,66 @@ def test_text_boxes_are_read_once_after_their_paragraph(tmp_path):
     put(document, rows(cell("가") + f"<w:tc><w:p>{run('나')}{box(f'<w:p>{run('칸의 상자')}</w:p>')}</w:p></w:tc>"))
     assert [line for line in text_of(document, tmp_path).split("\n") if line] == [
         "문장의 앞 문장의 뒤", "상자의 글", "안쪽 상자", "옛 글상자", "가\t나 칸의 상자"]
+
+
+def test_a_box_inside_a_box_is_read_where_it_is_and_only_one_way_of_a_drawing(tmp_path):
+    def way(name: str, content: str) -> str:
+        return f"<mc:{name}>{content}</mc:{name}>"
+
+    def frame(content: str) -> str:
+        return f"<w:txbxContent>{content}</w:txbxContent>"
+
+    def paragraph(text: str, drawn: str = "") -> str:
+        return f"<w:p>{run(text)}{drawn}</w:p>"
+
+    document = docx.Document()
+    inner = f"<w:r><mc:AlternateContent>{way('Choice', '<w:drawing/>')}{way('Fallback', f'<w:pict>{frame(paragraph("안"))}</w:pict>')}</mc:AlternateContent></w:r>"
+    first = f"<w:drawing>{frame(paragraph('하나', inner) + paragraph('하나의 끝'))}<v:g>{frame(paragraph('둘'))}</v:g></w:drawing>"
+    nested = f"<mc:AlternateContent>{way('Choice', first)}{way('Fallback', frame(paragraph('옛 방식')))}</mc:AlternateContent>"
+    drawn = f"<w:r {NAMES}><mc:AlternateContent>{way('Choice', '<v:g/>')}{way('Choice', f'<v:g>{nested}</v:g>')}{way('Fallback', nested)}</mc:AlternateContent></w:r>"
+    put(document, paragraph("앞", drawn + run(" 이어짐") + f"<w:r><w:pict {NAMES}>{frame(paragraph('셋'))}</w:pict></w:r>"))
+    assert text_of(document, tmp_path) == "앞 이어짐\n하나\n안\n하나의 끝\n둘\n셋"
+
+
+@pytest.mark.parametrize("shape", ["beside", "between", "nested"])
+def test_what_is_not_a_box_is_not_taken_out_of_a_drawing(tmp_path, shape):
+    """QA에서 나온 것: 그림 안의 태그를 하나씩 꺼내면 꺼낼 때마다 이름공간의 주소를 새로 펼쳐, 작은 파일이 몇 분 걸렸다. 시간 대신 부른 횟수를 센다."""
+    def calls(count: int) -> int:
+        other = "<a:x/>" * count
+        inside = {"beside": f"{other}<w:txbxContent><w:p>{run('글')}</w:p></w:txbxContent>",
+                  "between": f"<w:txbxContent>{other}<w:p>{run('글')}</w:p></w:txbxContent>{other}",
+                  "nested": f"<a:g>{other}<w:txbxContent><w:p><w:r><w:pict>{other}<w:txbxContent><w:p>{run('글')}</w:p></w:txbxContent></w:pict></w:r></w:p></w:txbxContent></a:g>"}[shape]
+        document = docx.Document()
+        put(document, f"<w:p xmlns:a='urn:{'a' * 5000}'><w:r><w:pict>{inside}</w:pict></w:r></w:p>")
+        made = [0]
+
+        def count_calls(_frame, event, _what):
+            made[0] += event in ("call", "c_call")
+
+        sys.setprofile(count_calls)
+        try:
+            text, note = docx_text.read(document)
+        finally:
+            sys.setprofile(None)
+        assert text.split() == ["글"] and note is None
+        return made[0]
+
+    assert calls(4000) < calls(40) * 1.5
+
+
+def test_boxes_in_boxes_are_looked_for_once(monkeypatch):
+    """글상자를 읽을 때마다 그 안을 처음부터 다시 훑으면 겹친 만큼 느려진다."""
+    def looked(depth: int) -> int:
+        document = docx.Document()
+        around = "<w:p><w:r><w:pict><w:txbxContent>", "</w:txbxContent></w:pict></w:r></w:p>"
+        put(document, around[0] * depth + "<w:p><w:r><w:pict>" + "<w:txbxContent/>" * 2000 + "</w:pict></w:r></w:p>" + around[1] * depth)
+        budgets = []
+        monkeypatch.setattr(extractors, "Budget", lambda *args: budgets.append(Budget(*args)) or budgets[-1])
+        docx_text.read(document)
+        return hangul.MAX_WORK - budgets[0].left
+
+    Budget = extractors.Budget
+    assert 2000 <= looked(25) < looked(1) * 1.5
 
 
 def with_notes(document, kind: str, texts: dict[int, str], blob: bytes | None = None) -> None:
