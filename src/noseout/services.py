@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -27,12 +28,12 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QImage
 
 from . import code as code_files
-from . import captures, engine, names, narrowing, ntfs, ocr, parts, prompts, retries, rules, scope, speech, stats, transcripts, when_what
+from . import captures, engine, erase, names, narrowing, ntfs, ocr, parts, prompts, retries, rules, scope, speech, stats, transcripts, when_what
 from .crawler import root_problem
 from .indexer import Chosen, CODE_COMPONENTS, EngineUnstable, IncompatibleIndex, Indexer, read_last, version_problem
-from .reading import ReadingNote
+from .reading import location, now as reading_now, ReadingNote
 from .searcher import Searcher
-from .store import IndexStore
+from .store import IndexStore, SCHEMA_VERSION
 from .workdir import sweep
 
 log = logging.getLogger("noseout")
@@ -41,6 +42,8 @@ log = logging.getLogger("noseout")
 # 죽기를 되풀이하는 엔진은 그만 띄운다. 띄우기에 실패했을 때만 다음 시도 전에 쉰다(GPU 메모리가 비기를 기다린다).
 MAX_LAUNCHES = 3
 CAPTURE_ENGINE_MS = 60_000     # 캡처를 찾은 뒤 그림 분석 엔진을 켜 두는 시간. 이어서 또 붙여 넣으면 바로 쓴다
+REST_MS = 5_000            # 이름 목록이 바뀐 뒤 지운 이름의 흔적을 정리할 때까지 기다리는 시간
+RETRY_MS = 600_000         # 디스크가 모자라거나 다른 연결이 읽고 있어 정리하지 못했을 때 다시 해 보는 간격
 LAUNCH_WAIT = (2.0, 10.0)   # 첫 번째, 두 번째 실패 뒤에 쉬는 초
 
 
@@ -151,6 +154,15 @@ def check_folder(path: str) -> str | None:
     return folder_message(problem) if problem else None
 
 
+def _interrupt(db) -> None:
+    """다른 스레드에서 다시 쓰는 중이면 그만두게 한다. SQLite가 되돌리므로 색인은 그대로다."""
+    try:
+        if db is not None:
+            db.interrupt()
+    except sqlite3.ProgrammingError:       # 막 닫혔다
+        pass
+
+
 class SearchService(QObject):
     ready = Signal(str)                  # 상태 문구
     refreshed = Signal(str)              # 색인 중 새로 읽은 뒤의 상태 문구 (검색을 다시 보내지 않는다)
@@ -181,6 +193,7 @@ class SearchService(QObject):
         self.allowed_files: set[int] | None = None
         self.refresh_ms: list[float] = []   # 색인 중 다시 읽는 데 걸린 시간 (측정용)
         self.extra_files: set[str] = set()  # '내용 분석'으로 하나씩 고른 파일 (normcase)
+        self.sealed = False                 # 저장된 내용을 모두 지우는 중: 색인을 열지 않는다
 
     @Slot()
     def start(self) -> None:
@@ -259,6 +272,8 @@ class SearchService(QObject):
         return None
 
     def _open(self, announce: bool = True) -> None:
+        if self.sealed:
+            return
         if self.searcher is None and self.db.exists():
             self.store = self._checked(self.db, "main")
             self.searcher = Searcher(self.store) if self.store else None
@@ -413,6 +428,11 @@ class SearchService(QObject):
         if self.embedder:
             self.embedder.close()
             self.embedder = None
+        self.let_go()
+
+    @Slot()
+    def let_go(self) -> None:
+        """색인 연결과 읽어 둔 벡터를 놓는다. 엔진은 그대로 둔다."""
         for store in (self.store, self.code_store):
             if store:
                 store.close()
@@ -631,6 +651,10 @@ class NameService(QObject):
         self._stage = ""
         self.busy = False
         self._undated: list[str] = []       # 날짜를 채울 폴더
+        self.sealed = False                 # 저장된 내용을 모두 지우는 중: 목록을 열지 않는다
+        self._rest: QTimer | None = None    # 지운 이름의 흔적을 정리할 때
+        self._first = True                  # 앱을 켠 뒤 아직 정리를 확인하지 않았다
+        self._wiping = None                 # 지금 다시 쓰는 연결
         self._more.connect(self._fill_dates, Qt.ConnectionType.QueuedConnection)
 
     def request_pause(self) -> None:
@@ -658,7 +682,7 @@ class NameService(QObject):
                     self._control.wait(0.5)
                 self.paused = False
                 self.paused_changed.emit(False)
-        return self._stop.is_set() or self._cancel.is_set()
+        return self._stop.is_set() or self._cancel.is_set() or self.sealed
 
     def _progress(self, added: int, folder: str) -> None:
         if self._stage != "registering":
@@ -677,11 +701,58 @@ class NameService(QObject):
 
     def request_stop(self) -> None:
         self._stop.set()
+        _interrupt(self._wiping)
         with self._control:
             self._control.notify_all()
 
+    def seal(self) -> None:
+        """화면 스레드에서: 저장된 내용을 모두 지우려 한다. 하던 일을 멈추고 더 시작하지 않는다."""
+        self.sealed = True
+        self.request_cancel()
+        _interrupt(self._wiping)
+
+    def _settle(self) -> None:
+        """조금 뒤에 지운 이름의 흔적을 정리한다."""
+        if self._rest is None:
+            self._rest = QTimer(self)
+            self._rest.setSingleShot(True)
+            self._rest.timeout.connect(self.tidy)
+        if not self._rest.isActive() or self._rest.remainingTime() > REST_MS:
+            self._rest.start(REST_MS)
+
+    @Slot()
+    def tidy(self) -> None:
+        """지운 이름이 파일에 남지 않게 한다(erase.py). 다시 쓰는 동안에도 이름 찾기는 된다(다른 연결)."""
+        if self.index is None or self._stop.is_set() or self.sealed:
+            return
+        if self._undated:
+            self._settle()
+            return
+        db = self.index.db
+        self.busy = True
+        try:
+            db.commit()
+            problem = "" if erase.empty_log(db) else "busy"
+            wait = erase.due(db, self._first)
+            if wait == 0:
+                self._wiping = db
+                problem = erase.wipe(db, self.db, self._stop.is_set)
+                wait = None
+            if problem:
+                log.info("the name list was not rewritten now: %s", problem)
+                wait = RETRY_MS / 1000 if problem == "space" else 60.0
+            self._first = self._first and wait is not None
+            if wait is not None:
+                self._settle()
+                self._rest.start(int(max(wait * 1000, REST_MS)))
+        except Exception:  # noqa: BLE001 - 목록은 그대로다. 다음에 다시 한다
+            log.exception("rewriting the name list failed")
+        finally:
+            self.busy = False
+            self._wiping = None
+
     def _run(self, work) -> None:
-        if self._stop.is_set():
+        if self._stop.is_set() or self.sealed:
             return
         self.busy = True
         try:
@@ -695,6 +766,7 @@ class NameService(QObject):
                              if not isinstance(error, (OSError, ValueError)) else friendly(error))
         finally:
             self.busy = False
+            self._settle()
 
     @Slot(list, list, list, list)
     def scan(self, roots: list, exclusions: list, code_roots: list, name_roots: list) -> None:
@@ -765,7 +837,7 @@ class NameService(QObject):
     @Slot()
     def _fill_dates(self) -> None:
         """날짜를 모르는 파일의 날짜를 채운다. 드라이브 전체면 오래 걸리므로 조금씩 나눠, 그 사이에 온 변경을 먼저 반영한다."""
-        if self._stop.is_set() or self.index is None or not self._undated:
+        if self._stop.is_set() or self.index is None or not self._undated or self.sealed:
             return
         until = time.perf_counter() + 0.5
         self.index.on_commit = None         # 이름은 그대로라 화면을 거듭 그리지 않는다. 다 채운 뒤 한 번 알린다
@@ -809,7 +881,7 @@ class NameService(QObject):
     def poll(self) -> None:
         """실행 중 반영(앱 타이머가 약 1초마다, 등록 중이 아닐 때). 변경 기록을 잃은 볼륨은 그 범위만 폴더 순회로 다시 등록한다
         (자동으로 UAC를 띄우지 않는다)."""
-        if self.method == "walk" or self.index is None or self.busy or self._stop.is_set():
+        if self.method == "walk" or self.index is None or self.busy or self._stop.is_set() or self.sealed:
             return
         engine = self._engine(self.index)
         report = names.ScanReport()
@@ -818,12 +890,16 @@ class NameService(QObject):
         except Exception:  # noqa: BLE001
             log.exception("USN poll failed")
             return
+        if report.removed or report.changed:
+            self._settle()
         if lost and not self._stop.is_set():
             self.scan_with(self.roots, self.exclusions, self.code_roots, self.name_roots, {"method": self.method})
 
     @Slot(list, list)
     def apply(self, targets: list, rescans: list) -> None:
         """감시가 알려 준 변경만 맞춘다. 범위는 마지막 scan의 것."""
+        if self.sealed:
+            return
         if self.index is None:
             self._open().set_scope(self.roots, self.exclusions, self.code_roots, self.name_roots)
         self._run(lambda index: index.apply(list(targets), list(rescans), should_stop=self._stop.is_set))
@@ -842,6 +918,9 @@ class NameService(QObject):
 
     @Slot()
     def shutdown(self) -> None:
+        if self._rest is not None:
+            self._rest.stop()
+        self._undated = []
         self._close_ntfs()
         if self.index is not None:
             self.index.close()
@@ -906,6 +985,8 @@ class IndexService(QObject):
     planned = Signal(int)                   # 읽을 파일 목록을 정했다(남은 분석 수를 색인에서 셀 수 있다)
     heard = Signal(object)                  # 받아쓰기 진행 (transcripts.Progress)
     transcribed = Signal(object, str)       # 받아쓰기가 끝나거나 멈췄다: transcripts.Report 또는 None(할 일 없음), 오류 안내
+    erased = Signal(dict)                   # 흔적 정리: removed(색인에서 지운 파일 수), next(다음에 할 때까지 초, 없으면 None), problem
+    all_erased = Signal(list)               # 모두 지우기: 지우지 못한 파일의 이름 (없으면 다 지웠다)
 
     def __init__(self, db: Path, embedder_factory=None, code_db: Path | None = None, speech_factory=None):
         """speech_factory: 받아쓰기의 (소리 엔진, 글 엔진)을 띄우는 함수 둘. 테스트가 바꾼다."""
@@ -925,6 +1006,7 @@ class IndexService(QObject):
         self._roots: list[str] = []
         self._paths: list[str] = []
         self.exclusions: list[str] = []
+        self.sealed = False                 # 저장된 내용을 모두 지우는 중: 색인을 열지 않는다
         self._abort = threading.Event()     # 앱을 끄는 중: 지금 파일도 끝내지 않고 더 보내지 않는다
         self._job = retries.Job()           # 지금 작업. 엔진을 띄운 횟수와 끊긴 파일을 색인기 여럿이 함께 센다
         self.note = ReadingNote()           # 지금 읽는 파일 (앱이 읽다가 죽으면 다음 색인이 그 파일을 맨 끝으로 미룬다)
@@ -932,6 +1014,12 @@ class IndexService(QObject):
         self._speech_stop = threading.Event()
         self._speech_yield = threading.Event()
         self._transcriber: transcripts.Transcriber | None = None      # 지금 도는 받아쓰기
+        self._narrowed = threading.Event()  # 고른 범위가 줄었다: 범위 밖의 파일을 색인에서 지운다
+        self._opened: list[IndexStore] = [] # 지금 작업이 열어 둔 색인
+        self._flushed = 0.0                 # 마지막으로 -wal을 비운 때
+        self._wiping = None                 # 지금 다시 쓰는 색인의 연결
+        self._first = False                 # 앱을 켜고 아직 다 정리하지 못했다
+        self._make_way = threading.Event()  # 사용자가 새 작업을 시작했다: 흔적 정리는 나중에 한다
         self._speech_factory = speech_factory or (
             lambda: speech.Recognizer(should_stop=self._speech_stop.is_set),
             lambda: engine.Embedder(engine.ServerConfig(media_model=None), should_stop=self._speech_stop.is_set))
@@ -940,6 +1028,16 @@ class IndexService(QObject):
         """화면 스레드에서 부른다. 색인하는 중에도 바로 통한다: 그 사이 제외했거나 뺀 것은 다음 파일부터 읽지 않는다."""
         self.exclusions, self.folders = list(exclusions), list(folders)
         self.code_roots, self.extra_files = list(code_roots), list(extra_files)
+
+    def narrow(self) -> None:
+        """화면 스레드에서, 저장된 설정으로 set_scope를 부른 뒤에: 지금 고른 범위 밖의 파일을 색인에서 지우게 한다. 색인하는 중이면 지금
+        파일이 끝난 뒤, 아니면 erase에서 한다. 설정을 읽지 못해 범위가 빈 동안에는 부르면 안 된다: 색인이 모두 지워진다."""
+        self._narrowed.set()
+
+    def make_way(self) -> None:
+        """화면 스레드에서: 사용자가 시작한 작업을 큐에 넣는다. 흔적 정리를 그만두고 되돌린다. 작업이 끝난 뒤 다시 한다."""
+        self._make_way.set()
+        _interrupt(self._wiping)
 
     def _chosen(self, code: bool) -> Chosen:
         """지금 고른 범위."""
@@ -958,6 +1056,100 @@ class IndexService(QObject):
         self._stop.set()
         with self._control:
             self._control.notify_all()
+
+    def _stop_erasing(self) -> bool:
+        return self._abort.is_set() or self._make_way.is_set()
+
+    def _tend(self) -> None:
+        """파일 사이마다: 지운 것이 -wal에 오래 남지 않게 하고, 그 사이 범위가 줄었으면 바로 지운다."""
+        if any(store.erased for store in self._opened) and time.monotonic() - self._flushed > 2:
+            self._flushed = time.monotonic()
+            for store in self._opened:
+                store.empty_log()
+        if self._narrowed.is_set():
+            self._make_way.clear()
+            self._erase(now=True)
+
+    def _erase(self, now: bool = False) -> None:
+        """범위 밖의 파일을 지우고, 지운 것의 흔적을 정리한다. `now`: 색인하는 도중이다(방금 지운 것이 있을 때만 다시 쓴다)."""
+        narrowed = self._narrowed.is_set()
+        self._narrowed.clear()              # 지우는 사이 또 줄면 다시 온다
+        removed, soonest, problem, wait = 0, [], "", None
+        for db, code in ((self.db, False), (self.code_db, True)):
+            if not db.exists() or self._stop_erasing():
+                continue
+            with IndexStore(db) as store:
+                if store.db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+                    continue
+                store.ensure_erasing()
+                gone = 0
+                if narrowed:
+                    here = self._chosen(code)
+                    gone, done = erase.drop(store, erase.kept(store, here.folders, here.exclusions, here.files), self._stop_erasing)
+                    removed += gone
+                    if not done:
+                        self._narrowed.set()
+                if not erase.empty_log(store.db):
+                    soonest.append(60.0)
+                wait = erase.due(store.db, self._first)
+                if wait == 0 and (gone or not now) and not self._stop_erasing():
+                    self._wiping = store.db
+                    try:
+                        trouble = erase.wipe(store.db, db, self._stop_erasing)
+                    finally:
+                        self._wiping = None
+                    if trouble:
+                        log.info("%s was not rewritten now: %s", db.name, trouble)
+                        problem = problem or trouble
+                    wait = {"": None, "busy": 60.0, "stopped": 60.0, "space": RETRY_MS / 1000}[trouble]
+                if wait is not None:
+                    soonest.append(wait)
+        if self._narrowed.is_set():
+            soonest.append(0.0)
+        self._first = self._first and bool(soonest)
+        self.erased.emit({"removed": removed, "next": min(soonest, default=None), "problem": problem})
+
+    @Slot(bool)
+    def erase(self, first: bool) -> None:
+        """색인 작업이 없을 때 App이 부른다. `first`: 앱을 막 켰다."""
+        if self.sealed:
+            return
+        self.running = True
+        self._first = first or self._first
+        self._make_way.clear()
+        try:
+            if first:
+                self._drop_note()
+            self._erase()
+        except Exception:  # noqa: BLE001 - 색인은 그대로다(SQLite가 되돌린다). 나중에 다시 한다
+            log.exception("erasing leftovers failed")
+            self.erased.emit({"removed": 0, "next": RETRY_MS / 1000, "problem": ""})
+        finally:
+            self.running = False
+
+    def _drop_note(self) -> None:
+        """앱이 읽다가 꺼진 파일의 쪽지(reading.py)에는 경로가 있다. 그 사이 범위에서 뺀 파일의 것이면 지운다."""
+        if not self._narrowed.is_set():
+            return
+        for db, code in ((self.db, False), (self.code_db, True)):
+            path = reading_now(db)
+            if path and not self._chosen(code).allows(path):
+                location(db).unlink(missing_ok=True)
+
+    @Slot(object)
+    def erase_everything(self, base: Path) -> None:
+        """저장된 내용을 모두 지운다. 다른 스레드도 색인을 놓은 뒤라야 지워지므로 기다리며 되풀이한다."""
+        self.running = True
+        try:
+            self._close_engine()
+            self._opened.clear()
+            left = erase.erase_all(base)
+        except Exception:  # noqa: BLE001
+            log.exception("erasing everything failed")
+            left = [erase.MARK]
+        finally:
+            self.running = False
+        self.all_erased.emit(left)
 
     def prepare(self) -> None:
         """큐에 넣기 전에 초기화한다: 시작 직후 누른 중지가 run에서 지워지면 안 된다."""
@@ -992,12 +1184,19 @@ class IndexService(QObject):
             self._control.notify_all()
 
     def _checkpoint(self) -> None:
+        self._tend()
         with self._control:
             if self._pause and not self._stop.is_set():
                 self.paused = True
                 self.paused_changed.emit(True)
                 while self._pause and not self._stop.is_set():
-                    self._control.wait()
+                    self._control.wait(1.0)
+                    if self._narrowed.is_set() and not self._stop.is_set():
+                        self._control.release()       # 멈춰 있는 동안 범위를 줄여도 바로 지운다
+                        try:
+                            self._tend()
+                        finally:
+                            self._control.acquire()
                 self.paused = False
                 self.paused_changed.emit(False)
 
@@ -1005,6 +1204,7 @@ class IndexService(QObject):
         """앱을 끄기 시작하면 가장 먼저 부른다: 여기서부터 엔진에 새로 보내지 않는다(보내기 직전마다 _abort를 본다: Indexer._send, Embedder._ask).
         이미 보낸 것의 답은 받는다. 그것으로 파일을 다 읽었으면 적고, 아니면 되돌려 다음에 읽는다."""
         self._abort.set()
+        _interrupt(self._wiping)
         self.request_stop()
 
     def abort_engine(self) -> None:
@@ -1053,8 +1253,18 @@ class IndexService(QObject):
         그래서 두 색인을 끝까지 열어 둔다."""
         self._job = retries.Job(asked=not summary["auto"])
         with ExitStack() as opened:
-            yield cache(lambda code: self._indexer(opened.enter_context(IndexStore(self.code_db if code else self.db)), code))
-            read_last(self._job, **self._options())
+            def indexer(code: bool) -> Indexer:
+                store = opened.enter_context(IndexStore(self.code_db if code else self.db))
+                self._opened.append(store)
+                return self._indexer(store, code)
+
+            try:
+                yield cache(indexer)
+                read_last(self._job, **self._options())
+            finally:
+                for store in self._opened:
+                    store.empty_log()
+                self._opened.clear()
         for indexer, _, report in self._job.parts:
             for key in ("added", "changed", "removed", "unchanged"):
                 summary[key] += getattr(report, key)
@@ -1084,9 +1294,12 @@ class IndexService(QObject):
 
     @Slot(list)
     def run(self, folders: list) -> None:
+        summary = self._summary()
+        if self.sealed:
+            self.finished.emit(dict(summary, stopped=True))
+            return
         self.running = True
         self._roots = list(folders)
-        summary = self._summary()
         try:
             code_roots = list(self.code_roots)
             for folder in list(folders) + code_roots:
@@ -1133,9 +1346,12 @@ class IndexService(QObject):
     @Slot(list)
     def run_files(self, paths: list) -> None:
         """이름 결과에서 '내용 분석'을 고른 파일만 읽는다. 같은 색인 스레드라 다른 작업과 겹치지 않는다."""
+        summary = self._summary()
+        if self.sealed:
+            self.finished.emit(dict(summary, stopped=True))
+            return
         self.running = True
         self._paths = list(paths)
-        summary = self._summary()
         summary["files"] = True
         try:
             with self._work(summary) as indexer:
@@ -1162,7 +1378,9 @@ class IndexService(QObject):
             if self._stop.is_set():
                 summary["stopped"] = True
                 return
-            if not indexer.store.files_under(str(Path(folder).resolve())) or not scope.allows(folder, usable, self.exclusions):
+            # 이미 색인한 고른 폴더만 본다(처음 색인은 사용자가 시작한다). 그 안의 폴더는 제외를 막 푼 것일 수 있어 색인에 파일이 없어도 본다
+            owner = next((r for r in usable if scope.contains(r, folder) and indexer.store.files_under(str(Path(r).resolve()))), None)
+            if owner is None or not scope.allows(folder, usable, self.exclusions):
                 continue
             if any(scope.contains(folder, r) and scope.contains(r, folder) for r in usable):
                 self.status.emit("놓친 변경이 있는지 확인하는 중…")
@@ -1184,9 +1402,12 @@ class IndexService(QObject):
         """감시가 알려 준 변경만 반영한다(6단계). 같은 색인 스레드에서 돌므로 수동 색인과 겹치지 않고, 일시정지·중지도
         같은 체크포인트를 쓴다. `rescans`(놓친 변경 확인)는 이미 색인한 폴더만 다시 살핀다: 처음 색인은 사용자가 시작한다.
         열 수 없는 고른 폴더는 건너뛰고 그 색인은 지우지 않는다. 엔진은 끄지 않고 남겨 다음 변경을 빨리 읽는다."""
+        summary = self._summary(auto=True)
+        if self.sealed:
+            self.finished.emit(dict(summary, stopped=True))
+            return
         self.running = True
         self._roots = list(roots)
-        summary = self._summary(auto=True)
         try:
             # 일반 색인과 코드 색인 각각: 아직 만든 적이 없는 색인은 자동 갱신이 만들지 않는다(처음 색인은 사용자가)
             with self._work(summary) as indexer:
@@ -1218,7 +1439,7 @@ class IndexService(QObject):
         def allowed(path: str) -> bool:
             return scope.allows(path, folders, exclusions) or os.path.normcase(path) in chosen
 
-        if self._speech_yield.is_set() or self._speech_stop.is_set():
+        if self._speech_yield.is_set() or self._speech_stop.is_set() or self.sealed:
             self.transcribed.emit(transcripts.Report(stopped=True), "")
             return
         self.running = True
