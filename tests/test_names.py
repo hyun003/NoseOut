@@ -74,7 +74,7 @@ def test_scope_rules_keep_safety_but_not_content_rules(tmp_path, tree, monkeypat
     touch(tree / "id_rsa")
     touch(tree / "server.pem")
     touch(tree / "private" / "diary.txt")
-    # 코드 프로젝트 안: 내용 분석은 스크린샷만 하지만 이름 목록에는 안전한 이름을 모두 넣는다
+    # 코드 프로젝트 안: 내용 분석에서 빼는 것도 이름 목록에는 안전한 이름이면 모두 넣는다
     touch(tree / "app" / "package.json")
     touch(tree / "app" / "main.py")
     touch(tree / "app" / "setup.exe")

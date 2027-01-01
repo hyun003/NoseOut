@@ -1,5 +1,6 @@
-"""사용자가 고른 폴더만 걷는다. 원본 Crawler.swift처럼 숨김·개발 폴더·비밀 파일을 건너뛰고, 코드 프로젝트 안에서는
-스크린샷만 색인하며, 기계가 만든 이름의 미디어가 수백 개 모인 폴더(데이터셋)는 건너뛴다."""
+"""사용자가 고른 폴더만 걷는다. 원본 Crawler.swift처럼 숨김·개발 폴더·비밀 파일을 건너뛰고, 기계가 만든 이름의 미디어가 수백 개
+모인 폴더(데이터셋)는 건너뛴다. 코드 프로젝트 안의 문서·사진·영상·녹음은 원본과 달리 색인하되, 빌드 결과·의존성 폴더에서는
+원본처럼 스크린샷만 색인한다."""
 
 from __future__ import annotations
 
@@ -15,6 +16,17 @@ from . import programs, rules, scope
 
 DATASET_MINIMUM = 300
 log = logging.getLogger("noseout")
+
+
+# 폴더가 프로젝트의 어디인지
+OUTSIDE, PROJECT, BUILT = range(3)
+
+
+def _place(folder: Path, parent: int = OUTSIDE) -> int:
+    """`parent`: 상위 폴더의 자리. 고른 폴더부터 차례로 내려가며 구한다."""
+    if parent == OUTSIDE:
+        return PROJECT if rules.is_project_root(folder) else OUTSIDE
+    return BUILT if parent == BUILT or rules.is_built_folder(folder) else PROJECT
 
 
 @dataclass
@@ -120,7 +132,7 @@ def crawl(roots: list[str | Path], exclusions: list[str | Path] | None = None, c
         problem = root_problem(root)
         if problem:
             raise ValueError(problem)
-        _walk(root.resolve(), root.resolve(), in_project=False, result=result, exclusions=exclusions, code=code)
+        _walk(root.resolve(), root.resolve(), OUTSIDE, result=result, exclusions=exclusions, code=code)
     if code:
         _drop_git_ignored(result)
     else:
@@ -128,13 +140,12 @@ def crawl(roots: list[str | Path], exclusions: list[str | Path] | None = None, c
     return result
 
 
-def _walk(folder: Path, root: Path, in_project: bool, result: CrawlResult, exclusions: list[str | Path],
+def _walk(folder: Path, root: Path, parent: int, result: CrawlResult, exclusions: list[str | Path],
           recursive: bool = True, code: bool = False) -> None:
     if scope.excluded(folder, exclusions):
         result.skipped[str(folder)] = "excluded by user"
         return
-    # 고른 폴더 자체가 프로젝트여도 원본처럼 그 안에서는 스크린샷만
-    in_project = in_project or rules.is_project_root(folder)
+    place = _place(folder, parent)
     try:
         entries = list(os.scandir(folder))
     except OSError as error:
@@ -153,10 +164,10 @@ def _walk(folder: Path, root: Path, in_project: bool, result: CrawlResult, exclu
         except OSError:
             result.unreadable.add(entry.path)
             continue
-        _visit(Path(entry.path), st, root, in_project, result, exclusions, recursive, code)
+        _visit(Path(entry.path), st, root, place, result, exclusions, recursive, code)
 
 
-def _visit(path: Path, st: os.stat_result, root: Path, in_project: bool, result: CrawlResult,
+def _visit(path: Path, st: os.stat_result, root: Path, place: int, result: CrawlResult,
            exclusions: list[str | Path], recursive: bool = True, code: bool = False) -> None:
     """폴더 항목 하나의 판정. 전체 걷기와 감시(바뀐 경로만 살피기)가 같은 규칙을 쓰도록 나눴다."""
     if rules.is_link(st):
@@ -171,7 +182,7 @@ def _visit(path: Path, st: os.stat_result, root: Path, in_project: bool, result:
         if reason:
             result.skipped[str(path)] = reason
         elif recursive:
-            _walk(path, root, in_project, result, exclusions, code=code)
+            _walk(path, root, place, result, exclusions, code=code)
         return
     verdict, detail = rules.classify_code(path.name) if code else rules.classify(path.name)
     if verdict == "skip":
@@ -181,8 +192,8 @@ def _visit(path: Path, st: os.stat_result, root: Path, in_project: bool, result:
         return
     if code and rules.extension(path.name) in ("ts", "mts") and rules.is_mpeg_ts(path):
         return  # 영상(MPEG-TS)이지 TypeScript가 아니다
-    if not code and in_project and detail != "screenshot":
-        result.skipped[str(path)] = "inside a code project"
+    if not code and place and detail != "screenshot" and (place == BUILT or rules.is_project_file(path.name)):
+        result.skipped[str(path)] = "built or vendored file" if place == BUILT else "project file"
         return
     if rules.is_placeholder(st):
         result.skipped[str(path)] = "cloud-only file"
@@ -224,7 +235,7 @@ def crawl_targets(roots: list[str | Path], targets: list[str | Path],
         if root_problem(root):
             result.unreadable.add(str(target))   # 고른 폴더가 사라졌거나 열리지 않음: 삭제로 보지 않는다
             continue
-        in_project, gone, blocked = rules.is_project_root(root), False, False
+        place, gone, blocked = _place(root), False, False
         folder = root
         try:
             for part in target.relative_to(root).parts[:-1]:
@@ -235,7 +246,7 @@ def crawl_targets(roots: list[str | Path], targets: list[str | Path],
                         or (code and rules.code_skip_reason(folder)):
                     blocked = True
                     break
-                in_project = in_project or rules.is_project_root(folder)
+                place = _place(folder, place)
         except FileNotFoundError:
             gone = True
         except OSError:
@@ -243,7 +254,7 @@ def crawl_targets(roots: list[str | Path], targets: list[str | Path],
             continue
         if target == root:
             covered.add(os.path.normcase(str(target)))
-            _walk(target, root, False, result, exclusions, code=code)
+            _walk(target, root, OUTSIDE, result, exclusions, code=code)
             whole.append(target)
             continue
         covered.add(os.path.normcase(str(target)))
@@ -259,7 +270,7 @@ def crawl_targets(roots: list[str | Path], targets: list[str | Path],
             continue
         if stat.S_ISDIR(st.st_mode) and not rules.is_link(st):
             whole.append(target)
-        _visit(target, st, root, in_project, result, exclusions, code=code)
+        _visit(target, st, root, place, result, exclusions, code=code)
     if code:
         _drop_git_ignored(result)
     else:
@@ -285,7 +296,7 @@ def _drop_datasets(result: CrawlResult, roots: set[str], whole: list[Path] | Non
             if not many:
                 continue
             listing = CrawlResult()
-            _walk(Path(folder), Path(folder), _in_project(Path(folder), roots), listing, exclusions or [],
+            _walk(Path(folder), Path(folder), _place_above(Path(folder), roots), listing, exclusions or [],
                   recursive=False)
             everything = [f for f in listing.files if f.kind == kind]
         else:
@@ -298,14 +309,17 @@ def _drop_datasets(result: CrawlResult, roots: set[str], whole: list[Path] | Non
     result.files = [f for f in result.files if f.path not in drop]
 
 
-def _in_project(folder: Path, roots: set[str]) -> bool:
-    """전체 걷기처럼 고른 폴더부터 이 폴더까지만 프로젝트 표지를 찾는다(고른 폴더 위는 보지 않는다)."""
-    for path in (folder, *folder.parents):
-        if rules.is_project_root(path):
-            return True
-        if any(os.path.normcase(str(path)) == os.path.normcase(r) for r in roots):
-            return False
-    return False
+def _place_above(folder: Path, roots: set[str]) -> int:
+    """상위 폴더의 자리. 전체 걷기처럼 고른 폴더부터 본다(고른 폴더 위는 보지 않는다)."""
+    chosen = [Path(r) for r in roots if scope.contains(r, folder)]
+    if not chosen:
+        return OUTSIDE
+    path = max(chosen, key=lambda r: len(str(r)))
+    place = OUTSIDE
+    for part in folder.relative_to(path).parts:
+        place = _place(path, place)
+        path = path / part
+    return place
 
 
 # git이 무시하는 파일 (코드 색인, 원본 GitRepos·GitFiles)

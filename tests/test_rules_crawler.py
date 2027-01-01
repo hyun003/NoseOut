@@ -57,9 +57,9 @@ def test_crawl_test_data(test_data):
     assert found["documents/김치찌개_레시피.txt"] == "doc"
     assert found["pictures/sunset_beach.heic"] == "image"
     assert found["pictures/Screenshots/Screenshot 2026-10-01 093000.png"] == "screenshot"
-    # 코드 프로젝트 안에서는 스크린샷만
+    # 코드 프로젝트 안에서도 사람이 만든 문서는 읽는다
     assert found["code_project/Screenshot 2026-10-02 retry.png"] == "screenshot"
-    assert "code_project/NOTES.md" not in found
+    assert found["code_project/NOTES.md"] == "doc"
     # 비밀·숨김·개발 폴더는 읽지 않는다
     for never in ["id_rsa", "certs/server.key", ".hidden/diary.txt", "node_modules/left-pad/README.md",
                   "measurements.csv"]:
@@ -67,8 +67,67 @@ def test_crawl_test_data(test_data):
     skipped = {Path(p).relative_to(test_data).as_posix(): why for p, why in result.skipped.items()}
     assert skipped["id_rsa"] == "key or password file"
     assert skipped["node_modules"] == "developer folder"
-    assert skipped["code_project/NOTES.md"] == "inside a code project"
+    assert skipped["code_project/index.js"] == "code or data file"
     assert not any(".hidden" in p for p in skipped)  # 숨김은 보고도 하지 않는다
+
+
+MADE_BY_PEOPLE = ["README.md", "메모.txt", "보고서/최종.docx", "보고서/발표.pdf", "사진/실험.jpg", "녹음/회의.m4a", "영상/시연.mp4",
+                  "packages/app/기획.md", "notice_1107.txt", "license_plate.jpg", "requirements.md", "license 계약 메모.txt"]
+LEFT_OUT = ["node_modules/a/README.md", ".venv/b.md", "myenv/share/c.md", "dist/설명.md", "app/build/그림.png", "Bin/Debug/로고.png",
+            "vendor/lib/README.md", "app.egg-info/SOURCES.txt", "src/__pycache__/d.txt", "logs/실행.txt", "packages/app/out/e.pdf",
+            "index.html", "templates/메일.htm", "requirements.txt", "requirements-dev.txt", "LICENSE.txt", "LICENSE-MIT.md",
+            "CMakeLists.txt", "NOTICE.txt", "robots.txt", "main.py", "data.csv"]
+
+
+@pytest.fixture
+def project(tmp_path):
+    """git 저장소 하나와, 그 밖의 같은 이름 폴더."""
+    root = tmp_path / "작업"
+    for name in MADE_BY_PEOPLE + LEFT_OUT + ["dist/Screenshot 1.png"]:
+        path = root / "졸업작품" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+    (root / "졸업작품" / ".git").mkdir()
+    (root / "졸업작품" / "myenv" / "pyvenv.cfg").write_bytes(b"")
+    (root / "bin").mkdir()
+    (root / "bin" / "프로젝트 밖.html").write_bytes(b"x")
+    return root
+
+
+def test_documents_people_made_are_read_inside_a_project(project):
+    found = {Path(f.path).relative_to(project).as_posix() for f in crawler.crawl([project]).files}
+    assert found == {*(f"졸업작품/{name}" for name in MADE_BY_PEOPLE),
+                     "졸업작품/dist/Screenshot 1.png",       # 전에도 찾던 것은 계속 찾는다
+                     "bin/프로젝트 밖.html"}
+    # 프로젝트 폴더나 그 안의 폴더를 바로 골라도 같다 (고른 폴더 위는 보지 않는다)
+    inside = {Path(f.path).relative_to(project / "졸업작품").as_posix() for f in crawler.crawl([project / "졸업작품"]).files}
+    assert inside == {*MADE_BY_PEOPLE, "dist/Screenshot 1.png"}
+
+
+def test_watching_a_project_agrees_with_walking_it(project):
+    """감시가 파일이나 폴더 하나만 살펴도 전체 걷기와 같은 판정이다."""
+    whole = {f.path for f in crawler.crawl([project]).files}
+    one_by_one = set()
+    for path in project.rglob("*"):
+        one_by_one.update(f.path for f in crawler.crawl_targets([project], [path])[0].files)
+    assert one_by_one == whole
+
+
+def test_user_exclusions_hold_inside_a_project(project):
+    left_out = project / "졸업작품" / "보고서"
+    found = {Path(f.path).name for f in crawler.crawl([project], [left_out]).files}
+    assert "메모.txt" in found and not found & {"최종.docx", "발표.pdf"}
+
+
+@pytest.mark.parametrize("count, kept", [(crawler.DATASET_MINIMUM - 1, True), (crawler.DATASET_MINIMUM, False)])
+def test_dataset_inside_a_project_is_skipped(tmp_path, count, kept):
+    frames = tmp_path / "분류과제" / "frames"
+    frames.mkdir(parents=True)
+    (tmp_path / "분류과제" / "pyproject.toml").write_bytes(b"")
+    for i in range(count):
+        (frames / f"frame_{i:05d}.png").write_bytes(b"x")
+    assert bool(crawler.crawl([tmp_path]).files) is kept
+    assert bool(crawler.crawl_targets([tmp_path], [frames / "frame_00001.png"])[0].files) is kept
 
 
 def test_dataset_folder_is_skipped(tmp_path):

@@ -60,6 +60,9 @@ CODE_SKIPPED_FOLDER_NAMES = {
     "deps", "build", "Build", "dist", "out", "target", "obj", "coverage", "htmlcov", "generated", "__generated__",
     "wandb", "mlruns", "lightning_logs",
 }
+# 일반 색인이 프로젝트 안에서 들어가지 않는 폴더(소문자): 위의 것과 실행 결과·임시 파일이 모이는 곳
+PROJECT_BUILT_FOLDER_NAMES = {name.lower() for name in CODE_SKIPPED_FOLDER_NAMES} | {
+    "bin", "_build", "debug", "release", "cmakefiles", "env", "cache", "tmp", "temp", "logs"}
 MAX_CODE_BYTES = 1 << 20        # 이보다 큰 소스는 프로그램이 만든 것으로 본다 (원본과 같음)
 MAX_NOTEBOOK_BYTES = 20 << 20   # 노트북 파일은 출력까지 들어 있어 따로 상한
 
@@ -178,6 +181,20 @@ def is_project_root(folder: Path) -> bool:
     except OSError:
         return False
     return any(n in PROJECT_MARKERS for n in names) or any(extension(n) in PROJECT_BUNDLE_EXTENSIONS for n in names)
+
+
+_PROJECT_FILES = re.compile(r"(cmakelists|robots|requirements([-_.].*)?)\.txt|(licen[cs]e|copying|notice)([-.].*)?\.(txt|md|markdown)")
+
+
+def is_built_folder(folder: Path) -> bool:
+    """프로젝트 안에서 남의 것이나 프로그램이 만든 것이 모이는 폴더: 의존성, 빌드 결과, 이름이 다른 가상 환경, 캐시."""
+    name = folder.name.lower()
+    return name in PROJECT_BUILT_FOLDER_NAMES or name.endswith((".egg-info", ".dist-info")) or (folder / "pyvenv.cfg").is_file()
+
+
+def is_project_file(name: str) -> bool:
+    """프로젝트를 이루는 파일이라 문서로 보지 않는 것: HTML은 화면의 소스이거나 도구가 만든 것이고, 나머지는 설정과 라이선스다."""
+    return extension(name) in ("html", "htm") or bool(_PROJECT_FILES.fullmatch(name.lower()))
 
 
 def forbidden_root_reason(root: Path) -> str | None:
