@@ -4,7 +4,7 @@
   창(RMS ≤ 0.003, 약 −50 dBFS)은 건너뛰고, 마지막 꼬리는 2초 이상 새 소리가 있을 때만. 한 번에 한 창만 메모리에 둔다.
 - 영상: 3초마다 프레임 하나(긴 영상은 최대 1,200장이 되게 간격을 늘림), 긴 변 1024px. 앞 프레임과 8×8 평균 해시가
   4비트 이내로 같으면 같은 장면으로 보고 버린다. 남은 프레임은 다음 프레임까지의 구간을 대표한다.
-ffmpeg는 vendor/ffmpeg/*/bin(프로젝트 안), $NOSEOUT_FFMPEG, PATH 순으로 찾는다. 사용자 파일은 읽기만 한다.
+ffmpeg는 $NOSEOUT_FFMPEG, 앱이 받은 것(parts.py), vendor/ffmpeg의 다른 버전, PATH 순으로 찾는다. 사용자 파일은 읽기만 한다.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from typing import Callable, Iterator
 import numpy as np
 from PIL import Image
 
-from . import programs
+from . import parts, programs
 from .engine import _ServerJob
 from .extractors import ExtractError, Stopped
 
@@ -65,18 +65,30 @@ def find(tool: str) -> str | None:
     # 옛 이름 DIGUPWIN_FFMPEG도 받는다(2026-10-15 NoseOut 이름 통일 전 설정 호환)
     chosen = os.environ.get("NOSEOUT_FFMPEG") or os.environ.get("DIGUPWIN_FFMPEG")
     folders = [Path(chosen)] if chosen else []
-    folders += sorted((ROOT / "vendor" / "ffmpeg").glob("*/bin"))
+    received = parts.PARTS["ffmpeg"].home(ROOT) / "bin"
+    folders += [received, *sorted(f for f in (ROOT / "vendor" / "ffmpeg").glob("*/bin") if f != received)]
     for folder in folders:
         candidate = folder / f"{tool}.exe"
-        if candidate.exists():
+        if parts.program(tool, ROOT) is not None if folder == received else candidate.exists():
             return str(candidate)
     return programs.find(tool)
 
 
+def ready(tool: str) -> str | None:
+    """실행하기 바로 전에 찾는다. 앱이 받은 파일은 내용까지 확인한다(처음 한 번, 0.1초쯤). 화면 스레드에서는 find를 쓴다."""
+    refused = None
+    while (path := find(tool)) and path != refused:
+        if parts.trusted(path, ROOT):
+            return path
+        log.warning("the received %s is not the expected file and was not started", tool)
+        refused = path
+    return None
+
+
 def _tool(name: str) -> str:
-    path = find(name)
+    path = ready(name)
     if not path:
-        raise ExtractError(f"{name} isn't installed (audio and video need it)")
+        raise ExtractError(f"{name} {parts.NO_TOOL}")
     return path
 
 
