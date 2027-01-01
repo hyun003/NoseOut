@@ -676,16 +676,16 @@ begin
     end;
 end;
 
-// Root에서 Path로 가는 길에 다른 곳을 가리키는 폴더(junction)가 있는가. 그 너머의 파일은 이름이 같아도 지우지 않는다.
+// Path 자신이나 Root에서 Path로 가는 길이 다른 곳을 가리키는가. 사용자가 이어 둔 것이므로 이름이 같아도 지우지 않는다.
 function BehindLink(const Root, Path: String): Boolean;
 var
-  Folder: String;
+  Part: String;
 begin
   Result := False;
-  Folder := ExtractFileDir(Path);
-  while (Folder <> '') and not Result do begin
-    Result := IsLink(Root + '\' + Folder);
-    Folder := ExtractFileDir(Folder);
+  Part := Path;
+  while (Part <> '') and not Result do begin
+    Result := IsLink(Root + '\' + Part);
+    Part := ExtractFileDir(Part);
   end;
 end;
 
@@ -763,11 +763,14 @@ begin
     RemoveEmptyParents(Root, Prefix + '*');
 end;
 
-// 설치 프로그램이나 받기 스크립트가 만든 임시 폴더를 통째로 지운다. 안에 있는 링크는 링크만 지운다.
+// 설치 프로그램이나 받기 스크립트가 만든 임시 폴더를 통째로 지운다. 안에 있는 링크는 링크만 지운다. 폴더 자리에 링크가 있으면 그대로 둔다.
 function DeleteTree(const Folder: String): Boolean;
 var
   Tries: Integer;
 begin
+  Result := False;
+  if IsLink(Folder) then
+    Exit;
   for Tries := 1 to RetrySeconds * 4 do begin
     DelTree(Folder, True, True, True);
     Result := not DirExists(Folder);
@@ -884,7 +887,7 @@ begin
 end;
 
 // .setup\new나 .setup\old(Stage)에 있는 것을 하나씩 본다. 설치한 그대로인 우리 파일은 Trash로 치우고(Trash가 없으면 그대로 두고),
-// 나머지는 사용자가 넣거나 바꾼 것이므로 Home에 돌려놓는다. 이름이 겹치면 이름을 바꿔 남기고, 내용까지 같으면 하나만 둔다.
+// 나머지는 사용자가 넣거나 바꾸거나 연결한 것이므로 Home에 돌려놓는다. 이름이 겹치면 이름을 바꿔 남기고, 내용까지 같으면 하나만 둔다.
 // 하나라도 옮기지 못하면 False를 돌려준다. 그때는 Stage를 지우면 안 된다.
 function SortOut(const Stage, Folder, Home, Trash: String; const Paths, Sums: TStringList): Boolean;
 var
@@ -909,7 +912,9 @@ begin
         Continue;
       end;
       I := Paths.IndexOf(Copy(Path, 2, Length(Path)));
-      if ((I >= 0) and IsIntact(Stage + Path, Sums[I], Unread)) or
+      if IsLink(Stage + Path) then
+        Result := GiveBack(Stage + Path, Home + Path) and Result
+      else if ((I >= 0) and IsIntact(Stage + Path, Sums[I], Unread)) or
           ((CompareText(Folder, '\{#RuntimeFolder}') = 0) and FitsAny(Find.Name, RuntimeCopies)) then begin
         if Trash <> '' then
           Result := Move(Stage + Path, Trash + Path) and Result;
@@ -1029,6 +1034,27 @@ begin
   end;
   Result := ClearSetup;
 end;
+
+// Folders 가운데 다른 곳을 가리키는 것이 있으면 알리고 True를 돌려준다.
+function StopAtLink(const Folders: String): Boolean;
+var
+  Names: TArrayOfString;
+  I: Integer;
+begin
+  Result := False;
+  Names := StringSplit(Folders, ['|'], stAll);
+  for I := 0 to GetArrayLength(Names) - 1 do
+    if not Result and IsLink(AppDir + '\' + Names[I]) then begin
+      Result := True;
+      Tell('다른 곳으로 연결된 폴더가 있습니다', '아래 폴더가 가리키는 곳의 파일을 건드리지 않으려고 멈췄습니다. ' +
+        '연결을 지우고 원래 폴더를 제자리에 돌려놓은 뒤 다시 실행하세요.'#13#10#13#10 + AppDir + '\' + Names[I]);
+    end;
+end;
+
+const
+  // 안에 든 것을 하나씩 옮기거나 지우는 폴더. 나머지는 통째로 옮기므로 연결이어도 연결만 움직인다.
+  WorkFolders = 'uninstall|models|vendor|.setup|.setup\new|.setup\new\models|.setup\new\vendor|' +
+    '.setup\old|.setup\old\models|.setup\old\vendor|.setup\trash';
 
 // 설치를 시작했다는 표식. 내용까지 같아야 한다. 아니면 우리가 만든 .setup이 아니므로 건드리지 않는다.
 function HasMark(const Folder: String): Boolean;
@@ -1838,9 +1864,6 @@ end;
 
 // 여기서는 아무것도 지우거나 바꾸지 않는다. 비어 있거나 우리가 설치한 폴더에만 설치한다.
 function FolderAllowed: Boolean;
-var
-  Names: TArrayOfString;
-  I: Integer;
 begin
   Result := False;
   if Length(AppDir) > MaxAppDir then begin
@@ -1853,19 +1876,13 @@ begin
       '압축을 풀어 쓰던 {#AppName} 폴더에는 덮어 설치하지 않습니다. 설정과 색인은 다른 곳에 있어 그대로 이어집니다.'#13#10#13#10 + AppDir);
     Exit;
   end;
-  if not HasMark(AppDir) and (IsLink(AppDir + '\.setup') or not IsEmpty(AppDir + '\.setup')) then begin
+  if StopAtLink(WorkFolders) then
+    Exit;
+  if not HasMark(AppDir) and not IsEmpty(AppDir + '\.setup') then begin
     Tell('설치할 때 쓰는 폴더가 이미 있습니다', '아래 폴더는 {#AppName}이 만든 것이 아니어서 그대로 두었습니다. ' +
       '다른 곳으로 옮긴 뒤 다시 실행하세요.'#13#10#13#10 + AppDir + '\.setup');
     Exit;
   end;
-  // 부품을 하나씩 넣는 두 폴더가 다른 곳을 가리키면 그곳의 파일을 옮기게 된다.
-  Names := ['models', 'vendor'];
-  for I := 0 to GetArrayLength(Names) - 1 do
-    if IsLink(AppDir + '\' + Names[I]) then begin
-      Tell('다른 곳으로 연결된 폴더가 있습니다', '아래 폴더가 가리키는 곳의 파일을 건드리지 않으려고 멈췄습니다. ' +
-        '연결을 지운 뒤 다시 실행하세요.'#13#10#13#10 + AppDir + '\' + Names[I]);
-      Exit;
-    end;
   Result := CanWrite(AppDir);
   if not Result then
     Tell('이 폴더에는 쓸 수 없습니다', '권한이 필요 없는 다른 폴더를 고르세요. 처음에 적혀 있던 폴더를 쓰면 됩니다.'#13#10#13#10 + AppDir);
@@ -2078,7 +2095,7 @@ var
 
 function InitializeUninstall: Boolean;
 var
-  Version: String;
+  Version, Folders: String;
 begin
   Result := False;
   AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
@@ -2086,6 +2103,12 @@ begin
     Tell('{#AppName} 설치 창이 열려 있습니다', '설치를 마치거나 닫은 뒤 다시 제거하세요.');
     Exit;
   end;
+  // Inno는 uninstall이 가리키는 곳의 제거 프로그램과 기록을 지운다. 바꾸던 중에 끊긴 설치가 있으면 되돌리면서 만질 폴더도 모두 본다.
+  Folders := 'uninstall';
+  if HasMark(AppDir) and DirExists(Staging('old')) then
+    Folders := WorkFolders;
+  if StopAtLink(Folders) then
+    Exit;
   // 앱을 손으로 지운 뒤라면 목록이 없어도 등록과 바로 가기는 지울 수 있게 한다. 표식이 있으면 끊긴 설치를 되돌려 목록을 되찾는다.
   Result := HasList(AppDir, Version) or HasMark(AppDir) or not (FileExists(AppDir + '\{#AppExe}') or FileExists(AppDir + '\{#ListFile}'));
   if not Result then

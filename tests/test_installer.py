@@ -355,12 +355,12 @@ class Kit:
             assert registry(UNINSTALL_KEY, "DisplayName") is None
         return code
 
-    def is_exactly(self, folder: Path, bundle: Path, *others: str) -> None:
+    def is_exactly(self, folder: Path, bundle: Path, *others: str, uninstaller: bool = True) -> None:
         """설치 폴더에 그 버전의 파일과 others만 있는가."""
         found = tree(folder)
         expected = tree(bundle)
         own = {name for name in found if name.startswith("uninstall/")} | {"installed-files.txt"}
-        assert own >= {"uninstall/unins000.exe", "uninstall/unins000.dat"}
+        assert not uninstaller or own >= {"uninstall/unins000.exe", "uninstall/unins000.dat"}
         assert set(found) - own == set(expected) | set(others)
         assert {name: found[name] for name in expected} == expected
         assert not (folder / ".setup").exists()
@@ -1029,6 +1029,77 @@ def test_nothing_behind_a_link_is_deleted(kit, place, tmp_path):
     assert not (place / "LICENSE").exists() and not (place / "vendor/llama").exists() and not (DATA / "settings.json").exists()
     for folder in links:
         os.rmdir(folder)
+
+
+@installs
+def test_uninstaller_behind_a_link_is_not_deleted(kit, place, tmp_path):
+    """제거 프로그램의 폴더를 옮기고 이어 두었으면 그곳의 파일을 지우거나 고치지 않고 멈춘다. 제자리에 돌려놓으면 제거된다."""
+    outside = tmp_path / "옮긴 제거 프로그램"
+    kit.install(kit.setup_old, folder=place)
+    shutil.move(place / "uninstall", outside)
+    link(place / "uninstall", outside)
+    put(outside, "my.txt")
+    before = everything(outside)
+    assert kit.uninstall(place) != 0 and kit.run(kit.setup_new) != 0
+    assert everything(outside) == before and (place / "uninstall").is_junction()
+    os.rmdir(place / "uninstall")
+    kit.is_exactly(place, kit.old, uninstaller=False)
+    shutil.move(outside, place / "uninstall")
+    assert kit.uninstall(place) == 0
+    assert set(tree(place)) == {"uninstall/my.txt"}
+
+
+@installs
+@pytest.mark.parametrize("folder", [".setup/new", ".setup/old", ".setup/old/models", ".setup/new/vendor"])
+def test_interrupted_install_moved_behind_a_link_is_left_alone(kit, place, tmp_path, folder):
+    """바꾸던 중에 꺼진 뒤 임시 폴더를 옮기고 이어 두었으면, 되돌리려고 그곳의 파일을 옮기거나 지우지 않는다."""
+    kit.install(kit.setup_old, folder=place)
+    assert kit.run(kit.setup_new, r"/TESTKILLAT=lifted vendor\llama") == KILLED
+    outside = tmp_path / "옮긴 곳"
+    shutil.move(place / folder, outside)
+    link(place / folder, outside)
+    put(outside, "사진.jpg")
+    before = everything(outside)
+    assert kit.run(kit.setup_new) != 0 and kit.uninstall(place) != 0
+    assert everything(outside) == before and (place / folder).is_junction()
+    os.rmdir(place / folder)
+    (outside / "사진.jpg").unlink()
+    shutil.move(outside, place / folder)
+    kit.install(kit.setup_new)
+    kit.is_exactly(place, kit.new)
+
+
+@installs
+def test_link_in_place_of_unpacked_files_is_kept(kit, place, tmp_path):
+    """푸는 도중에 꺼진 뒤 .setup/new를 다른 폴더로 이어 두어도, 그 연결도 그곳의 파일도 없어지지 않는다."""
+    outside = tmp_path / "사진"
+    put(outside, "사진.jpg")
+    kit.install(kit.setup_old, folder=place)
+    assert kit.run(kit.setup_new, "/TESTKILLCOPY=1") == KILLED
+    shutil.rmtree(place / ".setup/new")
+    link(place / ".setup/new", outside)
+    assert kit.run(kit.setup_new) != 0
+    assert (place / ".setup/new").is_junction() and sorted(everything(outside)) == ["사진.jpg"]
+    assert kit.uninstall(place) == 0
+    assert (place / ".setup/new").is_junction() and sorted(everything(outside)) == ["사진.jpg"]
+    assert not (place / "LICENSE").exists()
+    os.rmdir(place / ".setup/new")
+
+
+@installs
+def test_file_replaced_by_a_link_is_kept(kit, place, tmp_path):
+    """설치한 파일 하나를 옮기고 심볼릭 링크로 이어 두었으면, 내용이 같아도 링크를 지우지 않는다."""
+    outside = tmp_path / "옮긴 파일"
+    outside.mkdir()
+    kit.install(kit.setup_old, folder=place)
+    for name in ("LICENSE", "removed.txt"):
+        shutil.move(place / name, outside / name)
+        symlink(place / name, outside / name)
+    kit.install(kit.setup_new)
+    assert (place / "LICENSE.이전").is_symlink() and (place / "removed.txt").is_symlink()
+    assert kit.uninstall(place) == 0
+    assert (place / "LICENSE.이전").is_symlink() and (place / "removed.txt").is_symlink()
+    assert sorted(tree(outside)) == ["LICENSE", "removed.txt"]
 
 
 @installs
