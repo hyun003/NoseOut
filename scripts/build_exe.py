@@ -30,6 +30,10 @@ UNUSED_QT = ("windowsmediaplugin.dll", "Qt6MultimediaQuick.dll", "QtMultimediaWi
              "qtvirtualkeyboardplugin.dll", "Qt6VirtualKeyboard.dll", "Qt6Quick.dll", "Qt6Qml.dll", "Qt6QmlMeta.dll",
              "Qt6QmlModels.dll", "Qt6QmlWorkerScript.dll", "Qt6OpenGL.dll")
 
+# llama.cpp 공식 릴리스의 Vulkan 묶음에서 쓰는 것은 이 파일 하나다. 나머지는 CUDA 묶음과 바이트까지 같다. 엔진 판을 올릴 때 함께 바꾼다.
+VULKAN_ZIP = "llama-b11461-bin-win-vulkan-x64.zip"
+VULKAN_SHA256 = "905256b09c55a0d9df17ea74fb296b8da80bbde23a217efdfd5f0b1bc6695b8f"
+
 
 def keep_only_multimedia(bundle: Path) -> None:
     """쓰지 않는 Qt 파일을 빼고, 재생에 필요한 파일이 다 있는지와 다른 Addons 모듈이 섞이지 않았는지 확인한다."""
@@ -56,6 +60,20 @@ def copy_speech_parts(bundle: Path, public: bool) -> None:
         return
     shutil.copytree(folder, bundle / "vendor" / "transcribe" / folder.name)
     shutil.copy2(model, bundle / "models" / model.name)
+
+
+def copy_vulkan(bundle: Path) -> None:
+    """NVIDIA가 아닌 그래픽카드에 쓰는 엔진 파일. 공식 릴리스의 그 파일이 맞는지 확인하고 복사한다. CUDA 엔진 옆이 아니라 하위 폴더에 두므로 필요할
+    때만 불러온다(engine.VULKAN_DLL)."""
+    path = ROOT / "vendor" / "llama" / "vulkan" / "ggml-vulkan.dll"
+    if not path.is_file():
+        raise SystemExit(f"{VULKAN_ZIP}에 든 ggml-vulkan.dll을 {path}에 두세요(docs/model-validation.md 5절).")
+    with open(path, "rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != VULKAN_SHA256:
+            raise SystemExit(f"{VULKAN_ZIP}의 파일이 아닙니다(해시가 다름): {path}")
+    target = bundle / path.relative_to(ROOT)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, target)
 
 
 def version_resource(version: str) -> str:
@@ -175,6 +193,7 @@ def main() -> int:
         if path.is_file() and (path.suffix == ".dll" or path.name == "llama-server.exe"
                                or path.name.startswith("LICENSE")):
             shutil.copy2(path, llama / path.name)
+    copy_vulkan(bundle)
     for source_bin in (() if args.public_candidate else (ROOT / "vendor" / "ffmpeg").glob("*/bin")):
         target = bundle / "vendor" / "ffmpeg" / source_bin.parent.name
         (target / "bin").mkdir(parents=True, exist_ok=True)
@@ -231,8 +250,10 @@ def main() -> int:
         "설정·색인은 %LOCALAPPDATA%\\NoseOut에 저장됩니다(예전 DigUpWin 폴더가 있으면 첫 실행 때 복사하고 원본은 남깁니다).\n"
         "검색: Ctrl+Shift+Space / 숨기기: Esc / 종료: 트레이 메뉴의 종료\n"
         "한글 문서(HWP, HWPX): 본 제품은 한글과컴퓨터의 ᄒᆞᆫ글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.\n"
-        + ("AI 내용 검색은 NVIDIA GPU(Turing 이상)와 CUDA 13 지원 드라이버(R580 이상, 권장 R615 이상)에서 빠르게 동작합니다.\n"
-           "   GPU가 없으면 CPU로 동작하지만 문서·사진·영상 분석이 매우 느립니다. 이름 검색은 GPU와 무관합니다.\n"
+        + ("내용 분석은 그래픽카드가 있으면 빠릅니다. 무엇으로 읽을지는 앱이 재어 보고 정하며, 설정 > 색인 현황에 보입니다.\n"
+           "   NVIDIA: GeForce RTX 20·GTX 16 시리즈 이상과 드라이버 R580 이상(권장 R615 이상).\n"
+           "   AMD·Intel과 그보다 오래된 NVIDIA: Vulkan 1.2 이상을 지원하는 드라이버. 이 카드들에서 직접 확인하지는 못했습니다.\n"
+           "   쓸 수 있는 그래픽카드가 없으면 CPU로 동작하지만 문서·사진·영상 분석이 매우 느립니다. 이름 검색은 그래픽카드와 무관합니다.\n"
            "   NVIDIA 드라이버가 없는 환경(Windows 샌드박스)에서 CPU로 동작을 확인했습니다.\n"
            "   측정은 고성능 데스크톱 CPU 기준이며 노트북에서는 더 느릴 수 있습니다.\n"
            "HEIC/HEIF 사진의 내용 분석은 지원하지 않습니다. 이름 검색은 가능합니다.\n"

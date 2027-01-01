@@ -53,6 +53,9 @@ Microsoft 공식 설치 안내: <https://learn.microsoft.com/cpp/windows/latest-
   모델 파일은 원 배포처의 양자화/변환본을 수정하지 않고 복사했다. `licenses/EmbeddingGemma-2`를 확인한다.
 - CUDA 런타임 13.4.49와 cuBLAS 13.7.0.27: NVIDIA CUDA 13.4.1 공식 재배포 패키지의 DLL과 해시가 일치한다.
   EULA 원문은 `licenses/NVIDIA-CUDA-13.4.1`에 있다. CUDA는 MIT/GPL로 재허가하지 않는다.
+- Vulkan 엔진 `vendor/llama/vulkan/ggml-vulkan.dll`: llama.cpp 공식 릴리스 b11461의 `llama-b11461-bin-win-vulkan-x64.zip`에 든 것을 고치지 않고
+  복사했다. MIT이며, 함께 컴파일된 Vulkan-Headers와 SPIRV-Headers의 고지는 `licenses/Vulkan-SDK-1.4.357`에 있다. 제작 도구가 해시를 확인한다.
+  Vulkan 로더(`vulkan-1.dll`)와 그래픽 드라이버는 넣지 않는다. 그래픽카드의 드라이버가 설치한 것을 쓴다.
 - PyInstaller: 부트로더 예외를 포함하는 고지를 보존한다.
 - 한글 문서 읽기: 추가 패키지는 없다. 한글과컴퓨터 공개 문서의 조건에 따라 정해진 문구를 설정 창의 '일반' 탭, README, `사용법.txt`,
   소스에 적는다(`licenses/Hancom-HWP/NOTICE.txt`). 이 문구를 지우지 않는다.

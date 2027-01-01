@@ -313,7 +313,8 @@ class Kit:
         subprocess.run([str(csc), "/nologo", "/target:winexe", "/r:System.Windows.Forms.dll", f"/out:{self.exe}",
                         str(ROOT / "tests" / "installer_app.cs")], check=True)
         self.old = self.bundle("0.1.0", "_internal/only-in-old.dll", "licenses/old/notice.txt", "removed.txt", "models/old.gguf")
-        self.new = self.bundle("0.2.0", "_internal/only-in-new.dll", "added.txt", "사용법.txt")
+        self.new = self.bundle("0.2.0", "_internal/only-in-new.dll", "added.txt", "사용법.txt",
+                               "vendor/llama/vulkan/ggml-vulkan.dll")      # 0.2.0까지는 없던 하위 폴더
         # 받은 부품은 이름만 진짜이고 내용은 put이 적는 가짜다.
         self.parts = folder / "parts.txt"
         self.parts.write_text("".join(f"{len(name)}|{hashlib.sha256(name.encode()).hexdigest()}|{name}\n".replace("/", "\\")

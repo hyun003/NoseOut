@@ -37,6 +37,7 @@ NoseOut 자체 코드의 MIT 허가는 외부 라이브러리·모델·코덱의
 | FFmpeg 9.0.1 DLL (미리보기 재생용, PySide6-Addons에 포함) | LGPL-2.1 이상. Qt가 GPL·비공개 옵션과 패치 없이 빌드 | https://doc.qt.io/qt-6/qtmultimedia-attribution-ffmpeg.html |
 | transcribe.cpp 0.6.0 (받아쓰기 엔진, 별도로 받음) | MIT. 함께 든 ggml·miniz·Silero VAD도 MIT | https://github.com/handy-computer/transcribe.cpp |
 | koasr-nano-450m v5.1.3 Q8_0 (받아쓰기 모델, 별도로 받음) | Apache-2.0 | https://huggingface.co/minpeter/koasr-nano-450m-gguf |
+| `ggml-vulkan.dll` (llama.cpp의 Vulkan 엔진) | llama.cpp는 MIT. 함께 컴파일된 Vulkan-Headers(Apache-2.0 또는 MIT)와 SPIRV-Headers(MIT)의 고지는 `licenses/Vulkan-SDK-1.4.357` | https://github.com/ggml-org/llama.cpp/releases/tag/b11461 |
 | NVIDIA CUDA DLL | 해당 CUDA 버전의 재배포 목록과 라이선스 | https://docs.nvidia.com/cuda/eula/index.html |
 | PyInstaller | GPL 및 부트로더 예외. PyInstaller 사용만으로 앱 전체가 GPL이 되는 것은 아님 | https://pyinstaller.org/en/stable/license.html |
 | Inno Setup 7.1.1 (설치 파일과 제거 프로그램) | Inno Setup License. 상업용을 포함해 쓰고 다시 배포할 수 있으며 저작권 고지를 지우지 않아야 함. 원문은 `licenses/InnoSetup-7.1.1` | https://jrsoftware.org/files/is/license.txt |
