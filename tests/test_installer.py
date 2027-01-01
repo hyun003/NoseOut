@@ -434,11 +434,15 @@ def test_files_the_user_changed_are_kept(kit, place):
     kit.install(kit.setup_old, folder=place)
     put(place, *DOWNLOADED)
     part = DOWNLOADED[1]
-    put_mine(place, "LICENSE", "removed.txt", "licenses/common.txt", part)
+    put_mine(place, "LICENSE", "removed.txt", part)
+    (place / "licenses/common.txt").write_text("내" + "x" * 16, encoding="utf-8")     # 19바이트: 크기만으로는 알 수 없다
+    assert (place / "licenses/common.txt").stat().st_size == (kit.old / "licenses/common.txt").stat().st_size
+    os.utime(place / "_internal/version.txt")         # 내용은 그대로인데 고친 시각만 바뀐 파일은 우리 것이다
     kit.install(kit.setup_new)
     kept = ("LICENSE.이전", "removed.txt", "licenses/common.txt.이전")
     kit.is_exactly(place, kit.new, *DOWNLOADED, *kept)
     put_mine(place, "_internal/app.dll")
+    os.utime(place / "_internal/version.txt")
     assert kit.uninstall(place) == 0
     assert set(tree(place)) == {*kept, "_internal/app.dll", part}
     assert (place / "LICENSE.이전").read_text(encoding="utf-8") == "내 LICENSE"

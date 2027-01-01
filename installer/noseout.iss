@@ -128,9 +128,10 @@ Name: "{app}\.setup"; Attribs: hidden; Flags: uninsneveruninstall
 
 [Files]
 ; 자리를 옮기는 파일이라 Inno의 제거 기록에 넣지 않는다. 제거는 installed-files.txt를 보고 [Code]에서 한다.
+; touch는 모든 파일의 고친 시각을 목록 파일과 같게 맞춘다. 그래서 그대로인 파일을 해시를 계산하지 않고 알아본다(IsIntact).
 ; Check가 있는 항목은 Inno가 필요한 공간으로 세지 않는다. 그래서 "그래도 계속할까요?"라는 Inno의 창이 뜨지 않고 SpaceEnough만 확인한다.
-Source: "{#BundleDir}\*"; DestDir: "{app}\.setup\new"; Flags: recursesubdirs ignoreversion uninsneveruninstall; Check: Always
-Source: "{#ListSource}"; DestDir: "{app}\.setup\new"; DestName: "{#ListFile}"; Flags: ignoreversion uninsneveruninstall; Check: Always
+Source: "{#BundleDir}\*"; DestDir: "{app}\.setup\new"; Flags: recursesubdirs ignoreversion touch uninsneveruninstall; Check: Always
+Source: "{#ListSource}"; DestDir: "{app}\.setup\new"; DestName: "{#ListFile}"; Flags: ignoreversion touch uninsneveruninstall; Check: Always
 
 [Icons]
 ; {code:NewVersionExe}가 새 버전을 제자리에 넣는다. 실패하면 Abort로 설치 전체를 되돌린다.
@@ -384,6 +385,18 @@ end;
 
 // ---------------------------------------------------------------- 설치한 파일의 목록
 
+// 파일을 마지막으로 고친 시각. 글자로 바꿔 같은지만 비교한다.
+function Stamp(const FileName: String): String;
+var
+  Find: TFindRec;
+begin
+  Result := '';
+  if FindFirst(FileName, Find) then begin
+    Result := IntToStr(Find.LastWriteTime.dwHighDateTime) + '.' + IntToStr(Find.LastWriteTime.dwLowDateTime);
+    FindClose(Find);
+  end;
+end;
+
 // 한 줄은 "크기|SHA-256|설치 폴더에서의 경로"다.
 function AddFile(const Line: String; const Paths, Sums: TStringList): Boolean;
 var
@@ -405,7 +418,7 @@ end;
 function ReadList(const FileName: String; const Paths, Sums: TStringList; var Version: String): Boolean;
 var
   Lines: TArrayOfString;
-  Body: String;
+  Body, Installed: String;
   I, Tries: Integer;
 begin
   Result := False;
@@ -428,6 +441,9 @@ begin
   Result := Lines[0] = '{#AppName}|' + Version + '|' + GetSHA256OfUnicodeString(Body);
   for I := 1 to GetArrayLength(Lines) - 1 do
     Result := Result and AddFile(Lines[I], Paths, Sums);
+  Installed := '|' + Stamp(FileName);
+  for I := 0 to Sums.Count - 1 do
+    Sums[I] := Sums[I] + Installed;
   if not Result then begin
     Log('목록이 온전하지 않음: ' + FileName);
     Version := '';
@@ -453,19 +469,25 @@ begin
 #expr FileClose(PartsFile)
 end;
 
-// 파일의 내용이 목록에 적힌 그대로인가. 끝내 읽지 못하면 Unread가 True다.
+// 파일이 설치한(받은) 그대로인가. Sum은 "크기|SHA-256"이고, 설치한 파일이면 뒤에 "|목록 파일의 고친 시각"이 붙는다.
+// 크기와 고친 시각이 그대로면 바뀌지 않은 것이다. 시각이 다르면 내용을 확인한다. 끝내 읽지 못하면 Unread가 True다.
 function IsIntact(const FileName, Sum: String; var Unread: Boolean): Boolean;
 var
   Size: Int64;
+  Rest: String;
   Tries: Integer;
 begin
   Result := False;
   Unread := False;
   if not FileSize64(FileName, Size) or (Pos(IntToStr(Size) + '|', Sum) <> 1) then
     Exit;
+  Rest := Copy(Sum, Length(IntToStr(Size)) + 2, Length(Sum));
+  Result := Copy(Rest, 65, Length(Rest)) = '|' + Stamp(FileName);
+  if Result then
+    Exit;
   for Tries := 1 to RetrySeconds * 4 do begin
     try
-      Result := IntToStr(Size) + '|' + GetSHA256OfFile(FileName) = Sum;
+      Result := GetSHA256OfFile(FileName) = Copy(Rest, 1, 64);
       Exit;
     except
       Log('읽지 못함: ' + GetExceptionMessage);
