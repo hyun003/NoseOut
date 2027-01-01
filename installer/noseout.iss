@@ -2197,24 +2197,13 @@ const
     'names.sqlite|names.sqlite-wal|names.sqlite-shm|names.sqlite-journal|' +
     'app.log|app.log.1|app.log.2|app.lock|startup-error.log|migrated-from-DigUpWin.json';
 
-// 설정 폴더가 다른 곳을 가리키면 그곳이 이 앱의 설정 폴더인지 settings.json의 내용으로 확인한다.
-function DataIsOurs: Boolean;
-var
-  Text: AnsiString;
-begin
-  Result := not IsLink(DataDir) or (LoadStringFromLockedFile(DataDir + '\settings.json', Text) and
-    (Pos('"hotkey":', Text) > 0) and (Pos('"exclusions":', Text) > 0));
-end;
-
 function RemoveSettings: Boolean;
 var
   Folders: TStringList;
   Kinds, Shapes: TArrayOfString;
   I, K: Integer;
 begin
-  Result := DataIsOurs;
-  if not Result then
-    Exit;
+  Result := True;
   // 소리·장면·PDF를 읽을 때 만드는 임시 폴더(workdir.py). 앱과 같이, 모르는 파일이 하나라도 있으면 통째로 둔다.
   Kinds := ['audio', 'video', 'pdf', 'check'];
   Shapes := ['<h32>.wav', '<h32>.wav|frame-<h32>-<d6>.jpg', 'page-<d1>.png', 'control.png|control.wav'];
@@ -2231,6 +2220,20 @@ begin
   end;
   Result := DeleteOnly(DataDir, 'runtime', RuntimeCopies) and Result;     // 표: 설정과 색인
   Result := DeleteOnly(DataDir, '', DataFiles) and Result;     // 표: 설정과 색인
+end;
+
+// 설정 폴더가 다른 곳으로 연결되어 있으면 그곳이 누구의 폴더인지 가리려 하지 않고 하나도 지우지 않는다. 어디인지 알려 직접 지우게 한다.
+procedure TellLinkedSettings;
+var
+  Target: String;
+begin
+  Target := RealPath(DataDir);
+  if Target = '' then
+    Target := '찾을 수 없습니다. 옮겼거나 지웠거나 드라이브를 뺐을 수 있습니다.'
+  else if Pos('UNC\', Target) = 1 then
+    Target := '\' + Copy(Target, 4, Length(Target));
+  Tell('설정과 색인은 지우지 않았습니다', '설정 폴더가 다른 곳으로 연결되어 있어 그곳의 파일은 하나도 지우지 않았습니다. ' +
+    '필요 없으면 실제 폴더를 열어 확인한 뒤 직접 지우세요.'#13#10#13#10'연결: ' + DataDir + #13#10'실제 폴더: ' + Target);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -2271,7 +2274,9 @@ begin
       DeleteOne(AppDir, '{#ListFile}')     // 표: 설치 목록
     else
       Left := #13#10 + AppDir;
-    if RemoveData and not RemoveSettings then
+    if RemoveData and IsLink(DataDir) then
+      TellLinkedSettings
+    else if RemoveData and not RemoveSettings then
       Left := Left + #13#10 + DataDir;
     if Left <> '' then
       Tell('지우지 못한 파일이 있습니다', '다른 프로그램이 쓰고 있거나 무엇인지 알 수 없는 파일이 남았습니다. ' +
