@@ -2,6 +2,7 @@
 저장돼 있던 것보다 우선이며, 바꾸지 않은 것은 저장돼 있던 값이다. 잠금은 실제 Windows 잠금이고, 풀리거나 잠기는 순간을 고정한다."""
 
 import os
+import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -303,7 +304,7 @@ def test_window_the_user_moved_wins(lost):
 def github(monkeypatch):
     """컴퓨터 안의 서버. 앱은 아주 자주 살핀다."""
     shop = Shop()
-    shop.goods["/latest"] = b'{"tag_name": "v9.9.9"}'
+    shop.goods["/latest"] = b'{"tag_name": "v9.9.9", "draft": false, "prerelease": false}'
     monkeypatch.setattr(updates, "ADDRESS", shop.url + "/latest")
     monkeypatch.setattr(updates, "EVERY_MS", 10)
     monkeypatch.setattr(updates.ask, "__defaults__", (lambda url: url.host() == "127.0.0.1",))
@@ -356,6 +357,32 @@ def test_update_box_touched_while_locked(lost, github, stored, chosen, want):
         assert wait_for(lambda: github.asked, 10) and wait_for(lambda: not lost.app.updates._busy, 10)
     wait_for(lambda: False, 0.3)
     assert len(github.asked) == (want == "on")
+
+
+def test_the_search_window_follows_the_stored_settings(lost, github):
+    """되살리는 바로 그때, 열려 있던 창에 저장돼 있던 대로 묻거나 알린다."""
+    line = lost.app.window.update_line
+    with store_again(lost, update_check="on", update_latest="v9.9.9", update_tried=time.time(), update_asks=0):
+        wait_for(lambda: False, 0.1)
+        assert line.isHidden()
+    lost.app._regain_settings()
+    assert line.isVisible() and line.go.isVisible() and "9.9.9" in line.text.text()
+    wait_for(lambda: False, 0.2)
+    assert line.isVisible() and not github.asked
+
+
+@pytest.mark.parametrize("then", ["add-folder", "theme", "watch"])
+def test_people_who_used_it_before_are_asked_after_the_settings_come_back(lost, github, then):
+    """이 기능이 생기기 전의 설정이다: 고른 폴더가 있고 처음 쓴 날이 없다. 하던 저장을 마친 뒤에 묻는다."""
+    line = lost.app.window.update_line
+    with store_again(lost, update_check="ask", update_asks=0, first_day=""):
+        wait_for(lambda: False, 0.1)
+        assert line.isHidden()
+    act(lost, then)
+    assert wait_for(line.isVisible, 5) and line.yes.isVisible()
+    now = app.Settings.read(lost.settings_path)
+    assert (now.update_asks, now.first_day, now.update_check) == (1, "", "ask") and not github.asked
+    assert now.folders[:len(lost.saved.folders)] == lost.saved.folders
 
 
 def test_check_now_while_locked_is_remembered(lost, github):

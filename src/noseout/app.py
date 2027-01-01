@@ -133,7 +133,7 @@ class Settings:
     @staticmethod
     def parse(raw: bytes) -> "Settings":
         try:
-            data = json.loads(raw.decode("utf-8"))
+            data = json.loads(raw.decode("utf-8"), object_pairs_hook=updates.doubted)
             return Settings(folders=_texts(data, "folders"),
                             hotkey=str(data.get("hotkey", hotkey.DEFAULT)),
                             exclusions=_texts(data, "exclusions"),
@@ -960,12 +960,16 @@ class SearchWindow(QWidget):
         self.parts_button.clicked.connect(self.open_parts)
         self.close_button.clicked.connect(self.close_preview)
         self.update_line.left.connect(self.box.setFocus)
+        self._chosen_was = (0, False)        # 새 버전 줄이 바뀌기 전: 고른 결과가 보였으면 그때의 목록 높이, 통째로 보일 자리를 지킬 것인가
+        self.update_line.moving.connect(self._note_chosen)
+        self.update_line.moved.connect(self._keep_chosen)
         for keys, action in (("Ctrl+Return", self.reveal_selected), ("Ctrl+Enter", self.reveal_selected),
                              ("Escape", self.escape), ("Ctrl+V", self.box.paste_picture), ("Ctrl+P", self.preview.media.toggle),
                              ("Alt+Right", lambda: self.preview.media.step(1)),
                              ("Alt+Left", lambda: self.preview.media.step(-1))):
             QShortcut(QKeySequence(keys), self, action)
         self.box.installEventFilter(self)
+        self.page.installEventFilter(self)
         self._thumb_timer = QTimer(self)
         self._thumb_timer.setSingleShot(True)
         self._thumb_timer.setInterval(60)
@@ -1313,6 +1317,38 @@ class SearchWindow(QWidget):
         self.list.setCurrentItem(self.items[row])
         self.grid.setCurrentRow(row)
 
+    def _chosen_place(self) -> tuple[QRect, QRect]:
+        """고른 결과의 자리와 목록에서 보이는 자리."""
+        view = self.views.currentWidget()
+        return view.visualItemRect(view.currentItem()) if view.currentItem() else QRect(), view.viewport().rect()
+
+    def _note_chosen(self) -> None:
+        place, shown = self._chosen_place()
+        seen = place.intersects(shown)
+        self._chosen_was = shown.height() if seen else 0, shown.contains(place) or seen and self.views.currentWidget() is self.list
+
+    def _keep_chosen(self) -> None:
+        """새 버전 줄 때문에 목록이 짧아져도 보고 있던 결과가 가려지지 않게 한다. 화면 밖에 있던 것은 따라가지 않는다."""
+        if not self.isVisible():
+            return
+        (height, keep), (place, _) = self._chosen_was, self._chosen_place()
+        self.views.setMinimumHeight(place.height() if keep and not self.update_line.isHidden() else 0)
+        for _ in range(2):                   # 줄이 자기 폭을 알아야 높이를 정한다
+            self.update_line.layout().activate()
+            self._make_room()
+            self.layout().activate()
+            self.page.layout().activate()
+        place, shown = self._chosen_place()
+        if shown.height() < height and place.bottom() > shown.bottom():
+            view = self.views.currentWidget()
+            view.scrollTo(view.currentIndex())
+
+    def _make_room(self) -> None:
+        """새 버전 줄이 보이는 동안은 글이 잘리지 않을 만큼의 높이를 지킨다. 창이 그보다 작으면 모자란 만큼 커진다."""
+        need = self.page.layout().totalMinimumHeightForWidth(self.page.width()) if not self.update_line.isHidden() else 0
+        if self.page.minimumHeight() != max(need, 0):
+            self.page.setMinimumHeight(max(need, 0))
+
     def open_preview(self) -> None:
         if self.expanded:
             return
@@ -1342,6 +1378,8 @@ class SearchWindow(QWidget):
         for widget in (self.close_button.parentWidget(), self.page, self):
             widget.layout().invalidate()       # 미리보기가 있을 때의 최소 크기를 버려야 원래 크기까지 작아진다
             widget.layout().activate()
+            if widget is self.page:
+                self._make_room()
         self.expanded = False
         if self.windowState() == Qt.WindowState.WindowNoState and self._wide_from is not None:
             small, placed = self._wide_from
@@ -1425,6 +1463,7 @@ class SearchWindow(QWidget):
     def resizeEvent(self, event):  # noqa: N802
         super().resizeEvent(event)
         self._remember_geometry(changed=True)
+        self._make_room()
         self._thumb_timer.start()
 
     def showEvent(self, event):  # noqa: N802
@@ -1647,6 +1686,8 @@ class SearchWindow(QWidget):
                 and event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up) and not event.modifiers() & Qt.KeyboardModifier.AltModifier:
             self.move_selection(1 if event.key() == Qt.Key.Key_Down else -1)
             return True
+        if watched is self.page and event.type() == QEvent.Type.LayoutRequest:
+            self._make_room()
         return super().eventFilter(watched, event)
 
     def summon(self) -> None:
@@ -2727,8 +2768,8 @@ class App(QObject):
         if self.setup is not None:
             self.setup.accepted.connect(self._setup_accepted)
             self.setup.rejected.connect(lambda: self._persist())   # 다시 묻지 않는다
-        known = self.settings.folders or self.settings.name_folders or self.settings.code_folders
-        self.updates = updates.Updates(lambda: self.settings, self._save_updates, newcomer=not known)
+        self.updates = updates.Updates(lambda: self.settings, self._save_updates, lambda: self._read_updates() is not None,
+                                       newcomer=self._newcomer(self.settings))
         self.window.update_line.attach(self.updates)
         self.preferences.update_row.attach(self.updates)
         self.window.analyzable = self._analyzable
@@ -2968,7 +3009,8 @@ class App(QObject):
             return False
         log.info("settings became readable")
         before, self.settings = self.settings, replace(saved, **{**self._unsaved, **now})
-        self.settings_lost, self._unsaved = "", {}
+        # 부른 쪽이 곧 저장한다. 그것이 안 되면 새 버전 알림이 저장할 때 자기 것은 함께 쓴다
+        self.settings_lost, self._unsaved = "", {k: v for k, v in self._unsaved.items() if k in updates.FIELDS}
         self.window.notice.hide()
         self.window.code_editor = self.settings.code_editor
         if self.window.view_mode.currentData() == before.result_view:
@@ -2987,10 +3029,12 @@ class App(QObject):
             self.watch.set_enabled(self.settings.watch)
         if saved.transcribe != before.transcribe:
             self._speech_toggled()
+        self.updates.regained(self._newcomer(saved))
         return True
 
     def _save_settings(self, settings: Settings) -> None:
-        """settings.json을 쓰는 곳은 여기뿐이다. 저장된 설정을 읽지 못한 채로는 덮어쓰지 않는다(OSError)."""
+        """settings.json을 통째로 쓰는 곳은 여기뿐이다(새 버전 알림은 자기 칸만 쓴다: _save_updates). 저장된 설정을 읽지 못한 채로는
+        덮어쓰지 않는다(OSError)."""
         if self.settings_lost and self.settings_path.exists():
             self._give_up_damaged()
         settings.save(self.settings_path)
@@ -3009,21 +3053,46 @@ class App(QObject):
                 return
         raise OSError(errno.EBUSY, "설정 파일이 방금 바뀌어 덮어쓰지 않음")
 
-    def _save_updates(self, **values) -> bool:
-        """새 버전 알림이 바꾼 값(updates.py). 사용자가 한 일이 아닐 수 있어 실패해도 로그에만 남긴다. 첫 설정을 마치지 않았거나 설정을 읽지
-        못했으면 파일을 쓰지 않는다: 첫 설정 창이 다시 나오지 않거나, 다시 켜면 읽힐 수 있는 설정을 덮어쓴다."""
-        for key, value in values.items():
-            setattr(self.settings, key, value)
+    @staticmethod
+    def _newcomer(settings: Settings) -> bool:
+        return not (settings.folders or settings.name_folders or settings.code_folders)
+
+    def _read_updates(self) -> dict | None:
+        """설정 파일을 다시 읽어 새 버전 알림의 켬·끔을 파일의 지금 값으로 맞추고, 파일의 내용을 준다. 앱 밖에서 끈 것을 켬으로 되돌리거나
+        그대로 접속하지 않으려는 것이다. 읽을 수 없거나, 켤 때 읽지 못한 설정을 아직 되살리지 않았거나, 파일이 없으면(첫 설정 전) None."""
         if self.settings_lost:
-            self._unsaved.update(values)     # [지금 확인]을 누른 것: 설정을 되살려도 남는다
-        if self.settings_lost or not self.settings_path.exists():
-            return False
+            return None
         try:
-            self._save_settings(self.settings)
-            return True
-        except OSError:
-            log.exception("update settings save failed")
-            return False
+            raw = prefs.read_settings(self.settings_path, tries=1)      # 화면 스레드라 기다리지 않는다
+            self.settings.update_check, data = Settings.parse(raw).update_check, json.loads(raw)
+        except FileNotFoundError:
+            return None
+        except (OSError, SettingsUnreadable, RecursionError) as error:
+            log.warning("settings could not be read again: %s", error)
+            return None
+        return data
+
+    def _save_updates(self, keep: bool = False, **values) -> bool:
+        """새 버전 알림의 칸만 저장한다: 쓰기 직전에 파일을 다시 읽어 나머지 칸은 그대로 둔다. 저장하지 못하면 False이고 지금 설정도 바꾸지
+        않는다. keep: 이미 일어난 일(확인한 때, 처음 쓴 날)이라 지금 설정에 남겨 두었다가 다음에 저장할 때 함께 쓴다. 첫 설정을 마치지 않았거나
+        설정을 읽지 못했으면 쓰지 않는다: 첫 설정 창이 다시 나오지 않거나, 다시 켜면 읽힐 수 있는 설정을 덮어쓴다."""
+        data = self._read_updates()
+        saved = data is not None
+        if saved:
+            waiting = {k: v for k, v in self._unsaved.items() if k in updates.FIELDS}
+            try:
+                prefs.atomic_write(self.settings_path, json.dumps(
+                    {**data, "update_check": self.settings.update_check, **waiting, **values}, ensure_ascii=False, indent=2))
+                self._unsaved = {k: v for k, v in self._unsaved.items() if k not in waiting}
+            except OSError:
+                log.exception("update settings save failed")
+                saved = False
+        if saved or keep:
+            for name, value in values.items():
+                setattr(self.settings, name, value)
+        if keep and not saved:
+            self._unsaved.update(values)
+        return saved
 
     def _hotkey_notice(self) -> None:
         self.window.notice.setText(f"{self.hotkey.error} 트레이 아이콘을 눌러 검색 창을 열 수 있습니다. "

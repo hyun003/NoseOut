@@ -57,12 +57,14 @@ def no_real_transcription(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_real_update_check(monkeypatch):
-    """어떤 테스트도 진짜 GitHub에 새 버전을 묻지 않는다. 새 버전 테스트는 컴퓨터 안의 서버로 바꿔 쓴다."""
+    """어떤 테스트도 진짜 GitHub에 새 버전을 묻지 않는다. 새 버전 테스트는 컴퓨터 안의 서버로 바꿔 쓴다. 코드에 적힌 진짜 주소를 준다."""
     try:
         from noseout import updates
     except ImportError:
-        return
+        return None
+    real = updates.ADDRESS
     monkeypatch.setattr(updates, "ADDRESS", "https://127.0.0.1:9/")
+    return real
 
 
 @pytest.fixture(scope="session", autouse=True)
