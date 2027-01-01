@@ -2151,19 +2151,26 @@ begin
   end;
 end;
 
-#ifdef Testing
-// 테스트용 설치 파일에만 있다. /TESTSIGNATURE=파일이면 서명 확인 결과만 적고 끝낸다.
+// 권한을 높여 설치하면 Inno가 그것을 적어 두고, 제거할 때도 권한을 묻는다. 다른 관리자 계정의 권한이면 그 계정에 설치된다.
 function InitializeSetup: Boolean;
+#ifdef Testing
 var
   Target, Answer: String;
+#endif
 begin
+  Result := not IsAdmin or WizardSilent or Ask('관리자 권한으로 실행했습니다',
+    '[취소]를 누른 뒤 설치 파일을 두 번 눌러 그냥 실행하세요.'#13#10#13#10 +
+    '이대로 설치하면 제거할 때 Windows가 권한을 묻습니다. 다른 계정의 관리자 암호를 넣었다면 지금 쓰는 계정이 아니라 그 계정에 설치됩니다.',
+    '이대로 설치', '취소');
+#ifdef Testing
+  // /TESTSIGNATURE=파일이면 런타임 파일을 확인한 결과만 적고 끝낸다.
   Target := ExpandConstant('{param:testsignature|}');
-  Result := Target = '';
-  if not Result then begin
+  if Target <> '' then begin
+    Result := False;
     Answer := 'rejected';
     if RuntimeFileTrusted(Target) then
       Answer := 'trusted';
     SaveStringToFile(ExpandConstant('{param:testanswer|}'), Answer, False);
   end;
-end;
 #endif
+end;
