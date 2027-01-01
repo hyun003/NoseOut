@@ -54,9 +54,6 @@ def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None 
         index.db.create_function("noseout_taken", 2, lambda path, mtime: taken.get(path.casefold(), mtime))
         date = "noseout_taken(e.path, e.mtime)"
     where, params = ["e.is_dir = 0"], []
-    if reading.dated:
-        where.append(f"{date} BETWEEN ? AND ?")
-        params += [reading.start, math.nextafter(reading.end, 0)]
     if kinds is not None:
         where.append(f"e.kind IN ({','.join('?' * len(kinds))})")
         params += sorted(kinds)
@@ -66,6 +63,13 @@ def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None 
         params += extensions
         if reading.kind.shots is not None:
             where.append(f"e.kind {'=' if reading.kind.shots else '!='} 'screenshot'")
+    if reading.dated:
+        # SQLite는 적은 차례로 본다. 고친 날의 비교는 종류보다 싸고, 촬영 날짜는 행마다 파이썬 함수를 불러 비싸다
+        when, at = f"{date} BETWEEN ? AND ?", [reading.start, math.nextafter(reading.end, 0)]
+        if date.startswith("noseout_taken"):
+            where, params = [*where, when], params + at
+        else:
+            where, params = [when, *where], at + params
     where += ["instr(s.f, ?) > 0"] * len(words)
     params += words
     if roots is not None:
