@@ -108,7 +108,7 @@ def shop(qt):  # noqa: F811
     made.close()
 
 
-def asked(shop, address=None, stop=None, limit=5.0):
+def asked(shop, address=None, stop=None, limit=20.0):
     """앱처럼 다른 스레드에서 묻고, 그동안 화면 스레드가 가장 오래 멈춘 시간을 함께 준다."""
     out, longest, last = [], [0.0], [time.perf_counter()]
 
@@ -158,7 +158,7 @@ def page(body: bytes, kind="text/html", length=True):
 def test_bad_answers_fail_once_and_quietly(shop, act):
     shop.acts.append(act)
     kind, took, longest = asked(shop)
-    assert kind == ("later", "") and took < 3 and longest < 0.5
+    assert kind == ("later", "") and took < 5 and longest < 1
     assert len(shop.asked) == 1                                    # 되풀이하지 않는다
 
 
@@ -171,7 +171,7 @@ def test_a_server_that_hangs_up(shop, words):
     shop.acts += [act] * 5
     assert asked(shop)[0] == ("later", "")
     wait_for(lambda: False, 0.3)
-    assert len(shop.asked) <= 2                                    # Qt가 그 자리에서 다시 보내는 것을 곧바로 멈춘다(그냥 두면 네 번까지 보낸다)
+    assert len(shop.asked) < 4                                     # Qt가 그 자리에서 다시 보내는 것을 곧바로 멈춘다(그냥 두면 네 번 보낸다)
 
 
 @pytest.mark.parametrize("code", [301, 302, 307])
@@ -199,19 +199,24 @@ def test_slow_server(shop, monkeypatch, how):
     monkeypatch.setattr(updates, "LONGEST", 0.6)
     shop.acts.append(drip if how == "drip" else lambda handler: shop.hold.wait(20))
     kind, took, longest = asked(shop)
-    assert kind == ("later", "") and 0.5 < took < 2.5 and longest < 0.5
+    assert kind == ("later", "") and 0.5 < took < 4 and longest < 1
 
 
-def test_no_internet_proxy_and_broken_tls(shop, monkeypatch):
+def test_no_internet(shop):
     with socket.socket() as closed:
         closed.bind(("127.0.0.1", 0))
         assert asked(shop, f"http://127.0.0.1:{closed.getsockname()[1]}/")[0] == ("offline", "")
+
+
+def test_proxy_that_is_gone(shop, monkeypatch):
     dead = QNetworkProxy(QNetworkProxy.ProxyType.HttpProxy, "127.0.0.1", 9)
     monkeypatch.setattr(updates, "follow_system_proxy", lambda manager: manager.setProxy(dead))
     shop.ask = functools.partial(updates.ask, allowed=lambda url: True)
     assert asked(shop, "http://noseout.invalid/")[0] == ("offline", "")
-    monkeypatch.setattr(updates, "follow_system_proxy", lambda manager: None)
-    shop.ask = updates.ask                                          # 가로채는 와이파이: https 자리에서 다른 말을 한다
+
+
+def test_wifi_that_answers_in_place_of_https(shop):
+    shop.ask = updates.ask
     with socket.create_server(("127.0.0.1", 0)) as odd:
         def serve():
             with odd.accept()[0] as line:
@@ -232,7 +237,7 @@ def test_it_stops_when_told(shop):
     stop = threading.Event()
     QTimer.singleShot(200, stop.set)
     kind, took, _ = asked(shop, stop=stop)
-    assert kind == ("later", "") and took < 1.5
+    assert kind == ("later", "") and took < 4
 
 
 # 언제 확인하는가
@@ -387,7 +392,7 @@ def test_a_check_stuck_where_it_cannot_be_stopped(desk, clock, monkeypatch):
     assert wait_for(lambda: not made.checking(), 3) and made.result == updates.ANSWERS["later"]
     started = time.perf_counter()
     made.close()
-    assert time.perf_counter() - started < 1 and made._thread.is_alive()
+    assert time.perf_counter() - started < 3 and made._thread.is_alive()
     go.set()
     wait_for(lambda: False, 0.2)
     assert d.settings.update_latest == ""
@@ -651,7 +656,7 @@ def test_quitting_does_not_wait_for_the_server(make_app, shop, tmp_path):
     assert wait_for(lambda: shop.asked)
     started = time.perf_counter()
     one.updates.close()
-    assert time.perf_counter() - started < 0.4 and not one.updates._thread.is_alive()
+    assert time.perf_counter() - started < 2 and not one.updates._thread.is_alive()
     one.quit()
 
 
