@@ -567,19 +567,81 @@ def test_video_whose_sound_is_closer_than_its_matching_picture_keeps_its_place(t
     assert after[path] == pytest.approx(alone[path], rel=1e-6)          # 다른 녹음이 그 말을 했다고 점수가 바뀌지 않는다
 
 
-@pytest.mark.parametrize("query, says, other", [
-    ("API 문서", "그 API를 설명하는 문서를 썼어요.", "Apiary 문서만 봤어요."),     # 영문에 붙은 조사
-    ("동성 결혼", "동성결혼 합법화 법안", "동성 친구의 이야기"),                        # 띄어쓰기는 받아쓰기가 정한다
-    ("커피 한 잔", "따뜻한 커피 한 잔을 마셨다", "커피 다섯 잔을 마셨다"),               # 한 글자 단어도 있어야 한다
-    ("커피 한 잔 주문", "커피 한 잔 주문 했습니다", "커피주문 했습니다"),                 # 붙여 말한 단어가 빠진 단어를 대신하지 않는다
-    ("커피 한 잔 주문", "커피주문 한 잔 했습니다", "커피주문 다섯 잔 했습니다"),
+SAYS = [        # (검색어, 검색어를 말한 문장, 말하지 않은 문장)
+    # 조사와 어미
+    ("API 문서", "그 API를 설명하는 문서를 썼어요.", "Apiary 문서만 봤어요."),
+    ("커피를 주문", "커피 주문하실래요?", "커피를 마셨다"),
+    ("커피 한 잔을 주문", "커피 한 잔 주문했습니다", "커피주문 했습니다"),
+    ("서울 시청 앞", "지금 서울 시청 앞이에요.", "서울 시청에서 앞서 말했듯이"),
+    # 띄어쓰기는 받아쓰기가 정한다
+    ("동성 결혼", "동성결혼 합법화 법안", "동성 친구의 이야기"),
+    ("동성결혼", "동성 결혼 합법화 법안", "동성 친구의 이야기"),
     ("커피 주문", "커피주문 했습니다", "커피를 마셨다"),
-])
+    ("커피주문", "커피 주문했습니다", "커피 한 잔 주문"),
+    ("지하철 출구 앞", "지하철출구앞", "지하철출구에서 만나요"),
+    ("커피 한 잔 주문", "커피한잔을주문했어요", "커피한잔을 마셨어요"),
+    ("이 침략은 드래군", "이침략은드래군 작전이라 불렸다", "저 침략은 달랐다"),
+    # 한 글자 단어도 모두 말해야 한다
+    ("커피 한 잔", "따뜻한 커피 한 잔을 마셨다", "커피 다섯 잔을 마셨다"),
+    ("커피 한 잔 주문", "커피 한 잔 주문 했습니다", "커피주문 했습니다"),
+    ("커피 한 잔 주문", "커피주문 한 잔 했습니다", "커피주문 다섯 잔 했습니다"),
+    ("커피 한 잔 주문", "커피 한잔 주문", "커피주문"),
+    # 단위
+    ("회의 자료 한 부", "회의자료 한부", "회의자료"),
+    ("열차 두 대 출발", "열차 두대가 출발", "열차출발"),
+    ("기차 한 대 도착", "기차 한 대가 도착", "기차 한국 도착"),
+    ("회의 2 시 시작", "회의 2시에 시작", "회의 12시에 시작"),
+    ("3만 원", "3만 원입니다", "3 원입니다"),
+    # 지명과 방향
+    ("서울 시청 앞", "서울시청앞에서 만나요", "서울시청"),
+    ("비상 출구 쪽", "비상출구쪽으로 가세요", "비상출구"),
+    ("한강 공원", "한강공원에서", "한 강사가 공원에서"),
+    # 숫자
+    ("버전 2 배포", "버전 2 배포", "버전배포"),
+    ("버전 2 배포", "버전2 배포했습니다", "버전 3 배포했습니다"),
+    ("버전 2 배포", "버전 2를 배포", "버전 2.1 배포"),
+    ("버전 2.1 배포", "버전 2.1을 배포", "버전 1.2 배포"),
+    ("버전 12 배포", "버전 12 배포", "버전 1 2 배포"),
+    ("3000원", "모두 3,000원입니다", "모두 13,000원입니다"),
+    # 영어
+    ("plan B review", "Plan B review is done", "planreview is done"),
+    ("plan B review", "planB review is done", "Plan A review is done"),
+    ("plan A review", "The plan A review", "The plan B review"),
+    ("A 그룹 결과", "A그룹 결과는", "B그룹 결과는"),
+    ("water fall", "the waterfall is loud", "the water is loud"),
+    ("waterfall", "the water fall is loud", "the watering is loud"),
+    ("design review", "We designed it and are reviewing it", "the designer left"),
+    # 한 글자 단어만 있는 검색어
+    ("눈 속", "눈속에서 놀았다", "눈썹 속눈썹"),
+    ("집 앞", "집 앞이야", "집안에 앞치마가"),
+    ("비", "비가 온다", "비행기가 온다"),
+    # 띄어 쓰면 다른 말
+    ("이사회", "이사회를 열었다", "이 사회는 달라졌다"),
+    ("전화기", "전화기가 울린다", "전화 기다릴게요"),
+    ("커피주문", "커피주문", "커피, 주문"),
+]
+
+
+@pytest.mark.parametrize("query, says, other", SAYS, ids=[f"{query} - {says}" for query, says, _ in SAYS])
 def test_which_sentences_say_the_words(talks, query, says, other):
     store, (a, b, _), order = talks
     speak(store, a, (1.0, 2.0, other, None))
     speak(store, b, (1.0, 2.0, says, None))
     assert order(query, None) == "나"
+
+
+def test_a_missing_letter_does_not_win_by_meaning(talks):
+    """QA에서 나온 것: 숫자가 빠진 문장이 정확한 문장과 같은 점수를 받아 뜻만으로 앞섰다."""
+    store, (a, b, _), order = talks
+    speak(store, a, (1.0, 2.0, "버전배포", near(vector(5), 1, .95)))
+    speak(store, b, (1.0, 2.0, "버전 2 배포", near(vector(5), 2, .1)))
+    assert order("버전 2 배포", 5)[:2] == "나가"
+
+
+def test_a_lone_digit_or_letter_is_not_searched_in_sentences(talks):
+    store, (a, *_), order = talks
+    speak(store, a, (1.0, 2.0, "버전 3 배포, plan B", None))
+    assert order("3", None) == order("B", None) == ""
 
 
 def test_sentence_time_replaces_the_sound_window_that_holds_it(library):

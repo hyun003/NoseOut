@@ -14,14 +14,13 @@ from __future__ import annotations
 
 import functools
 import json
-import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 
 from . import code as code_files
-from . import search_text, transcripts
+from . import saying, search_text, transcripts
 from .indexer import BIG_PDF_PAGES, DOC_STEP, PDF_STEP
 from .media import FRAME_INTERVAL, MAX_FRAMES
 from .store import CURRENT_TRANSCRIPTS, DIM, IndexStore
@@ -122,12 +121,6 @@ def terms(text: str) -> list[str]:
     return out
 
 
-def small_terms(text: str) -> list[str]:
-    """terms가 빼는 한글 한 글자 단어("한", "잔")."""
-    return [word for word in dict.fromkeys(search_text.words(text))
-            if len(word) == 1 and word not in STOPWORDS and search_text.inflects(word)]
-
-
 def patterns(words: list[str], prefix_last: bool = False) -> list[str]:
     return [f'"{w}"' + ("*" if (prefix_last and i == len(words) - 1) or search_text.inflects(w) else "")
             for i, w in enumerate(words)]
@@ -214,17 +207,20 @@ class Spoken:
     뜻: z = (문장 코사인 − 평범한 문장들의 평균 코사인 − 전체의 치우침) / 전체의 표준편차. 뒤의 둘은 그 검색에서 문서·그림·소리에 쓴 값이라
     같은 눈금이 되고, 평범한 문장을 빼므로 받아쓴 녹음이 하나뿐이어도 부풀지 않는다(results/u1-asr2.json의 '전사 채널').
     단어: 검색어의 단어가 한 문장에 모두 있을 때만 후보가 된다. 절반만 맞아도 넣으면 흔한 단어 하나로 긴 녹음이 문서 검색마다 끼어든다.
+    무엇을 말한 것으로 볼지는 saying.py가 정한다. 문서의 단어 찾기(terms)와 달리 한 글자 단어도 보고 띄어쓰기는 보지 않는다.
     순서: 검색어를 말한 녹음이 있으면, 말하지 않고 뜻만 비슷한 문장의 녹음은 그보다 위에 오지 않는다. 짧은 문장은 뜻 점수가 높게 나와
     ("빙판"에 "완전 냉동.") 점수만으로는 앞선다(results/transcripts-rank.json)."""
 
     def __init__(self, store: IndexStore):
         rows = store.db.execute(
-            f"""SELECT l.id, l.file, l.start, l.stop, l.vec FROM {CURRENT_TRANSCRIPTS} JOIN lines l ON l.file = t.file
-                ORDER BY l.id""").fetchall() if store.has_transcripts() else []
+            f"""SELECT l.id, l.file, l.start, l.stop, l.vec, w.body FROM {CURRENT_TRANSCRIPTS} JOIN lines l ON l.file = t.file
+                JOIN lines_fts w ON w.rowid = l.id ORDER BY l.id""").fetchall() if store.has_transcripts() else []
         self.store = store
         self.line = np.array([r[0] for r in rows], np.int64)
         self.file = np.array([r[1] for r in rows], np.int64)
         self.span = [(r[2], r[3]) for r in rows]
+        self.body = [r[5] for r in rows]
+        self.squeezed = [saying.squeezed(body) for body in self.body]
         self.voiced = np.array([r[4] is not None for r in rows], bool)
         self.matrix = np.zeros((len(rows), DIM), np.float16)
         for i, r in enumerate(rows):
@@ -238,9 +234,8 @@ class Spoken:
     def __len__(self) -> int:
         return len(self.line)
 
-    def search(self, vector: np.ndarray | None, scale: tuple[float, float], words: list[str], small: list[str],
-               pats: list[str], weights: tuple[float, float], allowed) -> dict[int, _Heard]:
-        """`small`: 검색어의 한 글자 단어. 다른 단어와 함께일 때만 본다("커피 한 잔"에 "커피 다섯 잔"은 모두 말한 것이 아니다)."""
+    def search(self, vector: np.ndarray | None, scale: tuple[float, float], words: list[saying.Word],
+               weights: tuple[float, float], allowed) -> dict[int, _Heard]:
         meaning_weight, words_weight = weights
         z = np.full(len(self), -np.inf)
         if vector is not None and self.background is not None:
@@ -251,20 +246,18 @@ class Spoken:
                 z[start:start + len(block)] = block @ vector
             z = (z - float(self.background @ vector) - mean) / deviation
             z[~self.voiced] = -np.inf
+        close = z >= SPEECH_MOMENT_GATE
         share = np.zeros(len(self))
-        said = [self._said(word, pattern) for word, pattern in zip(words, pats)]
-        if len(words) > 1:                        # 띄어쓰기는 받아쓰기가 정한다: "동성 결혼"과 "동성결혼"
-            joined = self._said("".join(words), f'"{"".join(words)}"*')
-            said = [rows | joined for rows in said]
-        if said:                                  # "커피주문"이라고 했어도 "커피 한 잔 주문"의 "한"과 "잔"은 따로 말해야 한다
-            said += [self._said(word, None) for word in small]
-        for rows in said:
-            share[rows] += 1 / len(said)
-        worded = share > 1 - 1e-6
+        needed = sum(word.counts for word in words)
+        stems = [self._stemmed(word) for word in words]
+        for row in {*np.flatnonzero(close).tolist(), *self._holding(words, stems)} if words else ():
+            said = saying.said(self.body[row], words) | {number for number, rows in enumerate(stems) if row in rows}
+            share[row] = len(said) / needed
+        worded = share == 1
         counts = (z >= SPEECH_GATE) | worded
         out: dict[int, _Heard] = {}
         scores = meaning_weight * np.maximum(z, 0) + words_weight * share ** 1.5
-        for row in np.flatnonzero((z >= SPEECH_MOMENT_GATE) | worded):
+        for row in np.flatnonzero(close | worded):
             file, row, score = int(self.file[row]), int(row), float(scores[row])
             if file not in out:
                 if not allowed(file):
@@ -278,26 +271,32 @@ class Spoken:
             out[file].said = True
         return out
 
-    def _said(self, word: str, pattern: str | None) -> np.ndarray:
-        """이 단어를 말한 문장(행마다 참·거짓). `pattern`이 없으면 한글 한 글자 단어다.
-        영문은 조사가 붙으면 단어 색인에서 한 단어가 되므로("API를") 앞부분이 맞는 문장의 글에서 영문만 견준다.
-        한 글자 단어는 앞부분으로 찾으면 거의 모든 문장이 나오므로("한"과 "한국") 조사를 뗀 단어가 꼭 같아야 한다."""
-        rows = [] if pattern is None else [row for (row,) in self.store.db.execute(
-            "SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?", (pattern,))]
-        if pattern is None or not search_text.inflects(word):
-            ending = rf"(?:{'|'.join(KO_PARTICLES)})?(?![^\W_])" if pattern is None else "(?![a-z0-9])"
-            exact = re.compile(rf"(?<![^\W_]){re.escape(word)}{ending}")
-            rows += [row for row, body in self.store.db.execute(
-                "SELECT rowid, body FROM lines_fts WHERE lines_fts MATCH ?", (f'"{word}"*',)) if exact.search(body.lower())]
-        return np.isin(self.line, rows)
+    def _holding(self, words: list[saying.Word], stems: list[set[int]]) -> list[int]:
+        """띄어쓰기를 뺀 글에 이 단어들이 모두 든 문장. 말한 문장은 모두 이 안에 있다."""
+        rows = range(len(self))
+        for word, same in zip(words, stems):
+            if not word.counts:
+                continue
+            rows = [row for row in rows if row in same or any(form in self.squeezed[row] for form in word.forms)]
+        return list(rows)
 
-    def patterns(self, words: list[str], prefix_last: bool) -> list[str]:
-        """_search의 pats와 같은 규칙: 받아쓴 문장 어디에도 없는 단어는 더 긴 단어의 앞부분으로 찾는다."""
-        out = patterns(words, prefix_last)
-        for i, word in enumerate(words):
-            if len(word) >= 3 and not out[i].endswith("*") and not self._said(word, out[i]).any():
-                out[i] += "*"
-        return out
+    def _stemmed(self, word: saying.Word) -> set[int]:
+        """영어 단어의 다른 꼴("design"과 "designed")을 말한 문장. 단어 색인이 어간으로 찾는다."""
+        if not (word.counts and word.forms[0].isascii() and word.forms[0].isalpha()):
+            return set()
+        lines = [line for (line,) in self.store.db.execute(
+            "SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?", (f'"{word.forms[0]}"',))]
+        return set(np.flatnonzero(np.isin(self.line, lines)).tolist())
+
+    def words(self, text: str, prefix_last: bool) -> list[saying.Word]:
+        """_search의 pats와 같은 규칙: 받아쓴 문장 어디에도 없는 숫자·영문 단어는 더 긴 단어의 앞부분으로 찾는다."""
+        words = saying.query_words(text, STOPWORDS, strip_particle)
+
+        def unheard(word: saying.Word) -> bool:
+            return word.counts and not self._stemmed(word) and not any(saying.said(self.body[row], [word]) for row in self._holding([word], [set()]))
+
+        return [replace(word, open=len(word.forms[0]) >= 2 and prefix_last and number == len(words) - 1
+                        or len(word.forms[0]) >= 3 and unheard(word)) for number, word in enumerate(words)]
 
     def text(self, row: int, query: str) -> str | None:
         """찾은 단어를 «»로 감싼 문장. 그 사이 지워졌거나 다른 문장이 되었으면 None (Searcher._still_there와 같은 이유)."""
@@ -475,9 +474,9 @@ class Searcher:
             scored[f] = score
         heard, written, spoken_pats = {}, scored, []
         if len(self.spoken):
-            spoken_pats = self.spoken.patterns(words, prefix_last)
+            spoken_pats = patterns(words, prefix_last)
             heard = self.spoken.search(None if centre is None else np.asarray(query_vector, np.float32),
-                                       centre or (0.0, 1.0), words, small_terms(text), spoken_pats,
+                                       centre or (0.0, 1.0), self.spoken.words(text, prefix_last),
                                        (meaning_weight, words_weight), allowed)
             scored = dict(written)
             for f, found in heard.items():
