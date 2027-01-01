@@ -3,6 +3,7 @@
 Windows 한글 입력기가 보내는 것처럼 QInputMethodEvent로 조합 중인 글자(preedit)와 확정된 글자(commit)를 넣는다."""
 
 import os
+import re
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -228,6 +229,12 @@ def used(window, monkeypatch):
     return used
 
 
+def wait_is_over(window) -> None:
+    """이전 목록을 두는 시간(app.HOLD_MS)이 지났다."""
+    window._hold.stop()
+    window._show_waiting()
+
+
 @pytest.mark.parametrize("way", WAYS)
 def test_only_files_found_for_the_words_on_screen_are_used(window, used, way):
     """입력한 직후와 새 결과를 기다리는 동안: 이전 목록의 파일도, 왔지만 아직 보이지 않은 파일도 열리지 않는다."""
@@ -258,6 +265,50 @@ def test_late_results_for_the_previous_words_are_not_opened(window, used):
     window.show_results(window.request, "늘", files("늘.txt"))
     press(window.box, Qt.Key.Key_Return)
     assert not used and window.sent == ["늘", "늘푸"]
+
+
+def test_names_refreshed_while_typing_are_not_taken_for_the_new_words(window, used):
+    """이름 목록이 저절로 갱신되는 순간에 입력이 겹친다: 갱신은 보낸 검색의 말로 묻고, 그 답으로 새 말의 파일을 열지 않는다."""
+    window.named.clear()
+    window.box.setText("늘푸른")
+    window.refresh_names()
+    assert window.named == ["새벽"]
+    window.show_name_results(window.request, "새벽", files("새벽.txt"))
+    press(window.box, Qt.Key.Key_Return)                                          # 여기서 "늘푸른"을 보낸다
+    window.show_name_results(window.request, "새벽", files("새벽.txt"))           # 같은 번호로 온 다른 말의 답도 받지 않는다
+    wait_is_over(window)
+    press(window.box, Qt.Key.Key_Return)
+    assert not used and not window.hits
+    window.show_name_results(window.request, "늘푸른", files("늘푸른.txt"))
+    press(window.box, Qt.Key.Key_Return)
+    assert used == ["늘푸른.txt"]
+
+
+def test_what_opens_is_what_the_preview_shows(window, used):
+    """기다리는 동안 이전 목록에서 고른 파일이 새 목록에 없으면 미리보기에서도 내려간다. 남겨 두면 그 옆의 열기가 새 첫 줄을 연다."""
+    window.box.setText("늘푸른")
+    window._send()
+    press(window.box, Qt.Key.Key_Down)
+    assert window.preview.hit.path.endswith("옛것.txt")
+    wait_is_over(window)
+    window.show_name_results(window.request, "늘푸른", files("늘푸른.txt"))
+    assert window.preview.hit is None and window.picked is None and window.content_state == "waiting"
+    press(window.box, Qt.Key.Key_Return)
+    assert used == ["늘푸른.txt"]
+
+
+def test_more_names_after_going_back(window, used):
+    """다른 말을 보냈다가 되돌아와 '더 보기'를 누른다: 그때 비운 이름 결과를 다시 받아 모두 펼친다."""
+    many = files(*(f"{i}.txt" for i in range(20)))
+    window.show_name_results(window.request, "새벽", many)
+    window.list.setCurrentItem(next(item for item in window.nav if item.data(app_module.INDEX) == app_module.MORE))
+    window.box.setText("새벽빛")
+    window._send()
+    window.box.setText("새벽")
+    press(window.box, Qt.Key.Key_Return)
+    window.show_name_results(window.request, "새벽", many)
+    window.show_results(window.request, "새벽", files("내용.txt"))
+    assert window.sent == ["새벽빛", "새벽"] and len(window.hits) == 21 and not used
 
 
 def test_going_back_to_the_words_on_screen_opens_at_once(window, used):
@@ -300,3 +351,106 @@ def test_holding_enter_does_not_open_what_just_arrived(window, used):
         held(widget)
     assert not used
     assert not any(s.autoRepeat() for s in window.findChildren(QShortcut) if "Return" in s.key().toString() or "Enter" in s.key().toString())
+
+
+class Steps:
+    """검색 창에 일어날 수 있는 일. 서비스의 답은 보낸 차례대로, 아무 때나 온다. 답의 파일 이름에는 어떤 말로, 몇 번째 범위에서 찾았는지
+    적혀 있다. 서비스는 하던 것을 마치면 마지막 요청으로 건너뛴다: 기다리는 답은 많아야 둘이다."""
+
+    def __init__(self, window):
+        self.window, self.scope, self.names, self.contents = window, 0, [], []
+        for asked, waiting in ((window.name_query, self.names), (window.query, self.contents)):
+            asked.connect(lambda request, text, waiting=waiting: waiting.__setitem__(slice(1, None), [(request, text, self.scope)]))
+
+    def start(self) -> None:
+        """"새벽"으로 찾은 목록이 보인다."""
+        self.window.close_preview()
+        self.window.box.setText("새벽")
+        self.names.clear()
+        self.contents.clear()
+        self.scope_changes()
+        self.names_come()
+        self.content_comes()
+
+    def type(self) -> None:
+        self.window.box.setText("늘푸른" if self.window.box.text() == "새벽" else "새벽")
+
+    def typing_stops(self) -> None:
+        if self.window.debounce.isActive():
+            self.window.debounce.stop()
+            self.window._send_typed()
+
+    def names_come(self) -> None:
+        if self.names:
+            request, text, scope = self.names.pop(0)
+            self.window.show_name_results(request, text, files(f"{text} 이름 {scope}.txt", f"{text} 이름과 내용 {scope}.txt"))
+
+    def content_comes(self) -> None:
+        if self.contents:
+            request, text, scope = self.contents.pop(0)
+            self.window.show_results(request, text, files(f"{text} 내용 {scope}.txt", f"{text} 이름과 내용 {scope}.txt"))
+
+    def names_refresh(self) -> None:
+        self.window.refresh_names()
+
+    def scope_changes(self) -> None:
+        """종류나 폴더를 바꿨다."""
+        self.scope += 1
+        self.window.invalidate_results()
+        self.window._send()
+
+    def wait_is_over(self) -> None:
+        if self.window._hold.isActive():
+            wait_is_over(self.window)
+
+    def pick(self) -> None:
+        press(self.window.box, Qt.Key.Key_Down)
+
+    def open(self) -> None:
+        press(self.window.box, Qt.Key.Key_Return)
+
+    def state(self) -> str:
+        """앞으로 일어날 일이 같으면 같은 글. 두 말은 서로 바꿔도 같다."""
+        w = self.window
+        state = repr((w.box.text(), w.text, w._asked, w.debounce.isActive(), w._hold.isActive(), w.content_state, shown(w),
+                      w._found_for, w.list.currentRow(), w.touched, w.picked, w.expanded and w.preview.hit and w.preview.hit.path,
+                      [hit.path for hit in w.name_hits + w.content_hits],
+                      *([(request == w.request, text, scope) for request, text, scope in waiting]
+                        for waiting in (self.names, self.contents))))
+        state = re.sub(r"\b\d+\b", lambda found: str(int(found[0]) - self.scope) if int(found[0]) > 99 else found[0], state)
+        return state if w.box.text() == "새벽" else re.sub("새벽|늘푸른", lambda found: {"새벽": "늘푸른"}.get(found[0], "새벽"), state)
+
+
+def test_whatever_the_order_only_files_found_for_the_words_on_screen_open(window, used):
+    """입력, 검색 보내기, 이름과 내용의 도착, 자동 갱신, 범위 바꾸기, 기다림이 끝남, 고르기, 열기를 가능한 모든 차례로 섞는다.
+    여기서는 여섯 번까지다. 새로운 상태가 더 나오지 않을 때까지 돌리면 몇 분 걸린다(longest를 크게)."""
+    steps = Steps(window)
+    steps.scope = 100        # 줄 번호와 헷갈리지 않는 수
+    happenings = ["type", "typing_stops", "names_come", "content_comes", "names_refresh", "scope_changes", "wait_is_over", "pick", "open"]
+    longest = 6
+    seen, paths = set(), [[]]
+
+    def do(name: str) -> None:
+        used.clear()
+        previewed = window.preview.hit.path if window.expanded and window.preview.hit else None
+        getattr(steps, name)()
+        assert not used or name == "open" and len(used) == 1, path
+        for file in used:
+            assert file.startswith(window.box.query()) and file.endswith(f" {steps.scope}.txt"), (path, file)
+            assert previewed is None or previewed.endswith(file), (path, file, previewed)
+
+    while paths:
+        path = paths.pop(0)
+        steps.start()
+        for name in path:
+            do(name)
+        if (state := steps.state()) in seen:
+            continue
+        seen.add(state)
+        if len(path) < longest:
+            paths += [[*path, name] for name in happenings]
+        # 여기서 입력을 멈추고 답을 모두 받으면 지금 말로 찾은 파일이 반드시 열린다
+        for name in ("typing_stops", *["names_come", "content_comes"] * 2, "open"):
+            do(name)
+        assert used, path
+    assert len(seen) > 200
