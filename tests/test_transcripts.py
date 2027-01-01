@@ -510,6 +510,7 @@ SAYS = [        # (검색어, 검색어를 말한 문장, 말하지 않은 문�
     ("1등 상품", "1등이 상품", "1등급 상품"),
     ("2인 좌석", "2인용 좌석", "2인분 좌석"),
     ("4호 출구", "4호기 출구", "4호선 출구"),
+    ("2군 연습", "2군은 연습", "2군데 연습"),
     # 영어
     ("plan B review", "Plan B review is done", "planreview is done"),
     ("plan B review", "planB review is done", "Plan A review is done"),
