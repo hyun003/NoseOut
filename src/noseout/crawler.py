@@ -10,15 +10,22 @@ import os
 import re
 import stat
 import subprocess
+import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 from . import programs, rules, scope
 
 DATASET_MINIMUM = 300
+LOOK_EVERY = 64           # 한 폴더에서 이만큼 볼 때마다 watching을 부른다
 log = logging.getLogger("noseout")
+clock = time.monotonic
+
+
+class Stopped(Exception):
+    """걷는 것을 그만두게 했다 (watching이 낸다)."""
 
 
 OUTSIDE, PROJECT, BUILT = range(3)
@@ -55,6 +62,11 @@ class CrawlResult:
     skipped: dict[str, str] = field(default_factory=dict)   # path → 이유 (보고용)
     unreadable: set[str] = field(default_factory=set)        # 열거·stat에 실패한 경로: 지워졌다고 보지 않는다
     roots: set[str] = field(default_factory=set)             # 사용자가 고른 폴더들 (normcase)
+    watching: "Callable[[CrawlResult], None] | None" = field(default=None, repr=False)      # 걷는 동안 부른다 (crawl)
+
+    def look(self) -> None:
+        if self.watching is not None:
+            self.watching(self)
 
 
 def root_problem(root: str | Path) -> str | None:
@@ -134,12 +146,13 @@ def crawl_files(paths: list[str | Path]) -> CrawlResult:
 
 
 def crawl(roots: list[str | Path], exclusions: list[str | Path] | None = None, code: bool = False,
-          chosen: list[str | Path] | None = None) -> CrawlResult:
+          chosen: list[str | Path] | None = None, watching: Callable[[CrawlResult], None] | None = None) -> CrawlResult:
     """`code`: 코드 색인용으로 걷는다(6단계, 원본 Crawler의 options.code): 코드 파일만(rules.classify_code), 남의 코드·
     빌드 폴더와 서브모듈 제외. 데이터셋·프로젝트 규칙은 일반 색인에만. git이 무시하는 파일은 둘 다 뺀다(일반 색인은 스크린샷만 남긴다).
-    `chosen`: 사용자가 고른 폴더 전부. `roots`가 그 일부일 때 준다: 안쪽에 따로 고른 폴더는 거기서부터 다시 본다."""
+    `chosen`: 사용자가 고른 폴더 전부. `roots`가 그 일부일 때 준다: 안쪽에 따로 고른 폴더는 거기서부터 다시 본다.
+    `watching`: 걷는 동안 지금까지 찾은 것을 들고 자주 부른다. 첫 실행 창이 세는 데 쓴다. 여기서 Stopped를 내면 바로 그만둔다."""
     exclusions = exclusions or []
-    result = CrawlResult(roots=_keys([*roots, *(chosen or [])]))
+    result = CrawlResult(roots=_keys([*roots, *(chosen or [])]), watching=watching)
     for root in roots:
         root = Path(root)
         problem = root_problem(root)
@@ -156,6 +169,15 @@ def _keys(folders: list[str | Path]) -> set[str]:
     return {os.path.normcase(Path(folder).resolve()) for folder in folders}
 
 
+def _listed(folder: Path, result: CrawlResult):
+    """폴더의 항목들. 항목이 아주 많거나 드라이브가 느려 여기서 오래 걸릴 수 있다."""
+    with os.scandir(folder) as entries:
+        for at, entry in enumerate(entries):
+            if at % (LOOK_EVERY * 16) == 0:
+                result.look()
+            yield entry
+
+
 def _walk(folder: Path, root: Path, above: Place, result: CrawlResult, exclusions: list[str | Path],
           recursive: bool = True, code: bool = False) -> None:
     if scope.excluded(folder, exclusions):
@@ -164,13 +186,16 @@ def _walk(folder: Path, root: Path, above: Place, result: CrawlResult, exclusion
     if os.path.normcase(folder) in result.roots:
         root, above = folder, Place()       # 고른 폴더 안에 따로 고른 폴더: 바깥에서 왔어도 그 폴더를 바로 걸은 것과 같다
     place = _place(folder, above)
+    result.look()
     try:
-        entries = list(os.scandir(folder))
+        entries = list(_listed(folder, result))
     except OSError as error:
         result.skipped[str(folder)] = f"unreadable: {error.strerror}"
         result.unreadable.add(str(folder))
         return
-    for entry in sorted(entries, key=lambda e: e.name):
+    for at, entry in enumerate(sorted(entries, key=lambda e: e.name)):
+        if at % LOOK_EVERY == 0:
+            result.look()
         if not scope.storable(entry.name):
             result.skipped[scope.printable(entry.path)] = UNSTORABLE
             continue
@@ -419,7 +444,7 @@ def _leave_out_ignored(result: CrawlResult, code: bool) -> None:
     for f in result.files:
         if f.kind != "screenshot":
             by_root[f.root].append(f)
-    git = _GitRules(code)
+    git = _GitRules(code, result.look)
     drop: set[str] = set()
     for root, files in by_root.items():
         ignored, unknown = git.ignored(root, files)
@@ -440,8 +465,9 @@ class _GitRules:
     사용자가 고른 것이 먼저인 때만 듣지 않는다: 고른 폴더를 통째로 무시하는 저장소와, 사용자 폴더 전체나 드라이브 맨 위가 저장소이고
     평범한 파일까지 무시할 때다(설정 파일만 담으려고 나머지를 모두 무시한다)."""
 
-    def __init__(self, code: bool):
-        self.code = code
+    def __init__(self, code: bool, look: Callable[[], None] = lambda: None):
+        """`look`: git에 묻는 사이사이에 부른다(CrawlResult.look). Stopped를 내면 그만둔다."""
+        self.code, self.look = code, look
         self._repos: dict[str, tuple[str, ...]] = {}
         self._files: dict[tuple[str, str], tuple[tuple[str, str | None], ...]] = {}
         self._written: dict[str | None, re.Pattern | None] = {None: None}
@@ -463,6 +489,7 @@ class _GitRules:
 
         def ask(asked: dict[str, list[str]]) -> None:
             for top, paths in asked.items():
+                self.look()
                 try:
                     found = self._ask(top, paths, root)
                 except (OSError, subprocess.SubprocessError):

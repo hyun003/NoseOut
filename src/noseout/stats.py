@@ -1,4 +1,4 @@
-"""색인 현황(설정창 '색인 현황' 탭, 검색 창 작업 줄): 이름 목록·AI 색인·코드 색인을 읽기만 해서 센다(2026-10-14).
+"""색인 현황(설정 > 상태, 검색 창 아래 줄): 이름 목록·AI 색인·코드 색인을 읽기만 해서 센다(2026-10-14).
 
 - 색인 파일을 만들거나 바꾸지 않는다: 파일이 없으면 '아직 없음'(exists False). 읽는 연결은 query_only이고 저널 모드를 건드리지
   않는다(names.NameIndex의 읽는 쪽과 같은 이유).
@@ -87,11 +87,12 @@ def _names(path: Path) -> dict:
                                         "FROM entries").fetchone()
             checked = db.execute("SELECT MAX(checked_at) FROM roots").fetchone()[0]
             trouble = db.execute("SELECT COUNT(*) FROM trouble").fetchone()[0]
+            kinds = dict(db.execute("SELECT kind, MAX(mtime) FROM entries WHERE is_dir = 0 AND mtime IS NOT NULL GROUP BY kind"))
         except sqlite3.OperationalError as error:
             if "no such table" in str(error):      # 등록 스레드가 막 만드는 중
                 return {"exists": False}
             raise
-    return {"exists": True, "files": files, "folders": folders, "checked_at": checked, "trouble": trouble}
+    return {"exists": True, "files": files, "folders": folders, "checked_at": checked, "trouble": trouble, "kinds": kinds}
 
 
 def _speech(db: sqlite3.Connection, roots: list[str], exclusions: list[str], extra: set[str]) -> dict:
@@ -114,9 +115,10 @@ def _left(db: sqlite3.Connection, roots: list[str], exclusions: list[str], extra
 
 
 def _ai(path: Path, roots: list[str], exclusions: list[str], extra: list[str], failures: bool) -> dict:
-    """`left`: 다 읽지 못하고 남은 파일(retries.Left). 세지 못했으면 None."""
+    """`left`: 다 읽지 못하고 남은 파일(retries.Left). 세지 못했으면 None. `kinds`: 내용까지 읽은 종류 → 가장 새 파일의 날짜. `media`: 영상과 녹음의 수."""
     out = {"exists": path.exists(), "done": 0, "partial": 0, "pending": 0, "failed": 0, "skipped": 0, "left": [],
-           "last": None, "unchecked_roots": 0, "failures": [], "speech": {"done": 0, "waiting": 0, "failed": 0}}
+           "last": None, "unchecked_roots": 0, "failures": [], "speech": {"done": 0, "waiting": 0, "failed": 0},
+           "kinds": {}, "media": {"video": 0, "audio": 0}}
     if not out["exists"]:
         out["unchecked_roots"] = len(roots)
         return out
@@ -129,7 +131,7 @@ def _ai(path: Path, roots: list[str], exclusions: list[str], extra: list[str], f
     seen_roots: set[int] = set()
     with closing(_connect(path)) as db:
         try:
-            rows = db.execute("SELECT path, state, detail, indexed_at FROM files").fetchall()
+            rows = db.execute("SELECT path, state, detail, indexed_at, kind, mtime FROM files").fetchall()
             out["speech"] = _speech(db, root_keys, excluded_keys, extra_keys)
             out["left"] = _left(db, roots, exclusions, extra)
         except sqlite3.OperationalError as error:
@@ -138,14 +140,18 @@ def _ai(path: Path, roots: list[str], exclusions: list[str], extra: list[str], f
                 out["unchecked_roots"] = len(roots)
                 return out
             raise
-    for path_text, state, detail, indexed_at in rows:
+    for path_text, state, detail, indexed_at, kind, mtime in rows:
         key = os.path.normcase(path_text)      # 색인의 경로는 이미 절대 경로(scope.contains와 같은 판정)
         inside = [i for i, root in enumerate(root_keys) if _under(root, key)]
         seen_roots.update(inside)
         if not (inside and not any(_under(e, key) for e in excluded_keys)) and key not in extra_keys:
             continue
-        if state in out and state not in ("failures", "last"):
+        if state in ("done", "partial", "pending", "failed", "skipped"):
             out[state] += 1
+        if state in ("done", "partial"):
+            out["kinds"][kind] = max(mtime, out["kinds"].get(kind, 0.0))
+        if kind in out["media"]:
+            out["media"][kind] += 1
         if indexed_at and (out["last"] is None or indexed_at > out["last"]):
             out["last"] = indexed_at
         if state == "failed" and failures and len(out["failures"]) < FAILURE_LIMIT:
