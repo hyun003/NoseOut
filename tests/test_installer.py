@@ -56,7 +56,7 @@ def test_version_is_written_in_one_place():
 
 def fits(name: str, shapes: str) -> bool:
     """[Code]의 FitsAny와 같은 규칙."""
-    kinds = {"h": "[0-9a-f]", "r": "[a-z0-9_]", "u": "[A-Z0-9]", "d": "[0-9]"}
+    kinds = {"h": "[0-9a-f]", "r": "[a-z0-9_]", "a": "[A-Za-z0-9]", "u": "[A-Z0-9]", "d": "[0-9]"}
     for shape in shapes.split("|"):
         parts = re.split(r"<(\w)(\d+)>", shape)
         pattern = re.escape(parts[0])
@@ -72,13 +72,13 @@ def test_removing_settings_covers_every_file_the_app_creates():
     source = "\n".join(p.read_text(encoding="utf-8") for p in (ROOT / "src" / "noseout").glob("*.py"))
     names = set(re.findall(r'(?:base|home|home\(\)) / "([\w-]+\.[\w.-]+)"', source))
     assert {"index.sqlite", "code.sqlite", "names.sqlite", "settings.json", "app.log", "app.lock",
-            "startup-error.log"} <= names
+            "startup-error.log", "erase-all.json"} <= names
     names |= {f"{name}{end}" for name in names if name.endswith(".sqlite") for end in ("-wal", "-shm")}
     names |= {"index.sqlite.reading", "code.sqlite.reading", "app.log.1", "app.log.2", "settings.json.bad",
-              "settings.json.bad-2", "settings.json.ab12cd_9.tmp"}
+              "settings.json.bad-2", "settings.json.ab12cd_9.tmp", "erase-all.json.ab12cd_9.tmp", "etilqs_aB3dE6gH9jK2mN5"}
     shapes = constant("DataFiles")
     assert {n for n in names if not fits(n, shapes)} == set()
-    for mine in ("settings.json.backup.tmp", "settings.json.bad-mine", "index.sqlite-backup", "app.log.bak", "my.sqlite"):
+    for mine in ("settings.json.backup.tmp", "settings.json.bad-mine", "index.sqlite-backup", "app.log.bak", "my.sqlite", "etilqs_mine"):
         assert not fits(mine, shapes), mine
 
 
@@ -1004,9 +1004,9 @@ def test_removing_everything_deletes_only_what_the_app_made(kit, place):
     kit.install(kit.setup_new, folder=place)
     part = "0a" * 16
     put(place, *DOWNLOADED, ALIAS, f".ffmpeg-download-{part}/ffmpeg.zip")
-    put(DATA, "settings.json", "settings.json.bad-2", "index.sqlite", "index.sqlite-wal", "code.sqlite", "names.sqlite", "app.log",
-        "app.log.1", "app.lock", f"runtime/msvcp140-{part}.dll", f"noseout-audio-abcd1234/{part}.wav",
-        "noseout-pdf-abcd1234/page-1.png")
+    put(DATA, "settings.json", "settings.json.bad-2", "index.sqlite", "index.sqlite-wal", "code.sqlite", "names.sqlite",
+        "erase-all.json", "etilqs_aB3dE6gH9jK2mN5", "app.log", "app.log.1", "app.lock",
+        f"runtime/msvcp140-{part}.dll", f"noseout-audio-abcd1234/{part}.wav", "noseout-pdf-abcd1234/page-1.png")
     # 이름이 비슷할 뿐인 사용자의 파일
     folder = next(name for name in DOWNLOADED if name.endswith("/ffmpeg.exe")).rsplit("/", 2)[0]
     mine_here = ["내 메모.txt", ".ffmpeg-download-mine/a.mp4", f"{folder}/bin/내 도구.exe", f"{folder}/doc/메모.html",

@@ -587,7 +587,7 @@ begin
     SetFileAttributes(Folder, Attributes);
 end;
 
-// 이름이 틀과 꼭 맞는가. 틀에서 <h32>는 16진수 32자, <r8>은 a-z0-9_ 8자, <u10>은 A-Z0-9 10자, <d6>은 숫자 6자 이상이다.
+// 이름이 틀과 꼭 맞는가. 틀에서 <h32>는 16진수 32자, <r8>은 a-z0-9_ 8자, <a15>는 A-Za-z0-9 15자, <u10>은 A-Z0-9 10자, <d6>은 숫자 6자 이상이다.
 // Windows의 *와 ?는 짧은 이름(8.3)이나 없는 글자와도 맞으므로 지울 파일을 고르는 데 쓰지 않는다.
 function Fits(const Name, Shape: String): Boolean;
 var
@@ -614,6 +614,8 @@ begin
       Allowed := '0123456789abcdef'
     else if Kind = 'r' then
       Allowed := '0123456789abcdefghijklmnopqrstuvwxyz_'
+    else if Kind = 'a' then
+      Allowed := '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
     else
       Allowed := '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
     Count := 0;
@@ -2195,6 +2197,7 @@ const
     'index.sqlite|index.sqlite-wal|index.sqlite-shm|index.sqlite-journal|index.sqlite.reading|' +
     'code.sqlite|code.sqlite-wal|code.sqlite-shm|code.sqlite-journal|code.sqlite.reading|' +
     'names.sqlite|names.sqlite-wal|names.sqlite-shm|names.sqlite-journal|' +
+    'erase-all.json|erase-all.json.<r8>.tmp|etilqs_<a15>|' +
     'app.log|app.log.1|app.log.2|app.lock|startup-error.log|migrated-from-DigUpWin.json';
 
 // 설정 폴더가 다른 곳을 가리키면 그곳이 이 앱의 설정 폴더인지 settings.json의 내용으로 확인한다.
