@@ -104,14 +104,22 @@ def _speech(db: sqlite3.Connection, roots: list[str], exclusions: list[str], ext
     return transcripts.counts(SimpleNamespace(db=db, has_transcripts=lambda: found is not None), allowed)
 
 
+def _left(db: sqlite3.Connection, roots: list[str], exclusions: list[str], extra: list[str]) -> list:
+    """다 읽지 못하고 남은 파일. 색인 작업이 끝나며 알리는 것과 같은 함수로 센다."""
+    from . import indexer, retries
+
+    return retries.left(SimpleNamespace(db=db), indexer.Chosen(roots, exclusions, extra).allows)
+
+
 def _ai(path: Path, roots: list[str], exclusions: list[str], extra: list[str], failures: bool) -> dict:
-    out = {"exists": path.exists(), "done": 0, "partial": 0, "pending": 0, "failed": 0, "skipped": 0,
+    """`left`: 다 읽지 못하고 남은 파일(retries.Left). 세지 못했으면 None."""
+    out = {"exists": path.exists(), "done": 0, "partial": 0, "pending": 0, "failed": 0, "skipped": 0, "left": [],
            "last": None, "unchecked_roots": 0, "failures": [], "speech": {"done": 0, "waiting": 0, "failed": 0}}
     if not out["exists"]:
         out["unchecked_roots"] = len(roots)
         return out
     if not _wal_ready(path):
-        out["busy"] = True
+        out.update(busy=True, left=None)
         return out
     extra_keys = {_key(f) for f in extra}
     root_keys = [_key(r) for r in roots]
@@ -121,6 +129,7 @@ def _ai(path: Path, roots: list[str], exclusions: list[str], extra: list[str], f
         try:
             rows = db.execute("SELECT path, state, detail, indexed_at FROM files").fetchall()
             out["speech"] = _speech(db, root_keys, excluded_keys, extra_keys)
+            out["left"] = _left(db, roots, exclusions, extra)
         except sqlite3.OperationalError as error:
             if "no such table" in str(error):
                 out["exists"] = False
@@ -158,6 +167,8 @@ def collect(base: Path, folders: list[str], code_folders: list[str], extra_files
             out[key] = work()
         except sqlite3.Error as error:
             out[key] = {"exists": True, "error": str(error)}
+    left = [out[key].get("left") for key in ("ai", "code")]
+    out["left"] = None if None in left else left[0] + left[1]        # 일반 색인과 코드 색인을 합쳐
     logs = sum(_size(p) for p in base.glob("app.log*")) if base.exists() else 0
     out["storage"] = {"index": _size(base / "index.sqlite"), "code": _size(base / "code.sqlite"),
                       "names": _size(base / "names.sqlite"), "logs": logs}

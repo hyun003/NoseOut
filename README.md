@@ -1,6 +1,7 @@
 # NoseOut
 
-**[⬇ NoseOut 0.1.0 내려받기 (Windows x64)](https://github.com/hyun003/NoseOut/releases/latest)** — `NoseOut-0.1.0-win-x64.zip`을 받아 압축을 풀고 `처음 실행.bat`을 실행하세요.
+**[⬇ NoseOut 내려받기 (Windows 11 x64)](https://github.com/hyun003/NoseOut/releases/latest)** — `NoseOut-<버전>-setup.exe`를 받아 실행하세요.
+설치 파일은 0.2.0부터 있습니다. 0.1.0은 [ZIP](#zip으로-쓰기)만 있습니다.
 
 Windows 11용 로컬 파일 검색 프로그램입니다. 파일 이름·경로는 AI 분석과 별도로 빠르게 검색하고,
 문서·사진·PDF·음성·영상은 선택한 범위에서 분석해 내용으로 찾습니다.
@@ -11,7 +12,8 @@ Windows 11용 로컬 파일 검색 프로그램입니다. 파일 이름·경로�
 ## 요구사항
 
 - Windows 11 x64
-- 공개용 EXE: [Microsoft Visual C++ 2015–2022 재배포 가능 패키지 X64](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) 14.44 이상
+- 공개용 EXE: [Microsoft Visual C++ 2015–2022 재배포 가능 패키지 X64](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) 14.44 이상.
+  설치 파일은 없을 때 Microsoft에서 받아 설치합니다
 - **AI 내용 검색은 NVIDIA GPU와 CUDA 13을 지원하는 드라이버에서 빠르게 동작합니다.**
   - GPU: Turing(GeForce RTX 20·GTX 16 시리즈) 이상. CUDA 13은 Maxwell·Pascal·Volta 지원을 제거했습니다.
   - 드라이버: R580(580.xx) 이상 필수. 동봉한 CUDA 런타임 13.4·cuBLAS 13.7은 NVIDIA의 CUDA 13.x 소수 버전
@@ -42,9 +44,28 @@ Windows 11용 로컬 파일 검색 프로그램입니다. 파일 이름·경로�
 Everything 수준의 속도는 측정하지 않았고 주장하지 않습니다.
 내용 분석은 이름 등록보다 오래 걸릴 수 있습니다.
 
-## Releases에서 받아 실행하기
+## 설치하기
 
-소스를 빌드하지 않고 쓰려면 GitHub Releases의 공개용 패키지를 받습니다.
+1. [GitHub Releases](https://github.com/hyun003/NoseOut/releases/latest)에서 `NoseOut-<버전>-setup.exe`를 받아 실행합니다.
+   서명하지 않은 파일이라 Windows SmartScreen 경고(“Windows의 PC 보호”)가 뜰 수 있습니다. 받은 위치와 해시를 확인한 뒤 '추가 정보' → '실행'으로 시작합니다.
+   백신이 파일을 검사하는 동안 설치 창이 1분쯤 늦게 뜰 수 있습니다.
+2. [설치]를 누릅니다. 현재 사용자 계정의 `%LOCALAPPDATA%\Programs\NoseOut`에 설치하고 시작 메뉴에 등록합니다. 관리자 권한은 필요 없습니다.
+   '관리자 권한으로 실행'하지 말고 그냥 두 번 눌러 실행하세요. 권한을 높여 설치하면 제거할 때도 Windows가 권한을 묻습니다.
+3. Microsoft Visual C++ 런타임이 없거나 오래된 PC에서는 먼저 런타임을 Microsoft에서 받아 서명과 제품 이름을 확인하고 설치합니다(약 19MB, 인터넷 필요).
+   이때만 Windows가 권한을 묻습니다.
+
+- **업데이트**: 새 설치 파일을 그대로 실행합니다. 설정, 색인, 따로 받은 FFmpeg와 받아쓰기 부품은 남습니다. 앱이 켜져 있으면 닫을지 묻습니다.
+  설치 폴더의 파일을 직접 고쳤다면 새 버전의 파일로 바뀌고, 고친 파일은 이름 뒤에 `.이전`이 붙어 남습니다.
+  파일을 바꿔 넣는 짧은 순간에 PC가 꺼지면 앱이 켜지지 않을 수 있습니다. 설치 파일을 다시 실행하면 돌아옵니다.
+- **제거**: Windows 설정의 앱 > 설치된 앱에서 합니다. 설정과 색인을 지울지 묻고, 기본은 남기기입니다. 검색하던 파일은 건드리지 않습니다.
+- **ZIP으로 쓰던 경우**: 그냥 설치하면 설정과 색인을 이어 씁니다. ZIP 폴더에 받아 둔 FFmpeg와 받아쓰기 부품은 다시 받거나 설치 폴더의 같은 자리에
+  복사해야 합니다. 그다음 ZIP 폴더는 지워도 됩니다.
+
+동작을 자세히 적은 문서는 [설치 파일](docs/installer.md)입니다.
+
+### ZIP으로 쓰기
+
+설치하지 않고 폴더째 쓰는 방법입니다.
 
 1. 같은 릴리스에서 `NoseOut-<버전>-win-x64.zip`(실행 파일, 예: `NoseOut-0.1.0-win-x64.zip`)을 받습니다.
    함께 올린 `NoseOut-<버전>-corresponding-sources.zip`은 Qt(LGPL) 등의 대응 소스이며, 실행에는 필요하지 않습니다.
@@ -57,10 +78,12 @@ Everything 수준의 속도는 측정하지 않았고 주장하지 않습니다.
 5. 서명하지 않은 EXE라서 Windows SmartScreen 경고(“Windows의 PC 보호”)가 뜰 수 있습니다.
    받은 위치와 해시를 확인한 뒤 '추가 정보' → '실행'으로 시작합니다.
 
-선택 사항과 제한:
+### 선택 사항과 제한
 
-- 음성·영상 분석을 쓰려면 폴더의 `FFmpeg 다운로드.ps1`로 공식 FFmpeg를 받습니다. 인터넷에서 받은 스크립트라
-  실행 정책에 막히면 그 폴더에서 다음처럼 실행합니다(시스템 실행 정책은 바꾸지 않음).
+아래의 스크립트와 문서는 앱 폴더에 있습니다. 설치했으면 `%LOCALAPPDATA%\Programs\NoseOut`, ZIP이면 압축을 푼 폴더입니다.
+
+- 음성·영상 분석을 쓰려면 앱 폴더의 `FFmpeg 다운로드.ps1`로 공식 FFmpeg를 받습니다. 실행 정책에 막히면 그 폴더에서 다음처럼
+  실행합니다(시스템 실행 정책은 바꾸지 않음).
   ```powershell
   powershell -ExecutionPolicy Bypass -File ".\FFmpeg 다운로드.ps1"
   ```
@@ -214,6 +237,16 @@ Windows 로그인 시 실행은 `NoseOut.exe`로 실행했을 때만 켤 수 있
 고지·교체 권리·외부 구성요소 조건은 [공개용 배포 조건](docs/binary-distribution.md)에 있다.
 제작 명령의 성공만으로 소스 제공까지 완료되었다고 보지 않는다.
 
+## 설치 파일 제작
+
+공개용 폴더를 새로 만들고 설치 파일 하나로 묶는다. 버전 번호는 `VERSION`에서 읽는다.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\build_installer.py
+```
+
+결과는 `.tmp/installer/NoseOut-<버전>-setup.exe`다. 도구를 고른 이유, 크기, 설치·업데이트·제거가 하는 일은 [설치 파일](docs/installer.md)에 있다.
+
 ## 테스트
 
 ```powershell
@@ -228,6 +261,7 @@ Windows 로그인 시 실행은 `NoseOut.exe`로 실행했을 때만 켤 수 있
 AI 색인이 먼저 끝나던 고정 대기)은 2026-10-15에 테스트가 직접 여닫는 문(threading.Event)으로 바꿨습니다.
 개발 환경 전체 실행은 854개 통과, 1개 건너뜀이었습니다(2027-01-01).
 PR과 main push 때는 GitHub의 Windows 러너가 같은 절차를 돌립니다. 모델·엔진·FFmpeg가 필요한 시험은 거기서 건너뜁니다.
+작은 가짜 앱을 실제로 설치·업데이트·제거하는 시험은 `NOSEOUT_INSTALLER_TESTS=1`일 때만 돌고, 러너에서는 늘 돕니다([설치 파일](docs/installer.md)).
 
 ## 알려진 한계
 

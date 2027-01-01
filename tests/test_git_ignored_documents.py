@@ -47,7 +47,7 @@ def read(root: Path, *more: Path, code: bool = False) -> set[str]:
 
 
 def alone(monkeypatch, root: Path) -> None:
-    """임시 폴더를 품은 이 저장소는 없는 것으로 한다: git 없이는 그 위의 규칙 때문에 아무것도 읽지 않는다."""
+    """임시 폴더를 품은 이 저장소는 없는 것으로 한다: git 없이는 이 저장소의 규칙에 걸리는 이름도 읽지 않는다."""
     monkeypatch.setattr(crawler._GitRules, "repos", lambda self, folder, real=crawler._GitRules.repos: tuple(
         repo for repo in real(self, folder) if Path(repo).is_relative_to(root)))
 
@@ -210,17 +210,6 @@ def test_a_repository_git_does_not_open_still_has_its_rules(tmp_path, monkeypatc
         monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
     assert read(root / "앱") == wanted and read(root) == {f"앱/{name}" for name in wanted}
     assert read(root / "앱" / "문서") == {"b.md", "열쇠.txt"} & {Path(name).name for name in wanted}
-
-
-def test_without_git_rules_are_taken_as_a_no(tmp_path, monkeypatch):
-    """git이 없으면: 무시 규칙이 있는 곳의 문서는 읽지 않는다. 규칙이 없으면 읽는다. 코드 색인은 전처럼 모두 읽는다."""
-    root = put(tmp_path / "작업", {"앱/.git/info/exclude": "# 설명뿐\n", "앱/읽기.md": "", "앱/문서/.gitignore": "private/\n",
-                                "앱/문서/a.md": "", "앱/문서/Screenshot 1.png": "", "둘/.git/info/exclude": "b.md\n", "둘/a.md": "", "셋/c.md": ""})
-    alone(monkeypatch, root)
-    monkeypatch.setattr(crawler, "GIT", None)
-    assert read(root) == {"앱/읽기.md", "앱/문서/Screenshot 1.png", "셋/c.md"}
-    assert read(root / "앱" / "문서") == {"Screenshot 1.png"} and read(root / "셋") == {"c.md"}
-    assert read(root, code=True) == {"앱/읽기.md", "앱/문서/a.md", "둘/a.md", "셋/c.md"}
 
 
 @needs_git

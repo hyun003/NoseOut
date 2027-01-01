@@ -39,6 +39,8 @@ NoseOut 자체 코드의 MIT 허가는 외부 라이브러리·모델·코덱의
 | koasr-nano-450m v5.1.3 Q8_0 (받아쓰기 모델, 별도로 받음) | Apache-2.0 | https://huggingface.co/minpeter/koasr-nano-450m-gguf |
 | NVIDIA CUDA DLL | 해당 CUDA 버전의 재배포 목록과 라이선스 | https://docs.nvidia.com/cuda/eula/index.html |
 | PyInstaller | GPL 및 부트로더 예외. PyInstaller 사용만으로 앱 전체가 GPL이 되는 것은 아님 | https://pyinstaller.org/en/stable/license.html |
+| Inno Setup 7.1.1 (설치 파일과 제거 프로그램) | Inno Setup License. 상업용을 포함해 쓰고 다시 배포할 수 있으며 저작권 고지를 지우지 않아야 함. 원문은 `licenses/InnoSetup-7.1.1` | https://jrsoftware.org/files/is/license.txt |
+| Microsoft Visual C++ 런타임 (동봉하지 않음) | 설치 파일이 필요할 때 Microsoft에서 받아 실행. 사용 조건은 그 설치본의 약관 | https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist |
 
 ## 미리보기 재생 (QtMultimedia와 FFmpeg)
 
