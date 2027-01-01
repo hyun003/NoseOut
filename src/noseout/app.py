@@ -686,6 +686,8 @@ class SearchWindow(QWidget):
         self.expanded = False            # 미리보기가 열려 있다
         self.touched = False             # 사용자가 이 검색의 결과를 고른 적이 있다
         self.picked: str | None = None   # 사용자가 고른 결과의 경로 (다시 그려도 유지)
+        self._names_due = False          # 같은 검색을 다시 보냈는데 이름의 답이 아직 오지 않았다
+        self._drawn = ""                 # 지금 목록의 검색어
         self._wide_from: tuple | None = None     # 넓히기 전 자리와 넓힌 자리: 옮기지 않았으면 닫을 때 제자리로
         self._placing = False            # 창 크기를 코드가 바꾸는 중
         self.code_editor = ""            # 코드 결과를 열 편집기 (설정)
@@ -956,16 +958,17 @@ class SearchWindow(QWidget):
         self._next_request()
         if self.capture is not None:
             self.debounce.stop()
-            self.names_expanded = False
+            self.names_expanded = self._names_due = False
             self.name_hits, self.content_hits, self.content_error, self.capture_note = [], [], "", ""
             self.text, self.content_state = "", "waiting"
             self._render("")
             self.capture_query.emit(self.request, self.capture)
             return
-        self.names_expanded = False
-        self.name_hits, self.content_hits, self.content_error = [], [], ""
-        if text != self.text:            # 새 검색: 고른 것이 없는 상태로 돌아간다. 같은 검색을 다시 보내면 고른 줄을 지킨다
-            self.touched, self.picked = False, None
+        # 같은 검색을 다시 보냈으면(분석이 끝남, 엔진이 준비됨) 새 답이 올 때까지 이름과 내용의 지금 결과를 각각 둔다
+        self.content_error, self._names_due = "", bool(text) and text == self.text
+        if not self._names_due:          # 새 검색: 고른 것이 없는 상태로 돌아간다
+            self.touched, self.picked, self.names_expanded = False, None, False
+            self.name_hits, self.content_hits = [], []
         if not text:
             self.content_state = "idle"
             self.show_results(self.request, "", [])
@@ -1005,7 +1008,7 @@ class SearchWindow(QWidget):
     def show_name_results(self, request: int, text: str, hits: list) -> None:
         if request < self.request or not self.box.text().strip():
             return
-        self.name_hits = list(hits)
+        self.name_hits, self._names_due = list(hits), False
         self._render(text)
 
     def refresh_names(self) -> None:
@@ -1018,9 +1021,28 @@ class SearchWindow(QWidget):
         selected = self.current_hit()
         # 고른 줄은 결과가 더 와도 지킨다. 아직 고르지 않았으면 Enter로 열리는 것은 늘 첫 결과다
         keep = self.picked or (os.path.normcase(selected.path) if selected is not None and self.touched else None)
+
+        def row_of(hits: list) -> int:
+            return next((i for i, h in enumerate(hits) if os.path.normcase(h.path) == keep), -1)
+
         names_shown, content, both, hidden = merge(self.name_hits, self.content_hits, self.names_expanded)
+        if hidden and row_of(names_shown + content) < 0 <= row_of(self.name_hits):
+            self.names_expanded = True       # 고른 줄이 '더 보기' 뒤로 접힌다
+            names_shown, content, both, hidden = merge(self.name_hits, self.content_hits, True)
+        found = row_of(names_shown + content)
+        if self.picked is not None and found < 0:
+            if self._names_due or self.content_state == "waiting":
+                # 아직 오지 않은 답에 있을 수 있다. 빠졌는지 알 때까지 지금 목록과 미리보기를 그대로 둔다
+                if self.capture is not None:
+                    self._say_capture()
+                return
+            self.touched, self.picked = False, None      # 고른 파일이 결과에서 빠졌다
         self.hits = names_shown + content
         self.words = search_words(text)
+        again, self._drawn = text == self._drawn, text
+        view = self.views.currentWidget()
+        in_sight = self._in_sight(view)
+        on_more = self.list.currentItem() is not None and self.list.currentItem().data(INDEX) == MORE
         scrolled = [view.verticalScrollBar().value() for view in (self.list, self.grid)]
         self._drop_thumb_jobs()
         # 줄 목록을 먼저 비운다: 격자를 지우는 동안 격자가 옛 줄 번호로 선택 신호를 보내면 이미 지운 목록 줄을 고르려 했다
@@ -1075,23 +1097,29 @@ class SearchWindow(QWidget):
             self.status.setText(f"이름 일치 {name_count}개 · {tail}")
         elif self.content_state == "done" or not text:
             self.status.setText(self.empty_text() if text else "")
-        # 이름 결과를 보다가 내용 결과가 도착해도 고른 줄을 유지한다
-        found = next((i for i, h in enumerate(self.hits) if os.path.normcase(h.path) == keep), -1)
-        if self.touched and found < 0 and self.picked is not None and self.content_state != "waiting":
-            self.touched, self.picked = False, None      # 고른 파일이 결과에서 빠졌다
+        # 이름 결과를 보다가 내용 결과가 도착해도 고른 줄과 보던 자리를 유지한다
         if self.hits:
             self._select(max(found, 0))
+        if on_more and hidden and self.touched:
+            self.list.setCurrentItem(self.nav[len(names_shown)])
         self._repaint_rows()
         self._set_buttons(self.current_hit())
-        for view, value in zip((self.list, self.grid), scrolled):
-            if found >= 0:
-                view.verticalScrollBar().setValue(value)
+        for bar, value in zip((self.list.verticalScrollBar(), self.grid.verticalScrollBar()), scrolled):
+            bar.setValue(value if found >= 0 or again else 0)
+        if found >= 0 and in_sight and not self._in_sight(view):
+            view.scrollToItem(view.currentItem())           # 위에 줄이 늘어 보던 줄이 밀려났다
         if self.expanded:
             if self.picked is None:
                 self.preview.clear()
             elif found >= 0:
                 self.preview.show_hit(self.hits[found], self._preview_words(self.hits[found]))
         self._thumb_timer.start()
+
+    @staticmethod
+    def _in_sight(view) -> bool:
+        """고른 줄이 지금 화면에 보인다."""
+        item = view.currentItem()
+        return item is not None and view.viewport().rect().intersects(view.visualItemRect(item))
 
     def empty_text(self) -> str:
         note = content_note(self.index_info) if self.engine_ready else ""
@@ -1374,6 +1402,7 @@ class SearchWindow(QWidget):
         if self.views.currentWidget() is self.list and self.list.currentItem() is not None \
                 and self._row(self.list.currentItem()) == MORE:
             self.names_expanded = True       # '이름 일치 더 보기' 줄
+            self._drawn = ""                 # 펼친 목록은 처음부터 보인다
             self._render(self.text)
             return
         hit = self.current_hit()
