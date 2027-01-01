@@ -26,7 +26,7 @@ class FakeApp : Form
     {
         string exe = Process.GetCurrentProcess().MainModule.FileName;
         string name = Path.GetFileNameWithoutExtension(exe);
-        if (name == "llama-server") { Thread.Sleep(Timeout.Infinite); return; }
+        if (name == "llama-server" || name == "ffmpeg") { Thread.Sleep(Timeout.Infinite); return; }
 
         stubborn = Array.IndexOf(args, "--stubborn") >= 0;
         string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), name);
