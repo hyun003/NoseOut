@@ -2,7 +2,7 @@
 
 실행: .venv/Scripts/python scripts/build_installer.py
 공개용 폴더(build_exe.py --public-candidate)를 새로 만들고, 버전과 해시를 고정한 Inno Setup을 .tmp에 받아 설치 파일을 만든다.
-이미 만든 공개용 폴더가 있으면 --bundle로 준다. 한 번도 실행하지 않은 폴더여야 한다.
+이미 만든 공개용 폴더가 있으면 --bundle로 준다. 만든 뒤에 파일이 하나라도 섞이거나 바뀌었으면 멈춘다.
 """
 
 from __future__ import annotations
@@ -25,9 +25,6 @@ INNO_VERSION = "7.1.1"
 INNO_URL = "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe"
 INNO_BYTES = 14336568
 INNO_SHA256 = "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"
-# 공개용 폴더의 맨 위에 있어야 하는 폴더. 이 밖의 폴더가 있으면 실행했거나 다른 것이 섞인 폴더다.
-FOLDERS = {"_internal", "licenses", "models", "vendor"}
-MODELS = {"embeddinggemma-2-Q8_0.gguf", "mmproj-embeddinggemma-2-Q8_0.gguf"}
 
 
 def sha256(path: Path) -> str:
@@ -61,19 +58,15 @@ def compiler(cache: Path) -> Path:
 
 
 def check_bundle(bundle: Path) -> None:
-    """설치 파일에 넣어도 되는 공개용 폴더인가. 개인용이거나, 실행했거나, 부품을 더 받은 폴더는 거부한다."""
-    if not (bundle / "NoseOut.exe").is_file() or not (bundle / "runtime-setup.json").is_file():
-        raise SystemExit(f"공개용 폴더가 아닙니다(build_exe.py --public-candidate로 만든 것이 필요함): {bundle}")
-    problems = [p.name for p in bundle.iterdir() if p.is_dir() and p.name not in FOLDERS]
-    problems += [f"vendor/{p.name}" for p in (bundle / "vendor").iterdir() if p.name != "llama"]
-    problems += [f"models/{p.name}" for p in (bundle / "models").iterdir() if p.name not in MODELS]
-    for path in bundle.rglob("*"):
-        name = path.name.lower()
-        if (name.startswith(("msvcp140", "vcruntime140", "concrt140", "vcomp140")) and name.endswith(".dll")
-                or "pillow_heif" in name or name.startswith(("libheif", "libx265", "libde265"))):
-            problems.append(path.relative_to(bundle).as_posix())
-    if problems:
-        raise SystemExit(f"설치 파일에 넣지 않는 것이 있습니다. 새로 만든 폴더를 쓰세요: {', '.join(sorted(problems))}")
+    """build_exe.py --public-candidate가 만든 그대로인 폴더만 받는다. 섞이거나 바뀌거나 없어진 파일이 있으면 이름을 알리고 멈춘다."""
+    listing = bundle.with_name(f"{bundle.name}.files.txt")
+    if not listing.is_file():
+        raise SystemExit(f"공개용 폴더의 목록이 없습니다(build_exe.py --public-candidate로 새로 만든 것이 필요함): {listing}")
+    made, found = listing.read_text(encoding="utf-8").splitlines(), build_exe.file_list(bundle)
+    if made != found:
+        names = sorted({line.rsplit("|", 1)[1] for line in set(made[1:]) ^ set(found[1:])})
+        raise SystemExit("만든 뒤에 섞이거나 바뀌거나 없어진 파일이 있습니다. 새로 만든 폴더를 쓰세요: "
+                         + (", ".join(names) or f"버전이 다름({made[0]})"))
 
 
 def compile_installer(iscc: Path, bundle: Path, output: Path, name: str, icon: Path, version: str,

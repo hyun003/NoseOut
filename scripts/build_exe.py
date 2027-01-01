@@ -235,6 +235,9 @@ def main() -> int:
            if args.public_candidate else
            "이 패키지는 현재 PC 개인용이며, 공개 배포 라이선스 검토를 완료한 설치 파일이 아닙니다.\n"),
         encoding="utf-8")
+    if args.public_candidate:
+        # build_installer.py가 그 뒤에 섞이거나 바뀐 파일이 없는지 이 목록과 맞춰 본다.
+        (output / "NoseOut.files.txt").write_text("\n".join(file_list(bundle)) + "\n", encoding="utf-8")
     label = "Public candidate created" if args.public_candidate else "EXE ready"
     print(f"{label}: {bundle / 'NoseOut.exe'}")
     return 0
