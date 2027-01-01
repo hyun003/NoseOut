@@ -65,6 +65,8 @@ COMPONENTS: dict[str, tuple[str, str]] = {
     "doc.html": ("htmlparser1", f"kind = 'doc' AND {_HTML}"),
     # </head>가 없는 HTML의 본문 읽기. 전에는 글 전체가 빠져 "no text"였으므로 그것만 다시 읽는다(나머지의 추출은 그대로다)
     "doc.html.head": ("optional1", f"kind = 'doc' AND {_HTML} AND state = 'skipped' AND detail = 'no text'"),
+    # 넣은 글(변경 추적), 콘텐츠 컨트롤 안의 글, 머리말·꼬리말, 표의 빈 칸. 색인만 보고는 그런 것이 있는 문서를 가려낼 수 없다
+    "doc.docx": ("whole1", "kind = 'doc' AND lower(path) LIKE '%.docx'"),
     "audio.vectors": (f"audio{media.AUDIO_WINDOW:g}/{media.AUDIO_HOP:g}s", "kind = 'audio'"),
     "video.vectors": (f"frame{FRAME_BUDGET}/{media.FRAME_INTERVAL:g}s audio{media.AUDIO_WINDOW:g}/{media.AUDIO_HOP:g}s",
                       "kind = 'video'"),
