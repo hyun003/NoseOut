@@ -150,6 +150,7 @@ const
   ApprovedKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
   MaxAppDir = 100;
 
+  WM_CLOSE = $10;
   WM_QUERYENDSESSION = $11;
   WM_ENDSESSION = $16;
   ENDSESSION_CLOSEAPP = 1;
@@ -219,6 +220,8 @@ function FindWindowEx(Parent, After: HWND; ClassName, Title: INT_PTR): HWND;
 external 'FindWindowExW@user32.dll stdcall';
 function GetWindowThreadProcessId(Wnd: HWND; var Id: DWORD): DWORD;
 external 'GetWindowThreadProcessId@user32.dll stdcall';
+function GetWindowLong(Wnd: HWND; Index: Integer): LongInt;
+external 'GetWindowLongW@user32.dll stdcall';
 function SendMessageTimeout(Wnd: HWND; Msg: UINT; W: WPARAM; L: LPARAM; Flags, Timeout: UINT; var Reply: DWORD_PTR): LRESULT;
 external 'SendMessageTimeoutW@user32.dll stdcall';
 function CreateFile(Name: String; Access, Share: DWORD; Security: INT_PTR; Creation, Flags: DWORD; Template: THandle): THandle;
@@ -1257,21 +1260,29 @@ begin
 end;
 
 // Windows가 로그오프할 때와 같은 방법으로 닫아 달라고 한다. 앱은 트레이의 [종료]와 같은 순서로 끝난다.
+// 두 번째로 켠 앱은 "이미 실행 중"이라는 안내 창만 띄우고 있어 이 신호로 끝나지 않는다. 그 창은 [X]를 누른 것처럼 닫는다.
 function AskToClose(const Apps: TStringList): Boolean;
 var
   Wnd: HWND;
   Id: DWORD;
   Reply: DWORD_PTR;
-  Windows: TStringList;
+  Windows, Notices: TStringList;
+  Owner: String;
+  Held: Boolean;
   I: Integer;
 begin
+  Owner := LockOwner(Held);
   Windows := TStringList.Create;
+  Notices := TStringList.Create;
   try
     Wnd := FindWindowEx(0, 0, 0, 0);
     while Wnd <> 0 do begin
       GetWindowThreadProcessId(Wnd, Id);
-      if Apps.IndexOf(IntToStr(Id)) >= 0 then
+      if Apps.IndexOf(IntToStr(Id)) >= 0 then begin
         Windows.Add(IntToStr(Wnd));
+        if (IntToStr(Id) <> Owner) and ((GetWindowLong(Wnd, -16) and $80000) <> 0) then     // [X]가 있는 창(WS_SYSMENU)
+          Notices.Add(IntToStr(Wnd));
+      end;
       Wnd := FindWindowEx(0, Wnd, 0, 0);
     end;
     Result := Windows.Count > 0;
@@ -1279,8 +1290,11 @@ begin
       SendMessageTimeout(StrToInt64(Windows[I]), WM_QUERYENDSESSION, 0, ENDSESSION_CLOSEAPP, SMTO_ABORTIFHUNG, 3000, Reply);
     for I := 0 to Windows.Count - 1 do
       SendMessageTimeout(StrToInt64(Windows[I]), WM_ENDSESSION, 1, ENDSESSION_CLOSEAPP, SMTO_ABORTIFHUNG, 3000, Reply);
+    for I := 0 to Notices.Count - 1 do
+      PostMessage(StrToInt64(Notices[I]), WM_CLOSE, 0, 0);
   finally
     Windows.Free;
+    Notices.Free;
   end;
 end;
 

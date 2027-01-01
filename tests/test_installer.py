@@ -675,6 +675,20 @@ def test_only_the_engine_left_in_this_folder_is_ended(kit, place, running):
     kit.is_exactly(place, kit.new)
 
 
+@installs
+def test_second_copy_that_only_shows_a_notice_is_closed_too(kit, place, running):
+    """앱을 두 번 켜면 두 번째는 "이미 실행 중"이라는 창만 띄운다. 그 창이 열려 있어도 설치가 막히지 않는다."""
+    import ctypes
+
+    kit.install(kit.setup_old, folder=place)
+    app, second = running(place / f"{APP}.exe"), running(place / f"{APP}.exe")
+    assert until(lambda: ctypes.windll.user32.FindWindowW(None, f"{APP} notice"))
+    assert kit.run(kit.setup_new) != 0 and app.poll() is None and second.poll() is None
+    kit.install(kit.setup_new, "/CLOSEAPPLICATIONS")
+    assert app.poll() == 0 and second.poll() == 0
+    kit.is_exactly(place, kit.new)
+
+
 PROGRAM = "vendor/llama/llama-server.exe"
 
 
