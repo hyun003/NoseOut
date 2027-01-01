@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from noseout import engine, indexer, media, prompts, search_text, speech, transcripts  # noqa: E402
+from noseout import engine, indexer, media, programs, prompts, search_text, speech, transcripts  # noqa: E402
 from noseout.searcher import Searcher, terms  # noqa: E402
 from noseout.store import IndexStore  # noqa: E402
 
@@ -120,7 +120,7 @@ def main() -> int:
     folders = [base, *(make(folder).resolve() for folder in evals["with"]), *args.also]
     built = build(args.db, folders)
     result = measure(args.db, evals, base)
-    commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+    commit = subprocess.run([programs.find("git"), "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
     result = {"commit": commit, "index": built, **result}
     print(f"== {args.label} ({commit}): {result['summary']}   색인 {built['index_seconds']}초, 읽은 파일 {built['read']}개")
     for tag, found in result["by_tag"].items():

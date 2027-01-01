@@ -116,13 +116,11 @@ def run_first(tmp_path, roots, code=False) -> dict:
 
 
 @pytest.mark.parametrize("kind", ["text", "image", "pdf-text", "pdf-page", "recording"])
-@pytest.mark.parametrize("change", ["deleted", "changed", "hidden", "junction", "project"])
+@pytest.mark.parametrize("change", ["deleted", "changed", "hidden", "junction", "built"])
 def test_content_that_is_no_longer_the_indexed_file_is_not_used(tmp_path, touched, kind, change):
     """색인한 뒤 지워졌거나, 바뀌었거나, 지금은 읽지 않을 파일. 감시는 알려 준 경로만 살피므로 색인에는 아직 남아 있다."""
-    if kind == "text" and change == "project":
-        pytest.skip("코드 프로젝트의 문서도 그림과 같은 규칙이다")
     suffix, root = KINDS[kind], tmp_path / "chosen"
-    old = write(root / "other" / f"ORANGE{suffix}", kind)
+    old = write(root / "other" / "out" / f"ORANGE{suffix}", kind)
     run_first(tmp_path, [root])
     if change == "deleted":
         old.unlink()
@@ -130,8 +128,8 @@ def test_content_that_is_no_longer_the_indexed_file_is_not_used(tmp_path, touche
         os.utime(old, (1e9, 1e9))
     elif change == "hidden":
         subprocess.run(["attrib", "+h", str(old)], check=True)
-    elif change == "project":
-        (old.parent / "package.json").write_text("{}", encoding="utf-8")
+    elif change == "built":                  # 프로젝트가 되었다: out은 빌드 결과 폴더다
+        (old.parents[1] / "package.json").write_text("{}", encoding="utf-8")
     else:
         old.parent.rename(tmp_path / "moved")
         made = subprocess.run(["cmd", "/c", "mklink", "/J", str(old.parent), str(tmp_path / "moved")], capture_output=True)
