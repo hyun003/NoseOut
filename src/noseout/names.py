@@ -161,6 +161,7 @@ class NameIndex:
         self.readonly = readonly
         self.db: sqlite3.Connection | None = None
         self.roots: list[str] = []
+        self.held: list[str] = []            # 뺐지만 되돌릴 수 있는 범위: 지우지 않고 더 모으지도 않는다 (set_scope)
         self.exclusions: list[str] = []
         self._dirty = 0
         self._last_commit = time.perf_counter()

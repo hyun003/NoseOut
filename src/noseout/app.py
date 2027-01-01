@@ -896,6 +896,7 @@ class SearchWindow(QWidget):
         self._restored: set[str] = set() # 나중에 되살린 자리(restore_geometry). 사용자가 옮기기 전에는 저장값을 그대로 둔다
         self.code_editor = ""            # 코드 결과를 열 편집기 (설정)
         self.examples: list[str] = []    # 검색 칸이 비었을 때 보일 예시 (App이 정한다)
+        self._least = 0                  # 아래에 줄이 있는 동안 보고 있던 결과를 지킬 목록의 높이 (_keep_chosen)
         self._using = False              # 빈 칸에서 시작한 이번 검색을 세었다
         self.index_info: dict = {}       # 색인·작업 상태 (결과 없음 안내, App._update_jobs)
         self.geometries: dict[str, list[int]] = {"small": [], "large": []}   # 창을 닫을 때 저장, 다음 실행 때 복원
@@ -1096,6 +1097,7 @@ class SearchWindow(QWidget):
             widget.update()
         self.preview.paint_with(self.colors)
         self._repaint_rows()
+        self._make_room()
 
     def _repaint_rows(self) -> None:
         for view in (self.list, self.grid):
@@ -1118,6 +1120,7 @@ class SearchWindow(QWidget):
         self.views.setVisible(not helping)
         self.empty.setVisible(helping)
         self.status.setVisible(self.status.loud and not empty)
+        self._make_room()
 
     def idle(self) -> bool:
         """찾을 것이 아직 없다: 예시를 보이는 자리다."""
@@ -1551,7 +1554,7 @@ class SearchWindow(QWidget):
         if not self.isVisible():
             return
         (height, keep), (place, _) = self._chosen_was, self._chosen_place()
-        self.views.setMinimumHeight(place.height() if keep and self._line_shown() else 0)
+        self._least = place.height() if keep and self._line_shown() else 0
         for _ in range(2):                   # 줄이 자기 폭을 알아야 높이를 정한다
             for line in self.lines:
                 line.layout().activate()
@@ -1566,11 +1569,19 @@ class SearchWindow(QWidget):
     def _line_shown(self) -> bool:
         return any(not line.isHidden() for line in self.lines)
 
+    def _first_height(self) -> int:
+        """첫 결과가 이름까지 온전히 보일 높이. 목록은 묶음의 제목 줄까지 더한다(제목이 있고 없고에 따라 창이 커지지 않게 늘 같은 높이다)."""
+        if self.views.currentWidget() is self.grid:
+            return look.tile()[1]
+        said = bool(self.hits) and bool(self.items[0].data(ROW).at)
+        return look.row_height(look.HEAD) + look.row_height(look.ROW_SAID if said else look.ROW)
+
     def _make_room(self) -> None:
-        """아래의 줄이 보이는 동안은 글이 잘리지 않을 만큼의 높이를 지킨다. 창이 그보다 작으면 모자란 만큼 커진다."""
-        need = self.page.layout().totalMinimumHeightForWidth(self.page.width()) if self._line_shown() else 0
-        if self.page.minimumHeight() != max(need, 0):
-            self.page.setMinimumHeight(max(need, 0))
+        """첫 결과 하나가 온전히 보이고 아래 줄의 글이 잘리지 않을 만큼의 높이를 지킨다. 창이 그보다 작으면 모자란 만큼 커진다."""
+        self.views.setMinimumHeight(max(self._least, self._first_height()))
+        need = max(self.page.layout().totalMinimumHeightForWidth(self.page.width()), 0)
+        if self.page.minimumHeight() != need:
+            self.page.setMinimumHeight(need)
 
     def open_preview(self) -> None:
         if self.expanded:
@@ -1709,10 +1720,12 @@ class SearchWindow(QWidget):
     def _view_changed(self, *_args) -> None:
         row = self._current_row()
         self.views.setCurrentWidget(self.grid if self.view_mode.currentData() == "grid" else self.list)
+        self._least = 0
         if 0 <= row < len(self.hits):
             self._select(row)
         if self.when.reading is not None and not self._hold.isActive():
             self._render()               # 격자에서는 날짜가 맞는 것을 접지 않는다
+        self._make_room()
         self._thumb_timer.start()
 
     def set_dating(self, dating: bool) -> None:

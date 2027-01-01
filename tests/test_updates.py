@@ -19,7 +19,7 @@ from PySide6.QtCore import QCoreApplication, Qt, QTimer, QUrl  # noqa: E402
 from PySide6.QtNetwork import QNetworkProxy  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
-from noseout import app, fetch, prefs, services, start, updates  # noqa: E402
+from noseout import app, fetch, look, prefs, services, start, updates  # noqa: E402
 from noseout.results import INDEX, MORE_LISTED  # noqa: E402
 from parts_shop import Shop, qt, status  # noqa: E402,F401
 from test_names_app import name_hit  # noqa: E402
@@ -1024,6 +1024,46 @@ def results(make_app, tmp_path):
 
 def whole(view) -> bool:
     return view.viewport().rect().contains(view.visualItemRect(view.currentItem()))
+
+
+@pytest.mark.parametrize("line", ["", "parts", "version"])
+@pytest.mark.parametrize("how", ["list", "grid"])
+def test_the_first_result_is_whole_in_the_smallest_window(results, how, line):
+    """가장 작은 창에서도 첫 결과 하나는 이름까지 온전히 보인다. 아래에 한 줄이 있을 때도."""
+    window = results.window
+    results.updates.question = lambda: line == "version"
+    results._ask = start.Ask("media", "영상이 24개 있습니다. 장면으로도 찾으려면 163MB를 받아야 합니다.") if line == "parts" else start.Ask()
+    window.set_view(how)
+    window.resize(1, 1)
+    let(results, True)
+    wait_for(lambda: False, 0.1)
+    window.resize(1, 1)
+    wait_for(lambda: False, 0.1)
+    view = getattr(window, how)
+    view.setCurrentRow(0)
+    view.scrollToTop()
+    assert [one for one in window.lines if one.isVisible()] == ([] if not line else [window.ask if line == "parts" else window.update_line])
+    assert whole(view) and view.viewport().height() >= view.visualItemRect(view.item(0)).height() > 40
+
+
+def test_the_smallest_window_grows_with_the_view_and_the_text(results, monkeypatch):
+    """목록에서 줄여 둔 창을 격자로 바꾸거나 글자를 키우면, 첫 결과가 보일 만큼만 커진다."""
+    window = results.window
+    results.updates.question = lambda: False
+    window.set_view("list")
+    window.resize(1, 1)
+    wait_for(lambda: False, 0.1)
+    low = window.height()
+    window.set_view("grid")
+    assert wait_for(lambda: window.height() > low)
+    window.grid.setCurrentRow(0)
+    assert whole(window.grid)
+    monkeypatch.setattr(look, "text_scale", lambda: 2.25)
+    window.restyle()
+    wait_for(lambda: False, 0.1)
+    window.grid.setCurrentRow(0)
+    window.grid.scrollToTop()
+    assert whole(window.grid)
 
 
 @pytest.mark.parametrize("how", ["list", "grid", "small"])
