@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import atexit
 import logging
+import os
 import sys
 import time
 
@@ -258,6 +259,7 @@ class MediaView(QWidget):
         self.start = 0.0
         self.path = ""
         self._ready = False           # 첫 순간으로 옮겼다
+        self.used = False             # 연 뒤에 사용자가 재생하거나 자리를 옮겼다
         self._number = 0              # 연 영상의 번호: 닫은 영상의 늦은 장면은 버린다
         self._pictures = 0
         self._frame = None            # 마지막 장면: 창 크기가 바뀌면 다시 그린다
@@ -349,9 +351,8 @@ class MediaView(QWidget):
         """멈춘 채로 start를 보여 준다. 저절로 재생하지 않는다."""
         self.close_file()
         self.path, self.start, self.duration = path, start, duration
-        self.bar.show_moments(moments, duration)
+        self._show_moments(moments, duration)
         self._show_time(start)
-        self.hint.setText("Ctrl+P 재생   Alt+← → 순간 이동" if moments else "Ctrl+P 재생")
         if not self._make_player():
             self.trouble.emit(NO_PLAYER)
             return
@@ -360,10 +361,22 @@ class MediaView(QWidget):
         self._spare(video)
         self.player.setSource(QUrl.fromLocalFile(path))
 
+    def _show_moments(self, moments: list[Moment], duration: float) -> None:
+        self.bar.show_moments(moments, duration)
+        self.hint.setText("Ctrl+P 재생   Alt+← → 순간 이동" if moments else "Ctrl+P 재생")
+
+    def refresh(self, moments: list[Moment], lines: list, words: list[str], read_to: float | None) -> None:
+        """열어 둔 파일의 순간과 문장만 바꾼다. 재생과 재생 위치는 그대로다."""
+        at = self.bar.position
+        self._show_moments(moments, self.duration)
+        self.show_lines(lines, words, read_to, at)
+        self._spare(not self.screen.isHidden())
+        self.bar.set_position(at)
+
     def close_file(self) -> None:
         """재생을 멈추고 원본을 놓는다."""
         self.waiting.stop()
-        self.path, self._ready, self._pictures, self._frame = "", False, 0, None
+        self.path, self._ready, self.used, self._pictures, self._frame = "", False, False, 0, None
         self._number += 1
         if self.reader is not None:
             self.reader.latest = self._number
@@ -390,6 +403,7 @@ class MediaView(QWidget):
                 self.waiting.start(PICTURE_MS_AV1 if codec == QMediaFormat.VideoCodec.AV1 else PICTURE_MS)
             self.player.pause()
             self.go(self.start)
+            self.used = False
         elif status == QMediaPlayer.MediaStatus.InvalidMedia:
             self.trouble.emit(BROKEN)
 
@@ -461,6 +475,7 @@ class MediaView(QWidget):
             return
         from PySide6.QtMultimedia import QMediaPlayer
 
+        self.used = True
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.player.pause()
         else:
@@ -468,6 +483,7 @@ class MediaView(QWidget):
 
     def go(self, seconds: float) -> None:
         if self.player is not None and self._ready:
+            self.used = True
             self.player.setPosition(round(seconds * 1000))
             self._show_time(seconds, jump=True)
 
@@ -669,6 +685,14 @@ class Preview(QWidget):
         if same:
             self.hit = hit
             return
+        if self._using(hit):
+            # 재생하던 영상·녹음을 이번에는 다르게 찾았다(분석이 끝나 내용으로도 찾음): 끊지 않고 순간과 문장만 바꾼다
+            self.number += 1
+            if self.loader is not None:
+                self.loader.latest = self.number
+            self.hit, self.words = hit, words
+            self.settle.start()
+            return
         self.clear("")
         self.hit, self.words = hit, words
         self.path.setPlainText(hit.path)
@@ -687,6 +711,11 @@ class Preview(QWidget):
             self._say(self._about(hit))
             if rules.extension(hit.path) in rules.HANGUL_EXTENSIONS and not getattr(hit, "is_dir", False):
                 self.settle.start()
+
+    def _using(self, hit) -> bool:
+        """사용자가 재생하거나 자리를 옮긴 파일이다."""
+        return self.media.used and os.path.normcase(self.media.path) == os.path.normcase(hit.path) \
+            and getattr(hit, "status", None) != "unavailable"
 
     def _show_place(self, pages: int = 0) -> None:
         hit = self.hit
@@ -754,6 +783,7 @@ class Preview(QWidget):
             if answer.why:
                 self._say(f"{self._about(self.hit)}\n\n{answer.why}")
         elif answer.problem:
+            self.media.close_file()
             self._say(answer.problem, offer_open=True)
         elif answer.job.what == "check":
             self._play(self.hit, answer)
@@ -765,6 +795,9 @@ class Preview(QWidget):
 
     def _play(self, hit, answer: Answer) -> None:
         moments = _moments(hit)
+        if self._using(hit):
+            self.media.refresh(moments, answer.lines, self.words, answer.read_to)
+            return
         duration = duration_of(hit)
         start = look_at(hit, duration)
         self.media.show_lines(answer.lines, self.words, answer.read_to, start)

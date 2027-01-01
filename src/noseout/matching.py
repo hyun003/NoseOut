@@ -5,7 +5,8 @@
 2. 그 자리에 겹쳐 놓고 16픽셀 칸마다 견줘, 무늬가 있는 칸 가운데 같은 칸의 비율을 낸다. 잘린 캡처, 창 테두리, 재생 단추와 자막,
    밝기 차이가 있어도 나머지 칸은 같다.
 3. 여기까지는 밝기의 무늬만 본다. 거의 같다고 나온 그림은 같은 자리의 색도 견준다: 모양이 같고 색만 다른 도표나 상태 화면은 다른 그림이다.
-   무늬가 있는 칸은 칸마다 보고, 무늬가 없는 넓은 면은 면마다 본다. 넓은 면은 밝기가 비슷한 다른 색으로 바뀌어도 무늬에 나타나지 않는다.
+   무늬가 있는 칸은 칸마다 보고(무늬도 색으로 찾는다: 바탕과 밝기가 같은 선이 있다), 무늬가 없는 넓은 면은
+   면마다 본다. 넓은 면은 밝기가 비슷한 다른 색으로 바뀌어도 무늬에 나타나지 않는다.
 numpy와 Pillow만 쓴다. 그림은 메모리에서만 다룬다."""
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ TRIES = 1500              # 짝 두 개씩 골라 자리를 어림잡아 보는 
 COVER = 0.30              # 캡처의 이만큼은 원본과 겹쳐야 한다. 창 테두리나 바탕만 우연히 맞은 자리를 버린다
 BLOCK = 16
 SAME_BLOCK = 0.70         # 같은 칸으로 볼 상관
+DRAWN = 5                 # 픽셀이 칸의 평균에서 이만큼(0~255 눈금) 벗어나면 무늬가 있는 칸
 SURE = 0.80               # 이 이상 같고 색도 같으면 같은 그림
 COLORED = 0.50            # 이 이상 같으면 색이 얼마나 가까운지도 잰다: 많이 가려진 캡처도 모양이 같은 것 가운데 색이 가까운 쪽을 골라야 한다
 # 색. 화면이 어둡거나 옅거나 색온도가 조금 다른 것, 압축으로 번진 것은 같은 색으로 본다. 값은 조정용 캡처와 그것을 어둡게·밝게·따뜻하게·
@@ -301,6 +303,19 @@ def _cells(colors: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     return cut.mean((2, 5)).transpose(0, 2, 1, 3, 4).reshape(rows, columns, 4, 3)
 
 
+def _patterns(colors: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    """줄인 색 그림을 칸마다 (점, RGB)로 나눠 채널별 평균을 뺀 것."""
+    rows, columns, side = *shape, BLOCK // SHRINK
+    cut = colors[:rows * side, :columns * side].astype(np.float32).reshape(rows, side, columns, side, 3)
+    cut = cut.transpose(0, 2, 1, 3, 4).reshape(rows, columns, side * side, 3)
+    return cut - cut.mean(2, keepdims=True)
+
+
+def _shared(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """칸마다 두 무늬가 함께 가진 정도. 채널끼리 모두 견주므로, 색이 달라도 같은 자리에 같은 모양이 있으면 크다."""
+    return np.linalg.norm(np.swapaxes(a, 2, 3) @ b, axis=(2, 3))
+
+
 def _shades(mine: np.ndarray, theirs: np.ndarray, gain: float, flat=slice(None)) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(색의 차이, 캡처의 밝기, 원본의 밝기). 화면 전체에서 달라진 색온도와 진하기는 맞춘 뒤에 잰다. 색온도는 `flat`에서 읽는다."""
     light, other = mine.mean(-1, keepdims=True), theirs.mean(-1, keepdims=True)
@@ -420,7 +435,7 @@ class Place:
         # 어두운 캡처는 무늬도 옅다: 같은 칸들의 세기 비율로 맞춘 뒤 무늬가 있는 칸을 고른다
         both = self.inside & (alike > SAME_BLOCK) & (sheet.size > 3 * BLOCK)
         gain = float(np.median(self.size[both] / sheet.size[both])) if both.any() else 1.0
-        return alike, gain, self.inside & (np.maximum(sheet.size, self.size / max(gain, .1)) > 5 * BLOCK)
+        return alike, gain, self.inside & (np.maximum(sheet.size, self.size / max(gain, .1)) > DRAWN * BLOCK)
 
     def same_colors(self, sheet: "Sheet") -> bool:
         gaps = self.color_gaps(sheet)
@@ -428,11 +443,16 @@ class Place:
         return bool(few and gaps.max(initial=0) < STARK)
 
     def color_gaps(self, sheet: "Sheet") -> np.ndarray:
-        """무늬가 맞는 칸마다 색이 다른 정도. 덮인 단추와 자막, 창 테두리는 무늬가 맞지 않아 보지 않는다."""
-        alike, gain, drawn = self._look(sheet)
-        look = drawn & (np.abs(alike) > COLOR_BLOCK)         # 색이 바뀌며 바탕보다 밝던 것이 어두워지면 상관이 거꾸로 나온다
+        """무늬가 맞는 칸마다 색이 다른 정도. 덮인 단추와 자막, 창 테두리는 무늬가 맞지 않아 보지 않는다.
+
+        무늬는 색으로 본다: 회색으로 보면 바탕과 밝기가 같은 선이 보이지 않아, 그 선의 색이 바뀌어도 모른다."""
+        gain = max(self._look(sheet)[1], .2)
+        mine, theirs = (_patterns(colors, self.inside.shape) for colors in (self.colors, sheet.colors))
+        alike = _shared(mine, theirs) / np.maximum(np.sqrt(_shared(mine, mine) * _shared(theirs, theirs)), 1e-3)      # 같은 무늬면 1
+        size, other = (np.sqrt((part * part).mean((2, 3))) for part in (mine, theirs))
+        look = self.inside & (np.maximum(other, size / gain) > DRAWN) & (alike > COLOR_BLOCK)
         mine, theirs = (_cells(colors, self.inside.shape)[look] for colors in (self.colors, sheet.colors))      # (칸, 작은 칸 넷, RGB)
-        return _shades(mine, theirs, max(gain, .2))[0].max(1, initial=0)
+        return _shades(mine, theirs, gain)[0].max(1, initial=0)
 
     @property
     def colors(self) -> np.ndarray:
