@@ -833,15 +833,15 @@ class Indexer:
 
 def read_last(job: retries.Job, progress: Callable[[int, int, str, str], None] | None = None, should_stop: Callable[[], bool] | None = None,
               checkpoint: Callable[[], None] | None = None, finish_long: bool = True) -> None:
-    """작업의 맨 끝 차례. 읽다가 끊긴 파일을 작업이 맞춘 모든 폴더와 색인에서 모아 한 번에 읽는다: 또 끊기더라도 나머지는 이미 읽었고, 엔진을 띄울 수
-    있는 만큼만 읽어도 어느 폴더의 파일이든 차례가 온다. 여기서 멈추는 것은 오류가 아니다: 남은 파일과 다시 읽는 때를 결과에 적는다."""
+    """작업의 맨 끝 차례. 읽다가 끊긴 파일을 작업이 맞춘 모든 폴더와 색인에서 모아 한 번에 읽는다(순서: Job.in_turn): 또 끊기더라도 나머지는 이미 읽었고,
+    엔진을 띄울 수 있는 만큼만 읽어도 어느 폴더의 파일이든 차례가 온다. 여기서 멈추는 것은 오류가 아니다: 남은 파일과 다시 읽는 때를 결과에 적는다."""
     groups: dict[int, tuple[Indexer, set[str], SyncReport]] = {}
     for indexer, seen, report in job.parts:          # 한 색인을 여러 번 맞췄으면(폴더와 하나씩 고른 파일) 합친다
         groups[id(indexer)] = (indexer, seen | groups.get(id(indexer), (None, set()))[1], report)
     stopped = any(report.stopped for _, _, report in job.parts)
-    files = [] if stopped else sorted((*place.order, file[1], key, file) for key, (indexer, seen, _) in groups.items()
-                                      for place, file in indexer.waiting(seen) if place.turn == retries.LAST)
-    for done, (*_, key, file) in enumerate(files, 1):
+    files = [] if stopped else [(place, (file[1], key, file)) for key, (indexer, seen, _) in groups.items()
+                                for place, file in indexer.waiting(seen) if place.turn == retries.LAST]
+    for done, (_, key, file) in enumerate(job.in_turn(files), 1):
         indexer, _, report = groups[key]
         try:
             stopped = indexer.read_file(file, done, len(files), report.results, progress, should_stop, checkpoint, finish_long, last=True)

@@ -6,7 +6,9 @@
 - 사용자가 시킨 작업('색인 시작', '내용 분석')은 끊긴 파일을 모두 다시 읽는다. 자동 갱신은 맨 끝에서도 끊긴 파일을 하루에 한 번만 읽는다.
   앱을 CRASHES번 죽인 파일은 누가 시켜도 한 달에 한 번이다: '색인 시작'을 누를 때마다 앱이 꺼지면 안 된다.
 - 한 작업에서 한 파일은 두 번까지 읽는다: 제 차례에 한 번, 끊겼으면 나머지를 모두 읽은 뒤 맨 끝에서 한 번 더. 맨 끝 차례는 폴더나 색인이 여럿이어도
-  작업에 하나이고, 덜 끊긴 것, 오래전에 끊긴 것부터 읽는다. 그래서 어느 파일이든 작업을 되풀이하면 차례가 온다.
+  작업에 하나이고, 오래 기다린 것부터 읽는다(Place.waited). 읽어 보면 줄의 맨 뒤로 가므로, 끊는 파일이 몇 개든 작업을 되풀이하면 차례가 온다.
+- 읽다가 앱이 죽었던 파일은 다른 파일을 모두 읽은 뒤에 읽는다: 먼저 읽어 앱이 또 죽으면 나머지를 못 읽는다. 다만 하나만 더 끊기면 맨 끝 차례가 끝날
+  때는 이 파일도 오래 기다린 순서로 고른다. 그러지 않으면 늘 끊기는 파일 몇 개 뒤에서 영영 기다린다(Job.in_turn).
 - 엔진을 띄우는 것은 파일과 폴더가 몇 개든 작업 하나에 LAUNCHES번까지다. 세는 곳은 실제로 띄우는 Job.launch 하나다.
 - 같은 종류의 파일 ENGINE_DOUBT개가 이어서 끊기면 거기서 멈춘다. '이어서'는 파일 하나를 끝까지 읽어야 끊긴다(긴 파일의 앞부분으로는 아니다).
 
@@ -17,8 +19,9 @@ from __future__ import annotations
 
 import json
 import time
+from collections import deque
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Iterator
 
 import requests
 
@@ -54,11 +57,13 @@ class Place:
     until: float = 0.0            # 이때까지 쉰다. 0이면 지금 읽는다
     crashes: int = 0
     tries: int = 0
-    at: float = 0.0
+    at: float = 0.0               # 마지막으로 읽어 본 시각. 0이면 모른다
 
     @property
-    def order(self) -> tuple:
-        return self.crashes, self.tries, self.at
+    def waited(self) -> tuple:
+        """오래 기다린 순서: 맨 끝 차례를 아직 가진 적이 없는 것, 그다음은 마지막으로 읽어 본 지 오래된 것. 그것도 같으면 덜 끊긴 것."""
+        ends = self.tries + self.crashes
+        return ends > 0, self.at, ends, self.crashes
 
 
 @dataclass(frozen=True)
@@ -106,6 +111,18 @@ class Job:
     def doubtful(self) -> bool:
         return any(len(files) >= ENGINE_DOUBT for files in self._row.values())
 
+    def in_turn(self, files: list[tuple[Place, tuple]]) -> Iterator[tuple]:
+        """맨 끝 차례에 읽을 파일을 하나씩 준다. 줄 때마다 그때까지의 결과를 보고 고른다."""
+        careful = deque(sorted(files, key=lambda file: (file[0].crashes, file[0].waited, file[1])))
+        longest = deque(sorted(files, key=lambda file: (file[0].waited, file[1])))
+        given = set()
+        while len(given) < len(files):
+            one_more = self.launches >= LAUNCHES - 1 or any(len(row) >= ENGINE_DOUBT - 1 for row in self._row.values())      # 더 끊기면 끝이다
+            file = (longest if one_more else careful).popleft()[1]
+            if file not in given:
+                given.add(file)
+                yield file
+
     def judge(self) -> None:
         """맨 끝 차례가 끝났다. 이 작업에서 그 종류를 하나도 읽어 내지 못한 채 멀쩡할 수도 있는 파일 ENGINE_DOUBT개가 끊겼으면 엔진 탓일 수 있으므로
         대기로 둔다. 아니면 파일 탓으로 보고 실패로 적는다. 어느 쪽이든 다시 읽는 때는 같다: 사용자에게 보이는 이름만 다르다."""
@@ -145,8 +162,10 @@ def place(state: str, detail: str | None, info: dict, indexed_at: float | None, 
         return Place(LONG if state == "partial" else FIRST)
     crashes, tries = int(_number(info.get("crashes", app))), int(_number(info.get("tries")))
     at = _number(info.get("cut")) or _number(indexed_at)
+    if at > now:                  # 시계가 뒤로 간 PC: 언제였는지 모른다
+        at = 0.0
     rest = CRASH_REST if crashes >= CRASHES else DOUBT_REST if tries and not asked else 0.0
-    return Place(LAST, at + rest if 0 <= now - at < rest else 0.0, crashes, tries, at)
+    return Place(LAST, at + rest if now - at < rest else 0.0, crashes, tries, at)
 
 
 def waiting(store: IndexStore, asked: bool) -> list[tuple[Place, tuple]]:
