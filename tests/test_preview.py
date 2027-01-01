@@ -568,7 +568,7 @@ def test_pdf_shows_the_found_page_with_the_words_marked(window, tmp_path):
     show(window, [Found(path, "pdf", "page", 2.0, "striped «zebra» herd")], "zebra")
     window.move_selection(1)
     assert wait_for(lambda: window.preview.stack.currentWidget() is window.preview.area, 10)
-    assert window.preview.path.toPlainText() == f"{path}, 3쪽 중 2쪽"
+    assert window.preview.path.toPlainText() == path and window.preview.place.text() == "3쪽 중 2쪽"
     image = window.preview.area.picture.image.toImage()
     yellow = sum(same_color(image.pixel(x, y), look.LIGHT.found, 3) for x in range(0, image.width(), 3) for y in range(0, image.height(), 3))
     assert yellow > 20
@@ -604,11 +604,32 @@ def test_text_and_code_mark_the_words(window):
         return out
 
     assert marked(window.preview.text) == ["얼룩말"]            # 그림 문자 뒤에서도 자리가 맞는다
-    assert window.preview.path.toPlainText().endswith("a.md, 3번째 부분")
+    assert window.preview.path.toPlainText() == note.path and window.preview.place.text() == "3번째 부분"
     window.preview.show_hit(code, ["10", "zebra"])
+    assert window.preview.place.isHidden()
     lines = window.preview.code.toPlainText().split("\n")
     assert [line[:6] for line in lines] == ["    10", ">   11", "    12"]
     assert marked(window.preview.code) == ["zebra", "10"]      # 줄 번호 10은 표시하지 않는다
+
+
+@pytest.mark.parametrize("width", [300, 560, 960])
+def test_a_long_path_does_not_hide_the_place_or_the_reason(window, width):
+    """경로는 네 줄까지만 보인다. 어디인지와 일부만 읽은 까닭은 경로가 길어도, 창이 좁아도 모두 보인다."""
+    long = "C:\\" + "\\".join(["연간 사업계획서 및 지역별 신청현황 자료모음집"] * 20)
+    reason = "복사와 편집을 막은 배포용 문서라 문서에 함께 저장된 미리보기 글(앞부분)만 읽었습니다."
+    hits = [Found(long + ".hwp", "doc", "chunk", 3.0, body="초원의 얼룩말", info={"note": reason}),
+            Found(long + ".hwpx", "doc", "chunk", 1.0, body="초원의 얼룩말", info={"note": reason}),
+            Found(long + ".ipynb", "code", "cells", 4.0, body="얼룩말 = 1"),
+            Found(long + ".pdf", "pdf", "page", 2.0, info={"pages": "3"})]
+    show(window, hits)
+    for hit, text in zip(hits, [f"3번째 부분\n{reason}", reason, "4번째 셀", "3쪽 중 2쪽"]):
+        window.move_selection(1)
+        window.resize(width, 460)
+        QTest.qWait(20)
+        view = window.preview
+        assert view.path.toPlainText() == hit.path and view.path.document().size().height() > 4
+        assert view.place.text() == text and view.place.isVisible()
+        assert view.place.height() >= view.place.heightForWidth(view.place.width()) and view.rect().contains(view.place.geometry())
 
 
 def test_folder_and_other_files_show_what_is_known(window):

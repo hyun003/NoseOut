@@ -230,6 +230,7 @@ def main() -> int:
         + "EXE만 옮기지 말고 _internal, models, vendor를 포함한 폴더 전체를 유지하세요.\n"
         "설정·색인은 %LOCALAPPDATA%\\NoseOut에 저장됩니다(예전 DigUpWin 폴더가 있으면 첫 실행 때 복사하고 원본은 남깁니다).\n"
         "검색: Ctrl+Shift+Space / 숨기기: Esc / 종료: 트레이 메뉴의 종료\n"
+        "한글 문서(HWP, HWPX): 본 제품은 한글과컴퓨터의 ᄒᆞᆫ글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.\n"
         + ("AI 내용 검색은 NVIDIA GPU(Turing 이상)와 CUDA 13 지원 드라이버(R580 이상, 권장 R615 이상)에서 빠르게 동작합니다.\n"
            "   GPU가 없으면 CPU로 동작하지만 문서·사진·영상 분석이 매우 느립니다. 이름 검색은 GPU와 무관합니다.\n"
            "   NVIDIA 드라이버가 없는 환경(Windows 샌드박스)에서 CPU로 동작을 확인했습니다.\n"

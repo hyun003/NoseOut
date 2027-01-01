@@ -59,6 +59,13 @@ FFmpeg의 저작권 허가는 H.264, HEVC, AAC 같은 형식의 특허 사용권
 받습니다. 주소, 해시, 라이선스는 `src/noseout/assets/parts.json`에 있고, 받은 엔진 폴더의 `licenses`에 고지 원문이 함께 풀립니다. 모델 배포 페이지는 가중치를 Apache-2.0으로 표시하고 학습 자료의 출처를 따로 적어 두었습니다.
 그 자료들의 원래 조건을 하나하나 확인하지는 않았습니다.
 
+## 한글 문서 (HWP, HWPX)
+
+본 제품은 한글과컴퓨터의 ᄒᆞᆫ글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.
+
+읽는 코드(`src/noseout/hangul.py`)는 공개 문서를 보고 새로 썼고 Python 표준 라이브러리만 씁니다. 공개 문서의 원문이나 다른 프로젝트의
+코드는 넣지 않았습니다. 참고한 문서와 고지 조건은 `licenses/Hancom-HWP/NOTICE.txt`에 있습니다.
+
 ## 상표와 모델 사용 정책
 
 Gemma is a trademark of Google LLC. NoseOut is not affiliated with or endorsed by Google.
@@ -88,6 +95,8 @@ GNU 전문은 `licenses/GNU`에 있습니다. NVIDIA는 공식 CUDA 13.4.1 패�
 ## 시험 자료와 아이콘
 
 - `tests/fixtures/*.png`: `scripts/make_fixtures.py`가 도형과 글자를 합성한 자료입니다. 글꼴 파일은 포함하지 않습니다.
+- `tests/fixtures/hangul`: [neolord0](https://github.com/neolord0)의 hwp2hwpx, hwplib, hwpxlib에 든 작은 예제 문서입니다(Apache-2.0,
+  전문은 `licenses/Apache-2.0.txt`). 파일마다의 출처와 리비전은 그 폴더의 README에 있습니다.
 - Windows `System.Speech`로 생성한 `meeting_en.wav`, `weather_en.wav`, `recipe_en.wav`, `train_ko.wav`의
   출력 재배포 조건은 확정하지 못했습니다. 공개용 소스 내보내기에서는 이 네 파일을 제외합니다.
   문장·생성 스크립트는 포함하며, 필요한 시험 자료는 각자의 환경에서 생성합니다.

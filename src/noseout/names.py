@@ -35,6 +35,7 @@ from typing import Callable
 from . import rules, scope, search_text
 
 FORMAT = "2"              # 2: 검색 표에 stem (2026-10-14, 개발 중 측정 파일만 있었음)
+KINDS = "hwp"              # kind_of가 아는 종류가 바뀌면 바꾼다 (_update_kinds)
 FOLD = "nfkc-casefold-1"     # fold()를 바꾸면 올린다: 저장된 접힌 이름을 다시 만든다
 COMMIT_ROWS = 2000           # 처음 등록 중에도 앞부분부터 검색되도록 자주 커밋한다
 COMMIT_SECONDS = 0.5
@@ -175,6 +176,7 @@ class NameIndex:
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
         if version == 1 and self._meta("format") == FORMAT and self._meta("fold") == FOLD:
             self._create_volumes()
+            self._update_kinds()
             return
         # 형식·접기 규칙이 다른 이름 목록: 사용자 데이터가 아니고 파일 시스템에서 다시 만들 수 있으므로 지우고 새로 만든다
         self.db.executescript("""
@@ -210,9 +212,17 @@ class NameIndex:
             CREATE TABLE trouble(path TEXT PRIMARY KEY COLLATE NOCASE, reason TEXT, since REAL);
         """)
         self.db.executemany("INSERT INTO meta(key, value) VALUES(?, ?)",
-                            [("format", FORMAT), ("fold", FOLD), ("outer_roots", "[]")])
+                            [("format", FORMAT), ("fold", FOLD), ("outer_roots", "[]"), ("kinds", KINDS)])
         self.db.execute("PRAGMA user_version = 1")
         self._create_volumes()
+        self.db.commit()
+
+    def _update_kinds(self) -> None:
+        """한글 문서가 "other"이던 때의 목록. 목록은 다시 걷지 않으므로 종류만 한 번 바꾼다."""
+        if self._meta("kinds") == KINDS:
+            return
+        self.db.execute("UPDATE entries SET kind = 'doc' WHERE kind = 'other' AND (name LIKE '%.hwp' OR name LIKE '%.hwpx')")
+        self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('kinds', ?)", (KINDS,))
         self.db.commit()
 
     def _create_volumes(self) -> None:

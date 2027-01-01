@@ -18,7 +18,7 @@ from typing import Callable, Iterator
 import requests
 
 from . import code as code_files
-from . import crawler, extractors, image_sizing, media, ocr, original, parts, prompts, reading, retries, scope, search_text
+from . import crawler, extractors, hangul, image_sizing, media, ocr, original, parts, prompts, reading, retries, rules, scope, search_text
 from .engine import BadAnswer, Embedder, InputRejected, control
 from .original import Original
 from .retries import DOUBT_REST, ENGINE_DOUBT, ENGINE_SILENT, ENGINE_STOPPED, EngineUnstable  # noqa: F401 (시험이 여기서 가져간다)
@@ -766,8 +766,12 @@ class Indexer:
     def _doc(self, file_id: int, source: Original, step: tuple[int, int] | None) -> str:
         """문서는 처음 DOC_STEP 청크를 읽고, 더 길면 partial로 남긴다. 청크는 매번 같은 규칙으로 자르므로
         다음 단계는 멈춘 자리에서 이어진다."""
+        note = None
         with source.open() as file:
-            text = extractors.read_text(file)
+            if rules.extension(source.path) in rules.HANGUL_EXTENSIONS:
+                text, note = hangul.read(file, self._should_stop)
+            else:
+                text = extractors.read_text(file)
         pieces = extractors.chunks(text)
         if not pieces and step is None:
             self.store.clear_content(file_id)
@@ -785,6 +789,8 @@ class Indexer:
             self.store.add_segment(file_id, "chunk", "text", loc=i + 1, excerpt=search_text.excerpt(pieces[i]),
                                    text=pieces[i], vector=by_index.get(i))
         info = {"chunks": str(end), "chars": str(len(text))}
+        if note:
+            info["note"] = note          # 일부만 읽었다: 미리보기가 그 까닭을 보인다
         keyword_only = (stop - start) - len(worded)
         summary = f"{stop - start} chunks" + (f", {keyword_only} keywords only" if keyword_only else "")
         return self._finish_step(file_id, info, stop, end, f"chunks {start + 1}-{stop} of {end}", summary)
