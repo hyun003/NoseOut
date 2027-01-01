@@ -695,6 +695,40 @@ def test_start_decides_and_work_does_not_again(pc, tmp_path, library, monkeypatc
     assert pc.started() == [("Vulkan0", True)] * 2
 
 
+@pytest.mark.parametrize("card, device", [(NVIDIA, ""), (RADEON, "none"), (None, "none")])
+def test_search_engine_rests_and_wakes(pc, tmp_path, monkeypatch, card, device):
+    """쓰지 않아 끄고 다시 켜는 것(2.4.14)이 장치 고르기를 거쳐도 그대로다."""
+    from PySide6.QtWidgets import QApplication
+
+    from noseout.indexer import ENGINE, INDEX_FORMAT
+    from test_search_consistency import add
+
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        add(store, r"C:\d\lighthouse.txt", "harbour lighthouse", RIGHT["text"])
+        store.commit()
+        store.set_meta("index_format", INDEX_FORMAT)
+        store.set_meta("engine", ENGINE)
+    application = QApplication.instance() or QApplication([])
+    pc.cards = [card] if card else []
+    monkeypatch.setattr(engine, "chooser", settled(tmp_path))
+    pc.engines.clear()
+    service = services.SearchService(tmp_path / "index.sqlite")
+    found = []
+    service.results.connect(lambda request, _text, hits: found.append((request, len(hits))))
+    service.start()
+    service.search(1, "lighthouse")
+    assert found == [(1, 1)] and pc.open() == [device]
+    service.used_at -= services.REST_SECONDS + 1
+    service.rest()
+    assert service.resting and not pc.open()
+    service.search(2, "harbour")
+    service._launcher.shutdown(wait=True)
+    application.processEvents()
+    assert found == [(1, 1), (2, 1)] and pc.open() == [device] and not service.resting and pc.started() == [(device, False)] * 2
+    service.shutdown()
+    assert not pc.open()
+
+
 def test_index_is_kept_when_the_device_changes(pc, tmp_path, library, monkeypatch):
     """그래픽카드를 바꾸거나 CPU로 돌아가도 색인은 그대로 쓴다: 다시 읽는 파일도, 엔진을 켤 일도 없다."""
     def contents():
