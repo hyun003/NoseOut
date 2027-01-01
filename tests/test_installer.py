@@ -108,6 +108,17 @@ def test_every_place_that_deletes_is_in_the_document():
     assert set(re.findall(r"(?:;|//) 표: (.+)", SCRIPT)) == rows
 
 
+def test_runtime_is_called_by_the_name_of_the_file_we_get():
+    """화면과 안내 글에 적는 이름은 지금 받는 파일의 제품 이름이어야 한다. 전의 이름(2015-2022)은 README에서 전의 이름이라고 밝힐 때만 쓴다."""
+    name = "Microsoft Visual C++ v14 Redistributable (x64)"
+    assert f'#define RuntimeName "{name}"' in SCRIPT and "2015" not in SCRIPT
+    for path in ("README.md", "scripts/build_exe.py", "scripts/prepare_runtime.ps1", "src/noseout/runtime_setup.py", "docs/installer.md"):
+        text = (ROOT / path).read_text(encoding="utf-8-sig")
+        assert name in text, path
+        assert path.endswith(".md") or "2015" not in text, path
+    assert name.replace("(x64)", "^(x64^)") in (ROOT / "scripts/first_run.bat").read_text(encoding="utf-8")
+
+
 def test_runtime_rule_is_the_same_as_the_app():
     names = re.search(r"Names := \[('vcruntime.+)\];", SCRIPT)[1]
     assert tuple(re.findall(r"'([^']+)'", names)) == runtime_setup.REQUIRED
@@ -1410,6 +1421,33 @@ def test_removal_says_that_received_parts_go_too(kit, place, received):
     removal.question.press("제거")
     removal.finish(left=not received)
     assert DATA.exists() and place.exists() != received
+
+
+@installs
+@pytest.mark.parametrize("which, title, button", [("old", "낮은 버전으로 바꾸기", "낮은 버전 설치"), ("new", "다시 설치", "다시 설치")])
+def test_lower_and_same_versions_are_not_called_an_update(kit, place, which, title, button):
+    kit.install(kit.setup_new, folder=place)
+    window = kit.start_wizard(getattr(kit, f"setup_{which}"))
+    words = window.words()
+    assert window.part(title) and window.part(button).enabled and "업데이트" not in words
+    assert ("0.2.0이 더 새 버전입니다. 일부러 낮추려는 것이 아니면 [취소]를 누르세요." in words) == (which == "old")
+    end_windows(f"{APP} ")
+    kit.is_exactly(place, kit.new)
+
+
+@installs
+def test_folder_with_other_files_shows_the_new_place(kit, place):
+    """새 폴더로 바꿔 적었다고 하면서 고른 폴더만 보이면 어디에 설치되는지 알 수 없다."""
+    put(place, "내 메모.txt")
+    log = kit.folder / "wizard.log"
+    window = kit.start_wizard(kit.setup_new, f"/DIR={place}", f"/LOG={log}")
+    window.press("설치")
+    box = wait_window(f"{APP} ", BOX, but=(window.handle,))
+    assert f"고른 폴더: {place}" in (text := log.read_text(encoding="utf-8")) and f"설치할 폴더: {place / APP}" in text
+    box.confirm()
+    assert until(lambda: str(place / APP) in window.words())
+    end_windows(f"{APP} ")
+    assert everything(place) == {"내 메모.txt": "내 메모.txt".encode()}
 
 
 @installs

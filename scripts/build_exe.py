@@ -203,7 +203,7 @@ def main() -> int:
                 # 재배포 사용권을 전제하지 않고 사용자가 설치한 Microsoft 런타임을 사용한다.
                 path.unlink()
         (bundle / "runtime-setup.json").write_text(json.dumps(
-            {"requires": "Microsoft Visual C++ 2015-2022 x64 (14.44 or newer)",
+            {"requires": "Microsoft Visual C++ v14 Redistributable (x64), 14.44 or newer",
              "local_aliases": aliases}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         forbidden = ("libx265", "libheif", "libde265", "_pillow_heif", "pillow_heif")
         if any(any(part in path.name.lower() for part in forbidden) for path in bundle.rglob("*")):
@@ -220,26 +220,28 @@ def main() -> int:
         (bundle / "처음 실행.bat").write_bytes(first_run)
     (bundle / "사용법.txt").write_text(
         ("NoseOut.exe를 더블클릭하면 실행됩니다.\n" if not args.public_candidate else
-         "설치 파일로 설치했으면 1과 2는 끝났습니다. 시작 메뉴에서 NoseOut을 여세요.\n"
-         "1. Microsoft Visual C++ 2015-2022 x64 런타임(14.44 이상)을 공식 페이지에서 설치하세요.\n"
+         "설치 파일로 설치했으면 시작 메뉴에서 NoseOut을 여세요. 아래 1과 2는 ZIP을 풀어 쓸 때만 합니다.\n"
+         "1. 아래 Microsoft 안내 페이지에서 X64 파일을 받아 설치하세요\n"
+         "   (Microsoft Visual C++ v14 Redistributable (x64), 14.44 이상. 이미 있으면 건너뜁니다).\n"
          "   https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist\n"
-         "2. NoseOut.exe(또는 처음 실행.bat)를 실행하세요. 필요한 앱 내부 준비는 자동으로 합니다.\n"
-         "   런타임이 없으면 처음 실행.bat이 안내 페이지를 엽니다.\n"
-         "   자동 준비가 안 될 때만 수동 대안으로 런타임 준비.ps1을 쓸 수 있습니다\n"
-         "   (powershell -ExecutionPolicy Bypass -File \".\\런타임 준비.ps1\").\n")
+         "2. NoseOut.exe를 실행하세요. 켜지지 않으면 처음 실행.bat을 실행하세요. 1이 안 되어 있으면 알려 줍니다.\n"
+         "   'NoseOut 실행 준비에 실패했습니다'라고 나오고 다시 설치해도 그대로일 때만 이 폴더에서 아래를 실행하세요.\n"
+         "   powershell -ExecutionPolicy Bypass -File \".\\런타임 준비.ps1\"\n")
         + "EXE만 옮기지 말고 _internal, models, vendor를 포함한 폴더 전체를 유지하세요.\n"
-        "설정·색인은 %LOCALAPPDATA%\\NoseOut에 저장됩니다(예전 DigUpWin 폴더가 있으면 첫 실행 때 복사하고 원본은 남깁니다).\n"
-        "검색: Ctrl+Shift+Space / 숨기기: Esc / 종료: 트레이 메뉴의 종료\n"
+        "검색 창 열기: Ctrl+Shift+Space / 숨기기: Esc\n"
+        "끄기: 화면 오른쪽 아래, 시계 옆의 NoseOut 아이콘을 마우스 오른쪽 단추로 누르고 [종료]. 안 보이면 ^를 먼저 누르세요.\n"
+        "설정과 색인(빨리 찾으려고 미리 읽어 둔 검색 자료)은 %LOCALAPPDATA%\\NoseOut에 저장됩니다\n"
+        "   (예전 이름의 DigUpWin 폴더가 있으면 처음 켤 때 복사하고 원본은 남깁니다).\n"
         "한글 문서(HWP, HWPX): 본 제품은 한글과컴퓨터의 ᄒᆞᆫ글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.\n"
-        + ("AI 내용 검색은 NVIDIA GPU(Turing 이상)와 CUDA 13 지원 드라이버(R580 이상, 권장 R615 이상)에서 빠르게 동작합니다.\n"
-           "   GPU가 없으면 CPU로 동작하지만 문서·사진·영상 분석이 매우 느립니다. 이름 검색은 GPU와 무관합니다.\n"
-           "   NVIDIA 드라이버가 없는 환경(Windows 샌드박스)에서 CPU로 동작을 확인했습니다.\n"
-           "   측정은 고성능 데스크톱 CPU 기준이며 노트북에서는 더 느릴 수 있습니다.\n"
+        + ("그래픽카드가 없어도 쓸 수 있습니다. 이름으로 찾기는 그래픽카드와 상관이 없습니다.\n"
+           "   내용으로 찾기는 처음에 문서, 사진, 영상을 읽는 일이 매우 오래 걸립니다. 읽는 동안에도 검색할 수 있습니다.\n"
+           "   NVIDIA 드라이버가 없는 Windows 샌드박스에서 동작을 확인했습니다.\n"
+           "   NVIDIA 그래픽카드(GeForce RTX 20, GTX 16 시리즈 이상)와 드라이버 R580 이상(권장 R615 이상)이 있으면 빨라집니다.\n"
            "HEIC/HEIF 사진의 내용 분석은 지원하지 않습니다. 이름 검색은 가능합니다.\n"
-           "영상·녹음 분석과 말한 내용 찾기(선택): 설정 > 영상·녹음에서 [받기]를 누르세요.\n"
-           "서명하지 않은 EXE라 Windows SmartScreen 경고가 뜰 수 있습니다.\n"
-           "배포조건.md와 licenses의 고지 및 별도 대응 소스 묶음을 함께 확인하세요.\n"
-           "배포 조건은 배포조건.md를 참고하세요.\n"
+           "영상과 녹음을 내용으로 찾으려면 설정 > 영상·녹음에서 [받기]를 눌러 영상·녹음 부품(FFmpeg)을 받으세요.\n"
+           "'Windows의 PC 보호'라는 파란 창이 뜨면 GitHub(https://github.com/hyun003/NoseOut/releases)에서 받은 파일인지 확인한 뒤\n"
+           "   [추가 정보]를 누르고 [실행]을 누르세요. 서명하지 않은 프로그램이라 뜨는 창입니다.\n"
+           "배포 조건과 고지는 배포조건.md, THIRD_PARTY_NOTICES.md, licenses 폴더에 있습니다. 대응 소스는 같은 릴리스에 따로 있습니다.\n"
            if args.public_candidate else
            "이 패키지는 현재 PC 개인용이며, 공개 배포 라이선스 검토를 완료한 설치 파일이 아닙니다.\n"),
         encoding="utf-8")

@@ -14,8 +14,8 @@ exit /b 0
 
 :need_runtime
 echo.
-echo Microsoft Visual C++ 2015-2022 x64 런타임이 설치되어 있지 않습니다.
-echo NoseOut을 실행하려면 Microsoft 공식 페이지에서 X64 버전을 설치하세요.
+echo NoseOut에 필요한 Microsoft Visual C++ v14 Redistributable ^(x64^)가 설치되어 있지 않습니다.
+echo Microsoft 안내 페이지에서 X64 파일을 받아 설치하세요.
 echo   https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist
 echo 설치한 뒤 이 파일이나 NoseOut.exe를 다시 실행하세요.
 echo 안내 페이지를 브라우저로 엽니다.

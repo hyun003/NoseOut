@@ -24,6 +24,8 @@
 #ifndef RuntimeUrl
   #define RuntimeUrl "https://aka.ms/vc14/vc_redist.x64.exe"
 #endif
+; 지금 받는 파일의 제품 이름. 권한을 묻는 창과 Windows의 앱 목록에도 이 이름이 나온다(뒤에 버전이 붙는다).
+#define RuntimeName "Microsoft Visual C++ v14 Redistributable (x64)"
 #define ListFile "installed-files.txt"
 ; 설치를 시작할 때 .setup에 가장 먼저 만드는 표식. 이것이 있고 내용도 같아야 끊긴 설치로 보고 정리한다.
 #define MarkFile "noseout-setup"
@@ -97,8 +99,8 @@ WindowsVersionNotSupported={#AppName}은 Windows 11에서 쓸 수 있습니다.
 OnlyOnTheseArchitectures={#AppName}은 64비트(x64) Windows 11에서 쓸 수 있습니다.
 ExitSetupMessage=설치를 그만둘까요?%n%n지금까지 바꾼 것은 되돌립니다.
 WizardSelectDir=설치할 폴더
-SelectDirDesc=[name/ver] 버전을 현재 사용자 계정에 설치합니다.
-SelectDirLabel3=바꾸지 않아도 됩니다.
+SelectDirDesc=[name/ver] 버전을 지금 로그인한 계정에 설치합니다.
+SelectDirLabel3=그대로 두고 [설치]를 누르면 됩니다.
 WizardReady=업데이트
 ReadyLabel1=
 ReadyLabel2a=
@@ -192,7 +194,8 @@ var
   Judged: TStringList;        // 내용을 확인한 실행 중인 파일과 그 결과(IsOurProgram)
   DesktopCheck: TNewCheckBox;
   FolderNote, UpdateText, UpdateNote: TNewStaticText;
-  UpdateTitle: String;
+  UpdateName, UpdateTitle, UpdateButton: String;     // 업데이트 화면의 제목, 설명, 단추
+  Lower: Boolean;             // 지금 설치된 것보다 낮은 버전인가
   DownloadPage: TDownloadWizardPage;
   WaitPage: TOutputMarqueeProgressWizardPage;
 
@@ -358,6 +361,12 @@ end;
 function DataDir: String;
 begin
   Result := ExpandConstant('{localappdata}\{#AppName}');
+end;
+
+// 예전 이름으로 쓰던 설정 폴더. 설정 폴더가 없을 때 앱이 여기서 옮겨 온다(paths.py).
+function OldDataDir: String;
+begin
+  Result := ExpandConstant('{localappdata}\{#OldName}');
 end;
 
 // 필요한 공간은 올리고 남은 공간은 내려서 적는다.
@@ -921,6 +930,7 @@ begin
 end;
 
 const
+  PartsGo = '따로 받은 영상·녹음 부품과 받아쓰기 부품은 함께 지워집니다. 다시 설치해서 쓰려면 또 받아야 합니다.';
   RuntimeCopies = 'msvcp140-<h32>.dll|msvcp140-<h32>.dll.<d1>-<h8>.tmp';
   Uninstaller = 'unins<d3>.exe|unins<d3>.dat|unins<d3>.msg';
 
@@ -1551,7 +1561,7 @@ begin
       if CloseAndWait(Apps, Parts) then
         Break;
       if Silent or not AskRetry('{#AppName}이 아직 닫히지 않았습니다',
-          '작업 표시줄 오른쪽 끝의 알림 영역에서 {#AppName} 아이콘을 오른쪽 클릭하고 [종료]를 누르세요. ' +
+          '화면 오른쪽 아래, 시계 옆의 {#AppName} 아이콘을 마우스 오른쪽 단추로 누르고 [종료]를 누르세요. 아이콘이 안 보이면 ^를 먼저 누르세요. ' +
           '그다음 [다시 시도]를 누르세요.') then
         Exit;
       FindRunning(Apps, Parts);
@@ -1805,7 +1815,7 @@ var
 begin
   Result := RuntimeReady;
   while not Result do begin
-    WaitPage.SetText('Microsoft Visual C++ 런타임을 설치하고 있습니다.', '');
+    WaitPage.SetText('{#AppName}에 필요한 Microsoft 파일을 설치하고 있습니다.', '{#RuntimeName}');
     Outcome := InstallRuntime;
     if Outcome = rtDone then begin
       Result := True;
@@ -1816,28 +1826,28 @@ begin
     Text := '{#AppName}은 아직 설치하지 않았습니다.'#13#10#13#10;
     case Outcome of
       rtOffline: begin
-        Title := 'Microsoft 런타임을 받지 못했습니다';
+        Title := '필요한 Microsoft 파일을 받지 못했습니다';
         Text := Text + '인터넷 연결을 확인하고 [다시 시도]를 누르세요.'#13#10#13#10 +
           '이 PC에서 인터넷을 쓸 수 없으면 다른 PC에서 아래 주소의 파일을 받아 옮긴 뒤 먼저 실행하세요. ' +
           '그다음 이 설치 파일을 다시 실행하면 됩니다.'#13#10'{#RuntimeUrl}';
       end;
       rtUntrusted: begin
-        Title := '받은 런타임 파일을 확인하지 못했습니다';
-        Text := Text + 'Microsoft가 서명한 14.44 이상의 Visual C++ 런타임이 아니어서 실행하지 않고 지웠습니다. ' +
+        Title := '받은 파일이 Microsoft의 것인지 확인하지 못했습니다';
+        Text := Text + '그래서 실행하지 않고 지웠습니다. 받으려던 것은 {#RuntimeName} 14.44 이상입니다. ' +
           '회사나 학교 네트워크라면 다른 네트워크에서 [다시 시도]를 누르세요.';
       end;
       rtDeclined: begin
-        Title := 'Microsoft 런타임을 설치하지 못했습니다';
+        Title := '필요한 Microsoft 파일을 설치하지 못했습니다';
         Text := Text + '권한을 묻는 창에서 [예]를 눌러야 설치할 수 있습니다. [다시 시도]를 누르면 다시 묻습니다.'#13#10#13#10 +
           '관리자 암호를 물으면 이 PC를 관리하는 사람에게 부탁하세요.';
       end;
       rtRestart: begin
-        Tell('Windows를 다시 시작해야 합니다', 'Microsoft 런타임을 설치했고, Windows를 다시 시작해야 쓸 수 있습니다. ' +
+        Tell('Windows를 다시 시작해야 합니다', '{#AppName}에 필요한 {#RuntimeName}의 설치를 마치려면 Windows를 다시 시작해야 합니다. ' +
           '다시 시작한 뒤 이 설치 파일을 다시 실행하세요.');
         Exit;
       end;
     else
-      Title := 'Microsoft 런타임을 설치하지 못했습니다';
+      Title := '필요한 Microsoft 파일을 설치하지 못했습니다';
       Text := Text + '다른 프로그램을 설치하는 중이면 끝난 뒤 [다시 시도]를 누르세요.'#13#10#13#10 +
         '계속 안 되면 아래 주소의 파일을 직접 받아 설치하세요.'#13#10'{#RuntimeUrl}';
     end;
@@ -1960,6 +1970,7 @@ end;
 
 procedure InitializeWizard;
 var
+  Warning: TNewStaticText;
   OldVersion: String;
   Order: Integer;
   Old, New: Int64;
@@ -1970,8 +1981,8 @@ begin
   HadStartMenu := FileExists(ExpandConstant('{userprograms}\{#AppName}.lnk'));
   HadDesktop := FileExists(ExpandConstant('{userdesktop}\{#AppName}.lnk'));
 
-  DownloadPage := CreateDownloadPage('Microsoft 런타임 받기',
-    '{#AppName}에 필요한 Microsoft Visual C++ 런타임을 Microsoft에서 받습니다.', nil);
+  DownloadPage := CreateDownloadPage('필요한 Microsoft 파일 받기',
+    'Microsoft에서 {#RuntimeName} 파일을 받습니다.', nil);
   DownloadPage.ShowBaseNameInsteadOfUrl := True;
   WaitPage := CreateOutputMarqueeProgressPage('준비 중', '설치를 준비하고 있습니다.');
 
@@ -1998,8 +2009,7 @@ begin
   // 업데이트 화면
   WizardForm.ReadyLabel.Visible := False;
   UpdateText := NewLabel(WizardForm.ReadyPage, 0);
-  UpdateText.Height := ScaleY(80);
-  UpdateNote := NewLabel(WizardForm.ReadyPage, ScaleY(90));
+  UpdateNote := NewLabel(WizardForm.ReadyPage, 0);
   UpdateNote.Height := ScaleY(64);
   if Updating then begin
     HasList(CleanFolder(WizardForm.PrevAppDir), OldVersion);
@@ -2008,15 +2018,29 @@ begin
     UpdateTitle := '{#AppVersion} 버전을 설치합니다.';
     if StrToVersion(OldVersion, Old) and StrToVersion('{#AppVersion}', New) then begin
       Order := ComparePackedVersion(Old, New);
-      if Order = 0 then
-        UpdateTitle := '{#AppVersion} 버전을 다시 설치합니다.'
-      else if Order < 0 then
+      if Order = 0 then begin
+        UpdateName := '다시 설치';
+        UpdateButton := '다시 설치(&U)';
+        UpdateTitle := '같은 버전(' + OldVersion + ')이 이미 있습니다. 앱의 파일을 새로 넣습니다.';
+      end else if Order < 0 then
         UpdateTitle := OldVersion + ' 버전을 {#AppVersion} 버전으로 바꿉니다.'
-      else
+      else begin
+        Lower := True;
+        UpdateName := '낮은 버전으로 바꾸기';
+        UpdateButton := '낮은 버전 설치(&U)';
         UpdateTitle := '지금 설치된 ' + OldVersion + '보다 낮은 {#AppVersion} 버전으로 바꿉니다.';
+        Warning := NewLabel(WizardForm.ReadyPage, 0);
+        Warning.Font.Style := [fsBold];
+        Warning.Caption := '지금 설치된 ' + OldVersion + '이 더 새 버전입니다. 일부러 낮추려는 것이 아니면 [취소]를 누르세요.'#13#10 +
+          '낮은 버전은 새 버전에서 바꾼 설정이나 색인을 읽지 못할 수 있습니다.';
+        Warning.AdjustHeight;
+        UpdateText.Top := Warning.Height + ScaleY(14);
+      end;
     end;
     UpdateText.Caption := WizardForm.DirEdit.Text + #13#10#13#10 +
-      '설정과 색인, 따로 받은 FFmpeg와 받아쓰기 부품은 그대로 둡니다.';
+      '설정과 색인(미리 읽어 둔 검색 자료), 따로 받은 영상·녹음 부품과 받아쓰기 부품은 그대로 둡니다.';
+    UpdateText.AdjustHeight;
+    UpdateNote.Top := UpdateText.Top + UpdateText.Height + ScaleY(14);
   end;
 
   // 설치 중 화면에는 임시 폴더의 파일 이름을 보여 줄 필요가 없다.
@@ -2028,6 +2052,7 @@ begin
   WizardForm.FinishedLabel.Left := ScaleX(24);
   WizardForm.FinishedLabel.Width := WizardForm.FinishedPage.Width - ScaleX(48);
   WizardForm.RunList.Left := ScaleX(24);
+  WizardForm.RunList.Offset := ScaleX(4);      // 기본값으로는 확대한 화면에서 확인란의 왼쪽 테두리가 잘린다
   WizardForm.RunList.Width := WizardForm.FinishedPage.Width - ScaleX(48);
 end;
 
@@ -2040,19 +2065,28 @@ end;
 procedure CurPageChanged(CurPageID: Integer);
 var
   Note: String;
+  W: Integer;
 begin
   if (CurPageID = wpSelectDir) or (CurPageID = wpReady) then begin
     Note := '';
     if not RuntimeReady then
-      Note := 'Microsoft Visual C++ 런타임이 없거나 오래되어 먼저 설치합니다(약 19MB). Microsoft에서 받으며, 이때 Windows가 권한을 묻습니다.';
+      Note := '{#AppName}에 필요한 Microsoft 파일이 이 PC에 없거나 오래되어 먼저 받아 설치합니다(약 19MB, 인터넷 필요). ' +
+        'Windows가 {#RuntimeName}을 허용할지 물으면 [예]를 누르세요.';
     FolderNote.Caption := Note;
     UpdateNote.Caption := Note;
     if CurPageID = wpSelectDir then begin
       ShowSpace;
       WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
     end else begin
+      WizardForm.PageNameLabel.Caption := UpdateName;
       WizardForm.PageDescriptionLabel.Caption := UpdateTitle;
-      WizardForm.NextButton.Caption := '업데이트(&U)';
+      WizardForm.NextButton.Caption := UpdateButton;
+      W := WizardForm.CalculateButtonWidth([UpdateButton, WizardForm.CancelButton.Caption]);
+      WizardForm.NextButton.Left := WizardForm.NextButton.Left + WizardForm.NextButton.Width - W;
+      WizardForm.NextButton.Width := W;
+      // 낮은 버전으로 바꾸는 일은 Enter로 지나치지 않게 한다.
+      if Lower and not WizardSilent then
+        WizardForm.ActiveControl := WizardForm.CancelButton;
     end;
   end;
 end;
@@ -2068,7 +2102,8 @@ begin
   if not IsEmpty(AppDir) and not IsOurs(AppDir) then begin
     WizardForm.DirEdit.Text := AppDir + '\{#AppName}';
     Tell('다른 파일이 있는 폴더입니다', '파일이 섞이지 않게 그 안의 새 폴더로 바꿔 적었습니다. 맞으면 [설치]를 다시 누르고, 아니면 다른 폴더를 고르세요. ' +
-      '압축을 풀어 쓰던 {#AppName} 폴더에는 덮어 설치하지 않습니다. 설정과 색인은 다른 곳에 있어 그대로 이어집니다.'#13#10#13#10 + AppDir);
+      '압축을 풀어 쓰던 {#AppName} 폴더에는 덮어 설치하지 않습니다. 설정과 색인(미리 읽어 둔 검색 자료)은 다른 곳에 있어 그대로 이어집니다.'#13#10#13#10 +
+      '고른 폴더: ' + AppDir + #13#10'설치할 폴더: ' + WizardForm.DirEdit.Text);
     Exit;
   end;
   if StopAtLink(WorkFolders) then
@@ -2330,7 +2365,8 @@ end;
 // ---------------------------------------------------------------- 제거
 
 var
-  RemoveData: Boolean;
+  ToldLeft: String;                   // 지우지 못했다고 이미 알린 폴더들
+  RemoveData, RemoveOld: Boolean;     // 지우기로 했는가: 설정과 색인, 예전 이름으로 쓰던 것
 
 function InitializeUninstall: Boolean;
 var
@@ -2371,28 +2407,39 @@ begin
     end;
 end;
 
-procedure AskAboutData;
+// 폴더에 무엇이든(파일이나 연결) 남아 있는가. 연결 너머는 보지 않는다.
+function HasFiles(const Folder: String): Boolean;
 var
-  Size: Int64;
-  Text: String;
+  Find: TFindRec;
 begin
-  RemoveData := HasSwitch('/REMOVEDATA');
-  if RemoveData or UninstallSilent or not DirExists(DataDir) then
-    Exit;
-  Size := FolderBytes(DataDir);
-  if Size < 1048576 then
-    Text := '1MB 미만'
-  else if Size < 1073741824 then
-    Text := IntToStr(Size div 1048576) + 'MB'
-  else
-    Text := Gigabytes(Size, True);
-  case SuppressibleTaskDialogMsgBox('설정과 색인을 남길까요?',
-      '남겨 두면 다시 설치했을 때 이어서 씁니다. 지우면 검색할 폴더를 다시 고르고 색인도 처음부터 만들어야 합니다.'#13#10#13#10 +
-      DataDir + ' (' + Text + ')', mbInformation, MB_YESNOCANCEL, ['남기기', '지우기', '취소'], 0, IDYES) of
-    IDYES: RemoveData := False;
-    IDNO: RemoveData := True;
-  else
-    Abort;
+  Result := False;
+  if FindFirst(Folder + '\*', Find) then
+    try
+      repeat
+        if (Find.Name <> '.') and (Find.Name <> '..') then
+          Result := not IsFolder(Find, Folder + '\' + Find.Name) or HasFiles(Folder + '\' + Find.Name);
+      until Result or not FindNext(Find);
+    finally
+      FindClose(Find);
+    end;
+end;
+
+// 앱에서 따로 받은 부품이 설치 폴더에 있는가
+function HasParts: Boolean;
+var
+  Paths, Sums: TStringList;
+  I: Integer;
+begin
+  Result := False;
+  Paths := TStringList.Create;
+  Sums := TStringList.Create;
+  try
+    ReadParts(Paths, Sums);
+    for I := 0 to Paths.Count - 1 do
+      Result := Result or FileExists(AppDir + '\' + Paths[I]);
+  finally
+    Paths.Free;
+    Sums.Free;
   end;
 end;
 
@@ -2409,19 +2456,33 @@ begin
 end;
 
 // 받은 부품과, 받다가 끊긴 임시 폴더를 지운다.
+// 받다가 끊긴 폴더에서는 앱과 같이 앱이 만드는 이름만 지운다(parts.py의 INSIDE). 모르는 파일이나 연결이 있으면 그것과 폴더는 남는다.
+const
+  StashFiles = 'in-use|download|ffmpeg.zip|engine.tar.gz|model.gguf';
+
 function RemoveDownloads: Boolean;
 var
   Paths, Sums: TStringList;
-  I: Integer;
+  Inner: TArrayOfString;
+  Folder: String;
+  I, K: Integer;
 begin
+  Inner := ['files', 'expanded'];
   Paths := TStringList.Create;
   Sums := TStringList.Create;
   try
     ReadParts(Paths, Sums);
     Result := DeleteIntact(AppDir, Paths, Sums);     // 표: 받은 부품
     ListFolders(AppDir, '.ffmpeg-download-<h32>|.transcribe-download-<h32>', Paths);
-    for I := 0 to Paths.Count - 1 do
-      Result := DeleteTree(AppDir + '\' + Paths[I]) and Result;     // 표: 받다가 끊긴 폴더
+    for I := 0 to Paths.Count - 1 do begin
+      Result := DeleteOnly(AppDir, Paths[I], StashFiles) and Result;     // 표: 받다가 끊긴 폴더
+      for K := 0 to GetArrayLength(Inner) - 1 do begin
+        Folder := AppDir + '\' + Paths[I] + '\' + Inner[K];
+        if DirExists(Folder) and not IsLink(Folder) then
+          Result := DeleteTree(Folder) and Result;     // 표: 받다가 끊긴 폴더
+      end;
+      RemoveEmpty(AppDir + '\' + Paths[I]);
+    end;
   finally
     Paths.Free;
     Sums.Free;
@@ -2436,7 +2497,7 @@ const
     'names.sqlite|names.sqlite-wal|names.sqlite-shm|names.sqlite-journal|' +
     'app.log|app.log.1|app.log.2|app.lock|startup-error.log|migrated-from-DigUpWin.json';
 
-function RemoveSettings: Boolean;
+function RemoveSettings(const Dir: String): Boolean;
 var
   Folders: TStringList;
   Kinds, Shapes: TArrayOfString;
@@ -2449,30 +2510,216 @@ begin
   Folders := TStringList.Create;
   try
     for K := 0 to GetArrayLength(Kinds) - 1 do begin
-      ListFolders(DataDir, 'noseout-' + Kinds[K] + '-<r8>', Folders);
+      ListFolders(Dir, 'noseout-' + Kinds[K] + '-<r8>', Folders);
       for I := 0 to Folders.Count - 1 do
-        if OnlyHas(DataDir + '\' + Folders[I], 'noseout-working|' + Shapes[K]) then
-          Result := DeleteOnly(DataDir, Folders[I], 'noseout-working|' + Shapes[K]) and Result;     // 표: 설정 폴더의 임시 폴더
+        if OnlyHas(Dir + '\' + Folders[I], 'noseout-working|' + Shapes[K]) then
+          Result := DeleteOnly(Dir, Folders[I], 'noseout-working|' + Shapes[K]) and Result;     // 표: 설정 폴더의 임시 폴더
     end;
   finally
     Folders.Free;
   end;
-  Result := DeleteOnly(DataDir, 'runtime', RuntimeCopies) and Result;     // 표: 설정과 색인
-  Result := DeleteOnly(DataDir, '', DataFiles) and Result;     // 표: 설정과 색인
+  Result := DeleteOnly(Dir, 'runtime', RuntimeCopies) and Result;     // 표: 설정과 색인
+  Result := DeleteOnly(Dir, '', DataFiles) and Result;     // 표: 설정과 색인
+end;
+
+// 폴더에 앱이 만든 설정이나 색인이 있는가. 폴더가 연결이면 그 너머를 읽기만 한다.
+function HasSettings(const Dir: String): Boolean;
+var
+  Find: TFindRec;
+begin
+  Result := False;
+  if FindFirst(Dir + '\*', Find) then
+    try
+      repeat
+        Result := ((Find.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and FitsAny(Find.Name, DataFiles) and
+          (CompareText(Find.Name, 'app.lock') <> 0);
+      until Result or not FindNext(Find);
+    finally
+      FindClose(Find);
+    end;
+end;
+
+// 다른 곳으로 연결된 폴더가 어디를 가리키는지 적는다.
+function LinkText(const Dir: String): String;
+begin
+  Result := RealPath(Dir);
+  if Result = '' then
+    Result := '찾을 수 없습니다. 옮겼거나 지웠거나 드라이브를 뺐을 수 있습니다.'
+  else if Pos('UNC\', Result) = 1 then
+    Result := '\' + Copy(Result, 4, Length(Result));
+  Result := '연결: ' + Dir + #13#10'실제 폴더: ' + Result;
 end;
 
 // 설정 폴더가 다른 곳으로 연결되어 있으면 그곳이 누구의 폴더인지 가리려 하지 않고 하나도 지우지 않는다. 어디인지 알려 직접 지우게 한다.
+// 물을 때 이미 알렸으면(AskAboutData) 여기에 오지 않는다. 묻지 않고 지우라고 했을 때(/REMOVEDATA)만 온다.
 procedure TellLinkedSettings;
-var
-  Target: String;
 begin
-  Target := RealPath(DataDir);
-  if Target = '' then
-    Target := '찾을 수 없습니다. 옮겼거나 지웠거나 드라이브를 뺐을 수 있습니다.'
-  else if Pos('UNC\', Target) = 1 then
-    Target := '\' + Copy(Target, 4, Length(Target));
   Tell('설정과 색인은 지우지 않았습니다', '설정 폴더가 다른 곳으로 연결되어 있어 그곳의 파일은 하나도 지우지 않았습니다. ' +
-    '필요 없으면 실제 폴더를 열어 확인한 뒤 직접 지우세요.'#13#10#13#10'연결: ' + DataDir + #13#10'실제 폴더: ' + Target);
+    '필요 없으면 실제 폴더를 열어 확인한 뒤 직접 지우세요.'#13#10#13#10 + LinkText(DataDir));
+end;
+
+var
+  EraseChoice: TNewRadioButton;
+  OldCheck: TNewCheckBox;
+
+procedure ChoiceChanged(Sender: TObject);
+begin
+  if OldCheck = nil then
+    Exit;
+  OldCheck.Enabled := EraseChoice.Checked;
+  if not EraseChoice.Checked then
+    OldCheck.Checked := False;
+end;
+
+// Form의 Top 자리에 글을 놓고 그 아래의 자리를 돌려준다.
+function AddText(const Form: TSetupForm; const Text: String; const Left, Top: Integer): Integer;
+var
+  Words: TNewStaticText;
+begin
+  Words := TNewStaticText.Create(Form);
+  Words.Parent := Form;
+  Words.AutoSize := False;
+  Words.WordWrap := True;
+  Words.ShowAccelChar := False;
+  Words.Left := Left;
+  Words.Top := Top;
+  Words.Width := Form.ClientWidth - Left - ScaleX(20);
+  Words.Caption := Text;
+  Words.AdjustHeight;
+  Result := Top + Words.Height;
+end;
+
+function AddChoice(const Form: TSetupForm; const Text: String; const Top: Integer): TNewRadioButton;
+begin
+  Result := TNewRadioButton.Create(Form);
+  Result.Parent := Form;
+  Result.Caption := Text;
+  Result.Left := ScaleX(20);
+  Result.Top := Top;
+  Result.Width := Form.ClientWidth - ScaleX(40);
+  Result.Height := ScaleY(20);
+  Result.OnClick := @ChoiceChanged;
+end;
+
+// 설정과 색인을 남길지 묻는다. 예전 이름으로 쓰던 폴더는 있는 사람에게만, 지우기를 골랐을 때만 묻고 처음에는 꺼 둔다.
+// 설정 폴더가 연결이면 지울 수 있는 것처럼 묻지 않고, 지우지 않는다고 처음부터 알린다.
+procedure AskAboutData;
+var
+  Form: TSetupForm;
+  KeepChoice: TNewRadioButton;
+  Go, Stop: TNewButton;
+  Y, W: Integer;
+  Size: Int64;
+  Text, Parts: String;
+begin
+  RemoveData := HasSwitch('/REMOVEDATA');
+#ifdef Testing
+  RemoveOld := RemoveData and HasSwitch('/TESTREMOVEOLD');
+#endif
+  if RemoveData or UninstallSilent or not (DirExists(DataDir) or HasSettings(OldDataDir)) then
+    Exit;
+  if HasParts then
+    Parts := PartsGo;
+  if IsLink(DataDir) then begin
+    if Parts <> '' then
+      Parts := #13#10#13#10 + Parts;
+    Log('설정과 색인은 지우지 않습니다: ' + LinkText(DataDir));
+    if SuppressibleTaskDialogMsgBox('설정과 색인은 지우지 않습니다', '설정과 색인(미리 읽어 둔 검색 자료)이 든 폴더가 다른 곳으로 연결되어 있어, {#AppName}을 제거해도 그곳의 파일은 그대로 남습니다. ' +
+        '필요 없으면 제거한 뒤 실제 폴더를 열어 확인하고 직접 지우세요.'#13#10#13#10 + LinkText(DataDir) + Parts,
+        mbInformation, MB_OKCANCEL, ['제거', '취소'], 0, IDOK) <> IDOK then
+      Abort;
+    Exit;
+  end;
+  Form := CreateCustomForm(ScaleX(460), ScaleY(300), False, True);
+  Form.ClientWidth := ScaleX(460);      // 만들 때 적은 너비는 화면 배율만큼 한 번 더 늘어난다
+  try
+    Form.Caption := SetupMessage(msgUninstallAppTitle);
+    Y := AddText(Form, '설정과 색인을 남길까요?', ScaleX(20), ScaleY(18));
+    TNewStaticText(Form.Controls[0]).Font.Style := [fsBold];
+    Y := AddText(Form, '색인은 {#AppName}이 빨리 찾으려고 미리 읽어 둔 검색 자료입니다. 어느 쪽을 골라도 내 파일은 그대로입니다.', ScaleX(20), Y + ScaleY(6));
+
+    KeepChoice := AddChoice(Form, '남기기(&K)', Y + ScaleY(14));
+    KeepChoice.Checked := True;
+    Y := AddText(Form, '다시 설치하면 이어서 씁니다.', ScaleX(38), KeepChoice.Top + KeepChoice.Height);
+    EraseChoice := AddChoice(Form, '지우기(&D)', Y + ScaleY(10));
+    Y := AddText(Form, '다시 설치하면 검색할 폴더를 다시 고르고, 색인도 처음부터 만들어야 합니다.', ScaleX(38), EraseChoice.Top + EraseChoice.Height);
+    if HasSettings(OldDataDir) then
+      if IsLink(OldDataDir) then
+        Y := AddText(Form, '예전 이름({#OldName})으로 쓰던 색인은 폴더가 다른 곳으로 연결되어 있어 지우지 않습니다. 남아 있으면 다시 설치했을 때 ' +
+          '예전 설정과 색인이 돌아옵니다. 필요 없으면 직접 지우세요.'#13#10 + LinkText(OldDataDir), ScaleX(38), Y + ScaleY(8))
+      else begin
+        OldCheck := TNewCheckBox.Create(Form);
+        OldCheck.Parent := Form;
+        OldCheck.Caption := '예전 이름({#OldName})으로 쓰던 색인도 지우기(&O)';
+        OldCheck.Left := ScaleX(38);
+        OldCheck.Top := Y + ScaleY(8);
+        OldCheck.Width := Form.ClientWidth - ScaleX(58);
+        OldCheck.Height := ScaleY(20);
+        OldCheck.Enabled := False;
+        Y := AddText(Form, '남겨 두면 다시 설치했을 때 예전 설정과 색인이 돌아옵니다.', ScaleX(56), OldCheck.Top + OldCheck.Height);
+      end;
+    if DirExists(DataDir) then begin
+      Size := FolderBytes(DataDir);
+      if Size < 1048576 then
+        Text := '1MB 미만'
+      else if Size < 1073741824 then
+        Text := IntToStr(Size div 1048576) + 'MB'
+      else
+        Text := Gigabytes(Size, True);
+      Y := AddText(Form, '있는 곳: ' + DataDir + ' (' + Text + ')', ScaleX(20), Y + ScaleY(16));
+    end;
+    if Parts <> '' then
+      Y := AddText(Form, '어느 쪽을 골라도 ' + Parts, ScaleX(20), Y + ScaleY(8));
+
+    Go := TNewButton.Create(Form);
+    Go.Parent := Form;
+    Go.Caption := '제거(&R)';
+    Go.ModalResult := mrOk;
+    Go.Default := True;
+    Stop := TNewButton.Create(Form);
+    Stop.Parent := Form;
+    Stop.Caption := SetupMessage(msgButtonCancel);
+    Stop.ModalResult := mrCancel;
+    Stop.Cancel := True;
+    W := Form.CalculateButtonWidth([Go.Caption, Stop.Caption]);
+    Go.SetBounds(Form.ClientWidth - ScaleX(26) - 2 * W, Y + ScaleY(20), W, ScaleY(23));
+    Stop.SetBounds(Form.ClientWidth - ScaleX(20) - W, Go.Top, W, ScaleY(23));
+    Form.ClientHeight := Go.Top + Go.Height + ScaleY(14);
+    Form.ActiveControl := KeepChoice;
+    Form.FlipAndCenterIfNeeded(False, nil, False);
+    if Form.ShowModal <> mrOk then
+      Abort;
+    RemoveData := EraseChoice.Checked;
+    RemoveOld := RemoveData and (OldCheck <> nil) and OldCheck.Checked;
+  finally
+    OldCheck := nil;
+    Form.Free;
+  end;
+end;
+
+// 예전 이름으로 쓰던 것을 지운다. 옛 앱이 쓰고 있거나 연결이면 그대로 둔다.
+function RemoveOldSettings: Boolean;
+begin
+  Result := not IsLink(OldDataDir) and (WriteError(OldDataDir + '\app.lock') <> ERROR_SHARING_VIOLATION) and RemoveSettings(OldDataDir);
+end;
+
+// 제거를 마친 뒤, 사용자의 것이어서 남긴 파일이 있을 때만 어디에 있는지 알린다.
+procedure TellLeft;
+var
+  Folders: String;
+begin
+  if HasFiles(AppDir) and (Pos(#10 + AppDir + #13, ToldLeft + #13) = 0) then
+    Folders := #13#10 + AppDir;
+  if RemoveData and not IsLink(DataDir) and HasFiles(DataDir) and (Pos(#10 + DataDir + #13, ToldLeft + #13) = 0) then
+    Folders := Folders + #13#10 + DataDir;
+  if RemoveOld and not IsLink(OldDataDir) and HasFiles(OldDataDir) and (Pos(#10 + OldDataDir + #13, ToldLeft + #13) = 0) then
+    Folders := Folders + #13#10 + OldDataDir;
+  if Folders = '' then
+    Exit;
+  Log('남긴 파일이 있음:' + Folders);
+  if not UninstallSilent then
+    TaskDialogMsgBox('남겨 둔 파일이 있습니다', '직접 넣었거나 내용을 바꾼 파일은 지우지 않았습니다. 필요 없으면 아래 폴더를 열어 확인한 뒤 직접 지우세요.'#13#10 + Folders,
+      mbInformation, MB_OK, ['확인'], 0);
 end;
 
 const
@@ -2535,8 +2782,11 @@ begin
       Left := #13#10 + AppDir;
     if RemoveData and IsLink(DataDir) then
       TellLinkedSettings
-    else if RemoveData and not RemoveSettings then
+    else if RemoveData and not RemoveSettings(DataDir) then
       Left := Left + #13#10 + DataDir;
+    if RemoveOld and not RemoveOldSettings then     // 표: 예전 이름의 설정과 색인
+      Left := Left + #13#10 + OldDataDir;
+    ToldLeft := Left;
     if Left <> '' then
       Tell('지우지 못한 파일이 있습니다', '다른 프로그램이 쓰고 있거나 무엇인지 알 수 없는 파일이 남았습니다. ' +
         'Windows를 다시 시작한 뒤 아래 폴더를 열어 필요 없는 것을 직접 지우세요.'#13#10 + Left);
@@ -2550,6 +2800,7 @@ begin
     WaitOver;
     RemoveEmpty(AppDir + '\uninstall');
     RemoveEmpty(AppDir);
+    TellLeft;
   end;
 end;
 

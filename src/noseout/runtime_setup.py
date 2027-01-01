@@ -217,14 +217,14 @@ def ensure_for_frozen_app(home: Path, notify: Callable[[str], None] = show_error
         return
     except RuntimeMissing as error:
         reason = f"Microsoft Visual C++ runtime missing or older than 14.44: {error}"
-        text = ("NoseOut을 실행하려면 Microsoft Visual C++ 2015-2022 x64 재배포 가능 패키지(14.44 이상)가 필요합니다.\n\n"
+        text = ("NoseOut을 실행하려면 Microsoft Visual C++ v14 Redistributable (x64) 14.44 이상이 필요합니다.\n\n"
                 f"확인 결과: {error}\n\n"
-                f"Microsoft 공식 페이지에서 X64 버전을 설치한 뒤 다시 실행하세요.\n{REDIST_URL}\n\n"
+                f"Microsoft 안내 페이지에서 X64 파일을 받아 설치한 뒤 다시 실행하세요.\n{REDIST_URL}\n\n"
                 "지금 안내 페이지를 열까요?")
     except (SetupRejected, OSError) as error:
         reason = f"runtime setup failed: {error}"
         text = (f"NoseOut 실행 준비에 실패했습니다.\n\n{error}\n\n"
-                "폴더 전체를 다시 압축 해제하거나, Microsoft Visual C++ x64 런타임을 설치·복구한 뒤 다시 실행하세요.\n"
+                "폴더 전체를 다시 압축 해제하거나, Microsoft Visual C++ v14 Redistributable (x64)를 설치하거나 복구한 뒤 다시 실행하세요.\n"
                 f"{REDIST_URL}\n\n지금 안내 페이지를 열까요?")
     try:
         home.mkdir(parents=True, exist_ok=True)
