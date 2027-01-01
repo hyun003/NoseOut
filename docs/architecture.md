@@ -218,6 +218,9 @@ SearchWindow(app.py) ─► 결과 목록·격자(results.py) │ 미리보기(p
   GIL을 쥔 채 부르는데, 끝나는 소리 스레드는 Qt의 신호 연결 잠금을 쥔 채 GIL을 기다린다. 화면 스레드가 `stop()` 안에서 그 잠금을 기다리면
   둘 다 돌아오지 않아 앱 전체가 멈췄다(2027-01-01 스택으로 확인). `setSource`는 GIL을 놓는다. PySide 6.12.1은
   `stop()`에서도 놓는다(PYSIDE-3478). `tests/test_player_close.py`가 확인한다.
+- PySide는 형식과 그 열거형을 처음 쓸 때 만든다. 미리보기와 작은 그림의 스레드가 처음으로 함께 그림을 읽으면 둘이 같은 형식을 만들다가
+  앱이 통째로 죽을 수 있다(6.12.0, `QIODevice`와 `QImageIOHandler`). `loading.py`를 불러올 때 화면 스레드에서 미리 만들어 둔다.
+  `tests/test_preview.py`가 별도 프로세스로 확인한다.
 - 장면은 `QVideoWidget`이 아니라 `QVideoSink`로 받아 직접 그린다. `QVideoWidget`은 숨었다가 다시 보이면 Windows에서 검게 남았다.
   변환은 별도 스레드(`FrameReader`)에서 하고, 밀리면 가장 최근 장면만 바꾼다.
 - 색인의 장면 시각은 실제 그림보다 약 1.4초 이르다. 미리보기만 보정한다(`searcher.shown_at`). 색인 값과 외부 재생기로 여는 시각은 그대로다.

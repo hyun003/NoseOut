@@ -4,6 +4,7 @@ import math
 import os
 import struct
 import subprocess
+import sys
 import threading
 import wave
 from dataclasses import dataclass, field
@@ -374,6 +375,84 @@ def test_old_default_sizes_become_the_new_ones(window):
 
 
 # 읽기: 화면을 막지 않고, 마지막에 고른 것만
+
+
+FIRST_USE = """
+import sys, threading
+import PySide6.QtCore as core, PySide6.QtGui as gui
+from noseout import loading
+
+folder, size, answers = sys.argv[1], core.QSize(60, 60), []
+
+
+class Tool:                                    # ffmpeg 대신: 영상의 장면으로 그림 파일을 준다
+    def __init__(self, *_, **__):
+        self.process, self.stdout = self, open(folder + "/a.jpg", "rb")
+    def __enter__(self):
+        return self
+    def __exit__(self, *_):
+        self.stdout.close()
+    def finish(self):
+        pass
+
+
+class Frame:
+    def toImage(self):
+        return gui.QImage(200, 100, gui.QImage.Format.Format_RGB32)
+
+
+def read(*jobs):
+    loader = loading.Loader()
+    loader.ready.connect(lambda answer: answers.append((answer.job.what, answer.problem)), core.Qt.ConnectionType.DirectConnection)
+    for what, name in jobs:
+        loader.load(loading.Job(1, what, folder + "/" + name, size, words=["zebra"]))
+
+
+def frames():
+    reader = loading.FrameReader()
+    reader.ready.connect(lambda number, image: answers.append(("frame", image.isNull() or None)), core.Qt.ConnectionType.DirectConnection)
+    reader._next = (0, Frame(), size)
+    reader._read()
+
+
+def together(*work):
+    gate = threading.Barrier(len(work))
+    threads = [threading.Thread(target=lambda run=run: (gate.wait(), run())) for run in work]
+    [thread.start() for thread in threads]
+    [thread.join() for thread in threads]
+
+
+loading.media.find, loading.media._Tool = (lambda name: name), Tool
+"""
+EVERYTHING = ("picture", "a.jpg"), ("picture", "turned.jpg"), ("picture", "a.webp"), ("pdf", "a.pdf"), ("still", "a.jpg")
+
+
+def first_use(tmp_path, work: str) -> subprocess.CompletedProcess:
+    """형식을 아직 쓰지 않은 새 프로세스에서 돌린다. 죽는 것도 여기서는 결과다."""
+    image = Image.new("RGB", (300, 200), "red")
+    turned = Image.Exif()
+    turned[0x112] = 6
+    image.save(tmp_path / "a.jpg")
+    image.save(tmp_path / "turned.jpg", exif=turned)
+    image.save(tmp_path / "a.webp")
+    pdf(tmp_path / "a.pdf", ["zebra"])
+    return subprocess.run([sys.executable, "-c", FIRST_USE + work, str(tmp_path)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+                          env={**os.environ, "PYTHONPATH": str(Path(loading.__file__).parents[1]), "QT_QPA_PLATFORM": "offscreen", "PYTHONIOENCODING": "utf-8"})
+
+
+def test_two_threads_may_read_their_first_picture_together(tmp_path):
+    """PySide 6.12.0은 형식을 처음 쓸 때 만들고, 두 스레드가 함께 만들면 프로세스가 죽는다. 스레드를 자주 바꿔 매번 겹치게 한다."""
+    for _ in range(3):
+        run = first_use(tmp_path, f"sys.setswitchinterval(1e-6)\njobs = {EVERYTHING}\ntogether(lambda: read(*jobs), lambda: read(*jobs))\nprint(len(answers), [a for a in answers if a[1]])")
+        assert run.returncode == 0 and run.stdout.split() == [str(2 * len(EVERYTHING)), "[]"], f"{run.returncode & 0xFFFFFFFF:#x} {run.stdout} {run.stderr[-2000:]}"
+
+
+def test_reading_threads_find_every_qt_type_ready_made(tmp_path):
+    """미리보기 스레드에서 처음 만들어지는 형식이 있으면 loading.MADE_EARLY에 더한다."""
+    run = first_use(tmp_path, f"""before = [set(vars(module)) for module in (core, gui)]
+together(lambda: (read(*{EVERYTHING}), frames()))
+print(len(answers), [a for a in answers if a[1]], [sorted(set(vars(module)) - old) for module, old in zip((core, gui), before)])""")
+    assert run.stdout.strip() == f"{len(EVERYTHING) + 1} [] [[], []]", run.stdout + run.stderr[-2000:]
 
 
 def test_fast_moves_show_only_the_last_picture(window, tmp_path, monkeypatch):
