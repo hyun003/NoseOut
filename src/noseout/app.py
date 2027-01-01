@@ -2534,10 +2534,12 @@ def describe_changes(before: dict, after: dict) -> list[str]:
 
 
 def device_box() -> QComboBox:
-    """파일을 읽는 장치를 고르는 상자. 저절로 고르는 것이 기본이다."""
+    """파일을 읽는 장치를 고르는 상자. 저절로 고르는 것이 기본이다. `note`: 아래에 둘 설명."""
     box = QComboBox()
     for key, label in devices.MODES.items():
         box.addItem(label, key)
+    box.note = QLabel("'CPU만'은 그래픽카드를 쓰지 않는다는 뜻입니다. 파일을 읽는 데 더 오래 걸릴 수 있지만 찾는 결과는 같습니다.")
+    box.note.setWordWrap(True)
     return box
 
 
@@ -2596,6 +2598,7 @@ class SettingsDialog(QDialog):
         self.speech_missing = speech.missing        # App이 자기 것으로 바꾼다
         self.device_box = device_box()
         form.addRow("파일을 읽는 장치", self.device_box)
+        form.addRow("", self.device_box.note)
         hangul_note = QLabel(hangul.NOTICE)         # 한컴 공개 문서의 조건: 제품의 화면에도 적는다
         hangul_note.setWordWrap(True)
         form.addRow("한글 문서", hangul_note)

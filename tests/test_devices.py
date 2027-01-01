@@ -843,6 +843,8 @@ def test_settings_window(application):
     assert window.restore_defaults() and window.device_box.currentData() == "auto"
     assert f"파일을 읽는 장치: {devices.MODES['cpu']} → {devices.MODES['auto']}" in told[0]
     assert window.device_box.focusPolicy() & app.Qt.FocusPolicy.TabFocus
+    assert "그래픽카드를 쓰지 않는다" in window.device_box.note.text() and window.device_box.note.wordWrap()
+    assert window.device_box.note.parent() is window.device_box.parent()
 
 
 def test_app_tells_what_it_runs_on(pc, application):
