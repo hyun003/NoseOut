@@ -19,7 +19,7 @@ from typing import Callable
 import numpy as np
 import requests
 
-from . import media, prompts, rules, scope, search_text, speech
+from . import media, parts, prompts, rules, scope, search_text, speech
 from .engine import InputRejected
 from .extractors import ExtractError, Stopped
 from .indexer import priority
@@ -181,6 +181,8 @@ class Transcriber:
             return self._finish(file, "done", f"left out {file.skips} parts" if file.skips else None)
         except ExtractError as error:
             self.store.db.rollback()
+            if str(error).endswith(parts.NO_TOOL):       # 녹음 탓이 아니다: 실패로 적으면 FFmpeg를 다시 받아도 받아쓰지 않는다
+                raise speech.BadParts(str(error)) from error
             return self._finish(file, "failed", str(error)[:300])
         except (Stopped, requests.RequestException):     # RequestException은 OSError의 하위 클래스라 먼저 가린다
             raise

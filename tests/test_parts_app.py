@@ -3,6 +3,7 @@
 import os
 import re
 import sqlite3
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -209,10 +210,14 @@ def home(shop, tmp_path, monkeypatch):
     monkeypatch.delenv("DIGUPWIN_FFMPEG", raising=False)
     monkeypatch.setattr(app, "check_folder", lambda path: None)
     monkeypatch.setattr(services.SearchService, "start", lambda self: self.ready.emit("준비됨"))
-    read = []
+    read, turns = [], []
 
     def probe(path, should_stop=None):
-        media._tool("ffprobe")
+        turn = turns.pop(0) if turns else lambda: None      # 이 차례에 테스트가 시키는 일
+        try:
+            media._tool("ffprobe")
+        finally:
+            turn()
         read.append(Path(path).name)
         return 20.0, True, False
     monkeypatch.setattr(media, "probe", probe)
@@ -240,10 +245,21 @@ def home(shop, tmp_path, monkeypatch):
         applications.append(made)
         made.start()
         return made
-    start.read, start.folder, start.db = read, folder, base / "index.sqlite"
+    start.read, start.turns, start.folder, start.db = read, turns, folder, base / "index.sqlite"
     yield start
     for made in applications:
         made.quit()
+
+
+class Gate:
+    """한 차례를 붙잡아 둔다. 그 차례에 이르면 reached가 켜지고 open을 켤 때까지 기다린다."""
+
+    def __init__(self):
+        self.reached, self.open = threading.Event(), threading.Event()
+
+    def __call__(self):
+        self.reached.set()
+        self.open.wait(20)
 
 
 def rows(home):
@@ -303,6 +319,52 @@ def test_with_watching_off_the_user_is_told_how_to_start(home, shop):
     home.read.clear()
     index_now(application)                                         # 다시 눌러도 다시 읽지 않는다
     assert home.read == []
+
+
+@pytest.mark.parametrize("watch", [True, False])
+@pytest.mark.parametrize("held", [0, 1])
+def test_a_file_being_read_while_the_parts_arrive_is_not_left_out(home, shop, watch, held):
+    """FFmpeg가 없다고 안 바로 뒤, 그것을 색인에 적기 전에 받기가 끝난다. `held`: 몇 번째 파일에서 그랬는가."""
+    application, gate = home(watch=watch), Gate()
+    home.turns += [lambda: None] * held + [gate]
+    application.folders.start_button.click()
+    assert wait_for(gate.reached.is_set)
+    panel = application.preferences.parts
+    arrived = []
+    panel.ready.connect(arrived.append)                            # App이 먼저 듣고 이어서 할 일을 정한다
+    panel.start("media")
+    assert wait_for(lambda: arrived == ["media"])
+    gate.open.set()
+    assert wait_for(lambda: len(rows(home)) == 3 and {r[0] for r in rows(home).values()} == {"done"}), rows(home)
+    assert wait_for(lambda: not application.index_active and not len(application.watch.batcher))
+    assert sorted(home.read) == ["강의.m4a", "회의.mp3"]             # 한 번씩만 읽었다
+    assert not application.folders.parts_button.isVisibleTo(application.folders)
+
+
+def test_files_missed_by_an_earlier_index_are_read_in_the_one_that_is_running(home, shop):
+    """자동 반영을 끈 채 다시 색인하는 사이에 받았다. 이번에는 바뀌지 않아 읽지 않던 영상과 녹음도 그 색인이 끝나기 전에 읽는다."""
+    application, gate = home(watch=False), Gate()
+    index_now(application)
+    (home.folder / "새 녹음.m4a").write_bytes(b"new")
+    home.turns += [gate]
+    application.folders.start_button.click()
+    assert wait_for(gate.reached.is_set)
+    application.preferences.parts.start("media")
+    assert wait_for(lambda: not application.preferences.parts.busy)
+    gate.open.set()
+    assert wait_for(lambda: not application.index_active)
+    assert {r[0] for r in rows(home).values()} == {"done"} and sorted(home.read) == ["강의.m4a", "새 녹음.m4a", "회의.mp3"]
+
+
+def test_parts_that_do_not_work_are_not_tried_forever(home, shop, monkeypatch):
+    """받은 자리에 있지만 쓸 수 없다(다른 프로그램이 붙들고 있는 등): 한 색인에서 한 번만 더 해 본다."""
+    application, tried = home(watch=True), []
+    monkeypatch.setattr(media, "ready", lambda tool: tried.append(tool))
+    index_now(application)
+    tried.clear()
+    application.preferences.parts.start("media")
+    assert wait_for(lambda: tried and not application.index_active)
+    assert not wait_for(lambda: len(tried) > 4, 3) and len(tried) == 4
 
 
 def test_the_status_tab_points_to_the_button(home):

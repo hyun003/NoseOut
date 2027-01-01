@@ -1939,7 +1939,7 @@ class FoldersDialog(QWidget):
             self.state.setText(f"{done}/{total}  {Path(path).name}")
         if result.startswith(("failed", "retry")):
             self.log.appendPlainText(f"문제: {Path(path).name} — {said(result)}")
-            if said(result) != result:
+            if said(result) != result and not usable_ffmpeg():      # 그 사이에 받았으면 이 색인이 끝에서 다시 읽는다
                 self.parts_button.show()
 
     def indexing_status(self, message: str) -> None:
@@ -2456,6 +2456,7 @@ class App(QObject):
         # 받아쓰기: idle(할 일 없음) | running | paused | stopped(다음 색인 시작·앱 시작까지) | failed(위와 같음)
         self.speech_job = {"state": "idle", "progress": None, "error": ""}
         self.speech_active = False             # 색인 스레드에서 받아쓰는 중이거나 큐에 넣었다
+        self._parts_came = False               # 받아쓰기를 시작한 뒤에 부품을 받았다
         self.folders.changed.connect(self._save_folders)
         self.folders.exclusions_changed.connect(self._save_exclusions)
         self.index_active = False
@@ -3266,6 +3267,7 @@ class App(QObject):
         if note:
             self.preferences.parts.say(what, note)
         self.preferences._show_speech_state()
+        self._parts_came = True
         if self.speech_job["state"] == "failed":      # 없거나 틀린 부품 때문에 멈췄을 수 있다. 사용자가 멈춘 것은 그대로 둔다
             self.speech_job = {"state": "idle", "progress": None, "error": ""}
         self._start_speech()
@@ -3279,7 +3281,7 @@ class App(QObject):
                 or self.speech_job["state"] in ("paused", "stopped", "failed") or self.speech_missing():
             self._show_speech()
             return
-        self.speech_active = True
+        self.speech_active, self._parts_came = True, False
         self.indexing.prepare_transcripts()
         self.indexing.extra_files = list(self.settings.extra_files)
         self.run_transcripts.emit(list(self.settings.folders), list(self.settings.exclusions))
@@ -3299,13 +3301,14 @@ class App(QObject):
         if report is not None:       # 넣은 문장이 있을 수 있다
             self._speech_refresh.stop()
             self.search_refresh.emit()
-        if problem:
+        again = bool(problem) and self._parts_came      # 받기 전의 부품으로 시작했다가 안 된 것이다: 받은 것으로 다시 한다
+        if problem and not again:
             self.speech_job = {"state": "failed", "progress": None, "error": problem}
         elif self.speech_job["state"] == "running":
             self.speech_job = {"state": "idle", "progress": None, "error": ""}
         self.refresh_stats()
         self._show_speech()
-        if report is not None and report.stopped:
+        if again or report is not None and report.stopped:
             self._start_speech()     # 물러난 까닭이 그 사이 없어졌으면(껐다 켬, 이어하기) 바로 잇는다
 
     def _pause_speech(self) -> None:

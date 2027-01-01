@@ -1106,7 +1106,7 @@ class IndexService(QObject):
                             should_yield=self._speech_yield.is_set, progress=self.heard.emit, allowed=allowed).run()
         except speech.BadParts as error:
             log.warning("transcription parts were refused: %s", error)
-            problem = "받아쓰기 엔진이나 모델이 정해 둔 파일과 다릅니다. 설정 > 영상·녹음에서 다시 받으세요."
+            problem = "받아쓰기에 쓰는 부품이 없거나 정해 둔 파일과 다릅니다. 설정 > 영상·녹음에서 다시 받으세요."
         except (speech.SpeechError, transcripts.EngineTrouble) as error:
             log.warning("transcription stopped: %s", error)
             problem = "받아쓰기 엔진이 멈췄습니다. 다음에 앱을 켜거나 색인할 때 이어서 합니다."

@@ -355,26 +355,12 @@ class Indexer:
         report.estimated = sum(estimated_seconds(kind, sizes.get(id_, (0, 0))[0]) for id_, _, kind in todo)
         if on_plan:
             on_plan(report.planned, report.estimated)
-        for done, (file_id, path, kind) in enumerate(todo, 1):
-            if checkpoint:
-                checkpoint()  # 이전 파일 커밋 뒤, 다음 트랜잭션을 열기 전에 기다린다
-            if should_stop and should_stop():
-                report.stopped = True
-                break
-            if checkpoint:
-                try:
-                    self._refresh_before_step(file_id, path, kind)
-                except OSError as error:
-                    report.results[path] = f"retry later: {error}"
-                    continue
-            try:
-                report.results[path] = self._index(file_id, path, kind)
-            except extractors.Stopped:
-                report.stopped = True      # 읽다 만 파일은 되돌렸다: pending으로 남아 다음에 처음부터 읽는다
-                break
-            self.store.commit()
-            if progress:
-                progress(done, len(todo), path, report.results[path])
+        report.stopped = self._read_files(todo, report.results, progress, should_stop, checkpoint)
+        if not report.stopped and (again := self._retry_without_tool(seen)):
+            # 읽는 사이에 FFmpeg를 받았다: 그 전에 차례가 지나간 영상과 녹음을 지금 읽는다. 받기가 이 확인보다 뒤에 끝나면 이 파일들은
+            # 이미 색인에 적혀 있어 App._part_ready가 찾는다. 그래서 언제 끝나든 빠지지 않는다.
+            report.stopped = self._read_files([row for row in self.store.pending() if row[0] in again], report.results,
+                                              progress, should_stop, checkpoint)
         if finish_long and not report.stopped:
             results = self.finish_long_files(seen, progress=progress, should_stop=should_stop, checkpoint=checkpoint)
             report.stopped = bool(should_stop and should_stop() and self.store.partial())
@@ -383,11 +369,38 @@ class Indexer:
         report.seconds = time.perf_counter() - started
         return report
 
-    def _retry_without_tool(self, seen: set[str]) -> None:
+    def _read_files(self, files: list[tuple[int, str, str]], results: dict[str, str],
+                    progress: Callable[[int, int, str, str], None] | None, should_stop: Callable[[], bool] | None,
+                    checkpoint: Callable[[], None] | None) -> bool:
+        """파일을 차례로 읽는다. 중지해서 남겼으면 True."""
+        for done, (file_id, path, kind) in enumerate(files, 1):
+            if checkpoint:
+                checkpoint()  # 이전 파일 커밋 뒤, 다음 트랜잭션을 열기 전에 기다린다
+            if should_stop and should_stop():
+                return True
+            if checkpoint:
+                try:
+                    self._refresh_before_step(file_id, path, kind)
+                except OSError as error:
+                    results[path] = f"retry later: {error}"
+                    continue
+            try:
+                results[path] = self._index(file_id, path, kind)
+            except extractors.Stopped:
+                return True            # 읽다 만 파일은 되돌렸다: pending으로 남아 다음에 처음부터 읽는다
+            self.store.commit()
+            if progress:
+                progress(done, len(files), path, results[path])
+        return False
+
+    def _retry_without_tool(self, seen: set[str]) -> set[int]:
         """FFmpeg가 없어 읽지 못했던 영상과 녹음 가운데 이번에 찾은 것만 다시 읽게 한다. 이미 분석한 파일은 그대로다."""
-        if media.find("ffmpeg") and media.find("ffprobe"):
-            self.store.db.executemany("UPDATE files SET state = 'pending' WHERE id = ?", [
-                (file_id,) for file_id, path in unread_without_tool(self.store.db) if os.path.normcase(path) in seen])
+        if not (media.find("ffmpeg") and media.find("ffprobe")):
+            return set()
+        again = {file_id for file_id, path in unread_without_tool(self.store.db) if os.path.normcase(path) in seen}
+        self.store.db.executemany("UPDATE files SET state = 'pending' WHERE id = ?", [(file_id,) for file_id in again])
+        self.store.commit()
+        return again
 
     def finish_long_files(self, scope: set[str] | None = None,
                           progress: Callable[[int, int, str, str], None] | None = None,
