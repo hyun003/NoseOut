@@ -792,25 +792,27 @@ class WatchService(QObject):
 
     def _update_state(self) -> None:
         if not self.enabled:
-            text = "자동 반영 꺼짐"
+            text = "꺼져 있습니다"
         elif not self.roots:
-            text = "자동 반영: 이름 범위는 변경 기록(USN)으로 반영 중" if self.usn_roots                 else "자동 반영: 감시할 폴더가 없습니다"
+            text = "파일 이름은 변경 기록으로 맞추고 있습니다" if self.usn_roots \
+                else "고른 폴더가 없습니다"
         elif self.errors:
             folder = next(iter(self.errors))
             name = Path(folder).name or folder
-            text = f"폴더를 열 수 없어 다시 열리기를 기다립니다: {name} (기존 색인은 그대로 둡니다)"
+            text = f"폴더를 열 수 없어 다시 열리기를 기다립니다: {name} (읽은 내용은 그대로 둡니다)"
         elif self.held:
-            text = "자동 반영 멈춤 — '색인 시작'을 누르면 놓친 변경까지 확인하고 다시 감시합니다"
+            text = "멈췄습니다. '읽기 시작'을 누르면 그동안 바뀐 것까지 읽습니다"
         elif self.batcher.waiting_retries():
             text = f"사용 중인 파일 {self.batcher.waiting_retries()}개를 잠시 뒤 다시 읽습니다"
         elif self.running_job:
-            text = "자동 반영: 바뀐 파일을 색인하는 중…"
+            text = "바뀐 파일을 읽는 중입니다"
         elif len(self.batcher):
-            text = f"자동 반영: 변경 {len(self.batcher)}건 대기 중" + (" (색인이 끝나면 반영)" if self.busy() else "")
+            text = f"바뀐 것 {len(self.batcher)}건이 차례를 기다립니다" + (" (지금 읽는 것이 끝나면 읽습니다)" if self.busy() else "")
         elif self.batcher.given_up:
-            text = f"감시 중 · 읽지 못한 파일 {len(self.batcher.given_up)}개는 다음 색인 때 다시 확인합니다"
+            text = f"감시 중 · 읽지 못한 파일 {len(self.batcher.given_up)}개는 다음에 다시 읽습니다"
         else:
-            text = f"감시 중: 폴더 {len(self.roots)}개" + (f" · 이름 범위 {len(self.name_roots)}개" if self.name_roots else "")                 + (" · 이름은 변경 기록(USN)으로" if self.usn_roots else "")
+            text = f"감시 중: 폴더 {len(self.roots)}개" + (f" · 이름 범위 {len(self.name_roots)}개" if self.name_roots else "") \
+                + (" · 파일 이름은 변경 기록으로" if self.usn_roots else "")
         if text != self.state:
             self.state = text
             self.state_changed.emit(text)

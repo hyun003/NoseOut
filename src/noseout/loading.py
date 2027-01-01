@@ -12,7 +12,7 @@ from typing import Callable
 from PySide6.QtCore import QByteArray, QIODevice, QObject, QRect, QRectF, QSize, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QGradient, QImage, QImageIOHandler, QImageReader, QPainter
 
-from . import extractors, media, rules, scope, stats, transcripts
+from . import extractors, look, media, rules, scope, stats, transcripts
 
 log = logging.getLogger("noseout")
 
@@ -154,7 +154,7 @@ class Job:
     page: int = 1
     second: float = 0.0
     words: list[str] = field(default_factory=list)
-    found: str = "#F4CE14"
+    found: str = look.LIGHT.found
     key: object = None          # 부른 쪽이 돌려받는 표시
     index: object = None        # 받아쓴 문장과 읽지 못한 까닭이 든 색인
 

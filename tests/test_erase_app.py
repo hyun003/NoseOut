@@ -42,6 +42,11 @@ class Slow(Embedder):
         self.closed = True
 
 
+class Search(Slow):
+    """찾기와 예시 확인(examples.py)의 엔진은 늘 바로 답한다: 파일을 읽는 엔진만 붙든다."""
+    hold = None
+
+
 class Home:
     def __init__(self, qt_app, tmp_path):
         self.qt, self.base, self.root = qt_app, tmp_path / "home", tmp_path / "files"
@@ -84,7 +89,7 @@ class Home:
 
 @pytest.fixture
 def home(qt, tmp_path, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(services.engine, "Embedder", Slow)
+    monkeypatch.setattr(services.engine, "Embedder", Search)
     monkeypatch.setattr(ocr, "text_of_image", lambda file: "")
     monkeypatch.setattr(services, "REST_MS", 200)
     monkeypatch.setattr(app, "TIDY_MS", 300)

@@ -224,6 +224,7 @@ class SyncReport:
     stopped: bool = False                                     # should_stop으로 중간에 멈춤 (남은 파일은 pending)
     planned: int = 0                                          # 이번에 읽을 파일 수
     estimated: float = 0.0                                    # 그 추정 분석 시간(초)
+    plan: list[tuple[str, str, int]] = field(default_factory=list)   # 이번에 읽을 파일 모두: (경로, 종류, 크기)
     left: list[retries.Left] = field(default_factory=list)    # 마쳤는데도 다 읽지 못한 파일 (중지했으면 세지 않는다)
 
 
@@ -339,7 +340,8 @@ class Indexer:
                    progress: Callable[[int, int, str, str], None] | None = None,
                    should_stop: Callable[[], bool] | None = None,
                    checkpoint: Callable[[], None] | None = None,
-                   exclusions: list[str | Path] | None = None) -> SyncReport:
+                   exclusions: list[str | Path] | None = None,
+                   on_plan: Callable[[int, float], None] | None = None) -> SyncReport:
         """감시가 알려 준 경로(파일·폴더)만 sync와 같은 규칙으로 맞춘다(6단계). 새 파일·바뀐 파일은 다시 읽고, 없어진
         경로의 색인만 지운다. 열 수 없는 경로·고른 폴더는 지우지 않는다(crawler.crawl_targets)."""
         started = time.perf_counter()
@@ -353,7 +355,7 @@ class Indexer:
             exact = self.store.file_at(path)
             if exact:
                 known[os.path.normcase(exact[0])] = (*exact[1], exact[0])
-        return self._apply(found, known, exclusions, started, True, progress, should_stop, checkpoint)
+        return self._apply(found, known, exclusions, started, True, progress, should_stop, checkpoint, on_plan)
 
     def _apply(self, found: crawler.CrawlResult, known: dict[str, tuple],
                exclusions: list[str | Path], started: float, finish_long: bool,
@@ -403,11 +405,21 @@ class Indexer:
         planned = todo + [row for place, row in waiting if place.turn == retries.LAST]
         report.planned = len(planned)
         report.estimated = sum(estimated_seconds(kind, size) for _, _, kind, size, _ in planned)
+        report.plan = [(path, kind, size) for _, (_, path, kind, size, *_) in waiting]
         if on_plan:
             on_plan(report.planned, report.estimated)
+
+        def came() -> list[tuple]:
+            """읽는 사이에 FFmpeg를 받았다. 더 읽을 것이 생겼으므로 계획도 다시 알린다."""
+            again = self._tools_came(seen)
+            if again and on_plan:
+                report.plan += [(path, kind, size) for _, path, kind, size, *_ in again]
+                on_plan(report.planned, report.estimated)
+            return again
+
         options = (report.results, progress, should_stop, checkpoint)
         report.stopped = (self._read_files(todo, *options)
-                          or self._read_files(self._tools_came(seen), *options)      # 읽는 사이에 FFmpeg를 받았다
+                          or self._read_files(came(), *options)
                           or finish_long and self._read_files(self._long(seen), *options, to_end=True))
         if self._shared is None:
             read_last(self.job, progress, should_stop, checkpoint, finish_long)
@@ -523,7 +535,7 @@ class Indexer:
         처음부터 되풀이하게 된다. 다음 색인이 새 파일로 읽는다."""
         now = original.look(path)
         if (now.size, now.mtime, now.inode) != self.store.db.execute("SELECT size, mtime, inode FROM files WHERE id = ?", (file_id,)).fetchone():
-            raise original.Changed("색인하는 사이 파일이 바뀌었습니다")
+            raise original.Changed("읽는 사이 파일이 바뀌었습니다")
         return now
 
     def _next_step(self, file_id: int, kind: str) -> tuple[int, int] | None:
@@ -704,6 +716,8 @@ class Indexer:
                 # 엔진과 색인 DB의 문제는 여기서 파일 탓으로 적지 않는다: 되돌리고 _index에 맡긴다. 파일은 pending(긴 파일은 partial)으로
                 # 남아 있다. (RequestException은 OSError의 하위 클래스라 아래 OSError보다 먼저 가려야 한다)
                 raise
+            if isinstance(error, extractors.ExtractError) and str(error).endswith(parts.BUSY_TOOL):
+                return f"retry later: {error}"     # 파일 탓이 아니고 곧 풀린다: 잠긴 파일처럼 다시 읽는다
             if isinstance(error, extractors.ExtractError):
                 left_out = isinstance(error, extractors.LeftOut) or str(error).startswith("small image")
                 return self._give_up(file_id, step, str(error), "skipped" if left_out else "failed")

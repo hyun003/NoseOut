@@ -7,9 +7,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 from PySide6.QtCore import QPoint, QPointF, QRect, Qt  # noqa: E402
 from PySide6.QtGui import QWheelEvent  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel, QScrollArea  # noqa: E402
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel  # noqa: E402
 
-from noseout import app, prefs  # noqa: E402
+from noseout import app, controls, firstrun, look, prefs  # noqa: E402
 from test_ui import qt  # noqa: E402,F401
 
 # 1920×1080의 150%와 200%, 1366×768의 125%, 아주 낮은 화면, 넓은 화면 (작업 표시줄 제외, 논리 픽셀)
@@ -24,7 +24,7 @@ def area(request, monkeypatch) -> QRect:
         def availableGeometry(self):
             return area
 
-    for window in (app.SettingsDialog, app.SetupDialog):
+    for window in (app.SettingsDialog, firstrun.SetupDialog, app.LicenseDialog):
         monkeypatch.setattr(window, "screen", lambda self: Screen(), raising=False)
     return area
 
@@ -41,42 +41,58 @@ def check(window, area: QRect, buttons) -> None:
         assert button.isVisible() and inside.contains(QRect(button.mapTo(window, QPoint(0, 0)), button.size()))
 
 
+def close(dialog) -> None:
+    dialog.close()
+    if isinstance(dialog, app.SettingsDialog):
+        dialog.parts.close_down()
+
+
 def settings_dialog():
     folders = app.FoldersDialog([])
     return folders, app.SettingsDialog(folders, app.Settings, lambda values: None,
                                        prefs.Startup(prefs.MemoryRun(), exe=""))
 
 
-def test_settings_fit_and_keep_their_buttons(qt, area):  # noqa: F811
+def uncut(window) -> None:
+    """줄여 넣느라 안내와 단추의 글이 잘리지 않는다."""
+    for label in window.findChildren(QLabel):
+        if label.isVisible() and label.wordWrap() and label.text():
+            assert label.height() >= label.heightForWidth(label.width()), label.text()[:30]
+    for button in window.findChildren(QAbstractButton):
+        if button.isVisible():
+            assert button.width() >= button.minimumSizeHint().width() and button.height() >= button.minimumSizeHint().height(), button.text()
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.5, 2.25])
+def test_settings_fit_and_keep_their_buttons(qt, area, scale, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(look, "_scale", scale)
     folders, dialog = settings_dialog()
+    for i in range(20):                                          # 폴더 스무 개, 긴 이름
+        folders.included.list.add(f"D:\\{'긴 폴더 이름 ' * 8}{i}")
     dialog.show()
     try:
         for tab in dialog.TABS:
             dialog.show_tab(tab)
-            for inner in range(folders.tabs.count() if tab == "scope" else 1):
-                folders.tabs.setCurrentIndex(inner)
-                settle(qt)
-                check(dialog, area, (dialog.ok_button, dialog.cancel_button, dialog.apply_button))
-                for label in dialog.findChildren(QLabel):        # 줄여 넣느라 안내가 잘리지 않는다
-                    if label.isVisible() and label.wordWrap() and label.text():
-                        assert label.height() >= label.heightForWidth(label.width()), label.text()[:30]
-        # 아래쪽에 있는 것도 스크롤해서 닿는다
-        dialog.show_tab("scope")
-        settle(qt)
-        scroll = folders.findChild(QScrollArea)
-        scroll.ensureWidgetVisible(folders.log)
-        settle(qt)
-        view = QRect(QPoint(0, 0), scroll.viewport().size())
-        assert view.intersects(QRect(folders.log.mapTo(scroll.viewport(), QPoint(0, 0)), folders.log.size()))
-        if area.height() > 1100:
-            assert scroll.verticalScrollBar().maximum() == 0     # 넓은 화면에서는 전처럼 한눈에 보인다
+            for fold in dialog.pages.currentWidget().findChildren(controls.Fold):
+                fold.unfold()
+            settle(qt)
+            check(dialog, area, (dialog.close_button,))
+            uncut(dialog)
+            page = dialog.pages.currentWidget()
+            assert page.horizontalScrollBar().maximum() == 0     # 옆으로 밀지 않아도 된다
+            last = page.widget().findChildren(QAbstractButton)[-1]
+            page.ensureWidgetVisible(last)                       # 아래쪽에 있는 것도 스크롤해서 닿는다
+            settle(qt)
+            view = QRect(QPoint(0, 0), page.viewport().size())
+            assert view.intersects(QRect(last.mapTo(page.viewport(), QPoint(0, 0)), last.size()))
     finally:
-        dialog.close()
-        dialog.parts.close_down()      # '영상·녹음' 탭을 열면 켜지는 스레드. 앱에서는 App.quit이 끈다
+        close(dialog)
 
 
-def test_first_setup_fits_with_many_folders(qt, area, tmp_path):  # noqa: F811
-    dialog = app.SetupDialog([(f"폴더 {i}", f"D:\\{i}") for i in range(12)], "C:\\")
+@pytest.mark.parametrize("scale", [1.0, 1.5, 2.25])
+def test_first_setup_fits_with_many_folders(qt, area, tmp_path, scale, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(look, "_scale", scale)
+    dialog = firstrun.SetupDialog([(f"폴더 {i}", f"D:\\{i}") for i in range(17)], "C:\\", lambda *a: None, lambda path: None)
     dialog.show()
     try:
         long = tmp_path / ("긴 이름 " * 20).strip()
@@ -87,21 +103,22 @@ def test_first_setup_fits_with_many_folders(qt, area, tmp_path):  # noqa: F811
         assert dialog.add_folder(str(long))
         settle(qt)
         check(dialog, area, (dialog.ok_button, dialog.later_button))
-        assert dialog.chosen()[-1] == str(long) and len(dialog.chosen()) == 15
-        assert [dialog.choices.itemAt(1 + i).widget() for i in range(15)] == [box for box, _ in dialog.boxes]
+        uncut(dialog)
+        assert dialog.chosen()[-1] == str(long) and len(dialog.chosen()) == 3 and len(dialog.rows) == 20
+        assert all(row.width() <= dialog.width() for row in dialog.rows)
     finally:
-        dialog.close()
+        close(dialog)
 
 
 def test_scrolling_over_a_choice_does_not_change_it(qt):  # noqa: F811
     folders, dialog = settings_dialog()
     changed = []
     folders.name_method_changed.connect(changed.append)
-    dialog.resize(820, 400)
+    dialog.resize(700, 400)
     dialog.show()
     try:
         dialog.show_tab("scope")
-        folders.tabs.setCurrentIndex(3)
+        folders.fold.unfold()
         settle(qt)
         box = folders.method_box
         at = QPointF(box.rect().center())
@@ -112,4 +129,4 @@ def test_scrolling_over_a_choice_does_not_change_it(qt):  # noqa: F811
         assert box.currentIndex() == 0 and changed == []
         assert not event.isAccepted()                            # 스크롤이 이어 받는다
     finally:
-        dialog.close()
+        close(dialog)
