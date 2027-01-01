@@ -366,7 +366,7 @@ def test_window_opens_code_hits_at_the_line(qt, monkeypatch):
     hit.loc, hit.focus = 5.0, 6
     hit.context = [(5, ""), (6, "def retry_with_backoff(operation):")]
     hit.body = "\ndef retry_with_backoff(operation):\n    pass"
-    window.box.setText("code: retry")
+    window.box.setText("code: retry_with_backoff")
     window.show_results(window.request, "code: retry_with_backoff", [hit])
     assert window.status.text() == "코드 결과 1개"
     row = window.items[0].data(ROW)

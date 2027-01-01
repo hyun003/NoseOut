@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPl
 
 from . import look, stats
 from .loading import Answer, FrameReader, Job, Loader
-from .results import clock, find_words, paint_strip, spans
+from .results import clock, find_words, held_enter, paint_strip, spans
 from .searcher import Moment, look_at, shown_at
 from .sentences import SentenceList, utf16
 
@@ -808,6 +808,8 @@ class Preview(QWidget):
     # 키보드
 
     def keyPressEvent(self, event):  # noqa: N802
+        if held_enter(event):
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and event.modifiers() in (
                 Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier):
             self.open_requested.emit()
