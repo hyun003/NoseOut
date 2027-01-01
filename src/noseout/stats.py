@@ -16,6 +16,8 @@ from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
+from . import parts
+
 FAILURE_LIMIT = 200
 
 
@@ -104,14 +106,22 @@ def _speech(db: sqlite3.Connection, roots: list[str], exclusions: list[str], ext
     return transcripts.counts(SimpleNamespace(db=db, has_transcripts=lambda: found is not None), allowed)
 
 
+def _left(db: sqlite3.Connection, roots: list[str], exclusions: list[str], extra: list[str]) -> list:
+    """다 읽지 못하고 남은 파일. 색인 작업이 끝나며 알리는 것과 같은 함수로 센다."""
+    from . import indexer, retries
+
+    return retries.left(SimpleNamespace(db=db), indexer.Chosen(roots, exclusions, extra).allows)
+
+
 def _ai(path: Path, roots: list[str], exclusions: list[str], extra: list[str], failures: bool) -> dict:
-    out = {"exists": path.exists(), "done": 0, "partial": 0, "pending": 0, "failed": 0, "skipped": 0,
+    """`left`: 다 읽지 못하고 남은 파일(retries.Left). 세지 못했으면 None."""
+    out = {"exists": path.exists(), "done": 0, "partial": 0, "pending": 0, "failed": 0, "skipped": 0, "left": [],
            "last": None, "unchecked_roots": 0, "failures": [], "speech": {"done": 0, "waiting": 0, "failed": 0}}
     if not out["exists"]:
         out["unchecked_roots"] = len(roots)
         return out
     if not _wal_ready(path):
-        out["busy"] = True
+        out.update(busy=True, left=None)
         return out
     extra_keys = {_key(f) for f in extra}
     root_keys = [_key(r) for r in roots]
@@ -121,6 +131,7 @@ def _ai(path: Path, roots: list[str], exclusions: list[str], extra: list[str], f
         try:
             rows = db.execute("SELECT path, state, detail, indexed_at FROM files").fetchall()
             out["speech"] = _speech(db, root_keys, excluded_keys, extra_keys)
+            out["left"] = _left(db, roots, exclusions, extra)
         except sqlite3.OperationalError as error:
             if "no such table" in str(error):
                 out["exists"] = False
@@ -144,20 +155,49 @@ def _ai(path: Path, roots: list[str], exclusions: list[str], extra: list[str], f
     return out
 
 
+def unread_media(index: Path) -> list[str]:
+    """FFmpeg가 없어 읽지 못한 영상과 녹음의 경로. 다 받은 뒤 이어서 분석할 것을 고를 때 쓴다."""
+    from . import indexer
+
+    if not _wal_ready(index):
+        return []
+    try:
+        with closing(_connect(index)) as db:
+            return [path for _, path in indexer.unread_without_tool(db)]
+    except sqlite3.Error:
+        return []
+
+
+def _missed(index: Path, paths: list[str]) -> dict:
+    """FFmpeg가 없어 빠졌던 영상·녹음이 어떻게 됐는가. 그 사이 색인에서 없어진 파일은 세지 않는다."""
+    out = {"done": 0, "failed": 0, "left": 0}
+    if paths and _wal_ready(index):
+        with closing(_connect(index)) as db:
+            for path in paths:
+                if row := db.execute("SELECT state, detail FROM files WHERE path = ?", (path,)).fetchone():
+                    left = row[0] in ("pending", "partial") or (row[1] or "").endswith(parts.NEEDED)
+                    out["left" if left else "failed" if row[0] == "failed" else "done"] += 1
+    return out
+
+
 def collect(base: Path, folders: list[str], code_folders: list[str], extra_files: list[str],
-            exclusions: list[str], failures: bool = True) -> dict:
-    """설정 폴더(base)의 index.sqlite·code.sqlite·names.sqlite를 읽기만 해서 센다. 읽지 못한 색인은 그 칸에 'error'."""
+            exclusions: list[str], failures: bool = True, missed: list[str] | None = None) -> dict:
+    """설정 폴더(base)의 index.sqlite·code.sqlite·names.sqlite를 읽기만 해서 센다. 읽지 못한 색인은 그 칸에 'error'.
+    `missed`: 부품을 받은 뒤 이어서 분석하는 파일들. 어디까지 됐는지 센다."""
     started = time.perf_counter()
     base = Path(base)
     out: dict = {}
     for key, work in (("names", lambda: _names(base / "names.sqlite")),
                       ("ai", lambda: _ai(base / "index.sqlite", list(folders), list(exclusions), list(extra_files),
                                          failures)),
-                      ("code", lambda: _ai(base / "code.sqlite", list(code_folders), list(exclusions), [], False))):
+                      ("code", lambda: _ai(base / "code.sqlite", list(code_folders), list(exclusions), [], False)),
+                      ("missed", lambda: _missed(base / "index.sqlite", missed or []))):
         try:
             out[key] = work()
         except sqlite3.Error as error:
             out[key] = {"exists": True, "error": str(error)}
+    left = [out[key].get("left") for key in ("ai", "code")]
+    out["left"] = None if None in left else left[0] + left[1]        # 일반 색인과 코드 색인을 합쳐
     logs = sum(_size(p) for p in base.glob("app.log*")) if base.exists() else 0
     out["storage"] = {"index": _size(base / "index.sqlite"), "code": _size(base / "code.sqlite"),
                       "names": _size(base / "names.sqlite"), "logs": logs}

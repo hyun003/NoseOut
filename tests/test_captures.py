@@ -259,6 +259,26 @@ def test_a_wide_plain_area_in_another_color_is_only_alike(one, other):
             assert matching.closest([apart, own]) is own
 
 
+def lined(color: str, width: int = 12) -> Image.Image:
+    """회색 바탕(76)의 꺾은선 그래프. 빨강과 초록 선은 바탕과 밝기가 같아 회색으로 보면 보이지 않는다."""
+    image = board("#4C4C4C")
+    heights = np.random.default_rng(5).integers(130, 620, 7).tolist()
+    ImageDraw.Draw(image).line([(650 + 80 * n, height) for n, height in enumerate(heights)], color, width, "curve")
+    return image
+
+
+@pytest.mark.parametrize("width", [4, 6, 12, 22])
+def test_a_line_as_bright_as_its_ground_in_another_color_is_only_alike(width):
+    """QA에서 나온 것: 맞는 칸을 회색의 무늬로만 골라, 바탕과 밝기가 같은 선이 빨강에서 초록으로 바뀌어도 원본이라고 했다."""
+    red, green = lined(RED, width), lined(GREEN, width)
+    for capture, source in ((red, green), (green, red)):
+        for change in (lambda image: image, lambda image: ImageEnhance.Brightness(image).enhance(.6), lambda image: jpeg(image.resize((800, 450)), 50)):
+            shot = matching.Capture(change(capture))
+            own, apart = (shot.compare(matching.Picture.of(image))[0] for image in (capture, source))
+            assert own.sure and apart.score >= captures.SURE and apart.sure is False
+            assert matching.closest([apart, own]) is own
+
+
 def covered(image: Image.Image, *boxes, color=(20, 20, 20), strength=.8) -> Image.Image:
     layer = Image.new("L", image.size)
     for box in boxes:
@@ -281,14 +301,15 @@ def covered(image: Image.Image, *boxes, color=(20, 20, 20), strength=.8) -> Imag
     lambda image: Image.blend(image, Image.new("RGB", image.size, "white"), .25),
     lambda image: jpeg(ImageEnhance.Brightness(image.resize((700, 394))).enhance(.7), 50)],
     ids=["재생 단추", "자막", "재생 막대", "덮은 흰 창", "덮은 파란 창", "일부만", "밝게", "진한 감마", "옅은 감마", "따뜻하게", "차갑게", "옅게", "작고 어둡고 압축"])
-@pytest.mark.parametrize("original", [board(RED), board(GREEN), board("#F8BBBB", "#C9C9C9")], ids=["빨강", "초록", "옅은 색"])
+@pytest.mark.parametrize("original", [board(RED), board(GREEN), board("#F8BBBB", "#C9C9C9"), lined(RED)], ids=["빨강", "초록", "옅은 색", "빨간 선"])
 def test_a_covered_or_brighter_wide_area_is_still_the_same_picture(original, change):
     match = compare(change(original), original)
     assert match.sure is True
 
 
-def test_the_board_in_the_right_color_comes_first_and_its_time_starts_where_the_color_changes(shelf):
-    red, green, blue = board(RED), board(GREEN), board("#1565C0")
+@pytest.mark.parametrize("painted", [board, lined], ids=["넓은 면", "선"])
+def test_the_picture_in_the_right_color_comes_first_and_its_time_starts_where_the_color_changes(shelf, painted):
+    red, green, blue = painted(RED), painted(GREEN), painted("#1565C0")
     pages = [slide(1), red, green]
     pages[0].save(shelf.folder / "board.pdf", "PDF", save_all=True, append_images=pages[1:])
     file = shelf.add("board.pdf", "pdf", {"pages": 3})
@@ -312,6 +333,19 @@ def test_the_board_in_the_right_color_comes_first_and_its_time_starts_where_the_
     hits = shelf.find(blue).ordered()
     assert hits and not any(hit.sure for hit in hits)
     assert all("비슷한" in app.captured_place(hit) for hit in hits)
+
+
+@pytest.mark.parametrize("order", ["빨강 문서 초록", "문서 빨강 초록", "빨강 초록 문서"])
+@pytest.mark.parametrize("sure", [True, False])
+def test_the_nearer_color_comes_first_whatever_lies_between(shelf, order, sure):
+    """QA에서 나온 것: 모양이 거의 같은 사진 둘 사이에 PDF가 끼면 색이 먼 사진이 먼저 나왔다."""
+    finder = captures.Finder(shelf.store, slide(1), lambda: "", lambda: None)
+    near = {"빨강": .9547, "문서": .9756, "초록": .9763}            # 회색 바탕의 12px 선 그래프를 초록 캡처로 찾을 때 잰 값
+    for place, name in enumerate(order.split()):
+        kind, segment, page = ("pdf", "page", 2.0) if name == "문서" else ("image", "image", None)
+        finder.hits.append(Hit(name, kind, .9823 - place / 20000, None, None, None, segment, 0, page, None, {}, sure=sure))
+        finder.near[name] = near[name]
+    assert [hit.path for hit in finder.ordered()] == ["초록", "문서", "빨강"]
 
 
 def test_a_heavily_covered_capture_still_picks_the_page_in_its_color():
@@ -816,6 +850,12 @@ def test_alike_and_missing_results_are_said(window):
     assert window.status.text().startswith("비슷한 것 2개를 찾았습니다.")
     window.show_capture_results(window.request, [], "FFmpeg가 없어 영상은 찾지 못했습니다.", True)
     assert window.status.text() == "이 캡처와 같은 장면이나 쪽을 찾지 못했습니다. FFmpeg가 없어 영상은 찾지 못했습니다."
+    asked = []
+    window.open_parts.connect(lambda: asked.append(True))
+    assert window.parts_button.isVisibleTo(window)            # 안내 옆에서 바로 받으러 간다
+    window.parts_button.click()
+    window.show_capture_results(window.request, [], "", True)
+    assert asked == [True] and not window.parts_button.isVisibleTo(window)
 
 
 def test_an_unreadable_picture_is_said_and_dropped(window):

@@ -4,21 +4,26 @@
    읽다가 앱이 두 번 죽은 파일만 한 달을 쉰다. 이전 버전이 남긴 표시도, 모르는 표시도 같다.
 2. 이미 끝난 파일은 다시 분석하지 않는다.
 3. 엔진을 띄우는 횟수는 파일과 폴더가 몇 개든 작업 하나에 정해진 만큼이다.
-4. 작업을 마치고 알리는 '남은 파일'은 실제로 남은 파일이다.
-5. 멈추거나 끄기 시작한 뒤에는 새 요청을 보내지 않는다 (나눈 요청 사이는 test_retry_rules.py)."""
+4. 작업을 마치고 알리는 '남은 파일'은 실제로 남은 파일이다 (화면의 모든 안내가 같은 수이고 제때 없어지는지는 test_leftover_notices.py).
+5. 멈추거나 끄기 시작한 뒤에는 새 요청을 보내지 않는다 (나눈 요청 사이는 test_retry_rules.py, 앱을 끄는 길은 test_quit.py).
+6. 끊긴 파일은 어떤 표시를 가졌든, 엔진을 끊는 파일이 함께 몇 개 기다리든, 색인을 정해진 횟수만 되풀이하면 차례가 온다.
+7. 읽다가 앱이 죽었던 파일을 다시 읽어 앱이 또 죽기 전에, 읽을 수 있는 다른 파일을 모두 읽는다."""
 
 import itertools
 import json
 import logging
 import os
+import random
 import time
 from collections import namedtuple
 from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from noseout import extractors, indexer, original, reading, retries, rules, services
+from noseout.extractors import name_of
 from noseout.store import IndexStore
 from test_code_search import git
 from test_engine_loss import Lab
@@ -389,6 +394,229 @@ def test_normal_files_are_not_starved_by_bad_ones(tmp_path, clock, auto):
         world.work(auto, kills=lambda name: name.startswith("bad"))
         clock[0] += DAY + 60
     assert all(whole(row) for path, row in world.get().items() if "good" in path)
+
+
+# 표시가 다른 파일 여럿이 함께 기다릴 때. 기대값은 제품의 규칙에서 가져오지 않고, 파일마다 정해 둔 정체(good: 정상, bad: 엔진을 끊음,
+# killer: 앱을 죽임)와 여기서 따로 센 횟수로만 정한다.
+
+
+class AppDied(BaseException):
+    """읽는 도중 앱이 사라졌다."""
+
+
+class Crowd(World):
+    """정체가 이름에 적힌 파일들. 그림(.png)과 글이 섞인다. 파일 하나를 읽을 때마다 1초가 지난다."""
+
+    def __init__(self, folder: Path, monkeypatch, clock):
+        super().__init__(folder)
+        self.clock = clock
+        monkeypatch.setattr(services, "IndexStore", lambda db: nullcontext(self.store))       # 작업마다 새로 열지 않는다
+        monkeypatch.setattr(extractors, "read_text", self._text)
+        self.deaths: list[str] = []
+
+    def add(self, name: str, root: int = 0) -> str:
+        path = super().add(name, root)
+        if name.endswith(".png"):
+            Image.effect_noise((64, 64), 80).convert("RGB").save(path)
+        return path
+
+    def _text(self, file) -> str:
+        name = Path(name_of(file)).stem
+        self.clock[0] += 1
+        if name.startswith("killer"):
+            self.deaths.append(name)
+            raise AppDied
+        return "\n".join(PARTS)
+
+    def work(self, auto: bool = False, outage: bool = False, once: str = "") -> set[str]:
+        """작업 하나. 차례가 온 파일의 이름을 준다(정상 파일은 다 읽혔을 때). `outage`: 엔진이 시험 자료는 읽지만 사용자의 파일에서는 모두 끊긴다.
+        `once`: 이 이름으로 시작하는 파일도 처음 한 번은 끊긴다."""
+        self.summary = self.error = None
+        sent = set()
+
+        def kills(part, content):
+            name = Path(content).stem if part == "image" else content.split("title: ", 1)[-1].split(" | ")[0]
+            if not name.startswith(("good", "bad")):        # 시험 자료
+                return False
+            again = name in sent
+            sent.add(name)
+            return outage or name.startswith("bad") or bool(once) and name.startswith(once) and not again
+        lab, died, roots = Lab(kills), len(self.deaths), [str(root) for root in self.roots]
+        self.lab = lab
+        self.service.prepare()
+        try:
+            self.service.run_changes(roots, [], roots) if auto else self.service.run(roots)
+        except AppDied:
+            self.store.db.rollback()
+            path = next(path for path in self.get() if Path(path).stem == self.deaths[-1])
+            now = os.stat(path)
+            reading.ReadingNote().begin(self.db, path, now.st_size, now.st_mtime)
+        self.service.release_engine()
+        assert len(lab.engines) <= MOST, "엔진을 너무 많이 띄웠다"
+        if self.summary:
+            assert set(self.left()) == {path for path, row in self.get().items() if not over(row)}, "남은 파일을 잘못 알린다"
+        unread = {Path(path).stem for path, row in self.get().items() if not over(row)}
+        return {name for name in sent if name.startswith("bad") or name not in unread} | set(self.deaths[died:])
+
+    def get(self) -> dict[str, Row]:
+        return {path: Row(state, detail, 0, json.loads(info) if info else {}, at) for path, state, detail, info, at
+                in self.store.db.execute("SELECT path, state, detail, info, indexed_at FROM files")}
+
+
+def enough(given: list[Row]) -> int:
+    """이만큼 색인하면 기다리던 파일이 모두 한 번은 차례를 가졌어야 한다. 처음 보는 나쁜 파일은 다섯이 이어서 끊기면 그 작업이 끝나므로 다섯 개마다 한 번을
+    먼저 쓰고, 그 뒤 맨 끝 차례에 다섯 개씩 읽는다. 앱이 죽었던 파일은 맨 나중으로 미뤄도 작업마다 하나씩은 읽는다. 한 번은 시계가 뒤로 갔던 PC에서 하루 쉬는 몫이다."""
+    new = sum(not set(row.info) & set(MARKS) for row in given)
+    return -(-new // 5) + -(-len(given) // 5) + sum("crashes" in row.info for row in given) + 1
+
+
+OTHERS = {"new": {}, "cut": {"cut": True}, "tried": {"cut": True, "tries": 3}, "crashed": {"cut": True, "crashes": 1}}
+
+
+@pytest.mark.parametrize("auto", [True, False], ids=["auto", "asked"])
+@pytest.mark.parametrize("others", [*OTHERS, "mixed"])
+def test_any_mark_gets_its_turn_among_any_number_of_bad_files(tmp_path, clock, monkeypatch, others, auto):
+    """표시와 시각이 무엇이든 정상 파일 하나가, 엔진을 끊는 파일 여럿과 함께 기다려도 정해진 횟수 안에 읽힌다. 나쁜 파일도 모두 차례가 온다."""
+    world, kinds = Crowd(tmp_path, monkeypatch, clock), list(OTHERS.values())
+    good, bad, jobs = world.add("good.txt"), [], 0
+    marks = [dict(zip(("cut", "tries", "crashes"), values)) for values in itertools.product((None, True), (None, 1, 3), (None, 1, 2))]
+    for count in (5, 4, 11, 23):
+        bad += [world.add(f"bad{n:02}.txt") for n in range(len(bad), count)]
+        for number, (mark, at) in enumerate(itertools.product(marks, TIMES)):
+            if (count != 5 or others != "mixed") and number % 7:      # 모든 짝은 한 번씩만 보고, 나머지는 골고루 몇 가지만
+                continue
+            given = {good: row(("pending", None, 0), mark, at)}
+            given.update((path, row(("pending", None, 0), kinds[n % 4] if others == "mixed" else OTHERS[others], NOW - 3 * DAY - n % 3))
+                         for n, path in enumerate(bad))
+            clock[0] = NOW
+            world.put(given)
+            waiting = {Path(path).stem for path in given}
+            for _ in range(enough(list(given.values()))):
+                waiting, jobs = waiting - world.work(auto), jobs + 1
+                clock[0] += 31 * DAY if mark["crashes"] == 2 else DAY + 60 if auto else 60
+                if not waiting:
+                    break
+            assert not waiting, f"{count}개와 함께 기다린 {given[good]}: 아직 차례가 오지 않은 파일 {sorted(waiting)}"
+    print(f"작업 {jobs}번")
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_mixed_files_keep_every_promise(tmp_path, clock, monkeypatch, seed):
+    """정상 파일, 엔진을 끊는 파일, 앱을 죽이는 파일을 아무 표시로나 섞고, 가끔 엔진이 모두 끊기는 동안을 끼워 수동과 자동으로 되풀이한다."""
+    dice, world = random.Random(seed), Crowd(tmp_path, monkeypatch, clock)
+    names = [f"{name}{n:02}" for name, most in (("good", 9), ("bad", 14), ("killer", 2)) for n in range(dice.randint(name == "good", most))]
+    given = {}
+    for name in names:
+        mark = {"cut": dice.choice((None, True)), "tries": dice.choice((None, None, 1, 3)), "crashes": dice.choice((None, None, None, 1, 2))}
+        path = world.add(name + (".png" if not name.startswith("killer") and dice.random() < 0.3 else ".txt"))
+        given[path] = row(("pending", None, 0), mark, dice.choice((*TIMES, NOW - dice.random() * 40 * DAY)))
+    world.put(given)
+    crashed, tried = ({Path(path).stem for path, row in given.items() if row.info.get(mark)} for mark in ("crashes", "tries"))
+    times = {name: [] for name in names}
+    clear = {}                                               # 앱을 죽인 파일 → 그 뒤로 엔진이 모두 끊긴 작업이 없었나
+
+    def resting(row, auto):
+        return deadly(row, clock[0]) or auto and row.info.get("tries", 0) >= 1 and 0 <= clock[0] - (row.info.get("cut") or 0) < DAY
+
+    def work(auto, outage):
+        before = {Path(path).stem: row for path, row in world.get().items()}
+        for name in clear:
+            clear[name] = clear[name] and not outage
+        died = len(world.deaths)
+        sent = world.work(auto, outage)
+        for name in world.deaths[died:]:
+            found = {Path(path).stem: row for path, row in world.get().items()}
+            if clear.get(name, name in crashed and not outage):       # 이미 맨 끝에서도 끊긴 정상 파일은 그 전에 엔진이 모두 끊긴 작업이 있었던 것이다
+                left = [other for other, row in found.items() if other.startswith("good") and other not in crashed
+                        and (name in clear or other not in tried) and not over(row) and not resting(before[other], auto)]
+                assert not left, f"{name}을 다시 읽어 앱이 죽었는데 정상 파일 {left}이 아직 남았다"
+            times[name].append(clock[0])
+            clear[name] = True
+            assert sum(clock[0] - at < 30 * DAY for at in times[name]) <= 2, "앱이 한 달에 세 번 죽었다"
+        return sent
+
+    for outage in [dice.random() < 0.3 for _ in range(dice.randint(0, 6))]:
+        work(dice.random() < 0.5, outage)
+        clock[0] += dice.choice((1, 60, DAY + 60, 31 * DAY))
+    for step in (60, DAY + 60, 31 * DAY):                    # 사용자가 이어서 누르기, 하루에 한 번, 한 달에 한 번
+        clock[0] += step
+        died = {name for name, at in times.items() if at and clock[0] - at[-1] < 30 * DAY}       # 방금 읽은 셈이다
+        died |= set(world.deaths[-1:]) if reading.location(world.db).exists() else set()         # 앱이 죽은 것을 다음 작업이 알게 된다
+        auto, waiting = step > DAY, {Path(path).stem for path, row in world.get().items() if not over(row) and not deadly(row, clock[0])} - died
+        for _ in range(enough(list(world.get().values())) + 2 * len(times)):
+            waiting -= work(auto, False)
+            clock[0] += step
+            if not waiting:
+                break
+        assert not waiting, f"차례가 오지 않은 파일: {sorted(waiting)}"
+    assert all(over(row) for path, row in world.get().items() if "good" in path)
+
+
+@pytest.mark.parametrize("outages", [0, 1, 2])
+@pytest.mark.parametrize("bad", [0, 3, 5, 12])
+@pytest.mark.parametrize("good", [1, 6])
+def test_a_file_that_ends_the_app_is_read_after_the_normal_ones(tmp_path, clock, monkeypatch, good, bad, outages):
+    world = Crowd(tmp_path, monkeypatch, clock)
+    world.add("killer.txt")
+    world.work()
+    assert world.deaths == ["killer"]
+    normal = [world.add(f"good{n}.txt") for n in range(good)]
+    for n in range(bad):
+        world.add(f"bad{n:02}.txt")
+    for job in range(20):
+        clock[0] += 60
+        world.work(outage=job < outages and good + bad >= 5)     # 다섯 개가 안 되면 엔진 탓인지 알 수 없다
+        if len(world.deaths) > 1:
+            break
+    found = world.get()
+    assert world.deaths == ["killer"] * 2 and all(over(found[path]) for path in normal)
+    for _ in range(5):
+        clock[0] += DAY
+        world.work()
+    assert len(world.deaths) == 2
+
+
+@pytest.mark.parametrize("bad", [4, 5, 12])
+def test_a_normal_file_cut_after_the_app_died_is_still_read_first(tmp_path, clock, monkeypatch, bad):
+    """늘 끊기는 파일들이 전부터 기다리고, 앱이 죽은 다음 작업에서 정상 파일이 제 차례에 한 번 끊겼다."""
+    world = Crowd(tmp_path, monkeypatch, clock)
+    for n in range(bad):
+        world.add(f"bad{n:02}.txt")
+    for _ in range(6):
+        world.work()
+    world.add("killer.txt")
+    world.work()
+    good = [world.add(f"good{n}.txt") for n in range(3)]
+    for once in ("good", *[""] * 20):
+        if len(world.deaths) == 1:
+            world.work(once=once)
+    assert world.deaths == ["killer"] * 2 and all(over(world.get()[path]) for path in good)
+
+
+def test_turns_are_fair_for_any_kinds_of_files(clock):
+    """글, 그림, 소리가 섞이면 같은 종류 다섯이 이어서 끊기기 전에 엔진을 띄우는 상한이 먼저 온다. 파일 없이 차례만 천 가지로 돌려 본다."""
+    for seed in range(1000):
+        dice = random.Random(seed)
+        files = [(n, dice.choice(("text", "image", "audio")), dice.random() < 0.1) for n in range(dice.randint(1, 40))]      # 번호, 종류, 정상인가
+        infos = {file: {"cut": NOW - dice.random() * 9 * DAY, "tries": dice.choice((0, 0, 1, 3)), "crashes": dice.choice((0, 0, 0, 0, 1))} for file in files}
+        crashed, waiting, left, clock[0] = sum(info["crashes"] for info in infos.values()), set(files), set(files), NOW
+        for _ in range(-(-len(files) // 5) + crashed):
+            job, clock[0] = retries.Job(), clock[0] + 60
+            job.launch(object)
+            for file in job.in_turn([(retries.place("pending", None, infos[file], None, True, clock[0]), file) for file in left]):
+                waiting.discard(file)
+                clock[0] += 1
+                number, kind, good = file
+                if good:
+                    left = left - {file}
+                    job.finished({kind})
+                    continue
+                infos[file].update(cut=clock[0], tries=infos[file]["tries"] + 1)
+                job.cut(kind, str(number), False)
+                if job.launches == MOST or job.doubtful():
+                    break
+                job.launch(object)
+        assert not waiting, f"{seed}: 파일 {len(files)}개(앱이 죽었던 것 {crashed}개) 가운데 차례가 오지 않은 것 {waiting}"
 
 
 @pytest.mark.parametrize("count", [5, 8, 12])

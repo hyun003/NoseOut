@@ -27,7 +27,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QImage
 
 from . import code as code_files
-from . import captures, engine, names, narrowing, ntfs, ocr, prompts, retries, rules, scope, speech, stats, transcripts, when_what
+from . import captures, engine, names, narrowing, ntfs, ocr, parts, prompts, retries, rules, scope, speech, stats, transcripts, when_what
 from .crawler import root_problem
 from .indexer import Chosen, CODE_COMPONENTS, EngineUnstable, IncompatibleIndex, Indexer, read_last, version_problem
 from .reading import ReadingNote
@@ -76,6 +76,12 @@ def friendly(error: BaseException) -> str:
 
 BROKEN_NAME = ("폴더 이름이나 그 위 폴더 이름에 깨진 글자가 있어 고를 수 없습니다. 파일 탐색기에서 이름을 바꾼 뒤 다시 골라 "
                "주세요. 다른 설정은 그대로입니다.")
+
+
+def said(reason: str) -> str:
+    """색인에 적힌 실패 이유를 화면에 보일 말로. 사용자가 고칠 수 있는 것만 바꾼다."""
+    return next((text for mark, text in ((parts.NO_TOOL, parts.NO_TOOL_SAID), (parts.OLD_TOOL, parts.OLD_TOOL_SAID)) if reason.endswith(mark)),
+                reason)
 
 
 def folder_message(problem: str) -> str:
@@ -536,7 +542,7 @@ class CaptureService(QObject):
                 if doing:
                     self.found.emit(request, hits, doing, False)
         if finder.skipped_videos:
-            lacking.append("FFmpeg가 없어 영상은 찾지 못했습니다.")
+            lacking.append(captures.NO_FFMPEG)
         self.found.emit(request, hits, " ".join(lacking), True)
 
     def _vector(self, image, over):
@@ -546,6 +552,7 @@ class CaptureService(QObject):
                 raise captures.Stopped
             if self._engine is None:
                 self._engine = self._factory(self._stop.is_set)
+                self._engine.cancelled = self._stop.is_set      # 켜지는 사이 앱을 끄기 시작했으면 보내지 않는다
             try:
                 return self._engine.embed_image(png, captures.BUDGET)
             except requests.RequestException:
@@ -918,7 +925,7 @@ class IndexService(QObject):
         self._roots: list[str] = []
         self._paths: list[str] = []
         self.exclusions: list[str] = []
-        self._abort = threading.Event()     # 앱을 끄는 중: 지금 파일도 끝내지 않는다
+        self._abort = threading.Event()     # 앱을 끄는 중: 지금 파일도 끝내지 않고 더 보내지 않는다
         self._job = retries.Job()           # 지금 작업. 엔진을 띄운 횟수와 끊긴 파일을 색인기 여럿이 함께 센다
         self.note = ReadingNote()           # 지금 읽는 파일 (앱이 읽다가 죽으면 다음 색인이 그 파일을 맨 끝으로 미룬다)
         # 받아쓰기는 색인의 중지와 따로 멈춘다: 다른 작업에 자리를 내주는 것과 그만두는 것이 다르다
@@ -934,16 +941,17 @@ class IndexService(QObject):
         self.exclusions, self.folders = list(exclusions), list(folders)
         self.code_roots, self.extra_files = list(code_roots), list(extra_files)
 
-    def _indexer(self, store: IndexStore, code: bool = False) -> Indexer:
-        def chosen() -> Chosen:
-            if code:
-                return Chosen(self.code_roots, self.exclusions)
-            if self.folders is None:
-                return Chosen(self._roots, self.exclusions, self.extra_files + self._paths)
-            return Chosen(self.folders, self.exclusions, self.extra_files)
+    def _chosen(self, code: bool) -> Chosen:
+        """지금 고른 범위."""
+        if code:
+            return Chosen(self.code_roots, self.exclusions)
+        if self.folders is None:
+            return Chosen(self._roots, self.exclusions, self.extra_files + self._paths)
+        return Chosen(self.folders, self.exclusions, self.extra_files)
 
+    def _indexer(self, store: IndexStore, code: bool = False) -> Indexer:
         return Indexer(store, self._engine, code=code, release=self._close_engine, note=self.note,
-                       cancelled=self._abort.is_set, chosen=chosen, job=self._job)
+                       cancelled=self._abort.is_set, chosen=lambda: self._chosen(code), job=self._job)
 
     def request_stop(self) -> None:
         """화면 스레드에서 부른다: 지금 파일이 끝나면 멈춘다. ffmpeg가 도는 중이면 바로 끊고 그 파일은 다음에 다시 읽는다."""
@@ -993,10 +1001,15 @@ class IndexService(QObject):
                 self.paused = False
                 self.paused_changed.emit(False)
 
-    def abort_engine(self) -> None:
-        """앱을 끌 때 오래 걸리면: 엔진을 끊어 지금 파일을 되돌리고(rollback) 빨리 끝나게 한다."""
+    def begin_quit(self) -> None:
+        """앱을 끄기 시작하면 가장 먼저 부른다: 여기서부터 엔진에 새로 보내지 않는다(보내기 직전마다 _abort를 본다: Indexer._send, Embedder._ask).
+        이미 보낸 것의 답은 받는다. 그것으로 파일을 다 읽었으면 적고, 아니면 되돌려 다음에 읽는다."""
         self._abort.set()
         self.request_stop()
+
+    def abort_engine(self) -> None:
+        """앱을 끄는데 이미 보낸 것의 답이 오래 오지 않는다: 엔진을 끊어 지금 파일을 되돌리고(rollback) 빨리 끝나게 한다."""
+        self.begin_quit()
         closer = getattr(self._embedder, "close", None)
         if closer:
             closer()
@@ -1050,6 +1063,10 @@ class IndexService(QObject):
             summary["left"] += report.left
             if indexer.code:
                 summary["code_done"] = summary.get("code_done", 0) + sum(r.startswith("done") for r in report.results.values())
+        for code, db in ((False, self.db), (True, self.code_db)):       # 이번 작업이 건드리지 않은 색인에 남은 파일도 센다: 색인 현황과 같은 수다
+            if not summary["stopped"] and db.exists() and not any(indexer.code == code for indexer, *_ in self._job.parts):
+                with IndexStore(db) as store:
+                    summary["left"] += retries.left(store, self._chosen(code).allows)
         summary["engine_trouble"] = self._job.gave_up
         for path, result in summary["results"].items():
             state, _, why = result.partition(":")
@@ -1057,7 +1074,7 @@ class IndexService(QObject):
                 summary["done"] += 1
             elif state == "failed":
                 summary["failed"] += 1
-                summary["errors"].append(f"{Path(path).name}: {why.strip()}")
+                summary["errors"].append(f"{Path(path).name}: {said(why.strip())}")
             elif state == "skipped":           # 그 밖은 읽지 못하고 남은 것이라 left에 있다
                 summary["skipped"] += 1
 
@@ -1217,7 +1234,7 @@ class IndexService(QObject):
                         report = self._transcriber.run()
         except speech.BadParts as error:
             log.warning("transcription parts were refused: %s", error)
-            problem = "받아쓰기 엔진이나 모델이 정해 둔 파일과 다릅니다. '받아쓰기 다운로드'로 다시 받으세요."
+            problem = "받아쓰기에 쓰는 부품이 없거나 정해 둔 파일과 다릅니다. 설정 > 영상·녹음에서 다시 받으세요."
         except (speech.SpeechError, transcripts.EngineTrouble) as error:
             log.warning("transcription stopped: %s", error)
             problem = "받아쓰기 엔진이 멈췄습니다. 다음에 앱을 켜거나 색인할 때 이어서 합니다."

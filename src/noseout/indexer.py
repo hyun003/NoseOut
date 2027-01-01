@@ -11,13 +11,14 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 from functools import cached_property
+from itertools import chain
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 import requests
 
 from . import code as code_files
-from . import crawler, extractors, hangul, image_sizing, media, ocr, original, prompts, reading, retries, rules, scope, search_text
+from . import crawler, extractors, hangul, image_sizing, media, ocr, original, parts, prompts, reading, retries, rules, scope, search_text
 from .engine import BadAnswer, Embedder, InputRejected, control
 from .original import Original
 from .retries import DOUBT_REST, ENGINE_DOUBT, ENGINE_SILENT, ENGINE_STOPPED, EngineUnstable  # noqa: F401 (시험이 여기서 가져간다)
@@ -227,6 +228,12 @@ def _plain(text: str, limit: int = 300) -> str:
     return text.encode("utf-8", "replace").decode("utf-8")[:limit]
 
 
+def unread_without_tool(db: sqlite3.Connection) -> list[tuple[int, str]]:
+    """FFmpeg가 없어 읽지 못한 영상과 녹음 (id, 경로). 버전이 바뀌어 다시 읽으려다 못 읽은 파일(done으로 남는다)도 들어간다."""
+    return db.execute("""SELECT id, path FROM files WHERE state IN ('failed', 'done') AND kind IN ('audio', 'video')
+                         AND detail LIKE '%' || ?""", (parts.NEEDED,)).fetchall()
+
+
 @dataclass
 class Chosen:
     """사용자가 AI에 읽기를 허락한 범위: 고른 폴더(제외 폴더를 뺀)와 '내용 분석'으로 하나씩 고른 파일."""
@@ -239,11 +246,19 @@ class Chosen:
         return {os.path.normcase(os.path.abspath(f)) for f in self.files}
 
     @cached_property
-    def _roots(self) -> list[Path]:
-        return [Path(folder).resolve() for folder in self.folders]     # 색인에 든 경로는 고른 폴더를 resolve한 것이다
+    def _bounds(self) -> tuple:
+        def keys(folders) -> tuple[set[str], tuple[str, ...]]:
+            whole = {os.path.normcase(os.path.abspath(folder)).rstrip("\\/") for folder in folders}
+            return whole, tuple(key + os.sep for key in whole)
+
+        return keys(Path(folder).resolve() for folder in self.folders), keys(self.exclusions)     # 색인에 든 경로는 고른 폴더를 resolve한 것이다
 
     def allows(self, path: str) -> bool:
-        return os.path.normcase(path) in self._picked or scope.allows(path, self._roots, self.exclusions)
+        """`path`: 색인에 든 절대 경로. scope.allows와 같은 판정인데, 남은 파일을 셀 때 수십만 번 부르므로 폴더는 한 번만 정리해 둔다."""
+        if os.path.normcase(path) in self._picked:
+            return True
+        path, ((folders, inside), (excluded, outside)) = os.path.normcase(os.path.abspath(path)), self._bounds
+        return (path in folders or path.startswith(inside)) and not (path in excluded or path.startswith(outside))
 
 
 class Indexer:
@@ -389,6 +404,7 @@ class Indexer:
             on_plan(report.planned, report.estimated)
         options = (report.results, progress, should_stop, checkpoint)
         report.stopped = (self._read_files(todo, *options)
+                          or self._read_files(self._tools_came(seen), *options)      # 읽는 사이에 FFmpeg를 받았다
                           or finish_long and self._read_files(self._long(seen), *options, to_end=True))
         if self._shared is None:
             read_last(self.job, progress, should_stop, checkpoint, finish_long)
@@ -443,8 +459,7 @@ class Indexer:
     def left(self) -> list[retries.Left]:
         """지금 고른 범위에서 다 읽지 못하고 남은 파일. 이번에 살핀 폴더가 아니어도 센다."""
         chosen = self._scope()
-        return [retries.Left(row[1], place.until) for place, row in retries.waiting(self.store, asked=True)
-                if not chosen or chosen.allows(row[1])]
+        return retries.left(self.store, chosen.allows if chosen else lambda path: True)
 
     def _read_files(self, files: list[tuple], results: dict[str, str], progress: Callable[[int, int, str, str], None] | None,
                     should_stop: Callable[[], bool] | None, checkpoint: Callable[[], None] | None, to_end: bool = False) -> bool:
@@ -617,14 +632,16 @@ class Indexer:
                 raise extractors.Stopped from None
             raise
 
-    def _tools_came(self, seen: set[str]) -> None:
-        """FFmpeg가 없어 읽지 못한 영상과 녹음은 FFmpeg가 생기면 처음 보는 파일처럼 읽는다."""
-        rows = [(file_id,) for file_id, path in self.store.db.execute(
-            "SELECT id, path FROM files WHERE state IN ('failed', 'done') AND detail LIKE ?", (f"%({media.NEEDED})%",))
-            if os.path.normcase(path) in seen]
-        if rows and media.ready():
-            self.store.db.executemany("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", rows)
-            self.store.commit()
+    def _tools_came(self, seen: set[str]) -> list[tuple]:
+        """FFmpeg가 없어 읽지 못한 영상과 녹음은 FFmpeg가 생기면 처음 보는 파일처럼 읽는다. 이번에 찾은 것만이고, 이미 분석한 파일은 그대로다.
+        색인을 시작할 때 보고, 나머지를 읽은 뒤에 또 본다: 그 사이에 받았으면 차례가 지나간 것을 지금 읽는다. 받기가 그보다 뒤에 끝나면 이
+        파일들은 이미 색인에 적혀 있어 App._part_ready가 찾는다. 그래서 언제 끝나든 빠지지 않는다. 다시 읽을 파일을 준다."""
+        again = {file_id for file_id, path in unread_without_tool(self.store.db) if os.path.normcase(path) in seen}
+        if not again or not media.usable():
+            return []
+        self.store.db.executemany("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", [(file_id,) for file_id in again])
+        self.store.commit()
+        return [row for _, row in self.waiting(seen) if row[0] in again]
 
     def _take_note(self, report: SyncReport) -> None:
         """앞 실행이 파일을 읽다가 통째로 죽었으면 그 파일을 맨 끝에 한 번 더 읽고, 또 죽으면 실패로 적는다(retries.py). 그 뒤 파일이
@@ -896,18 +913,25 @@ class Indexer:
 
 def read_last(job: retries.Job, progress: Callable[[int, int, str, str], None] | None = None, should_stop: Callable[[], bool] | None = None,
               checkpoint: Callable[[], None] | None = None, finish_long: bool = True) -> None:
-    """작업의 맨 끝 차례. 읽다가 끊긴 파일을 작업이 맞춘 모든 폴더와 색인에서 모아 한 번에 읽는다: 또 끊기더라도 나머지는 이미 읽었고, 엔진을 띄울 수
-    있는 만큼만 읽어도 어느 폴더의 파일이든 차례가 온다. 여기서 멈추는 것은 오류가 아니다: 남은 파일과 다시 읽는 때를 결과에 적는다."""
+    """작업의 맨 끝 차례. 읽다가 끊긴 파일을 작업이 맞춘 모든 폴더와 색인에서 모아 한 번에 읽는다(순서: Job.in_turn): 또 끊기더라도 나머지는 이미 읽었고,
+    엔진을 띄울 수 있는 만큼만 읽어도 어느 폴더의 파일이든 차례가 온다. 여기서 멈추는 것은 오류가 아니다: 남은 파일과 다시 읽는 때를 결과에 적는다."""
     groups: dict[int, tuple[Indexer, set[str], SyncReport]] = {}
     for indexer, seen, report in job.parts:          # 한 색인을 여러 번 맞췄으면(폴더와 하나씩 고른 파일) 합친다
         groups[id(indexer)] = (indexer, seen | groups.get(id(indexer), (None, set()))[1], report)
     stopped = any(report.stopped for _, _, report in job.parts)
-    files = [] if stopped else sorted((*place.order, file[1], key, file) for key, (indexer, seen, _) in groups.items()
-                                      for place, file in indexer.waiting(seen) if place.turn == retries.LAST)
-    for done, (*_, key, file) in enumerate(files, 1):
+    files = [] if stopped else [(place, (file[1], key, file)) for key, (indexer, seen, _) in groups.items()
+                                for place, file in indexer.waiting(seen) if place.turn == retries.LAST]
+
+    def came() -> Iterator[tuple]:
+        """맨 끝 차례에 읽던 영상과 녹음도 그 사이에 FFmpeg를 받았으면 빠뜨리지 않는다(_tools_came). 제 차례에 읽은 것은 여기서 다루지 않는다."""
+        for key, (indexer, *_) in groups.items():
+            turn = {os.path.normcase(file[1]) for _, (_, of, file) in files if of == key}
+            yield from (("", key, file) for file in indexer._tools_came(turn))
+
+    for done, (_, key, file) in enumerate(chain(job.in_turn(files), came()), 1):
         indexer, _, report = groups[key]
         try:
-            stopped = indexer.read_file(file, done, len(files), report.results, progress, should_stop, checkpoint, finish_long, last=True)
+            stopped = indexer.read_file(file, done, max(done, len(files)), report.results, progress, should_stop, checkpoint, finish_long, last=True)
         except retries.EnoughLaunches:
             job.gave_up = True
         job.gave_up = job.gave_up or job.doubtful()

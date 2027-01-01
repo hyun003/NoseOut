@@ -343,7 +343,7 @@ def test_scope_tab_is_the_same_folder_screen_and_saves_immediately(make_app, tmp
     application, base = make_app(app.Settings())
     dialog = application.preferences
     assert dialog.tabs.widget(dialog.TABS.index("scope")) is application.folders
-    assert [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())] == ["일반", "검색 범위", "화면", "색인 현황"]
+    assert [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())] == ["일반", "검색 범위", "화면", "색인 현황", "영상·녹음"]
     tabs = application.folders.tabs
     assert [tabs.tabText(i) for i in range(tabs.count())] == \
         ["AI 분석 폴더", "코드 폴더", "제외 폴더(공통)", "이름 검색 범위", "AI 분석 개별 파일"]
@@ -439,7 +439,7 @@ def test_stats_count_only_the_current_scope(tmp_path):
     ({"searchable": 0, "scope": False}, "내용 분석 범위가 없습니다"),
     ({"searchable": 0, "scope": True, "running": True, "remaining": None}, "아직 내용 분석 전입니다"),
     ({"searchable": 5, "scope": True, "running": True, "remaining": None}, "분석 중이며 완료된 5개만 검색했습니다"),
-    ({"searchable": 5, "scope": True, "remaining": 3}, "남은 3개는 아직 분석 전이라 검색 대상이 아닙니다"),
+    ({"searchable": 5, "scope": True, "remaining": 3}, "남은 3개는 아직 다 분석하지 못해 읽은 부분만 찾습니다"),
     ({"searchable": 5, "scope": True, "remaining": 0, "unchecked": 1}, "분석을 시작하지 않은 폴더"),
     ({"searchable": 5, "scope": True, "remaining": 0}, "분석을 마친 5개에서 찾았습니다."),
 ])
@@ -493,7 +493,7 @@ def test_job_states_and_empty_results(make_app, tmp_path, monkeypatch):
     application._show_finished({**services.IndexService._summary(), "left": [retries.Left("x", 0.0)]})
     assert "내용 분석: 완료 (다 읽지 못한 파일 1개)" in window.jobs.text()
     window.show_results(window.request, "없는말", [])
-    assert "남은 1개는 아직 분석 전이라 검색 대상이 아닙니다" in window.status.text()
+    assert "남은 1개는 아직 다 분석하지 못해 읽은 부분만 찾습니다" in window.status.text()
     application._index_failed("검색 엔진을 시작하지 못했습니다.")
     assert "내용 분석: 실패" in window.jobs.text()
     # 설정 > 색인 현황: 실패 이유와 저장 공간
