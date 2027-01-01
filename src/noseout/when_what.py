@@ -4,7 +4,7 @@
 - 종류는 날짜와 부탁하는 말("찾아줘")을 뺀 맨 끝의 낱말일 때만이다. "바다 사진"은 사진을, "사진 동아리 회칙"은 회칙을 찾는다.
 - 날짜는 맨 끝이 파일을 가리킬 때만이다: 종류, "파일", 문서 이름("계약서", "회의록"). "지난달"처럼 오늘에서 세는 날짜뿐이어도 된다.
 - 날짜 바로 뒤가 "의", "대비", "부터"처럼 뜻을 바꾸는 말이면 날짜가 아니라 내용이다: "3월의 눈", "작년 대비 매출".
-- 날짜 없이 종류만으로 좁히는 것은 형식의 이름(PDF, 엑셀)이거나 "사진 파일"처럼 분명히 쓴 때뿐이다.
+- 날짜 없이 종류만으로 좁히는 것은 형식의 이름(PDF, 엑셀)이거나 "사진 파일", "이미지만"처럼 분명히 쓴 때뿐이다.
 어느 날짜인지는 바로 뒤나 맨 끝 바로 앞의 동사가 정한다: 받은·만든(만들어진 날), 찍은(촬영 날짜), 나머지는 고친 날.
 
 달력은 이 컴퓨터의 시간대를 따르고 한 주는 월요일부터다. 범위는 [start, end)인 시각(초)이다."""
@@ -51,6 +51,7 @@ class Kind:
     extensions: frozenset[str]
     plain: bool = False                 # 형식의 이름: 날짜가 없어도 "예산 엑셀"처럼 맨 끝에 오면 그 형식을 찾는 말이다
     shots: bool | None = None           # True: 스크린샷만, False: 스크린샷은 빼고
+    named: str = ""                     # 형식이 달라도 이름에 이 말이 있으면 그 종류다 (띄어쓰기와 밑줄은 보지 않는다)
 
 
 KINDS = (
@@ -58,6 +59,8 @@ KINDS = (
     Kind("한글 문서", r"한글\s*(?:문서|파일)|hwpx?", frozenset(rules.HANGUL_EXTENSIONS), plain=True),
     Kind("워드", r"워드|word|docx?", WORD_FILES),
     Kind("엑셀", r"엑셀|excel|xlsx?", EXCEL_FILES, plain=True),
+    Kind("발표자료", r"발표\s*자료", SLIDE_FILES, named="발표자료"),
+    Kind("압축 파일", r"압축\s*파일|zip|rar|7z", frozenset("zip 7z rar alz egg tar gz tgz bz2 xz".split())),
     Kind("파워포인트", r"파워\s*포인트|피피티|powerpoint|pptx?", SLIDE_FILES, plain=True),
     Kind("스크린샷", r"스크린\s*샷|화면\s*캡처|캡처", IMAGES, shots=True),
     Kind("사진", r"사진", IMAGES, shots=False),
@@ -88,6 +91,8 @@ class Reading:
     def holds(self, name: str) -> bool:
         """파일 이름만 보고 종류가 맞는가."""
         if self.kind is None:
+            return True
+        if self.kind.named and self.kind.named in re.sub(r"[\s_]", "", search_text.normalized(name).casefold()):
             return True
         return rules.extension(name) in self.kind.extensions and self.kind.shots in (None, rules.is_screenshot(name))
 
@@ -146,6 +151,8 @@ _KIND_GLUED = [(kind, re.compile(rf"(?<=[가-힣])(?:{kind.words}){_TAIL}")) for
 _FILE = re.compile(rf"(?<!\S)파일{_TAIL}")
 _THING = re.compile(r"(?<!\S)(?:것|거)(?:들|를|을|만)*$")
 _PAPER = re.compile(rf"(?<!\S)(?:\S{{2,}}(?<!에)(?<!로)서|\S*(?:회의록|영수증|자료|리포트|레포트|노트|메모)){_TAIL}")
+# "어제 받은 파일 중 청구서": 날짜 바로 뒤의 파일이나 종류 가운데 무엇. "청구서 파일"과 같은 말이다
+_AMONG = re.compile(rf"^(?P<all>파일|(?:{_ANY_KIND})(?:\s*파일)?)들?\s*(?:중|가운데)(?:에서|에|의)?\s+(?P<one>\S+(?:\s\S+)?)$", re.IGNORECASE)
 _FILLER = {"내", "제", "그", "모든", "전체", "좀", "다"}
 
 
@@ -169,6 +176,8 @@ def _read(text: str, now: datetime) -> Reading | None:
         return None
     before, after, span, spoken, relative, by, verb = found
     left = _unasked(_squeeze(f"{before} {after}"))
+    if (among := _AMONG.match(left)) and not _THING.search(among["one"]):
+        left = f"{among['one']} {among['all']}"
     kind, explicit, left = _head(left)
     thing = _THING.search(left) if kind is None else None
     any_file = _FILE.search(left) if kind is None else None
@@ -212,10 +221,12 @@ def _meant(text: str) -> str:
 
 
 def _head(text: str) -> tuple[Kind | None, bool, str]:
-    """(맨 끝이 말하는 종류, "파일"까지 붙여 분명히 썼는가, 그 앞의 말)."""
+    """(맨 끝이 말하는 종류, 분명히 썼는가("사진 파일", "이미지만"), 그 앞의 말)."""
     for kind, pattern in _KIND:
         if found := pattern.search(text):
-            return kind, bool(found["file"]), text[:found.start()].strip()
+            left = text[:found.start()].strip()
+            only = text.endswith("만") and not (kind.label == "코드" and left)         # "할인 코드만"은 할인 코드를 찾는다
+            return kind, bool(found["file"]) or only, left
     for kind, pattern in _KIND_GLUED:            # "가족사진": 종류를 알려 주지만 찾을 말이기도 하다
         if pattern.search(text):
             return kind, False, text
@@ -225,7 +236,7 @@ def _head(text: str) -> tuple[Kind | None, bool, str]:
 def _by_kind(text: str) -> Reading | None:
     """날짜 없이 종류만 말한 것."""
     kind, explicit, left = _head(text)
-    if kind is None or left == text:
+    if kind is None or left == text or kind.named:          # 발표자료는 날짜가 있을 때만 종류로 본다: 내용을 찾는 말이기도 하다
         return None
     left = _meant(left)
     if not (explicit or kind.plain and left):

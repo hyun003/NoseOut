@@ -54,8 +54,12 @@ def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None 
         params += sorted(kinds)
     if reading.kind is not None:
         extensions = sorted(reading.kind.extensions)
-        where.append(f"{_EXTENSION} IN ({','.join('?' * len(extensions))})")
+        right = f"{_EXTENSION} IN ({','.join('?' * len(extensions))})"
         params += extensions
+        if reading.kind.named:
+            right = f"({right} OR instr(replace(replace(e.name_fold, ' ', ''), '_', ''), ?) > 0)"
+            params.append(reading.kind.named)
+        where.append(right)
         if reading.kind.shots is not None:
             where.append(f"e.kind {'=' if reading.kind.shots else '!='} 'screenshot'")
     if reading.dated:

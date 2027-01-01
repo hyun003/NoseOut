@@ -79,6 +79,17 @@ def test_a_list_is_cut_at_the_newest(listing, monkeypatch):
     assert found(listing[1], "지난달 PDF") == ["지난달 끝.PDF"]
 
 
+def test_slides_and_archives(listing):
+    root, index = listing
+    for name, when in {"기말 발표 자료.pdf": "2026-12-13 09:00", "팀_발표자료.hwp": "2025-12-13 09:00", "백업.zip": "2026-12-14 09:00", "압축 푸는 법.txt": "2026-12-14 10:00"}.items():
+        write(root / name, when)
+    index.scan([root], [root / "빼는 곳"])
+    assert found(index, "지난달 발표자료") == ["기말 발표 자료.pdf", "발표.pptx"]
+    assert found(index, "지난달 기말 발표자료") == ["기말 발표 자료.pdf"]
+    assert found(index, "지난달 압축 파일") == ["백업.zip"]
+    assert found(index, "지난달 문서 중 예산") == ["예산.xlsx"]
+
+
 def test_received_means_the_day_it_was_made_here(listing):
     _, index = listing
     index.db.execute("UPDATE entries SET created = ? WHERE name = '옛 계약서.docx'", (at("2027-01-19 10:00"),))
