@@ -1,15 +1,18 @@
 """파일에서 색인할 내용을 꺼낸다: 문서 텍스트 청크, PDF 페이지(텍스트 또는 렌더링한 그림), 이미지 정보.
-원본 Extractors.swift, PDF+Portable.swift, Images+Portable.swift의 동작을 따른다. 파일은 읽기만 한다."""
+원본 Extractors.swift, PDF+Portable.swift, Images+Portable.swift의 동작을 따른다. 파일은 읽기만 한다.
+아래 함수의 `source`는 경로이거나 이미 연 파일이다. 색인은 열어서 확인한 파일을 준다(original.py)."""
 
 from __future__ import annotations
 
+import os
 import re
 import threading
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Callable
+from typing import BinaryIO, Callable, Iterator
 
 from PIL import Image, ImageOps
 
@@ -37,6 +40,9 @@ MAX_TEXT_BYTES = 32 * 1024 * 1024
 # - 글(XML): 색인하는 양(900만 자)을 서식이 아주 잘게 나뉜 문서로 만들어도 99MB였고 읽을 때 메모리를 1.2GB 썼다(2026-12-31 측정).
 MAX_DOCX_BYTES = 512 * 1024 * 1024
 MAX_DOCX_XML_BYTES = 128 * 1024 * 1024
+# docx 표의 크기 제한. 열은 Word의 한도인 63개, 표에서 읽는 글은 MAX_TEXT_BYTES와 같은 수까지다(색인하는 양인 900만 자를 덮는다).
+MAX_TABLE_COLUMNS = 63
+MAX_TABLE_CHARS = 32 * 1024 * 1024
 
 
 class ExtractError(Exception):
@@ -49,6 +55,21 @@ class Stopped(Exception):
 
 class LeftOut(ExtractError):
     """읽을 수는 있지만 색인하지 않기로 한 파일(코드 색인: 바이너리, 생성·압축된 코드, 개인 키). failed가 아니라 skipped."""
+
+
+@contextmanager
+def opened(source: str | BinaryIO) -> Iterator[BinaryIO]:
+    """경로면 열고, 이미 연 파일이면 그 파일을 처음부터."""
+    if isinstance(source, (str, os.PathLike)):
+        with open(source, "rb") as file:
+            yield file
+    else:
+        source.seek(0)
+        yield source
+
+
+def name_of(source: str | BinaryIO) -> str:
+    return str(getattr(source, "name", source))
 
 
 # 문서
@@ -81,13 +102,13 @@ def chunks(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP, limi
     return out
 
 
-def read_text(path: str) -> str:
+def read_text(source: str | BinaryIO) -> str:
     """txt/md/html/docx의 본문."""
-    ext = rules.extension(path)
-    if ext == "docx":
-        return _docx_text(path)
-    with open(path, "rb") as f:
-        raw = f.read(MAX_TEXT_BYTES)
+    ext = rules.extension(name_of(source))
+    with opened(source) as file:
+        if ext == "docx":
+            return _docx_text(file)
+        raw = file.read(MAX_TEXT_BYTES)
     text = _decode(raw, cut=len(raw) == MAX_TEXT_BYTES)
     if ext in ("html", "htm"):
         text = _html_text(text)
@@ -144,9 +165,9 @@ def _html_text(source: str) -> str:
     return " ".join(parser.parts)
 
 
-def _check_docx_size(path: str) -> None:
+def _check_docx_size(file: BinaryIO) -> None:
     """머리에 적힌 크기를 믿어도 된다: zipfile은 거기 적힌 만큼만 풀고, 실제가 더 길면 CRC 오류를 낸다."""
-    with zipfile.ZipFile(path) as archive:
+    with zipfile.ZipFile(file) as archive:
         parts = archive.infolist()
     total = sum(part.file_size for part in parts)
     # 그림·글꼴·첨부 폴더가 아니면 XML로 해석된다고 본다
@@ -157,21 +178,53 @@ def _check_docx_size(path: str) -> None:
             raise ExtractError(f"{what} is too big when unpacked ({size >> 20} MB, limit {limit >> 20} MB)")
 
 
-def _docx_text(path: str) -> str:
+def _docx_text(file: BinaryIO) -> str:
     import docx  # python-docx
 
     try:
-        _check_docx_size(path)
-        document = docx.Document(path)
+        _check_docx_size(file)
+        document = docx.Document(file)
     except ExtractError:
         raise
     except Exception as error:  # 암호가 걸렸거나 깨진 파일
         raise ExtractError(f"unreadable docx: {error}") from None
     parts = [p.text for p in document.paragraphs]
+    left = MAX_TABLE_CHARS
     for table in document.tables:
-        for row in table.rows:
-            parts.append("\t".join(cell.text for cell in row.cells))
+        for line in _table_lines(table, lambda: left):
+            parts.append(line)
+            left -= len(line) + 1
+            if left <= 0:
+                return "\n".join(parts)
     return "\n".join(parts)
+
+
+def _table_lines(table, left: Callable[[], int]) -> Iterator[str]:
+    """표의 줄마다 칸의 글을 탭으로 잇는다. 줄 하나는 `left()`글자까지만 만든다(넘는 글은 만들지 않는다). 크기 제한 안에서는 python-docx의 `"\\t".join(cell.text for cell in row.cells)`과 같다: 가로로 합친
+    칸은 열 수만큼, 세로로 합친 칸은 줄마다 되풀이한다."""
+    from docx.table import _Cell
+
+    above: dict[int, tuple[str, int]] = {}        # 윗줄에서 칸이 시작하는 열 → (글, 합친 열 수)
+    for row in table._tbl.tr_lst:
+        room = left()
+        now: dict[int, tuple[str, int]] = {}
+        cells, size, column = [], 0, row.grid_before
+        for tc in row.tc_lst:
+            if tc.vMerge == "continue":
+                if column not in above:
+                    raise ValueError(f"no `tc` element at grid_offset={column}")
+                text, span = above[column]
+            else:
+                text, span = _Cell(tc, table).text, min(tc.grid_span, MAX_TABLE_COLUMNS)
+            now.setdefault(column, (text, span))
+            column += tc.grid_span
+            for _ in range(span):
+                if size >= room:
+                    break
+                cells.append(text[:room - size])
+                size += len(cells[-1]) + 1
+        above = now
+        yield "\t".join(cells)[:room]
 
 
 # PDF
@@ -188,7 +241,7 @@ class Page:
     image_path: str | None   # 글자가 적어 렌더링했을 때
 
 
-def pdf_pages(path: str, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
+def pdf_pages(source: str | BinaryIO, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
               cancelled: Callable[[], bool] = lambda: False) -> tuple[list[Page], int, str | None]:
     """페이지 `start`..`stop`(0부터, stop 미포함)의 (페이지들, 전체 페이지 수, 문서 제목). 긴 PDF는 나눠 읽는다.
     `cancelled`가 참이면 다음 쪽 앞에서 Stopped."""
@@ -196,7 +249,7 @@ def pdf_pages(path: str, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
 
     try:
         with PDFIUM:
-            pdf = pdfium.PdfDocument(path)
+            pdf = pdfium.PdfDocument(source)
     except pdfium.PdfiumError as error:
         raise ExtractError(f"unreadable pdf: {error}") from None
     try:
@@ -247,10 +300,10 @@ class ImageInfo:
     taken: str | None
 
 
-def image_info(path: str) -> ImageInfo:
+def image_info(source: str | BinaryIO) -> ImageInfo:
     """보이는 방향(EXIF 회전 적용) 크기와 촬영 시각. 너무 작은 그림(아이콘)은 ExtractError."""
     try:
-        with Image.open(path) as image:
+        with opened(source) as file, Image.open(file) as image:
             exif = image.getexif()
             taken = exif.get_ifd(0x8769).get(0x9003) or exif.get(0x0132)
             oriented = ImageOps.exif_transpose(image)

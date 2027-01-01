@@ -16,8 +16,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from noseout import programs  # noqa: E402
 
-ALLOWED_ROOTS = {"src", "tests", "scripts", "docs", "evals", "results", "licenses"}
-ALLOWED_FILES = {".gitignore", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md",
+ALLOWED_ROOTS = {"src", "tests", "scripts", "installer", "docs", "evals", "results", "licenses"}
+ALLOWED_FILES = {".gitignore", "README.md", "LICENSE", "VERSION", "THIRD_PARTY_NOTICES.md",
                  "pytest.ini", "requirements.txt", "requirements-build.txt"}
 # 개발 일지·작업 규칙(PC 사양, 내부 진행 기록)과 공개 준비 과정의 내부 검토 문서는 저장소에만 두고
 # 공개 스냅샷에는 넣지 않는다. 라이선스 이행 설명은 docs/binary-distribution.md와 THIRD_PARTY_NOTICES.md가 맡는다.
