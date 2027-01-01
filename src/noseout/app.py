@@ -643,9 +643,10 @@ class QueryBox(QLineEdit):
             self.composed.emit()
 
     def visible_text(self) -> str:
-        """화면에 보이는 그대로: 조합 중인 글자까지."""
-        at = self.cursorPosition()
-        return self.text()[:at] + self._composing + self.text()[at:]
+        """화면에 보이는 그대로: 조합 중인 글자까지. Qt의 커서 자리는 UTF-16 기준이라 그림 문자 뒤에서는 파이썬의 자리와 다르다."""
+        text, composing = (t.encode("utf-16-le", "surrogatepass") for t in (self.text(), self._composing))
+        at = 2 * self.cursorPosition()
+        return (text[:at] + composing + text[at:]).decode("utf-16-le", "surrogatepass")
 
     def query(self) -> str:
         """찾을 말. 한글이 아닌 입력기의 조합(병음, 가나)은 전처럼 확정된 뒤에 찾는다."""

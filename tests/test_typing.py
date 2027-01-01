@@ -101,6 +101,17 @@ def test_a_syllable_typed_in_the_middle(window):
     assert window.box.text() == "서울역 시청" and len(window.sent) == 3
 
 
+@pytest.mark.parametrize("text, at, shown", [("😀AB", 3, "😀A역B"), ("😀AB", 2, "😀역AB"), ("👨‍👩‍👧 사진", 8, "👨‍👩‍👧역 사진"), ("A12B", 3, "A12역B")])
+def test_a_syllable_typed_in_the_middle_after_an_emoji(window, text, at, shown):
+    """Qt의 커서 자리는 UTF-16이라 그림 문자를 두 자리로 센다."""
+    window.box.setText(text)
+    window.box.setCursorPosition(at)
+    compose(window, "", "역")
+    assert window.box.visible_text() == window.box.query() == shown
+    compose(window, "역", "")
+    assert window.box.text() == shown
+
+
 def test_erasing_while_composing(window):
     """조합 중에 지우면 입력기가 글자를 한 획씩 되돌린다."""
     for commit, preedit in [*CAT, ("", "ㅇ"), ("", "")]:
