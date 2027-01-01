@@ -3790,7 +3790,10 @@ class App(QObject):
                 text = ""
             self.window.status.setText(f"{text} · {note}" if text else note)
         for root in summary.get("unavailable", []):
-            self.folders.log.appendPlainText(f"열 수 없는 폴더(이름 목록은 그대로 두고 '접근 불가'로 표시): {root}")
+            other = root in summary.get("swapped", [])
+            self.folders.log.appendPlainText(
+                f"전과 다른 디스크가 꽂힌 폴더(전 디스크의 이름을 그대로 둠. 이 디스크로 바꾸려면 폴더를 뺐다가 이름이 사라진 뒤 다시 더하세요): {root}" if other
+                else f"열 수 없는 폴더(이름 목록은 그대로 두고 '접근 불가'로 표시): {root}")
 
     def _names_failed(self, message: str) -> None:
         self.folders.log.appendPlainText(f"이름 목록: {message}")

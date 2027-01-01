@@ -767,7 +767,8 @@ class NameService(QObject):
             self._again.setSingleShot(True)
             self._again.timeout.connect(self._look_again)
         if self.index is not None and self.index.unsure:
-            self._again.start(RETRY_MS)
+            if not self._again.isActive():          # 다른 폴더가 바뀔 때마다 미루면 영영 다시 보지 않는다
+                self._again.start(RETRY_MS)
         else:
             self._again.stop()
 
@@ -793,7 +794,7 @@ class NameService(QObject):
         try:
             report = work(self._open())
             self.finished.emit({"added": report.added, "changed": report.changed, "removed": report.removed,
-                                "unavailable": list(report.unavailable), "trouble": report.trouble,
+                                "unavailable": list(report.unavailable), "swapped": list(report.swapped), "trouble": report.trouble,
                                 "seconds": report.seconds, "stopped": report.stopped, **self._open().counts()})
         except Exception as error:  # noqa: BLE001
             log.exception("name list update failed")

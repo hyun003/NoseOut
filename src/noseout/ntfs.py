@@ -473,7 +473,7 @@ class NtfsNames:
                 elif not state["complete"]:
                     detail = "지난 등록이 끝나지 않음: 다시 등록"
                 else:
-                    registered = set(state["roots"])
+                    registered = set(state["roots"]) - self.index.closed()      # 열 수 없던 폴더는 위치가 앞서가 있다: 다시 걷는다
             keys = {os.path.normcase(r): r for r in roots}
             missing = [r for k, r in keys.items() if k not in registered]
             # 범위별 등록 방법·안내: 이미 등록한 범위는 저장한 값을 그대로, 이번에 등록하는 범위만 새로 정한다

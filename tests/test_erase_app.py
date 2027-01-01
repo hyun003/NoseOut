@@ -577,3 +577,28 @@ def test_update_notice_saved_while_erasing_does_not_bring_the_folders_back(home,
         assert saved["folders"] == [] and saved["update_check"] == "off"
     assert wait_for(lambda: not made.erasing, 15)
     assert json.loads(file.read_text(encoding="utf-8"))["update_check"] == "off"
+
+
+def test_update_notice_and_erasing_take_turns_with_the_settings(home, monkeypatch):
+    """둘 다 settings.json을 읽고 고쳐 쓴다. 한쪽이 읽고 쓰는 사이에 다른 쪽이 쓰면 그 내용이 사라진다."""
+    made, free, real = home.start(("keep",)), [], prefs.atomic_write
+
+    def write(*args):
+        def other():
+            if erase.SETTINGS.acquire(blocking=False):
+                erase.SETTINGS.release()
+                free.append(True)
+            else:
+                free.append(False)
+
+        thread = threading.Thread(target=other)
+        thread.start()
+        thread.join()
+        return real(*args)
+
+    monkeypatch.setattr(prefs, "atomic_write", write)
+    assert made._save_updates(update_check="off")
+    erase.clear_scope(home.base)
+    assert free == [False, False]
+    saved = json.loads((home.base / "settings.json").read_text(encoding="utf-8"))
+    assert saved["folders"] == [] and saved["update_check"] == "off"

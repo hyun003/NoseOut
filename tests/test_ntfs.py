@@ -508,6 +508,63 @@ def test_mft_keeps_unlistable_folders_closed(setup):
     assert hit.status == "unknown"
 
 
+def test_another_disk_or_an_unplugged_one_keeps_the_names(setup, monkeypatch):
+    """변경 기록으로 맞추는 볼륨. 볼륨이 바뀌면 다시 등록하는데, 그때도 전 디스크의 이름은 두고 원래 것이 돌아오면 이어서 맞춘다."""
+    root, journal, index, make, walks, volume_root = setup
+    disk = {"now": 1}
+    monkeypatch.setattr(names, "_disk", lambda path: disk["now"] if os.path.exists(path) else None)
+    engine, report, walk = make()
+    engine.sync("auto", report, walk=walk)
+    before = listed(index, root)
+    other, first = root.with_name("other"), root.with_name("first")
+    touch(other / "winter.txt")
+    os.rename(root, first)
+    os.rename(other, root)
+    disk["now"], journal.serial = 2, 9999
+    for method in ("auto", "ntfs"):
+        helper = FakeHelper(mft_records(root, volume_root)[0])
+        engine, report, walk = make(helper)
+        engine.sync(method, report, allow_prompt=True, walk=walk, force=method == "ntfs")
+        journal.log(10, CREATE)
+        engine.poll(report)
+        assert listed(index, root) == before and report.removed == 0
+    os.rename(root, other)
+    os.rename(first, root)
+    touch(root / "docs" / "later.txt")
+    disk["now"], journal.serial = 1, 1234
+    engine, report, walk = make()
+    engine.sync("auto", report, walk=walk)
+    assert listed(index, root) == sorted([*before, "docs\\later.txt"])
+    # MFT의 기록을 받은 뒤에 뽑았다: 열리지 않는 폴더 안의 이름을 지워진 것으로 보지 않는다
+    records, _ = mft_records(root, volume_root)
+
+    def listable(path):
+        if root.exists():
+            os.rename(root, first)
+        return False
+
+    report = names.ScanReport()
+    before = listed(index, root)
+    index.import_mft(volume_root, [str(root)], [records], report, listable=listable)
+    assert listed(index, root) == before and report.removed == 0 and report.unavailable == [str(root)]
+
+
+def test_folder_that_could_not_be_opened_is_walked_when_it_returns(setup):
+    """열 수 없던 동안에도 변경 기록의 위치는 앞으로 간다. 돌아왔을 때 기록만 이으면 그사이의 변경을 놓친다."""
+    root, journal, index, make, walks, volume_root = setup
+    engine, report, walk = make()
+    engine.sync("auto", report, walk=walk)
+    away = root.with_name("away")
+    os.rename(root, away)
+    index.refresh_folders([], names.ScanReport(), whole=[str(root)])
+    touch(away / "docs" / "later.txt")
+    os.rename(away, root)
+    assert index.unsure and index.look_again()
+    engine, report, walk = make()
+    engine.sync("auto", report, walk=walk)
+    assert listed(index, root) == ["docs", "docs\\later.txt", "docs\\report.txt"] and not index.closed()
+
+
 def test_mft_long_paths_case_changes_and_stale_rows(setup):
     root, journal, index, make, walks, volume_root = setup
     long_dir = root.joinpath(*["긴폴더이름_" + "x" * 40] * 6)
