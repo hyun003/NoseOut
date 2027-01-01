@@ -484,6 +484,92 @@ def test_large_pictures_are_not_decoded_together(tmp_path, monkeypatch):
         assert most[0] == expected and together[0] == 0
 
 
+def entered(path, screen=False):
+    """읽는 동안 셈에 넣은 것 (4바이트짜리 픽셀)"""
+    counted = []
+
+    class Counting(ahead.Room):
+        def enter(self, pixels, stopped):
+            counted.append(pixels)
+            super().enter(pixels, stopped)
+
+    room = Counting()
+    ahead.read(original.look(str(path)), indexer.PHOTO_BUDGET, screen, room)
+    assert len(counted) == 1 and room.used == 0
+    return counted[0]
+
+
+def test_the_limit_is_two_hundred_megabytes_in_the_app_itself(tmp_path):
+    """시험이 바꾼 값이 아니라 앱이 쓰는 값으로: 2천만 둘은 함께, 3천만 둘은 따로."""
+    for pixels, together in ((20_000_000, True), (30_000_000, False)):
+        with IndexStore(tmp_path / "index.sqlite") as store:
+            room, inside = Indexer(store, Slow())._room, threading.Event()
+        room.enter(pixels, lambda: False)
+        other = threading.Thread(target=lambda: (room.enter(pixels, lambda: False), inside.set()))
+        other.start()
+        assert inside.wait(0.5) == together
+        room.leave(pixels)
+        other.join(10)
+        assert inside.is_set()
+
+
+@pytest.mark.parametrize("name", ["plain.png", "dated.png", "turned.png", "clear.webp", "small.webp", "lossless.webp", "plain.jpg", "pages.tiff",
+                                  "moving.gif", "phone.heic"])
+def test_no_picture_takes_memory_before_it_is_let_in(tmp_path, monkeypatch, name):
+    """Pillow는 EXIF가 없는 PNG의 EXIF를 물으면 그림을 풀고, WebP는 여는 순간 화면을 잡는다."""
+    from PIL import ImageFile, WebPImagePlugin
+
+    how = {"dated": turned(1), "turned": turned(6), "lossless": {"lossless": True}}.get(name.split(".")[0], {})
+    if name in ("moving.gif", "pages.tiff"):
+        many_pages(tmp_path / name)
+    else:
+        scene(700, 500, "RGBA" if name == "clear.webp" else "RGB").save(tmp_path / name, **how)
+    happened, prepare, decoder = [], ImageFile.ImageFile.load_prepare, WebPImagePlugin._webp.WebPAnimDecoder
+    monkeypatch.setattr(ImageFile.ImageFile, "load_prepare", lambda self: (happened.append("memory"), prepare(self))[1])
+    monkeypatch.setattr(WebPImagePlugin._webp, "WebPAnimDecoder", lambda data: (happened.append("memory"), decoder(data))[1])
+    enter = ahead.Room.enter
+    monkeypatch.setattr(ahead.Room, "enter", lambda self, *given: (happened.append("let in"), enter(self, *given))[1])
+    picture = ahead.read(original.look(str(tmp_path / name)), indexer.PHOTO_BUDGET, False, ahead.Room())
+    assert happened[0] == "let in" and "memory" in happened and happened.count("let in") == 1
+    assert (picture.info.width, picture.info.height) == ((500, 700) if name == "turned.png" else (700, 500))
+
+
+PEAK = """
+import ctypes, sys
+sys.path[:0] = [{src!r}, {tests!r}]
+from ctypes import wintypes
+from noseout import extractors
+from test_ahead import entered
+class Memory(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("faults", wintypes.DWORD)] + [(name, ctypes.c_size_t) for name in (
+        "peak_set", "set", "peak_paged", "paged", "peak_nonpaged", "nonpaged", "now", "peak", "private")]
+api = ctypes.WinDLL("kernel32")
+api.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+api.GetCurrentProcess.restype = wintypes.HANDLE
+def memory():
+    found = Memory(size=ctypes.sizeof(Memory))
+    assert api.K32GetProcessMemoryInfo(api.GetCurrentProcess(), ctypes.byref(found), found.size)
+    return found
+extractors.shot_at({small!r})
+before = memory().now
+print(entered({path!r}) * 4, memory().peak - before)
+"""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows only")
+@pytest.mark.parametrize("name, mode, how", [("flat.jpg", "RGB", {}), ("turned.jpg", "RGB", turned(6)), ("slow.jpg", "RGB", {"progressive": True, "subsampling": 0}),
+                                             ("grey.jpg", "L", {}), ("print.jpg", "CMYK", {}), ("clear.png", "RGBA", {}), ("turned.png", "RGB", turned(6)),
+                                             ("flat.webp", "RGB", {}), ("phone.heic", "RGB", turned(6)), ("flat.avif", "RGB", {})])
+def test_what_is_counted_is_what_it_takes(tmp_path, name, mode, how):
+    """세운 사본, RGB 사본, 형식이 더 쓰는 것까지. 새 프로세스에서 실제로 늘어난 최고치와 견준다."""
+    picture = Image.radial_gradient("L").resize((3000, 2000))
+    Image.merge("RGB", (picture, picture.rotate(90, expand=False), picture)).convert(mode).save(tmp_path / name, **how)
+    Image.new("RGB", (64, 64)).save(tmp_path / "small.png")
+    script = PEAK.format(src=str(Path(ahead.__file__).parents[1]), tests=str(Path(__file__).parent), path=str(tmp_path / name), small=str(tmp_path / "small.png"))
+    counted, taken = map(int, subprocess.run([sys.executable, "-c", script], check=True, capture_output=True, text=True, timeout=60).stdout.split())
+    assert taken < counted + 20_000_000 and counted < taken * 1.8
+
+
 def test_room_lets_a_picture_larger_than_the_limit_in_alone():
     room, inside = ahead.Room(100), []
     room.enter(500, lambda: False)

@@ -6,7 +6,8 @@
 - 미리 준비한 것은 제 차례에 그 파일이 그대로일 때만 쓴다: 다 준비된 뒤에 지금 그 경로에 있는 파일을 다시 본다. 바뀌었거나 범위에서 빠졌으면
   버린다. 크기와 고친 시각을 되돌린 덮어쓰기까지 가릴 수 없는 드라이브(original._changed)에서는 미리 읽지 않는다.
 - 미리 하다 난 오류는 어떤 것이든 버리고 제 차례에 처음부터 다시 읽는다. 그 사이 잠금이 풀린 파일은 읽히고, 깨진 사진은 전과 같은 까닭으로 실패한다.
-- 한 번에 풀어 두는 픽셀은 PIXELS까지다. 그보다 큰 사진은 혼자 푼다. 줄여 둔 그림은 AHEAD장까지만 쌓는다.
+- 한 번에 푸는 데 쓰는 메모리는 PIXELS까지다(돌리는 사본, RGB로 바꾸는 사본, 형식이 더 쓰는 것까지 센다: extractors._copies). 그보다 많이
+  쓰는 사진은 혼자 푼다. 줄여 둔 그림은 AHEAD장까지만 쌓는다.
 - 끊긴 적이 있는 파일(맨 끝 차례)은 미리 읽지 않는다: 하나씩 읽어야 무엇이 앱을 죽이는지 안다.
 """
 
@@ -24,7 +25,7 @@ from .reading import ReadingNote
 
 WORKERS = 2                 # 한 장을 준비하는 시간이 엔진의 1.5~2배라, 둘이면 엔진이 쉬지 않는다
 AHEAD = 3
-PIXELS = 50_000_000         # 푼 그림은 픽셀마다 4바이트: 200 MB
+PIXELS = 50_000_000         # 픽셀마다 4바이트: 200 MB
 
 
 @dataclass
@@ -36,7 +37,7 @@ class Picture:
 
 
 class Room:
-    """한꺼번에 풀어 두는 픽셀의 한도. 한도보다 큰 사진은 다른 것이 없을 때 혼자 들어간다."""
+    """한꺼번에 푸는 데 쓰는 메모리의 한도(4바이트짜리 픽셀로 센다). 한도보다 큰 사진은 다른 것이 없을 때 혼자 들어간다."""
 
     def __init__(self, pixels: int = PIXELS):
         self.limit, self.used = pixels, 0
@@ -66,7 +67,7 @@ def read(source: Original, budget: int, screen: bool, room: Room, stopped: Calla
 
     try:
         with source.open() as file:
-            info, image = extractors.decoded(file, enter)
+            info, image = extractors.decoded(file, enter, 1.5 if screen else 1)      # 글자를 읽을 그림은 줄이지 않고 PNG로 만든다
         if stopped():
             raise extractors.Stopped
         image = image if image.mode == "RGB" else image.convert("RGB")
