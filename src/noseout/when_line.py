@@ -47,16 +47,26 @@ class WhenLine(QWidget):
         """지금 찾는 데 쓰는 것."""
         return self.heard if self.heard is not None and self.heard.key != self.off else None
 
+    @staticmethod
+    def _read(text: str) -> when_what.Reading | None:
+        """코드 검색은 알아듣지 않는다."""
+        return when_what.read(text) if text and code_files.query_text(text) is None else None
+
+    def means(self, text: str) -> when_what.Reading | None:
+        """지금 이 말로 찾으면 쓸 것. 날이 바뀌면 "오늘"은 다른 날이다."""
+        heard = self._read(text)
+        return heard if heard is not None and heard.key != self.off else None
+
     def hear(self, text: str) -> None:
-        """새로 찾을 검색어. 코드 검색은 알아듣지 않는다."""
-        self.heard = when_what.read(text) if text and code_files.query_text(text) is None else None
+        """새로 찾을 검색어."""
+        self.heard = self._read(text)
         if not text or self.heard is not None and self.heard.key != self.off:
             self.off = None
         self._show()
 
     def stale(self, text: str) -> bool:
         """날이 바뀌어 "어제"가 다른 날이 되었는가."""
-        return self.heard is not None and self.heard.dated and when_what.read(text) != self.heard
+        return self.heard is not None and self._read(text) != self.heard
 
     def switch(self) -> None:
         if self.heard is not None:

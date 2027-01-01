@@ -890,9 +890,10 @@ class SearchWindow(QWidget):
         self.text = ""                   # 결과를 받는 말: 보낸 검색의 말. 검색 칸은 그 뒤에 바뀌었을 수 있다
         self._asked: str | None = ""     # 마지막으로 찾은 말 (None: 그대로여도 다시 찾는다)
         self._typing = ""                # 입력이 멎기를 기다리는 말
-        # 무엇으로 찾은 결과인가: (캡처, 말). 결과와 함께 받아 두고, 그릴 때 줄마다(INDEX 번호) 적는다
-        self._names_for: tuple = (None, "")
-        self._content_for: tuple = (None, "")
+        self._read_as: when_what.Reading | None = None      # 보낸 검색의 말에서 알아들은 날짜와 종류
+        # 무엇으로 찾은 결과인가: (캡처, 말, 알아들은 것). 결과와 함께 받아 두고, 그릴 때 줄마다(INDEX 번호) 적는다
+        self._names_for: tuple = (None, "", None)
+        self._content_for: tuple = (None, "", None)
         self._found_for: dict[int, tuple] = {}
         self.capture: QImage | str | None = None     # 찾는 캡처. 이것이 있는 동안 검색 칸은 비어 있다
         self.capture_note = ""           # 캡처를 찾는 동안 하는 일, 끝난 뒤에는 찾지 못한 종류의 안내
@@ -1056,7 +1057,7 @@ class SearchWindow(QWidget):
         self.reveal_button.clicked.connect(self.reveal_selected)
         self.settings_button.clicked.connect(self.open_settings)
         self.close_button.clicked.connect(self.close_preview)
-        self.when.switched.connect(self._when_switched)
+        self.when.switched.connect(self._send)
         for keys, action in (("Ctrl+D", self.when.switch), ("Ctrl+Return", self.reveal_selected), ("Ctrl+Enter", self.reveal_selected),
                              ("Escape", self.escape), ("Ctrl+V", self.box.paste_picture), ("Ctrl+P", self.preview.media.toggle),
                              ("Alt+Right", lambda: self.preview.media.step(1)),
@@ -1152,7 +1153,7 @@ class SearchWindow(QWidget):
         self.capture_note = note
         self.content_state = "done" if done else "waiting"
         if done or hits != self.content_hits:
-            self.content_hits, self._content_for = list(hits), (self.capture, "")
+            self.content_hits, self._content_for = list(hits), (self.capture, "", None)
             self._render()
         else:
             self._say_capture()
@@ -1198,6 +1199,7 @@ class SearchWindow(QWidget):
         self._hold.stop()
         self._asked = text if self.capture is None else None
         self.when.hear(text if self.capture is None else "")
+        as_before, self._read_as = self.when.reading == self._read_as, self.when.reading
         if self.capture is not None:
             self.names_expanded = self.listed_expanded = False
             self.name_hits, self.content_hits, self.content_error, self.capture_note = [], [], "", ""
@@ -1206,7 +1208,7 @@ class SearchWindow(QWidget):
             self.capture_query.emit(self.request, self.capture)
             return
         self.content_error = ""
-        if text != self.text:            # 새 검색: 처음 상태로 돌아간다. 같은 말을 다시 보내면 새 답이 올 때까지 결과와 고른 줄을 지킨다
+        if text != self.text or not as_before:       # 새 검색: 처음 상태로 돌아간다. 같은 검색을 다시 보내면 새 답이 올 때까지 결과와 고른 줄을 지킨다
             self.names_expanded = self.listed_expanded = False
             self.name_hits, self.content_hits = [], []
             self.touched, self.picked = False, None
@@ -1256,7 +1258,7 @@ class SearchWindow(QWidget):
             return
         self._hold.stop()
         self.shown_request = request
-        self.content_hits, self._content_for = list(hits), (None, text)
+        self.content_hits, self._content_for = list(hits), (None, text, self._read_as)
         self.content_state = "done" if text else "idle"
         self.text = text
         self._render()
@@ -1264,7 +1266,7 @@ class SearchWindow(QWidget):
     def show_name_results(self, request: int, text: str, hits: list) -> None:
         if request < self.request or text != self.text:
             return
-        self.name_hits, self._names_for = list(hits), (None, text)
+        self.name_hits, self._names_for = list(hits), (None, text, self._read_as)
         if not self._hold.isActive():
             self._render()
 
@@ -1577,12 +1579,6 @@ class SearchWindow(QWidget):
             self._render()               # 격자에서는 날짜가 맞는 것을 접지 않는다
         self._thumb_timer.start()
 
-    def _when_switched(self) -> None:
-        """알아들은 날짜와 종류를 끄거나 켰다. 글자는 그대로라도 옛 목록은 이 검색의 것이 아니다."""
-        self._asked, self._found_for = None, {}
-        self.touched, self.picked = False, None
-        self._send()
-
     def set_dating(self, dating: bool) -> None:
         self.when.dating = dating
 
@@ -1709,13 +1705,16 @@ class SearchWindow(QWidget):
 
     def _usable_row(self) -> int | None:
         """지금 줄의 번호. 그 줄이 지금 검색 칸의 말(이나 캡처)로 찾은 것이 아니면 None: 파일에 무언가 하는 길은 모두 여기를 지난다.
-        입력한 직후나 새 결과를 기다리는 동안에는 화면에 이전 줄이 남아 있다. 그때는 아무것도 열지 않고, 아직 보내지 않은 검색이면
-        기다리지 않고 바로 보낸다."""
+        입력한 직후나 새 결과를 기다리는 동안에는 화면에 이전 줄이 남아 있다. 말이 같아도 그 말의 날짜가 달라졌으면(자정이 지난 "오늘",
+        끄거나 켠 뒤) 다른 검색이다. 그때는 아무것도 열지 않고, 아직 보내지 않은 검색이면 기다리지 않고 바로 보낸다."""
         row, query = self._current_row(), self.box.query()
-        capture, text = self._found_for.get(row, (None, None))
-        if capture is self.capture and (capture is not None or text == query):
+        capture, text, read_as = self._found_for.get(row, (None, None, None))
+        if self.capture is not None:
+            return row if capture is self.capture else None
+        now = self.when.means(query)
+        if capture is None and (text, read_as) == (query, now):
             return row
-        if self.capture is None and query != self._asked:
+        if query != self._asked or now != self._read_as:
             self._send()
         return None
 

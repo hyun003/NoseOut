@@ -195,6 +195,28 @@ def test_nothing_found_says_how_to_turn_it_off(window):
     assert "아직 일부" not in window.status.text()
 
 
+@pytest.mark.parametrize("comes_back", [True, False])
+def test_what_was_found_for_yesterday_is_not_opened_after_midnight(window, monkeypatch, comes_back):
+    """말은 "오늘 파일" 그대로지만 어제의 오늘로 찾은 파일이다."""
+    opened = []
+    monkeypatch.setattr(app.opener, "open_result", lambda path, *_: opened.append(path))
+    type_in(window, "오늘 파일")
+    window.show_name_results(window.request, "오늘 파일", [listed_hit(r"C:\d\어제 것.pdf", "2027-01-20")])
+    window.open_selected()
+    assert opened == [r"C:\d\어제 것.pdf"]
+    count = len(window.sent)
+    monkeypatch.setattr("test_when_line.NOW", NOW.replace(day=21, hour=0, minute=0))
+    if comes_back:
+        window.hide()
+        window.summon()
+    window.open_selected()
+    window.open_selected()
+    assert len(opened) == 1 and len(window.sent) == count + 1 and "1월 21일" in window.when.label.text()
+    window.show_name_results(window.request, "오늘 파일", [listed_hit(r"C:\d\오늘 것.pdf", "2027-01-21")])
+    window.open_selected()
+    assert opened[1:] == [r"C:\d\오늘 것.pdf"]
+
+
 def test_yesterday_is_read_again_when_the_window_comes_back_the_next_day(window, monkeypatch):
     type_in(window, "어제 PDF")
     count = len(window.sent)
