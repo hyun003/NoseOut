@@ -635,6 +635,10 @@ class QueryBox(QLineEdit):
     picture = Signal(object)
     erased = Signal()                 # 빈 칸에서 Backspace
 
+    def query(self) -> str:
+        """찾을 말."""
+        return self.text().strip()
+
     def keyPressEvent(self, event):  # noqa: N802
         if event.matches(QKeySequence.StandardKey.Paste) and self.paste_picture():
             return
@@ -773,13 +777,20 @@ class SearchWindow(QWidget):
         self.names_expanded = False
         self.items: list = []            # self.hits와 같은 순서의 목록 줄 (그룹 머리 줄 제외)
         self.nav: list = []              # ↑↓로 움직이는 줄: 결과 줄과 '더 보기' 줄
-        self.text = ""
+        self.text = ""                   # 결과를 받는 말: 보낸 검색의 말. 검색 칸은 그 뒤에 바뀌었을 수 있다
+        self._asked: str | None = ""     # 마지막으로 찾은 말 (None: 그대로여도 다시 찾는다)
+        # 무엇으로 찾은 결과인가: (캡처, 말). 결과와 함께 받아 두고, 그릴 때 줄마다(INDEX 번호) 적는다
+        self._names_for: tuple = (None, "")
+        self._content_for: tuple = (None, "")
+        self._found_for: dict[int, tuple] = {}
         self.capture: QImage | str | None = None     # 찾는 캡처. 이것이 있는 동안 검색 칸은 비어 있다
         self.capture_note = ""           # 캡처를 찾는 동안 하는 일, 끝난 뒤에는 찾지 못한 종류의 안내
         self.words: list[str] = []       # 노란색으로 표시할 단어
         self.expanded = False            # 미리보기가 열려 있다
         self.touched = False             # 사용자가 이 검색의 결과를 고른 적이 있다
         self.picked: str | None = None   # 사용자가 고른 결과의 경로 (다시 그려도 유지)
+        self._names_due = False          # 목록에 보이는 말을 다시 보냈는데 이름의 답이 아직 오지 않았다
+        self._drawn = ""                 # 지금 목록의 검색어
         self._wide_from: tuple | None = None     # 넓히기 전 자리와 넓힌 자리: 옮기지 않았으면 닫을 때 제자리로
         self._placing = False            # 창 크기를 코드가 바꾸는 중
         self._settled_at = 0.0           # 코드가 창을 놓거나 띄운 뒤 Windows가 자리를 다듬는 동안(이 시각까지)의 변화는 사용자가 한 것이 아니다
@@ -1010,8 +1021,8 @@ class SearchWindow(QWidget):
         self.capture_note = note
         self.content_state = "done" if done else "waiting"
         if done or hits != self.content_hits:
-            self.content_hits = list(hits)
-            self._render("")
+            self.content_hits, self._content_for = list(hits), (self.capture, "")
+            self._render()
         else:
             self._say_capture()
 
@@ -1021,7 +1032,7 @@ class SearchWindow(QWidget):
         if not self.chip.isVisibleTo(self):       # 그림을 읽지 못했다: 보여 줄 것도, 다시 찾을 것도 없다
             self._drop_capture()
         self.content_hits, self.content_state, self.content_error = [], "error", message
-        self._render("")
+        self._render()
         self.status.setText(message)
 
     def _say_capture(self) -> None:
@@ -1050,19 +1061,21 @@ class SearchWindow(QWidget):
             self.set_capture(source)
 
     def _send(self) -> None:
-        text = self.box.text().strip()
+        text = self.box.query()
         self._next_request()
+        self.debounce.stop()
+        self._asked = text if self.capture is None else None
         if self.capture is not None:
-            self.debounce.stop()
-            self.names_expanded = False
+            self.names_expanded = self._names_due = False
             self.name_hits, self.content_hits, self.content_error, self.capture_note = [], [], "", ""
             self.text, self.content_state = "", "waiting"
-            self._render("")
+            self._render()
             self.capture_query.emit(self.request, self.capture)
             return
-        self.names_expanded = False
-        self.name_hits, self.content_hits, self.content_error = [], [], ""
-        if text != self.text:            # 새 검색: 고른 것이 없는 상태로 돌아간다. 같은 검색을 다시 보내면 고른 줄을 지킨다
+        self.content_error, self._names_due = "", bool(text) and text == self._drawn
+        if text != self.text:            # 새 검색: 처음 상태로 돌아간다. 같은 말을 다시 보내면 새 답이 올 때까지 결과와 고른 줄을 지킨다
+            self.names_expanded = False
+            self.name_hits, self.content_hits = [], []
             self.touched, self.picked = False, None
         if not text:
             self.content_state = "idle"
@@ -1095,30 +1108,53 @@ class SearchWindow(QWidget):
         if request < self.request:          # 더 최근 검색이 있다
             return
         self.shown_request = request
-        self.content_hits = list(hits)
+        self.content_hits, self._content_for = list(hits), (None, text)
         self.content_state = "done" if text else "idle"
         self.text = text
-        self._render(text)
+        self._render()
 
     def show_name_results(self, request: int, text: str, hits: list) -> None:
-        if request < self.request or not self.box.text().strip():
+        if request < self.request or text != self.text:
             return
-        self.name_hits = list(hits)
-        self._render(text)
+        self.name_hits, self._names_for = list(hits), (None, text)
+        self._names_due = False
+        self._render()
 
     def refresh_names(self) -> None:
-        """이름 목록이 커밋되면(등록 중·감시 반영) 지금 검색어로 이름만 다시 찾는다. 요청 번호는 그대로라 내용 결과는 남는다."""
-        text = self.box.text().strip()
-        if text and code_files.query_text(text) is None:
-            self.name_query.emit(self.request, text)
+        """이름 목록이 커밋되면(등록 중·감시 반영) 보낸 검색의 이름만 다시 찾는다. 요청 번호는 그대로라 내용 결과는 남는다.
+        그 뒤에 입력한 말은 여기서 찾지 않는다: 아직 보내지 않은 검색이라 곧 새 번호로 나간다."""
+        if self.text and code_files.query_text(self.text) is None:
+            self.name_query.emit(self.request, self.text)
 
-    def _render(self, text: str) -> None:
-        selected = self.current_hit()
+    def _render(self) -> None:
+        text, selected = self.text, self.current_hit()
         # 고른 줄은 결과가 더 와도 지킨다. 아직 고르지 않았으면 Enter로 열리는 것은 늘 첫 결과다
         keep = self.picked or (os.path.normcase(selected.path) if selected is not None and self.touched else None)
+
+        def row_of(hits: list) -> int:
+            return next((i for i, h in enumerate(hits) if os.path.normcase(h.path) == keep), -1)
+
         names_shown, content, both, hidden = merge(self.name_hits, self.content_hits, self.names_expanded)
+        if hidden and row_of(names_shown + content) < 0 <= row_of(self.name_hits):
+            self.names_expanded = True       # 고른 줄이 '더 보기' 뒤로 접힌다
+            names_shown, content, both, hidden = merge(self.name_hits, self.content_hits, True)
+        found = row_of(names_shown + content)
+        if self.picked is not None and found < 0:
+            if self._drawn == text and (self._names_due or self.content_state == "waiting"):
+                # 같은 말로 다시 찾는 중이라 아직 오지 않은 답에 있을 수 있다. 빠졌는지 알 때까지 지금 목록과 미리보기를 그대로 둔다
+                if self.capture is not None:
+                    self._say_capture()
+                return
+            self.touched, self.picked = False, None      # 고른 파일이 결과에서 빠졌거나, 이전 말의 목록에서 고른 것이다
         self.hits = names_shown + content
+        self._found_for = dict(enumerate([self._names_for] * len(names_shown) + [self._content_for] * len(content)))
+        if hidden:
+            self._found_for[MORE] = self._names_for
         self.words = search_words(text)
+        again, self._drawn = text == self._drawn, text
+        view = self.views.currentWidget()
+        in_sight = self._in_sight(view)
+        on_more = self.list.currentItem() is not None and self.list.currentItem().data(INDEX) == MORE
         scrolled = [view.verticalScrollBar().value() for view in (self.list, self.grid)]
         self._drop_thumb_jobs()
         # 줄 목록을 먼저 비운다: 격자를 지우는 동안 격자가 옛 줄 번호로 선택 신호를 보내면 이미 지운 목록 줄을 고르려 했다
@@ -1173,23 +1209,29 @@ class SearchWindow(QWidget):
             self.status.setText(f"이름 일치 {name_count}개 · {tail}")
         elif self.content_state == "done" or not text:
             self.status.setText(self.empty_text() if text else "")
-        # 이름 결과를 보다가 내용 결과가 도착해도 고른 줄을 유지한다
-        found = next((i for i, h in enumerate(self.hits) if os.path.normcase(h.path) == keep), -1)
-        if self.touched and found < 0 and self.picked is not None and self.content_state != "waiting":
-            self.touched, self.picked = False, None      # 고른 파일이 결과에서 빠졌다
+        # 이름 결과를 보다가 내용 결과가 도착해도 고른 줄과 보던 자리를 유지한다
         if self.hits:
             self._select(max(found, 0))
+        if on_more and hidden and self.touched:
+            self.list.setCurrentItem(self.nav[len(names_shown)])
         self._repaint_rows()
         self._set_buttons(self.current_hit())
-        for view, value in zip((self.list, self.grid), scrolled):
-            if found >= 0:
-                view.verticalScrollBar().setValue(value)
+        for bar, value in zip((self.list.verticalScrollBar(), self.grid.verticalScrollBar()), scrolled):
+            bar.setValue(value if found >= 0 or again else 0)
+        if found >= 0 and in_sight and not self._in_sight(view):
+            view.scrollToItem(view.currentItem())           # 위에 줄이 늘어 보던 줄이 밀려났다
         if self.expanded:
             if self.picked is None:
                 self.preview.clear()
             elif found >= 0:
                 self.preview.show_hit(self.hits[found], self._preview_words(self.hits[found]))
         self._thumb_timer.start()
+
+    @staticmethod
+    def _in_sight(view) -> bool:
+        """고른 줄이 지금 화면에 보인다."""
+        item = view.currentItem()
+        return item is not None and view.viewport().rect().intersects(view.visualItemRect(item))
 
     def empty_text(self) -> str:
         note = content_note(self.index_info) if self.engine_ready else ""
@@ -1377,7 +1419,7 @@ class SearchWindow(QWidget):
         self.hidden.emit()
 
     def _view_changed(self, *_args) -> None:
-        row = self.grid.currentRow() if self.views.currentWidget() is self.grid else self._row(self.list.currentItem())
+        row = self._current_row()
         self.views.setCurrentWidget(self.grid if self.view_mode.currentData() == "grid" else self.list)
         if 0 <= row < len(self.hits):
             self._select(row)
@@ -1450,13 +1492,13 @@ class SearchWindow(QWidget):
         if request == -1 or request >= self.request:
             if self.box.text().strip() and self.content_state in ("waiting", "error"):
                 self.content_state, self.content_error = "error", message
-                self._render(self.text)
+                self._render()
             self.status.setText(f"이름 일치 {len(self.name_hits)}개 · {message}" if self.name_hits else message)
 
     @staticmethod
     def _row(item) -> int:
         value = item.data(INDEX) if item is not None else None
-        return value if isinstance(value, int) else -1
+        return value if isinstance(value, int) else HEAD
 
     def _list_selected(self, _row: int) -> None:
         row = self._row(self.list.currentItem())
@@ -1470,9 +1512,9 @@ class SearchWindow(QWidget):
         self._set_buttons(self.current_hit())
 
     def _analyze_clicked(self) -> None:
-        hit = self.current_hit()
-        if hit is not None and self.analyzable(hit):
-            self.analyze.emit(hit.path)
+        row = self._usable_row()
+        if row is not None and row >= 0 and self.analyzable(self.hits[row]):
+            self.analyze.emit(self.hits[row].path)
 
     def _set_buttons(self, hit) -> None:
         for button in (self.open_button, self.reveal_button):
@@ -1481,9 +1523,13 @@ class SearchWindow(QWidget):
         self.analyze_button.setEnabled(can)
         self.analyze_button.setVisible(can)
 
+    def _current_row(self) -> int:
+        """지금 줄의 번호(results.INDEX)."""
+        return self._row(self.views.currentWidget().currentItem())
+
     def current_hit(self):
-        index = self.grid.currentRow() if self.views.currentWidget() is self.grid else self._row(self.list.currentItem())
-        return self.hits[index] if 0 <= index < len(self.hits) else None
+        row = self._current_row()
+        return self.hits[row] if 0 <= row < len(self.hits) else None
 
     def set_view(self, view: str) -> None:
         self.view_mode.setCurrentIndex(max(0, self.view_mode.findData(view)))
@@ -1498,15 +1544,32 @@ class SearchWindow(QWidget):
 
     # 결과 열기
 
+    def _usable_row(self) -> int | None:
+        """지금 줄의 번호. 그 줄이 지금 검색 칸의 말(이나 캡처)로 찾은 것이 아니면 None: 파일에 무언가 하는 길은 모두 여기를 지난다.
+        입력한 직후나 새 결과를 기다리는 동안에는 화면에 이전 줄이 남아 있다. 그때는 아무것도 열지 않고, 아직 보내지 않은 검색이면
+        기다리지 않고 바로 보낸다."""
+        row, query = self._current_row(), self.box.query()
+        capture, text = self._found_for.get(row, (None, None))
+        if capture is self.capture and (capture is not None or text == query):
+            return row
+        if self.capture is None and query != self._asked:
+            self._send()
+        return None
+
     def open_selected(self) -> None:
-        if self.views.currentWidget() is self.list and self.list.currentItem() is not None \
-                and self._row(self.list.currentItem()) == MORE:
-            self.names_expanded = True       # '이름 일치 더 보기' 줄
-            self._render(self.text)
+        row = self._usable_row()
+        if row == MORE:                            # '이름 일치 더 보기' 줄
+            self._drawn = ""                       # 펼친 목록은 처음부터 보인다
+            if self.text == self.box.query():
+                self.names_expanded = True
+                self._render()
+            else:                                  # 다른 말을 보냈다가 되돌아왔다: 그때 비운 이름 결과를 다시 받아 펼친다
+                self._send()
+                self.names_expanded = True
             return
-        hit = self.current_hit()
-        if hit is None:
+        if row is None:
             return
+        hit = self.hits[row]
         page, seconds = open_target(hit)
         try:
             if getattr(hit, "status", None) == "unavailable":
@@ -1539,9 +1602,10 @@ class SearchWindow(QWidget):
             self.status.setText(f"파일을 열지 못했습니다: {error.strerror or '알 수 없는 오류'}")
 
     def reveal_selected(self) -> None:
-        hit = self.current_hit()
-        if hit is None:
+        row = self._usable_row()
+        if row is None or row < 0:
             return
+        hit = self.hits[row]
         try:
             opener.reveal(hit.path)
         except FileNotFoundError:

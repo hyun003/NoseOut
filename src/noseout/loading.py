@@ -9,12 +9,17 @@ import threading
 from dataclasses import dataclass, field
 from typing import Callable
 
-from PySide6.QtCore import QObject, QRectF, QSize, Qt, Signal, Slot
-from PySide6.QtGui import QColor, QImage, QImageReader, QPainter
+from PySide6.QtCore import QByteArray, QIODevice, QObject, QRect, QRectF, QSize, Qt, Signal, Slot
+from PySide6.QtGui import QColor, QGradient, QImage, QImageIOHandler, QImageReader, QPainter
 
 from . import extractors, media, rules, scope, transcripts
 
 log = logging.getLogger("noseout")
+
+# 여기의 함수는 미리보기와 작은 그림의 스레드에서 함께 돈다. PySide는 형식과 열거형을 처음 쓸 때 만들고, 두 스레드가 함께 만들면 앱이 통째로
+# 죽는다(6.12.0). 그래서 함수 안에서 Qt가 따로 꺼내 쓰는 형식도 화면 스레드가 이 파일을 불러올 때 만들어 둔다.
+# 빠진 것이 없는지는 tests/test_preview.py가 본다.
+MADE_EARLY = (QByteArray, QIODevice, QRect, QGradient, QImageIOHandler)
 
 TOO_LONG = "경로가 260자를 넘어 여기서 열 수 없습니다. 탐색기에서 상위 폴더부터 찾아 들어가세요."
 GONE = "파일이 더 이상 없습니다. 옮겨졌거나 지워졌습니다."
@@ -48,7 +53,7 @@ def picture(path: str, size: QSize) -> QImage:
     reader.setAutoTransform(True)
     full = reader.size()
     if full.isValid():
-        turned = reader.transformation().value & 4        # 90도 돌려 보이는 사진: 줄이는 크기는 돌리기 전 기준이다
+        turned = reader.transformation() & QImageIOHandler.Transformation.TransformationRotate90     # 줄이는 크기는 돌리기 전 기준이다
         want = full.scaled(size.transposed() if turned else size, Qt.AspectRatioMode.KeepAspectRatio)
         if want.width() < full.width():
             reader.setScaledSize(want)

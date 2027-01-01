@@ -29,6 +29,8 @@ def test_grid_reuses_selection_opening_and_filter(qt, test_data, monkeypatch):
     hits = [FakeHit(str(test_data / "pictures" / "stop_sign.jpg"), "image", "image", None),
             FakeHit("report.pdf", "pdf", "page", 7.0)]
     window.show()
+    window.box.setText("그림")
+    window._send()
     window.show_results(window.request, "그림", hits)
     assert window.views.currentWidget() is window.list
     window.view_mode.setCurrentIndex(window.view_mode.findData("grid"))
