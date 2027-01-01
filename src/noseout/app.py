@@ -1239,7 +1239,7 @@ class SearchWindow(QWidget):
         if self.capture is not None:
             self.names_expanded = self.listed_expanded = self._names_due = False
             self.name_hits, self.content_hits, self.content_error, self.capture_note = [], [], "", ""
-            self.text, self.content_state = "", "waiting"
+            self.text, self.content_state, self.waking = "", "waiting", False
             self._render()
             self.capture_query.emit(self.request, self.capture)
             return
@@ -1256,7 +1256,7 @@ class SearchWindow(QWidget):
         self.text = text
         self.name_query.emit(self.request, text)
         if self.when.reading is not None and not self.when.reading.rest:
-            self.content_state = "done"      # 날짜와 종류뿐이다: 내용으로 찾을 말이 없어 엔진을 기다리지 않는다
+            self.content_state, self.waking = "done", False      # 날짜와 종류뿐이다: 내용으로 찾을 말이 없어 엔진을 기다리지 않는다
             if not self.hits:
                 self.status.setText("찾는 중…")
             return

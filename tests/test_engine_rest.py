@@ -346,6 +346,25 @@ def test_a_row_picked_from_the_first_answer_stays_picked(home, lab, clock):  # n
     assert it.window.picked == picked and it.window.current_hit().path.lower() == picked
 
 
+def test_getting_ready_is_not_said_after_it_is_ready(home, lab, clock):  # noqa: F811
+    """켜지는 사이에 말을 지우거나 날짜만으로 찾으면 기다리던 답이 오지 않는다. 그 뒤의 검색에 '준비하는 중'이 남으면 안 된다."""
+    it = home()
+    for after in ("", "지난달 파일"):
+        clock(LATER)
+        assert wait_for(lambda: it.app.search.resting)
+        gate = threading.Event()
+        lab.on_launch = lambda: gate.wait(10)                    # noqa: B023
+        it.ask(f"harbour {after or 'x'}x")
+        assert wait_for(lambda: it.window.waking)
+        it.ask(after)
+        assert not it.window.waking and "준비" not in it.window.status.text()
+        gate.set()
+        assert wait_for(lambda: not it.app.search.resting)
+        it.ask(f"lighthouse {after}")
+        assert "준비" not in it.window.status.text() and not it.window.waking
+        assert wait_for(lambda: it.window.content_state == "done")
+
+
 def test_analysis_and_dictation_hold_it_on(home, lab, clock):  # noqa: F811
     it = home()
     for name in ("index_active", "speech_active"):
