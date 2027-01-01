@@ -21,7 +21,7 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
-from noseout import app, crawler, firstrun, media, pace, parts, parts_panel, prefs, services, start, stats, updates  # noqa: E402
+from noseout import app, crawler, examples, firstrun, media, pace, parts, parts_panel, prefs, services, start, stats, updates  # noqa: E402
 from noseout.engine import DIM  # noqa: E402
 from noseout.searcher import Hit  # noqa: E402
 from parts_shop import qt, shop  # noqa: E402,F401
@@ -436,6 +436,7 @@ def searching(home, monkeypatch):
         self.embedder = Meaning()
         self._open()
     monkeypatch.setattr(services.SearchService, "start", begin)
+    monkeypatch.setattr(examples, "REST", 0)          # 느린 PC에서는 쉬는 동안이 시험보다 길다. 쉬는 것은 test_start가 본다
     return home
 
 
@@ -450,7 +451,8 @@ def offered(one) -> list[str]:
 
 def settled(one) -> bool:
     """다 읽고, 다 세고, 예시도 다 확인했다."""
-    return not one.index_active and not one._stats_busy and one.name_job["state"] != "running" and bool(one.last_stats.get("ai", {}).get("done"))
+    return (not one.index_active and not one._stats_busy and one.name_job["state"] != "running" and bool(one.last_stats.get("ai", {}).get("done"))
+            and not one.examples._asked)
 
 
 def begin(home, label: str = "문서"):
@@ -546,17 +548,18 @@ def test_a_long_check_is_cut_short_by_a_search(searching, monkeypatch):
     assert wait_for(lambda: one.window.content_state == "done" and one.window.hits, 5)
 
 
-def test_examples_are_checked_again_without_asking_the_engine(searching):
+def test_examples_are_checked_again_without_asking_the_engine(searching, monkeypatch):
     """읽는 동안 몇 초마다 다시 확인해도 예시 글은 한 번만 셈한다: 읽기와 엔진을 다투지 않는다."""
     fill(searching.places["문서"], 30)
+    asked, real = [], Meaning.embed_texts
+    monkeypatch.setattr(Meaning, "embed_texts", lambda self, texts: asked.extend(texts) or real(self, texts))
     one = begin(searching)
     assert wait_for(lambda: offered(one))
-    asked = []
-    one.search.embedder.embed_texts = lambda texts: asked.append(texts) or Meaning.embed_texts(one.search.embedder, texts)
     for _ in range(3):
         one._search_refreshed("검색할 수 있는 파일 30개")
         assert wait_for(lambda: not one.examples._asked)
-    assert asked == [] and offered(one)
+    once = [text for text in asked if text.startswith("task: search result")]
+    assert once and len(once) == len(set(once)) and offered(one)
 
 
 def test_from_the_first_window_to_the_first_result(searching):
@@ -568,7 +571,7 @@ def test_from_the_first_window_to_the_first_result(searching):
     window = one.window
     assert window.isVisible() and not one.setup.isVisible() and one.index_active
     assert one.settings.folders == [str(home.places["문서"])] and home.settings.exists()
-    assert wait_for(lambda: not one.index_active and one.last_stats.get("ai", {}).get("done") == 30)
+    assert wait_for(lambda: not one.index_active and one.last_stats.get("ai", {}).get("done") == 30, 40)
     assert wait_for(lambda: window.jobs.isHidden())               # 끝나면 조용히 사라진다
     assert wait_for(lambda: window.empty.isVisible() and "회의에서 정한 일정" in [link.text() for link in window.empty.links])
     link = next(link for link in window.empty.links if link.text() == "회의에서 정한 일정")

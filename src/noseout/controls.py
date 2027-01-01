@@ -705,7 +705,8 @@ class Row(QWidget):
         super().__init__()
         self.title = words(title)
         self.note = note if isinstance(note, QLabel) else words(note, sub=True)
-        self.note.setVisible(bool(self.note.text()))
+        if not self.note.text():
+            self.note.hide()        # 아직 붙은 곳이 없다: 여기서 보이라고 하면 저 혼자 창이 되었다 사라진다
         self.problem = words()
         self.problem.hide()
         top = Flow(self.title, *controls, lead=150)

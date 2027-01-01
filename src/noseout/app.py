@@ -975,8 +975,6 @@ class SearchWindow(QWidget):
         self.status = StatusLine()
         self.status.setObjectName("status")
         self.status.setContentsMargins(look.PAD, 6, look.PAD, 6)
-        self.status.said.connect(self._place_status)
-        self.status.quiet("검색 엔진을 준비하는 중…")
 
         # 지금 읽는 진행과, 부품을 받을지 묻는 줄
         self.jobs = start.JobsLine(LineButton("", ""))
@@ -1025,6 +1023,8 @@ class SearchWindow(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.page)
         self._set_buttons(None)
+        self.status.said.connect(self._place_status)              # 모두 제자리에 붙은 뒤에: 그 전에 보이라고 하면 저 혼자 창이 된다
+        self.status.quiet("검색 엔진을 준비하는 중…")
 
         self.debounce = QTimer(self)
         self.debounce.setSingleShot(True)

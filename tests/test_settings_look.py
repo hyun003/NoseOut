@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 
 pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
-from PySide6.QtCore import QPoint, QRect, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFontMetrics, QKeySequence, QPainter, QPixmap  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QWidget  # noqa: E402
@@ -347,3 +347,24 @@ def test_starting_does_not_wait_for_the_settings_window(make_app):
     assert one.preferences.styleSheet() == ""
     one.show_settings("general")
     assert one.preferences.styleSheet() != "" and one.preferences.nav.width() > 60
+
+
+def test_no_stray_window_appears_while_starting(qt, make_app):  # noqa: F811
+    """붙을 곳이 정해지기 전에 보이라고 한 글이나 목록은 저 혼자 창이 되었다 사라진다: 켤 때마다 번쩍이고 그만큼 늦게 켜진다."""
+    class Watch(QObject):
+        seen: list[str] = []
+
+        def eventFilter(self, widget, event):  # noqa: N802
+            if event.type() == QEvent.Type.Show and isinstance(widget, QWidget) and widget.isWindow():
+                self.seen.append(type(widget).__name__)
+            return False
+    watch = Watch()
+    qt.installEventFilter(watch)
+    try:
+        one, _ = make_app(app.Settings(update_check="off"))
+        for tab in ("scope", "general", "parts", "status"):
+            one.show_settings(tab)
+        settle()
+    finally:
+        qt.removeEventFilter(watch)
+    assert set(watch.seen) <= {"SearchWindow", "SettingsDialog"}
