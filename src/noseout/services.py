@@ -149,6 +149,7 @@ class SearchService(QObject):
     results = Signal(int, str, list)     # 요청 번호, 검색어, Hit 목록
     failed = Signal(int, str)            # 요청 번호(-1 = 시작 실패), 안내
     paced = Signal(object)               # 이 PC의 빠르기 (measure)
+    probed = Signal(int, bool)           # 예시의 번호, 결과가 있는지 (probe)
 
     def __init__(self, db: Path, config: engine.ServerConfig | None = None, roots: list[str] | None = None,
                  exclusions: list[str] | None = None, code_db: Path | None = None,
@@ -163,6 +164,8 @@ class SearchService(QObject):
         self.incompatible: dict[str, str] = {}   # "main"/"code" → 사용자 안내 (엔진이 다른 색인은 검색에 쓰지 않는다)
         self.config = config or engine.ServerConfig(media_model=None)   # 검색은 텍스트 부분만(약 0.3 GB)
         self.latest = 0                  # 화면이 마지막으로 보낸 요청 번호 (오래된 요청은 건너뜀)
+        self.probing = -1                # 화면이 확인하려는 예시의 번호. 사람이 찾기 시작하면 바뀌어 확인이 물러난다
+        self._example_vectors: dict[str, object] = {}
         self.embedder: engine.Embedder | None = None
         self._launches = 0               # 마지막으로 검색에 성공한 뒤 엔진을 띄운 횟수
         self._engine_down = False        # 띄웠던 엔진이 끊겼다: 다음 검색 때 다시 띄운다
@@ -368,25 +371,53 @@ class SearchService(QObject):
             self.results.emit(request, text, [])
             return
         try:
-            vector = self._embed(request, prompts.query(text))
-            if vector is None:
-                return
-            hits = self.searcher.search(text, vector, kinds=kinds, limit=30, allowed_files=self.allowed_files)
-            if reading is not None and reading.rest:
-                vector = self._embed(request, prompts.query(reading.rest))
-                if vector is None:
-                    return
-                hits = self._within(reading, vector, kinds) + hits
-            self.results.emit(request, text, hits)
+            hits = self._hits(text, kinds, reading, lambda prompt: self._embed(request, prompt))
+            if hits is not None:
+                self.results.emit(request, text, hits)
         except Exception as error:  # noqa: BLE001
             log.exception("search failed")
             self.failed.emit(request, friendly(error))
 
-    def _within(self, reading: when_what.Reading, vector, kinds: set[str] | None) -> list:
+    def _hits(self, text: str, kinds: set[str] | None, reading: when_what.Reading | None, embed, limit: int = 30) -> list | None:
+        """`embed`: 글의 벡터. 그만둘 때는 None을 준다."""
+        vector = embed(prompts.query(text))
+        if vector is None:
+            return None
+        hits = self.searcher.search(text, vector, kinds=kinds, limit=limit, allowed_files=self.allowed_files)
+        if reading is not None and reading.rest:
+            vector = embed(prompts.query(reading.rest))
+            if vector is None:
+                return None
+            hits = self._within(reading, vector, kinds, limit) + hits
+        return hits
+
+    @Slot(int, str, object, object)
+    def probe(self, number: int, text: str, kinds: set[str] | None = None, reading: when_what.Reading | None = None) -> None:
+        """예시를 눌렀을 때 결과가 나오는지 search와 같은 길로 본다(examples.Examples). 사람이 찾기 시작했으면 답하지 않고 물러난다.
+        알 수 없으면 없다고 답한다: 엔진을 여기서 다시 띄우지는 않는다."""
+        def embed(prompt: str):
+            if number != self.probing:
+                return None
+            if prompt not in self._example_vectors:      # 글이 정해져 있어 한 번만 셈한다: 읽는 동안 다시 확인해도 엔진을 쓰지 않는다
+                self._example_vectors[prompt] = self.embedder.embed_texts([prompt])[0]
+            return self._example_vectors[prompt] if number == self.probing else None
+
+        if number != self.probing or self._stop.is_set():
+            return
+        found: list | None = []
+        if self.embedder is not None and not self._engine_down and self.searcher is not None:
+            try:
+                found = self._hits(text, kinds, reading, embed, limit=1)
+            except Exception:  # noqa: BLE001 - 예시를 보이지 않을 뿐이다
+                log.warning("an example could not be checked", exc_info=True)
+        if found is not None and number == self.probing:
+            self.probed.emit(number, bool(found))
+
+    def _within(self, reading: when_what.Reading, vector, kinds: set[str] | None, limit: int = 30) -> list:
         """날짜와 종류에 맞는 파일 안에서 남은 말로 찾은 것. 여기서 난 오류로 전처럼 찾은 것까지 잃지 않는다."""
         try:
             allowed = narrowing.files(self.store, reading, self.allowed_files, self.db.with_name("names.sqlite"))
-            hits = self.searcher.search(reading.rest, vector, kinds=kinds, limit=30, allowed_files=allowed)
+            hits = self.searcher.search(reading.rest, vector, kinds=kinds, limit=limit, allowed_files=allowed)
         except Exception:  # noqa: BLE001
             log.exception("narrowed search failed")
             return []
@@ -871,6 +902,7 @@ class NameSearchService(QObject):
     스레드(쓰기)와 따로 돌아 서로를 기다리지 않는다(WAL)."""
 
     results = Signal(int, str, list)   # 요청 번호, 검색어, NameHit 목록
+    probed = Signal(int, bool)         # 예시의 번호, 결과가 있는지 (probe)
 
     def __init__(self, db: Path, roots: list[str] | None = None, exclusions: list[str] | None = None):
         super().__init__()
@@ -879,15 +911,23 @@ class NameSearchService(QObject):
         self.roots = list(roots or [])
         self.exclusions = list(exclusions or [])
         self.latest = 0
+        self.probing = -1                # SearchService.probing과 같다
 
     @Slot(int, str, object, object)
     def search(self, request: int, text: str, kinds: set[str] | None = None, reading: when_what.Reading | None = None) -> None:
         """쓴 말이 그대로 이름에 든 것은 늘 전과 같다. `reading`이 있으면 그 날짜와 종류에 맞는 파일(NameHit.listed)을 뒤에 더한다."""
-        if request < self.latest:
-            return
+        if request >= self.latest:
+            self.results.emit(request, text, self._hits(text, kinds, reading))
+
+    @Slot(int, str, object, object)
+    def probe(self, number: int, text: str, kinds: set[str] | None = None, reading: when_what.Reading | None = None) -> None:
+        """예시를 눌렀을 때 결과가 나오는지 search와 같은 길로 본다 (SearchService.probe)."""
+        if number == self.probing:
+            self.probed.emit(number, bool(self._hits(text, kinds, reading)))
+
+    def _hits(self, text: str, kinds: set[str] | None, reading: when_what.Reading | None) -> list:
         if code_files.query_text(text) is not None or not self.roots:
-            self.results.emit(request, text, [])   # 코드 검색은 코드 색인만 본다
-            return
+            return []                    # 코드 검색은 코드 색인만 본다
         try:
             if self.index is None:
                 self.index = names.NameIndex(self.db, readonly=True)
@@ -902,7 +942,7 @@ class NameSearchService(QObject):
                 hits += narrowing.find_names(self.index, reading, kinds, self.roots, self.exclusions, self.db.with_name("index.sqlite"))
             except Exception:  # noqa: BLE001
                 log.exception("narrowed name search failed")
-        self.results.emit(request, text, hits)
+        return hits
 
     @Slot(list, list)
     def set_scope(self, roots: list, exclusions: list) -> None:

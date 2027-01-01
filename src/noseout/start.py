@@ -25,8 +25,8 @@ GO = {"folders": "폴더 고르기", "code": "코드 폴더 고르기", "media":
 
 
 def examples(kinds: dict[str, float], named: dict[str, float], media: bool = True) -> list[str]:
-    """눌러 볼 예시 세 개까지. 지금 되는 것만 고른다. `kinds`: 내용까지 읽은 종류 → 그 가운데 가장 새 파일의 날짜. `named`: 이름 목록에 있는 종류
-    (같은 꼴). `media`: 영상과 녹음을 읽을 수 있다."""
+    """권할 만한 예시를 좋은 차례대로. 눌렀을 때 결과가 나오는지는 examples.Examples가 확인해 세 개까지만 보인다. `kinds`: 내용까지 읽은
+    종류 → 그 가운데 가장 새 파일의 날짜. `named`: 이름 목록에 있는 종류(같은 꼴). `media`: 영상과 녹음을 읽을 수 있다."""
     def dated(kind: str, newest: float, but: str = "") -> str | None:
         for period in PERIODS:
             text = f"{period} {DATED[kind]}"
@@ -38,12 +38,12 @@ def examples(kinds: dict[str, float], named: dict[str, float], media: bool = Tru
     everywhere = {kind: max(kinds.get(kind, 0.0), named.get(kind, 0.0)) for kind in DATED if kind in kinds or kind in named}
     days = [text for kind, newest in everywhere.items() if (text := dated(kind, newest))]
     out = ["바다에서 찍은 사진"] if "image" in kinds else []
-    out += days[:1] if kinds else days
+    out += days[:1]
     for kind, text in (("doc", "회의에서 정한 일정"), ("pdf", "회의에서 정한 일정"), ("screenshot", "오류 메시지가 나온 화면"),
                        ("video", "사람들이 웃고 떠드는 영상"), ("audio", "음악이 나오는 녹음"), ("image", "음식이 놓인 식탁")):
         if kind in kinds and (media or kind not in pace.MEDIA):
             out.append(text)
-    return list(dict.fromkeys(out))[:3]
+    return list(dict.fromkeys(out + days))
 
 
 @dataclass(frozen=True)

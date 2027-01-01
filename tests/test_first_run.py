@@ -7,11 +7,14 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import numpy as np  # noqa: E402
 import pytest  # noqa: E402
+from PIL import Image  # noqa: E402
 
 pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
 from PySide6.QtCore import Qt  # noqa: E402
@@ -19,6 +22,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 from noseout import app, crawler, firstrun, media, pace, parts, parts_panel, prefs, services, start, stats, updates  # noqa: E402
+from noseout.engine import DIM  # noqa: E402
 from noseout.searcher import Hit  # noqa: E402
 from parts_shop import qt, shop  # noqa: E402,F401
 from test_review_fixes import FakeEmbedder  # noqa: E402
@@ -401,9 +405,141 @@ def test_only_folders_and_names_are_asked_here(home):
 # 시작한 뒤
 
 
-def test_from_the_first_window_to_the_first_result(home):
+class Meaning(FakeEmbedder):
+    """뜻이 있는 가짜 엔진: 같은 말(TOPICS)이 든 글끼리만 가깝다."""
+    TOPICS = ("회의", "바다", "산행", "음식", "오류")
+
+    def _about(self, at: int, text: str):
+        rng = np.random.default_rng(zlib.crc32(text.encode("utf-8")))
+        base = np.random.default_rng(1000 + at).normal(size=DIM) if at >= 0 else 0
+        vector = (base + (0.5 if at >= 0 else 1) * rng.normal(size=DIM)).astype(np.float32)
+        return vector / np.linalg.norm(vector)
+
+    def embed_texts(self, texts):
+        return np.stack([self._about(next((at for at, topic in enumerate(self.TOPICS) if topic in text), -1), text) for text in texts])
+
+    def embed_image(self, path, budget=280):
+        """단색 그림: 어느 말과도 멀다."""
+        vector = -sum(self._about(at, "") for at in range(len(self.TOPICS)))
+        return vector / np.linalg.norm(vector)
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def searching(home, monkeypatch):
+    """검색 엔진까지 있는 앱: 실제 검색과 같은 길로 찾는다."""
+    def begin(self):
+        self.embedder = Meaning()
+        self._open()
+    monkeypatch.setattr(services.SearchService, "start", begin)
+    return home
+
+
+def pictures(folder: Path, count: int) -> None:
+    for i in range(count):
+        Image.new("RGB", (800, 600), (200, 40 * i, 90)).save(folder / f"그림 {i}.png")
+
+
+def offered(one) -> list[str]:
+    return [link.text() for link in one.window.empty.links] if one.window.empty.isVisible() else []
+
+
+def settled(one) -> bool:
+    """다 읽고, 다 세고, 예시도 다 확인했다."""
+    return not one.index_active and not one._stats_busy and one.name_job["state"] != "running" and bool(one.last_stats.get("ai", {}).get("done"))
+
+
+def begin(home, label: str = "문서"):
+    one = home(index_factory=Meaning)
+    row(one.setup, label).box.setChecked(True)
+    one.setup.ok_button.click()
+    assert wait_for(lambda: settled(one), 20) and not wait_for(lambda: False, 0.5)
+    return one
+
+
+def test_every_example_finds_something_when_it_is_pressed(searching):
+    """읽은 종류만 보고 권하지 않는다: 산행 글과 단색 그림뿐이면 바다 사진도 회의 일정도 권하지 않는다. 권한 것은 누르면 결과가 나온다."""
+    place = searching.places["문서"]
+    for i in range(25):
+        (place / f"글 {i}.txt").write_text(f"{i}번째 겨울 산행에서 눈을 밟으며 걸은 이야기", encoding="utf-8")
+    pictures(place, 5)
+    one = begin(searching)
+    assert wait_for(lambda: offered(one))
+    shown = offered(one)
+    assert {"doc", "image"} <= set(one.last_stats["ai"]["kinds"]) and "바다에서 찍은 사진" not in shown and "회의에서 정한 일정" not in shown
+    one.settings.searches = -10                                   # 여러 번 눌러 보는 동안 사라지지 않게
+    for text in shown:
+        next(link for link in one.window.empty.links if link.text() == text).click()
+        assert wait_for(lambda: one.window.content_state == "done" and one.window.hits), text
+        one.window.box.clear()
+        assert wait_for(lambda: offered(one) == shown)
+
+
+def test_an_example_about_what_was_read_is_offered(searching):
+    fill(searching.places["문서"], 4)
+    for i in range(25):
+        (searching.places["문서"] / f"산 {i}.txt").write_text(f"{i}번째 겨울 산행 이야기", encoding="utf-8")
+    one = begin(searching)
+    assert wait_for(lambda: "회의에서 정한 일정" in offered(one))
+    next(link for link in one.window.empty.links if link.text() == "회의에서 정한 일정").click()
+    assert wait_for(lambda: one.window.content_state == "done" and len(one.window.hits) >= 4)
+    assert all(hit.path.endswith(".txt") for hit in one.window.hits)
+
+
+def test_examples_that_no_longer_find_anything_leave(searching):
+    """파일이 지워지거나 폴더를 빼면 그 예시는 더 보이지 않는다."""
+    fill(searching.places["문서"], 30)
+    (searching.places["사진"] / "메모.txt").write_text("아무 말이나 적은 글", encoding="utf-8")
+    one = begin(searching)
+    assert wait_for(lambda: "회의에서 정한 일정" in offered(one))
+    assert one._change_scope(folders=[str(searching.places["사진"])])
+    assert "회의에서 정한 일정" not in offered(one)               # 확인하지 못한 것을 그사이에도 보이지 않는다
+    assert wait_for(lambda: not one._stats_busy) and not wait_for(lambda: "회의에서 정한 일정" in offered(one), 0.5)
+
+
+def test_checking_examples_gives_way_to_a_search(searching):
+    """확인하는 사이 쓰기 시작하면 남은 확인을 그만둔다: 검색 앞에 확인이 줄을 서지 않는다. 칸을 비우면 이어서 한다."""
+    fill(searching.places["문서"], 30)
+    one = begin(searching)
+    assert wait_for(lambda: offered(one))
+    order, gate, real = [], threading.Event(), Meaning.embed_texts
+
+    def slow(texts):
+        order.append(texts[0])
+        gate.wait(5)
+        return real(one.search.embedder, texts)
+    one.search.embedder.embed_texts = slow
+    one.search._example_vectors.clear()
+    one.examples.forget()
+    assert wait_for(lambda: len(order) == 1)                      # 첫 예시를 확인하는 중이다
+    one.window.box.setText("산행")
+    assert wait_for(lambda: one.search.latest == one.window.request and one.window.text == "산행")
+    gate.set()
+    assert wait_for(lambda: one.window.content_state == "done")
+    assert len(order) == 2 and "산행" in order[1]                 # 바로 다음이 사람의 검색이다
+    one.window.box.clear()
+    assert wait_for(lambda: "회의에서 정한 일정" in offered(one))      # 그만둔 확인을 이어서 한다
+
+
+def test_examples_are_checked_again_without_asking_the_engine(searching):
+    """읽는 동안 몇 초마다 다시 확인해도 예시 글은 한 번만 셈한다: 읽기와 엔진을 다투지 않는다."""
+    fill(searching.places["문서"], 30)
+    one = begin(searching)
+    assert wait_for(lambda: offered(one))
+    asked = []
+    one.search.embedder.embed_texts = lambda texts: asked.append(texts) or Meaning.embed_texts(one.search.embedder, texts)
+    for _ in range(3):
+        one._search_refreshed("검색할 수 있는 파일 30개")
+        assert wait_for(lambda: not one.examples._asked)
+    assert asked == [] and offered(one)
+
+
+def test_from_the_first_window_to_the_first_result(searching):
+    home = searching
     fill(home.places["문서"], 30)
-    one = home()
+    one = home(index_factory=Meaning)
     row(one.setup, "문서").box.setChecked(True)
     one.setup.ok_button.click()
     window = one.window
@@ -414,7 +550,8 @@ def test_from_the_first_window_to_the_first_result(home):
     assert wait_for(lambda: window.empty.isVisible() and "회의에서 정한 일정" in [link.text() for link in window.empty.links])
     link = next(link for link in window.empty.links if link.text() == "회의에서 정한 일정")
     link.click()
-    assert window.box.text() == "회의에서 정한 일정" and window.box.hasFocus() or window.box.text() == "회의에서 정한 일정"
+    assert window.box.text() == "회의에서 정한 일정"
+    assert wait_for(lambda: window.content_state == "done" and len(window.hits) >= 20)        # 누르면 실제로 찾는다
     one.quit()
     again = home()
     assert again.setup is None and again.settings.searches == 1
@@ -450,19 +587,19 @@ def test_the_last_count_is_not_told_after_reading_ends(home):
     assert told and not [text for text in told if "아직" in text]
 
 
-def test_examples_go_away_after_a_few_searches(home):
-    fill(home.places["문서"], 2)
-    one = home()
-    row(one.setup, "문서").box.setChecked(True)
-    one.setup.ok_button.click()
-    assert wait_for(lambda: one.window.empty.isVisible() and one.window.empty.links)
+def test_examples_go_away_after_a_few_searches(searching, monkeypatch):
+    """세 번 찾고 칸을 비우면 바로 없다. 다시 세기를 기다리지 않는다."""
+    home = searching
+    fill(home.places["문서"], 30)
+    one = begin(home)
+    monkeypatch.setattr(one, "refresh_stats", lambda: None)
     for i in range(start.EXAMPLES_UNTIL):
+        assert wait_for(lambda: offered(one)), i                  # 두 번까지는 다시 보인다
         one.window.box.setText(f"찾기 {i}")
         assert wait_for(lambda: one.settings.searches == i + 1)
         one.window.box.clear()
-        assert wait_for(lambda: one.window.text == "")
-    one.refresh_stats()
-    assert one.settings.searches == start.EXAMPLES_UNTIL and wait_for(lambda: not one.window.examples)
+        assert wait_for(lambda: one.window.text == "" and one.window.content_state == "idle")
+    assert offered(one) == [] and not wait_for(lambda: offered(one), 0.3)
     assert json.loads(home.settings.read_text(encoding="utf-8"))["searches"] == start.EXAMPLES_UNTIL
 
 

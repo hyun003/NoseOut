@@ -7,6 +7,7 @@ import pytest
 
 pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
 from noseout import pace, parts, start, when_what  # noqa: E402
+from noseout.examples import Examples  # noqa: E402
 
 
 class Clock:
@@ -110,12 +111,57 @@ def test_examples_are_only_what_can_be_found_now():
     few = start.examples({"doc": now}, {"doc": now})
     assert "회의에서 정한 일정" in few and not any("사진" in text or "영상" in text for text in few)
     many = start.examples({"image": now, "doc": now, "pdf": now, "screenshot": now}, {})
-    assert len(many) == 3 and many[0] == "바다에서 찍은 사진" and "회의에서 정한 일정" in many
+    assert many[0] == "바다에서 찍은 사진" and "회의에서 정한 일정" in many[:3] and len(set(many)) == len(many)
     dated = next(text for text in many if when_what.read(text) is not None and when_what.read(text).dated)
     assert when_what.read(dated).within(now)                                                            # 눌러도 나온다
     assert not any("녹음" in text for text in start.examples({"audio": now}, {}, media=False))            # 부품이 없으면 찾을 수 없다
     old = (datetime.now() - timedelta(days=3000)).timestamp()
     assert not any("올해" in text or "작년" in text for text in start.examples({"pdf": old}, {}))
+
+
+def checked(finds):
+    """답이 정해진 확인. (예시, 물은 것)."""
+    free, asked, shown = [True], [], []
+    one = Examples(lambda: free[0])
+    one.ask.connect(lambda number, text: number >= 0 and asked.append((number, text)))
+    one.changed.connect(shown.append)
+
+    def work():
+        while asked:
+            number, text = asked.pop(0)
+            one.answer(number, finds(text))
+    return one, asked, shown, free, work
+
+
+def test_only_checked_examples_are_shown():
+    found = {"가": False, "나": True, "다": True, "라": False, "마": True, "바": True}
+    one, asked, shown, free, work = checked(found.get)
+    one.want(list(found))
+    assert one.shown == [] and len(asked) == 1                    # 확인하기 전에는 보이지 않고, 한 번에 하나만 묻는다
+    work()
+    assert one.shown == ["나", "다", "마"] and shown == [["나", "다", "마"]]      # 셋을 찾으면 더 묻지 않는다
+    found["다"] = False
+    one.forget(only_shown=True)
+    work()
+    assert one.shown == ["나", "마", "바"]                        # 나머지는 그 자리에 남는다
+    one.forget(hide=True)
+    assert one.shown == []
+    work()
+    assert one.shown == ["나", "마", "바"]
+
+
+def test_a_late_answer_is_thrown_away():
+    one, asked, shown, free, work = checked(lambda text: True)
+    one.want(["가"])
+    number, _ = asked.pop()
+    free[0] = False
+    one.go_on()                                                   # 쓰기 시작했다
+    one.answer(number, True)
+    assert one.shown == [] and not asked
+    free[0] = True
+    one.go_on()
+    work()
+    assert one.shown == ["가"]
 
 
 def test_parts_are_asked_for_only_when_there_is_something_to_read():

@@ -37,6 +37,7 @@ from . import (firstrun, hangul, hotkey, look, narrowing, opener, pace, parts, p
                stats, updates, when_line, when_what)
 from .controls import (Button, Copyable, Flow, Fold, Keys, Link, Page, PathList, Pick, Row as SettingRow, Switch, UndoLine, Words, button, buttons,
                        fit_to_screen, heading, line, on_press, scrolling, tab_order, words)
+from .examples import Examples
 from .loading import TOO_LONG, Job, Loader
 from .parts_panel import BUNDLES, PartsPanel, usable_ffmpeg
 from .preview import Preview, duration_of, start_thread
@@ -841,6 +842,7 @@ class SearchWindow(QWidget):
     capture_query = Signal(int, object)      # 캡처로 찾기: 붙여 넣은 그림(QImage)이나 그림 파일의 경로
     superseded = Signal(int)          # 이 번호보다 앞선 요청은 화면에 쓰지 않는다: 오래 걸리는 캡처 찾기를 그만두게 한다
     name_query = Signal(int, str)     # 이름 검색 서비스로 (엔진과 무관하게 늘 보낸다)
+    typing = Signal()                 # 검색 칸이 바뀌었다 (아직 찾기 전이다)
     analyze = Signal(str)             # 이름 결과의 '내용 분석' (그 파일만)
     go = Signal(str)                  # 안내 옆의 단추를 눌렀다 (start.GO)
     open_settings = Signal()
@@ -1035,6 +1037,8 @@ class SearchWindow(QWidget):
         self.box.picture.connect(self.set_capture)
         self.box.erased.connect(self.clear_capture)
         self.chip.clicked.connect(self.clear_capture)
+        for changed in (self.box.textChanged, self.box.composed, self.box.picture, self.box.erased, self.chip.clicked):
+            changed.connect(lambda *_: self.typing.emit())
         self.setAcceptDrops(True)
         self.box.returnPressed.connect(self.open_selected)
         for view in (self.list, self.grid):
@@ -1113,6 +1117,10 @@ class SearchWindow(QWidget):
         self.views.setVisible(not helping)
         self.empty.setVisible(helping)
         self.status.setVisible(self.status.loud and not empty)
+
+    def idle(self) -> bool:
+        """찾을 것이 아직 없다: 예시를 보이는 자리다."""
+        return self.capture is None and not self.box.visible_text().strip()
 
     def offer_examples(self, examples: list[str]) -> None:
         self.examples = examples
@@ -3118,6 +3126,8 @@ class App(QObject):
     run_index = Signal(list)
     search_reload = Signal()
     search_request = Signal(int, str, object, object)
+    search_probe = Signal(int, str, object, object)      # 예시를 확인한다 (_probe)
+    name_probe = Signal(int, str, object, object)
     search_scope = Signal(list, list)
     capture_request = Signal(int, object, object)
     run_changes = Signal(list, list, list)
@@ -3220,6 +3230,12 @@ class App(QObject):
         self.speech_active = False             # 색인 스레드에서 받아쓰는 중이거나 큐에 넣었다
         self._parts_came = False               # 받아쓰기를 시작한 뒤에 부품을 받았다
         self._example_kinds = False
+        self.examples = Examples(lambda: self.window.isVisible() and not self.quitting and self.window.idle())
+        self.examples.changed.connect(self.window.offer_examples)
+        self.examples.ask.connect(self._probe)
+        self.window.typing.connect(self.examples.go_on)                 # 쓰는 동안은 확인하지 않는다: 검색이 기다리지 않는다
+        self.window.shown.connect(self.examples.forget)                 # 숨어 있던 사이 날이 바뀌었을 수도 있다
+        self.window.kind_filter.currentIndexChanged.connect(lambda _: self.examples.forget(hide=True))
         self.missed: dict[str, str] = {}       # FFmpeg가 없어 빠졌다가, 받은 뒤 이어서 분석하는 영상·녹음 (비교용 경로 → 경로)
         self.folders.changed.connect(self._save_folders)
         self.folders.exclusions_changed.connect(self._save_exclusions)
@@ -3247,6 +3263,9 @@ class App(QObject):
         self.search.refreshed.connect(self._search_refreshed)
         self.ask_pace.connect(self.search.measure)
         self.search.paced.connect(self._paced)
+        self.search_probe.connect(self.search.probe)
+        self.search.probed.connect(self.examples.answer)
+        self.search.ready.connect(lambda _status: self.examples.forget())
         self._pace_asked = False
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
@@ -3304,10 +3323,13 @@ class App(QObject):
         self.name_request.connect(self.name_search.search)
         self.name_search.results.connect(self.window.show_name_results)
         self.name_scope.connect(self.name_search.set_scope)
+        self.name_probe.connect(self.name_search.probe)
+        self.name_search.probed.connect(self.examples.answer)
         self._names_timer = QTimer(self)   # 등록 중 커밋마다 다시 찾지 않고 0.3초에 한 번
         self._names_timer.setSingleShot(True)
         self._names_timer.setInterval(300)
         self._names_timer.timeout.connect(self.window.refresh_names)
+        self._names_timer.timeout.connect(lambda: self.name_job["state"] == "running" or self.examples.forget(only_shown=True))
 
         # 색인 서비스 스레드
         self.index_thread = QThread()
@@ -3662,20 +3684,25 @@ class App(QObject):
         """빈 칸에서 시작해 한 번 찾았다. 몇 번 찾아 보면 예시를 더 보이지 않는다."""
         if self.settings.searches < start.EXAMPLES_UNTIL:
             self._save_updates(keep=True, searches=self.settings.searches + 1)
+            self._offer_examples()
 
     def _offer_examples(self) -> None:
-        """지금 찾을 수 있는 것에 맞는 예시. 세 개를 다 고른 뒤에는 보는 동안 바꾸지 않는다."""
+        """지금 찾을 수 있는 것에 맞는 예시. 눌렀을 때 결과가 나오는 것만 보이고(examples.py), 보는 동안 까닭 없이 바꾸지 않는다."""
         if self.settings.searches >= start.EXAMPLES_UNTIL:
-            self.window.offer_examples([])
+            self.examples.want([])
             return
         kinds = self.last_stats.get("ai", {}).get("kinds", {})
-        if kinds and self._example_kinds and len(self.window.examples) == 3:
-            return
-        examples = start.examples(kinds, self.last_stats.get("names", {}).get("kinds", {}), usable_ffmpeg())
-        if kinds and len(examples) < len(self.window.examples) and self.index_active:
-            return                           # 아직 몇 가지만 읽었다: 보이던 것을 줄이지 않는다
+        self.examples.want(start.examples(kinds, self.last_stats.get("names", {}).get("kinds", {}), usable_ffmpeg()),
+                           afresh=bool(kinds) and not self._example_kinds)
         self._example_kinds = bool(kinds)
-        self.window.offer_examples(examples)
+
+    def _probe(self, number: int, example: str) -> None:
+        """예시 하나를 눌렀을 때와 같은 곳에서 찾아 본다. 날짜와 종류뿐이면 이름 목록만, 아니면 내용을 본다."""
+        self.search.probing = self.name_search.probing = number
+        if number >= 0:
+            reading = when_what.read(example)
+            by_name = reading is not None and not reading.rest
+            (self.name_probe if by_name else self.search_probe).emit(number, example, self.window.kind_filter.currentData(), reading)
 
     # 검색 창 아래의 줄
 
@@ -3901,6 +3928,7 @@ class App(QObject):
         if not self.window.box.query() and self.window.capture is None:
             self.window.say_ready(message)
         self.window.refresh_contents()
+        self.examples.forget(only_shown=True)
 
     def _tray_activated(self, reason) -> None:
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
@@ -4250,6 +4278,7 @@ class App(QObject):
         self.watch.set_scope(self._watched(), self.settings.exclusions, self.settings.name_folders)
         self.refresh_stats()
         self.window._send()
+        self.examples.forget(hide=True)
 
     def _watched(self) -> list[str]:
         """감시할 폴더: 검색 폴더와 코드 폴더 (같은 폴더는 한 번)."""
