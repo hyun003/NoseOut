@@ -219,6 +219,170 @@ def test_a_picture_changed_after_it_was_read_ahead_is_not_used(tmp_path):
     assert index(tmp_path, root, again)[1] == {f"p0{n}.jpg": "done" for n in (0, 1, 3, 4)} and again.asked == ["p01.jpg"]
 
 
+def rewrite(path, seed=77):
+    """크기와 고친 시각, 파일 번호까지 그대로인 다른 그림: 안만 바뀐다."""
+    before = path.stat()
+    picture = io.BytesIO()
+    scene(400, 300, seed=seed).save(picture, "JPEG")
+    with open(path, "r+b") as file:
+        file.write(picture.getvalue().ljust(before.st_size, b"\0"))
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = path.stat()
+    assert (after.st_size, after.st_mtime_ns, after.st_ino) == (before.st_size, before.st_mtime_ns, before.st_ino)
+
+
+def replace(path):
+    other = path.with_name("other.tmp")
+    scene(520, 470, seed=333).save(other, "JPEG")
+    os.replace(other, path)
+
+
+CHANGES = {"rewritten": rewrite, "saved": lambda path: scene(520, 470, seed=333).save(path), "replaced": replace, "deleted": Path.unlink,
+           "renamed": lambda path: path.rename(path.with_name("elsewhere.jpg"))}
+
+
+def vector_of(tmp_path, db, name):
+    return [row[-1] for row in content(tmp_path, db) if Path(row[0]).name == name and row[4] == "image"]
+
+
+def is_as_if_read_now(tmp_path, root, name):
+    """다음 색인까지 끝나면 처음부터 지금 모습만 본 색인과 같다."""
+    found = index(tmp_path, root, Slow(seconds=0))[1]
+    index(tmp_path, root, Slow(seconds=0), "fresh.sqlite")
+    assert vector_of(tmp_path, "index.sqlite", name) == vector_of(tmp_path, "fresh.sqlite", name)
+    return found
+
+
+def test_a_picture_rewritten_in_place_after_it_was_read_ahead_is_read_again(tmp_path, monkeypatch):
+    """앞 사진을 보내는 사이 안만 바뀌었다. 차례가 되었을 때의 모습으로 이번 색인에 바로 들어간다."""
+    root, made, real = photos(tmp_path, 3), threading.Event(), ahead.read
+    target = root / "p01.jpg"
+
+    def read(source, *rest):
+        picture = real(source, *rest)
+        if source.path == str(target):
+            made.set()
+        return picture
+
+    monkeypatch.setattr(ahead, "read", read)
+    engine = Slow(lambda name: name == "p00.jpg" and made.wait(10) and rewrite(target))
+    assert set(index(tmp_path, root, engine)[1].values()) == {"done"} and made.is_set()
+    index(tmp_path, root, Slow(seconds=0), "fresh.sqlite")
+    assert vector_of(tmp_path, "index.sqlite", "p01.jpg") == vector_of(tmp_path, "fresh.sqlite", "p01.jpg")
+
+
+@pytest.mark.parametrize("how", CHANGES)
+def test_a_picture_that_changes_while_its_turn_waits_for_it_is_not_used(tmp_path, monkeypatch, how):
+    """차례가 되어 파일을 확인한 다음, 미리 읽던 것이 끝나기를 기다리는 사이에 바뀐다."""
+    root, real, take = photos(tmp_path, 4), ahead.read, ahead.Ahead.take
+    target, here, made, changed = root / "p01.jpg", threading.get_ident(), threading.Event(), threading.Event()
+
+    def read(source, *rest):
+        picture = real(source, *rest)
+        if source.path == str(target) and threading.get_ident() != here:
+            made.set()
+            assert changed.wait(10)
+        return picture
+
+    def taking(self, file_id, source):
+        if source.path == str(target):
+            assert made.wait(10)
+            CHANGES[how](target)
+            changed.set()
+        return take(self, file_id, source)
+
+    monkeypatch.setattr(ahead, "read", read)
+    monkeypatch.setattr(ahead.Ahead, "take", taking)
+    engine = Slow(lambda name: name == "p00.jpg" and made.wait(10))
+    report, found = index(tmp_path, root, engine)
+    assert "p01.jpg" not in engine.asked and found["p01.jpg"] == "pending"
+    assert report.results[str(target)].startswith("retry later") and not vector_of(tmp_path, "index.sqlite", "p01.jpg")
+    monkeypatch.undo()
+    assert set(is_as_if_read_now(tmp_path, root, "p01.jpg").values()) == {"done"}
+
+
+@pytest.mark.parametrize("how", CHANGES)
+@pytest.mark.parametrize("before", [False, True], ids=["new", "indexed by an older version"])
+def test_a_picture_that_changes_while_the_engine_answers_is_not_saved(tmp_path, how, before):
+    root = photos(tmp_path, 2)
+    target = root / "p01.jpg"
+    if before:
+        index(tmp_path, root, Slow(seconds=0))
+        with IndexStore(tmp_path / "index.sqlite") as store:
+            store.db.execute("UPDATE files SET state = 'pending' WHERE path = ?", (str(target),))
+            store.commit()
+    kept = vector_of(tmp_path, "index.sqlite", "p01.jpg")
+    report, found = index(tmp_path, root, Slow(lambda name: name == "p01.jpg" and CHANGES[how](target), 0))
+    assert report.results[str(target)].startswith("retry later") and found["p01.jpg"] == "pending"
+    assert vector_of(tmp_path, "index.sqlite", "p01.jpg") == kept and len(kept) == before
+    assert set(is_as_if_read_now(tmp_path, root, "p01.jpg").values()) == {"done"}
+
+
+@pytest.mark.parametrize("name", ["note.txt", "long.txt", "page.pdf"])
+def test_a_document_that_changes_while_the_engine_answers_is_not_saved(tmp_path, test_data, name):
+    root = tmp_path / "chosen"
+    root.mkdir()
+    target = root / name
+    if name == "page.pdf":
+        target.write_bytes((test_data / "documents" / "lease_agreement.pdf").read_bytes())
+    else:
+        target.write_text(LONG * (40 if name == "long.txt" else 1), encoding="utf-8")
+
+    def swap(*_):
+        """크기와 고친 시각을 그대로 두고 안만 바꾼다."""
+        before, data = target.stat(), target.read_bytes()
+        target.write_bytes(data[:-1] + b"?")
+        os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    class Changing(FakeEmbedder):
+        def embed_texts(self, texts):
+            swap()
+            return super().embed_texts(texts)
+
+    report, found = index(tmp_path, root, Changing())
+    assert report.results[str(target)].startswith("retry later") and found[name] == "pending"
+    assert {row[4] for row in content(tmp_path, "index.sqlite")} <= {None, "name"}
+    assert index(tmp_path, root, FakeEmbedder())[1][name] == "done"
+
+
+@pytest.mark.parametrize("error", [extractors.ExtractError("broken"), ValueError("broken")])
+def test_a_file_that_changes_while_it_fails_is_not_written_down_as_failed(tmp_path, monkeypatch, error):
+    """반쯤 저장된 것을 읽다 실패했다. 그것을 실패로 적으면, 고친 시각이 그대로인 다 저장된 파일을 영영 읽지 않는다."""
+    root = folder_with(tmp_path, {"note.txt": LONG})
+    real = extractors.read_text
+
+    def read(file):
+        with open(root / "note.txt", "r+b") as again:
+            again.write(b"Saved")
+        os.utime(root / "note.txt", (1_700_000_000,) * 2)
+        raise error
+
+    os.utime(root / "note.txt", (1_700_000_000,) * 2)
+    monkeypatch.setattr(extractors, "read_text", read)
+    assert index(tmp_path, root, FakeEmbedder())[1] == {"note.txt": "pending"}
+    monkeypatch.setattr(extractors, "read_text", real)
+    assert index(tmp_path, root, FakeEmbedder())[1] == {"note.txt": "done"}
+
+
+def test_nothing_is_read_ahead_where_such_a_change_cannot_be_seen(tmp_path, monkeypatch, opened):
+    """FAT·exFAT·네트워크 드라이브: 안만 바뀐 것을 가릴 수 없으므로 전처럼 제 차례에만 읽는다."""
+    monkeypatch.setattr(original, "_changed", lambda file: None)
+    assert set(index(tmp_path, photos(tmp_path, 4), Slow(seconds=0))[1].values()) == {"done"}
+    assert opened == [(f"p0{n}.jpg", True) for n in range(4)]
+
+
+def test_only_what_is_in_the_file_moves_its_change_time(tmp_path):
+    path = photos(tmp_path, 1) / "p00.jpg"
+    first = original.look(str(path))
+    assert first.changed is not None, "이 시험은 NTFS나 ReFS에서 돌린다"
+    path.read_bytes()
+    assert original.look(str(path)) == first
+    with pytest.raises(original.Changed), first.open():
+        rewrite(path)                       # 연 채로 읽는 사이
+    with pytest.raises(original.Changed):
+        first.check()
+
+
 def test_a_picture_locked_only_while_reading_ahead_is_read_in_its_turn(tmp_path, monkeypatch):
     root, here, real = photos(tmp_path, 4), threading.get_ident(), original._opened
 
@@ -397,6 +561,72 @@ def test_the_note_keeps_every_picture_being_read(tmp_path):
     assert not file.exists()
     file.write_text('{"path": "x", "size": 1, "mtime": 1.0, "ahead": [3]}')
     assert reading.take(db) is None and not file.exists()
+
+
+@pytest.mark.parametrize("ahead_of_turn", [False, True])
+def test_another_file_at_the_same_path_is_not_blamed(tmp_path, ahead_of_turn):
+    """앱이 죽은 뒤 크기와 고친 시각이 같은 다른 파일이 그 자리에 왔다(동기화, 복원). 그대로인 파일은 전처럼 미룬다."""
+    root, db = photos(tmp_path, 3), tmp_path / "index.sqlite"
+    with IndexStore(db) as store:
+        Indexer(store, Slow()).sync([root], should_stop=lambda: True)
+        note, seen = reading.ReadingNote(), {}
+        for name in ("p00.jpg", "p01.jpg"):
+            path = root / name
+            seen[name] = original.look(str(path))
+            if name == "p00.jpg" and not ahead_of_turn:
+                note.begin(db, str(path), seen[name].size, seen[name].mtime, seen[name].inode)
+            else:
+                note.begin_ahead(db, str(path), seen[name].size, seen[name].mtime, seen[name].inode)
+        other = root / "other.tmp"
+        other.write_bytes((root / "p00.jpg").read_bytes())
+        os.utime(other, ns=((root / "p00.jpg").stat().st_mtime_ns,) * 2)
+        os.replace(other, root / "p00.jpg")
+        now = original.look(str(root / "p00.jpg"))
+        assert (now.size, now.mtime) == (seen["p00.jpg"].size, seen["p00.jpg"].mtime) and now.inode != seen["p00.jpg"].inode
+        Indexer(store, Slow()).sync([root], should_stop=lambda: True)
+        marks = dict(store.db.execute("SELECT path, json_extract(info, '$.crashes') FROM files").fetchall())
+    assert marks == {str(root / "p00.jpg"): None, str(root / "p01.jpg"): 1, str(root / "p02.jpg"): None}
+
+
+def test_the_app_marks_what_it_reads_with_the_file_number(tmp_path, monkeypatch):
+    root, db, seen = photos(tmp_path, 3), tmp_path / "index.sqlite", {}
+
+    def look(name):
+        note = json.loads(reading.location(db).read_text(encoding="utf-8"))
+        seen.update({Path(one["path"]).name: one.get("inode") for one in (note, *note.get("ahead", ()))})
+
+    index(tmp_path, root, Slow(look))
+    assert seen == {f"p0{n}.jpg": original.look(str(root / f"p0{n}.jpg")).inode for n in range(3)}
+
+
+def test_the_note_survives_dying_in_the_middle_of_writing_it(tmp_path, monkeypatch):
+    """미리 읽는 스레드가 쪽지를 고쳐 쓰는 순간 앱이 죽는다. 앞에 적은 파일이 남아 있어야 다음에 맨 끝으로 간다."""
+    db, note, real = tmp_path / "index.sqlite", reading.ReadingNote(), Path.write_text
+    note.begin(db, "now", 1, 1.0, 5)
+
+    def dies(self, text, **more):
+        real(self, text[:10], **more)
+        raise SystemExit
+
+    monkeypatch.setattr(Path, "write_text", dies)
+    with pytest.raises(SystemExit):
+        note.begin_ahead(db, "next", 2, 2.0, 6)
+    monkeypatch.undo()
+    assert reading.take(db) == {"path": "now", "size": 1, "mtime": 1.0, "inode": 5}
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_note_is_written_even_when_it_cannot_be_swapped(tmp_path, monkeypatch):
+    db, note = tmp_path / "index.sqlite", reading.ReadingNote()
+    note.begin(db, "now", 1, 1.0)
+
+    def held(*_):
+        raise PermissionError(13, "held by another program")
+
+    monkeypatch.setattr(os, "replace", held)
+    note.begin(db, "next", 2, 2.0)
+    monkeypatch.undo()
+    assert [path.name for path in tmp_path.iterdir()] == ["index.sqlite.reading"] and reading.take(db)["path"] == "next"
 
 
 def test_the_app_indexes_pictures_this_way(tmp_path, opened):

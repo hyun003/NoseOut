@@ -542,7 +542,7 @@ class Indexer:
 
     def _index(self, file_id: int, path: str, kind: str, last: bool = False) -> str | None:
         """한 파일(긴 파일은 한 단계)을 한 번 읽는다. 지금 고른 범위 밖이면 읽지 않고 None. 사용자 파일은 여기서 찾은 Original로만 연다:
-        읽는 함수마다 열 때와 다 읽었을 때 확인하고, 그 사이 바뀌었으면 이번에 넣은 것을 되돌린다."""
+        읽는 함수마다 열 때와 다 읽었을 때, 그리고 색인에 적기 직전에 확인하고, 그 사이 바뀌었으면 이번에 넣은 것을 되돌린다."""
         chosen = self._scope()
         if chosen and not chosen.allows(path):
             return None
@@ -552,7 +552,7 @@ class Indexer:
             return f"retry later: {error}"
         step = self._next_step(file_id, kind)
         self._used.clear()
-        self._note.begin(self.store.path, path, source.size, source.mtime)
+        self._note.begin(self.store.path, path, source.size, source.mtime, source.inode)
         try:
             result = self._read(file_id, source, kind, step)
             if self.store.db.execute("SELECT 1 FROM files WHERE id = ? AND state = 'done' AND detail IS NULL", (file_id,)).fetchone():
@@ -660,11 +660,13 @@ class Indexer:
 
     def _take_note(self, report: SyncReport) -> None:
         """앞 실행이 파일을 읽다가 통째로 죽었으면 그 파일을 맨 끝에 한 번 더 읽고, 또 죽으면 실패로 적는다(retries.py). 그 뒤 파일이
-        바뀌었거나 다 읽은 파일이면 세지 않는다. 그때 미리 풀던 사진들도 같다: 맨 끝에서는 하나씩 읽으므로 앱을 죽이는 것만 또 죽는다."""
+        바뀌었거나 그 자리에 다른 파일이 왔거나 다 읽은 파일이면 세지 않는다. 그때 미리 풀던 사진들도 같다: 맨 끝에서는 하나씩 읽으므로 앱을
+        죽이는 것만 또 죽는다."""
         note = reading.take(self.store.path)
         for one in [note, *note.get("ahead", ())] if note else ():
-            row = self.store.db.execute("SELECT id, kind, size, mtime FROM files WHERE path = ?", (one["path"],)).fetchone()
-            if not row or row[2:] != (one["size"], one["mtime"]) or retries.now_at(self.store, row[0]) is None:
+            row = self.store.db.execute("SELECT id, kind, size, mtime, inode FROM files WHERE path = ?", (one["path"],)).fetchone()
+            if (not row or row[2:] != (one["size"], one["mtime"], one.get("inode", row[4]))      # 이전 버전의 쪽지에는 inode가 없다
+                    or retries.now_at(self.store, row[0]) is None):
                 continue
             file_id, kind = row[:2]
             crashes = retries.mark(self.store, file_id, crashes=1)
@@ -674,27 +676,12 @@ class Indexer:
                 self.store.commit()
 
     def _read(self, file_id: int, source: Original, kind: str, step: tuple[int, int] | None) -> str:
-        """실제로 읽는다. 실패하면 이번에 넣은 구간을 되돌린다(검색에 반쪽짜리 파일이 남지 않게)."""
+        """실제로 읽는다. 실패하면 이번에 넣은 구간을 되돌린다(검색에 반쪽짜리 파일이 남지 않게). 엔진이 답하는 동안 파일이 바뀌었거나 없어졌으면
+        읽은 것도 실패도 적지 않는다: 지금 그 자리에 있는 것의 내용이 아니다. 다음 색인이 다시 읽는다."""
         try:
-            if kind not in ("pdf", "doc"):
-                # 버전이 바뀌어 다시 읽는 파일은 이전 구간을 아직 갖고 있다(check_versions가 남겨 둠). 같은 트랜잭션에서
-                # 지우고 새로 넣으므로, 실패하면 rollback으로 이전 구간이 그대로 돌아온다. 나눠 읽는 PDF와 문서는 단계마다
-                # 읽은 자리만 바꾼다(_replace): 뒷부분을 다시 읽기 전에도 전에 찾던 것이 나온다.
-                self.store.clear_content(file_id)
-            if kind in ("image", "screenshot"):
-                return self._image(file_id, source, kind)
-            if kind == "pdf":
-                return self._pdf(file_id, source, step)
-            if kind == "doc":
-                return self._doc(file_id, source, step)
-            if kind == "audio":
-                return self._audio(file_id, source)
-            if kind == "video":
-                return self._video(file_id, source)
-            if kind == "code":
-                return self._code(file_id, source)
-            self.store.finish(file_id, "skipped", f"{kind}: not handled")
-            return "skipped"
+            result = self._content(file_id, source, kind, step)
+            source.check()
+            return result
         except Exception as error:  # noqa: BLE001
             self.store.db.rollback()
             if isinstance(error, extractors.Stopped):
@@ -703,16 +690,43 @@ class Indexer:
                 # 엔진과 색인 DB의 문제는 여기서 파일 탓으로 적지 않는다: 되돌리고 _index에 맡긴다. 파일은 pending(긴 파일은 partial)으로
                 # 남아 있다. (RequestException은 OSError의 하위 클래스라 아래 OSError보다 먼저 가려야 한다)
                 raise
+            if not isinstance(error, OSError):
+                try:
+                    source.check()
+                except OSError as changed:
+                    error = changed
             if isinstance(error, extractors.ExtractError):
                 left_out = isinstance(error, extractors.LeftOut) or str(error).startswith("small image")
                 return self._give_up(file_id, step, str(error), "skipped" if left_out else "failed")
             if isinstance(error, OSError):
-                # 사라졌거나 잠긴 파일: pending(partial)으로 두어 다음 sync에서 다시 시도한다
+                # 사라졌거나 바뀌었거나 잠긴 파일: pending(partial)으로 두어 다음 sync에서 다시 시도한다
                 return f"retry later: {error}"
             # 예상하지 못한 예외(깨진 파일이 라이브러리 안에서 낸 ValueError 등): 이 파일만 실패로 두고 다음 파일로 간다.
             # 멈추면 다음 색인도 같은 파일에서 멈춰 나머지를 영영 읽지 못한다.
-            log.exception("unexpected error while indexing a %s file", kind)
+            log.error("unexpected error while indexing a %s file", kind, exc_info=error)
             return self._give_up(file_id, step, f"unexpected {type(error).__name__}: {error}")
+
+    def _content(self, file_id: int, source: Original, kind: str, step: tuple[int, int] | None) -> str:
+        """종류에 맞게 읽어 이번 트랜잭션에 넣는다. 커밋은 하지 않는다."""
+        if kind not in ("pdf", "doc"):
+            # 버전이 바뀌어 다시 읽는 파일은 이전 구간을 아직 갖고 있다(check_versions가 남겨 둠). 같은 트랜잭션에서
+            # 지우고 새로 넣으므로, 실패하면 rollback으로 이전 구간이 그대로 돌아온다. 나눠 읽는 PDF와 문서는 단계마다
+            # 읽은 자리만 바꾼다(_replace): 뒷부분을 다시 읽기 전에도 전에 찾던 것이 나온다.
+            self.store.clear_content(file_id)
+        if kind in ("image", "screenshot"):
+            return self._image(file_id, source, kind)
+        if kind == "pdf":
+            return self._pdf(file_id, source, step)
+        if kind == "doc":
+            return self._doc(file_id, source, step)
+        if kind == "audio":
+            return self._audio(file_id, source)
+        if kind == "video":
+            return self._video(file_id, source)
+        if kind == "code":
+            return self._code(file_id, source)
+        self.store.finish(file_id, "skipped", f"{kind}: not handled")
+        return "skipped"
 
     def _give_up(self, file_id: int, step: tuple[int, int] | None, reason: str, state: str = "failed", again: bool = False) -> str:
         """이번 읽기를 끝낸다. 이번에 넣은 구간은 이미 되돌린 뒤다. `again`: 끊긴 표시를 남겨 나중에 다시 읽는다(retries.py).
@@ -851,7 +865,6 @@ class Indexer:
                 self.store.finish(file_id, "skipped", "silent or shorter than 2 s")
                 return "skipped: silent or too short"
             duration = duration or end
-            source.check()
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}"})
             return f"done: {count} windows, {int(duration)} s"
 
@@ -866,7 +879,6 @@ class Indexer:
             if not frames and not sound:
                 self.store.finish(file_id, "skipped", "no frames or sound")
                 return "skipped: no frames or sound"
-            source.check()
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}", "frames": str(len(frames)),
                                                      "sound_windows": str(sound)})
             return f"done: {len(frames)} frames, {sound} sound windows, {int(duration)} s"
