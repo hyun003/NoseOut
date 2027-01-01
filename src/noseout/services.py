@@ -1026,7 +1026,8 @@ class IndexService(QObject):
         self.code_roots: list[str] = []   # 코드 폴더 (코드 색인, 6단계)
         self.extra_files: list[str] = []  # '내용 분석'으로 하나씩 고른 파일 (이름 결과에서)
         self._stop = threading.Event()
-        self._factory = embedder_factory or (lambda: engine.launch(should_stop=self._stop.is_set))
+        self._own_engine = embedder_factory is None
+        self._factory = embedder_factory or (lambda: engine.launch(should_stop=self._stop.is_set, decide=True))
         self._embedder = None
         self.running = False
         self.paused = False
@@ -1140,8 +1141,10 @@ class IndexService(QObject):
 
     @Slot()
     def tidy(self) -> None:
-        """앱을 시작할 때 한 번: 지난번에 앱이 갑자기 꺼져 색인 옆에 남은 임시 폴더를 지운다."""
+        """앱을 시작할 때 한 번: 지난번에 앱이 갑자기 꺼져 색인 옆에 남은 임시 폴더를 지우고, 그래픽카드나 앱이 바뀌었으면 무엇으로 돌릴지 정해 둔다."""
         sweep(self.db.parent)
+        if self._own_engine and engine.chooser is not None:
+            engine.chooser.settle(self._stop.is_set)
 
     @Slot()
     def release_engine(self) -> None:

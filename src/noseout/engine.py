@@ -1,4 +1,4 @@
-"""EmbeddingGemma 2 추론 엔진: llama.cpp의 llama-server(CUDA)를 127.0.0.1에만 띄우고 HTTP로 벡터를 받는다.
+"""EmbeddingGemma 2 추론 엔진: llama.cpp의 llama-server를 127.0.0.1에만 띄우고 HTTP로 벡터를 받는다. 어느 장치로 띄울지는 devices.py가 정한다.
 
 원본 DigUp은 llama.cpp를 라이브러리로 직접 링크하지만(LlamaEmbedder.swift), Windows용 Python 버전에서는 공식
 릴리스의 CUDA 빌드를 그대로 쓰기 위해 서버 프로세스로 돌린다. 원본과 같은 점:
@@ -32,6 +32,8 @@ from . import image_sizing
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER_EXE = ROOT / "vendor" / "llama" / "llama-server.exe"
+# 같은 폴더에 두면 엔진이 늘 불러와 NVIDIA PC에서도 그래픽카드가 둘로 보인다. 따로 두고 쓸 때만 알려 준다(GGML_BACKEND_PATH)
+VULKAN_DLL = SERVER_EXE.parent / "vulkan" / "ggml-vulkan.dll"
 TEXT_MODEL = ROOT / "models" / "embeddinggemma-2-Q8_0.gguf"
 MEDIA_MODEL = ROOT / "models" / "mmproj-embeddinggemma-2-Q8_0.gguf"
 MEDIA_MARKER = "<__media__>"  # mtmd_default_marker()
@@ -53,7 +55,8 @@ class ServerConfig:
     exe: Path = SERVER_EXE
     text_model: Path = TEXT_MODEL
     media_model: Path | None = MEDIA_MODEL
-    gpu_layers: int = 999  # 0이면 CPU 전용
+    gpu_layers: int = 999  # 0이어도 CUDA가 보이면 큰 계산은 그래픽카드가 한다. CPU만 쓰려면 device="none"
+    device: str = ""       # 비었으면 CUDA가 되면 CUDA, 아니면 CPU. "none"은 CPU만, "Vulkan0" 등은 그 그래픽카드
     threads: int = min(os.cpu_count() or 4, 8)
     log: Path | None = None
 
@@ -195,12 +198,14 @@ class Embedder:
                      "--image-min-tokens", "1", "--image-max-tokens", "1120"]
             if self.config.gpu_layers == 0:
                 args.append("--no-mmproj-offload")
+        if self.config.device:
+            args += ["--device", self.config.device]
         # 환경변수의 프록시 설정(HTTP_PROXY 등)을 무시한다: 파일 내용이 127.0.0.1 밖으로 나가면 안 된다.
         self.http = requests.Session()
         self.http.trust_env = False
         self._log = open(self.config.log, "ab") if self.config.log else None
         # 서버는 실행마다 무작위 media marker를 쓴다: 프롬프트에 넣을 수 있게 고정한다.
-        env = {**os.environ, "LLAMA_MEDIA_MARKER": MEDIA_MARKER}
+        env = {**os.environ, "LLAMA_MEDIA_MARKER": MEDIA_MARKER, **(device_env(self.config.device) if self.config.device else {})}
         try:
             if os.name == "nt":
                 self._job = _ServerJob()
@@ -312,7 +317,10 @@ class Embedder:
             out = np.stack(vectors)
         except (KeyError, IndexError, TypeError, ValueError) as error:
             raise BadAnswer("the engine sent something that is not a vector") from error
-        return out / np.linalg.norm(out, axis=1, keepdims=True)
+        lengths = np.linalg.norm(out, axis=1, keepdims=True)
+        if not (np.isfinite(out).all() and lengths.all()):        # 드라이버가 잘못 셈했다: 이대로 적으면 그 파일은 영영 찾을 수 없다
+            raise BadAnswer("the engine sent a vector that is not made of numbers")
+        return out / lengths
 
     def _embed_or_reject(self, send: Callable[[], np.ndarray], probe: Callable[[], object]) -> np.ndarray:
         """HTTP 오류 응답이 입력 탓인지 엔진 탓인지 가른다. 상태 코드로는 알 수 없어(입력이 문제여도 500이 온다) 같은 종류의
@@ -359,10 +367,26 @@ class Embedder:
         return self._embed_or_reject(lambda: self._embed(payload(data)), lambda: payload(probe()))[0]
 
 
-def launch(pictures: bool = True, should_stop: Callable[[], bool] | None = None, config: ServerConfig | None = None) -> Embedder:
+chooser = None      # 어느 장치로 띄울지 정하는 것(devices.Chooser). 앱이 켜질 때 넣는다. 없으면 CUDA가 되면 CUDA, 아니면 CPU
+
+
+def launch(pictures: bool = True, should_stop: Callable[[], bool] | None = None, config: ServerConfig | None = None,
+           decide: bool = False):
     """앱이 엔진을 띄우는 한 길. 글로 찾기와 받아쓴 문장은 글만(메모리를 덜 쓴다), 색인과 캡처로 찾기는 그림과 소리까지 쓴다(`pictures`).
-    어느 장치로, 어떤 설정으로 띄울지를 고르는 일은 여기에만 둔다."""
+    어느 장치로, 어떤 설정으로 띄울지를 고르는 일은 여기에만 둔다. `decide`: 아직 정하지 않았으면 재어 보고 정한다(1분쯤 걸리기도 한다)."""
+    if config is None and chooser is not None:
+        if decide:
+            chooser.settle(should_stop)
+        return chooser.launch(pictures, should_stop)
     return Embedder(config or ServerConfig(media_model=MEDIA_MODEL if pictures else None), should_stop=should_stop)
+
+
+def device_env(device: str) -> dict[str, str]:
+    """장치를 정해 띄울 때의 환경 변수. CUDA는 숨긴다: 보이면 쓰지 않아도 그래픽 메모리를 잡고, 죽은 드라이버를 또 건드린다."""
+    env = {"CUDA_VISIBLE_DEVICES": "-1"}
+    if device != "none":         # 게임 화면에 겹쳐 그리는 프로그램들이 끼워 넣는 층(implicit layer)은 계산에 쓸모없고 가끔 죽는다
+        env.update(GGML_BACKEND_PATH=str(VULKAN_DLL), VK_LOADER_LAYERS_DISABLE="~implicit~")
+    return env
 
 
 def _parts(texts: list[list[int]]) -> Iterator[list[list[int]]]:
