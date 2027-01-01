@@ -222,6 +222,15 @@ function SetFileAttributes(Name: String; Attributes: DWORD): BOOL;
 external 'SetFileAttributesW@kernel32.dll stdcall';
 function GetFileInformationByHandleEx(Handle: THandle; Kind: Integer; Info: INT_PTR; Size: DWORD): BOOL;
 external 'GetFileInformationByHandleEx@kernel32.dll stdcall';
+function GetFinalPathNameByHandle(Handle: THandle; Name: String; Size, Flags: DWORD): DWORD;
+external 'GetFinalPathNameByHandleW@kernel32.dll stdcall';
+
+function GetFileVersionInfoSize(FileName: String; var Ignored: DWORD): DWORD;
+external 'GetFileVersionInfoSizeW@version.dll stdcall delayload';
+function GetFileVersionInfo(FileName: String; Ignored, Size: DWORD; Info: INT_PTR): BOOL;
+external 'GetFileVersionInfoW@version.dll stdcall delayload';
+function VerQueryValue(Info: INT_PTR; Name: String; var Value: INT_PTR; var Size: UINT): BOOL;
+external 'VerQueryValueW@version.dll stdcall delayload';
 
 function WinVerifyTrust(Wnd, Action, Data: INT_PTR): LONG;
 external 'WinVerifyTrust@wintrust.dll stdcall delayload';
@@ -1083,11 +1092,43 @@ begin
   end;
 end;
 
-// 이 폴더에 있는, 앱이 띄우는 프로그램인가. 앱이 끝난 뒤에도 남아 있을 때 끝내도 되는 것은 이것뿐이다.
-function IsHelper(const Path: String): Boolean;
+// 연결된 폴더(junction)를 따라간 실제 경로. Windows가 알려 주는 프로세스의 경로가 이 모양이다. 없는 파일이면 ''이다.
+function RealPath(const Path: String): String;
+var
+  Handle: THandle;
+  Size: DWORD;
 begin
-  Result := (CompareText(Copy(Path, 1, Length(AppDir) + 8), AppDir + '\vendor\') = 0) and
-    FitsAny(ExtractFileName(Path), 'llama-server.exe|ffmpeg.exe|ffprobe.exe');
+  Result := '';
+  Handle := CreateFile(Path, 0, 7, 0, 3, $02000000, 0);     // OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
+  if Handle = THandle(-1) then
+    Exit;
+  SetLength(Result, 2000);
+  Size := GetFinalPathNameByHandle(Handle, Result, 2000, 0);
+  CloseHandle(Handle);
+  if Size >= 2000 then
+    Size := 0;
+  Result := Copy(Result, 5, Integer(Size) - 4);             // 앞의 \\?\를 뗀다
+end;
+
+// 앱이 띄우는 프로그램. 앱이 끝난 뒤에도 남아 있을 때 끝내도 되는 것은 설치한 엔진과 받은 FFmpeg, 이 파일들뿐이다.
+procedure ListHelpers(const Helpers: TStringList);
+var
+  Paths, Sums: TStringList;
+  I: Integer;
+begin
+  Helpers.Clear;
+  Helpers.Add(RealPath(AppDir + '\vendor\llama\llama-server.exe'));
+  Paths := TStringList.Create;
+  Sums := TStringList.Create;
+  try
+    ReadParts(Paths, Sums);
+    for I := 0 to Paths.Count - 1 do
+      if FitsAny(ExtractFileName(Paths[I]), 'ffmpeg.exe|ffprobe.exe') then
+        Helpers.Add(RealPath(AppDir + '\' + Paths[I]));
+  finally
+    Paths.Free;
+    Sums.Free;
+  end;
 end;
 
 // Apps: 이 폴더의 앱과 설정을 쓰고 있는 다른 폴더의 앱(전에 ZIP으로 쓰던 것). Parts: 이 폴더의 엔진과 FFmpeg.
@@ -1095,29 +1136,34 @@ procedure FindRunning(const Apps, Parts: TStringList);
 var
   Buffer: INT_PTR;
   Used, I, Id, Owner: DWORD;
-  Path: String;
+  Path, App: String;
   Held: Boolean;
+  Helpers: TStringList;
 begin
   Apps.Clear;
   Parts.Clear;
   Owner := LockOwner(Held);
+  App := RealPath(AppDir + '\{#AppExe}');
+  Helpers := TStringList.Create;
   Buffer := LocalAlloc($40, 65536);
   try
+    ListHelpers(Helpers);
     if EnumProcesses(Buffer, 65536, Used) then
       for I := 0 to (Used div 4) - 1 do begin
         GetDWORD(Id, Buffer + I * 4, 4);
         Path := ProcessPath(Id);
         if Path = '' then
           Continue;
-        if CompareText(Path, AppDir + '\{#AppExe}') = 0 then
+        if CompareText(Path, App) = 0 then
           Apps.Add(IntToStr(Id))
-        else if IsHelper(Path) then
+        else if Helpers.IndexOf(Path) >= 0 then
           Parts.Add(IntToStr(Id))
         else if (Id = Owner) and (CompareText(ExtractFileName(Path), '{#AppExe}') = 0) then
           Apps.Add(IntToStr(Id));
       end;
   finally
     LocalFree(Buffer);
+    Helpers.Free;
   end;
   // 소스에서 실행한 앱처럼 이름을 확인할 수 없는 것이 설정을 쓰고 있다. 닫지는 못하고 알리기만 한다.
   if Held and (Apps.Count = 0) then
