@@ -77,17 +77,16 @@ Everything 수준의 속도는 측정하지 않았고 주장하지 않습니다.
 
 ### 선택 사항과 제한
 
-아래의 스크립트와 문서는 앱 폴더에 있습니다. 설치했으면 `%LOCALAPPDATA%\Programs\NoseOut`, ZIP이면 압축을 푼 폴더입니다.
-
-- 음성·영상 분석을 쓰려면 앱 폴더의 `FFmpeg 다운로드.ps1`로 공식 FFmpeg를 받습니다. 실행 정책에 막히면 그 폴더에서 다음처럼
-  실행합니다(시스템 실행 정책은 바꾸지 않음).
-  ```powershell
-  powershell -ExecutionPolicy Bypass -File ".\FFmpeg 다운로드.ps1"
-  ```
-- 말한 내용을 받아쓰려면 FFmpeg를 받은 뒤 같은 방법으로 `받아쓰기 다운로드.ps1`을 실행하고 앱을 다시 시작합니다(약 546 MB).
+- 영상과 녹음을 분석하려면 **설정 > 영상·녹음**에서 '영상·녹음 분석'의 **[받기]**를 누릅니다(FFmpeg, 163MB).
+- 말한 내용을 찾으려면 같은 곳에서 '말한 내용 찾기'도 받습니다(받아쓰기 엔진과 모델, 521MB).
+- 받은 뒤 앱을 다시 시작하지 않아도 됩니다. 부품이 없어 빠졌던 영상과 녹음만 이어서 분석하고, 어디까지 됐는지를 같은 탭에 보입니다.
+  자동 반영을 꺼 두었으면 '검색 범위'에서 [색인 시작]을 누릅니다.
+- 환경 변수 `NOSEOUT_FFMPEG`로 FFmpeg 폴더를 정했으면 받은 것보다 그것을 먼저 씁니다.
+- 받다가 끊기거나 앱을 끄면 다음에 [이어서 받기]로 이어집니다. [받기]를 누르기 전에는 접속하지 않습니다.
 - HEIC/HEIF 사진의 내용 분석은 공개용 패키지에서 지원하지 않습니다. 이름 검색은 됩니다.
-- `런타임 준비.ps1`은 자동 준비가 실패할 때 쓰는 수동 대안입니다(위와 같은 방식으로 실행).
-- 배포 조건과 고지는 패키지 안의 `배포조건.md`, `THIRD_PARTY_NOTICES.md`, `licenses/`에 있습니다.
+- 앱 폴더의 `런타임 준비.ps1`은 자동 준비가 실패할 때 쓰는 수동 대안입니다
+  (`powershell -ExecutionPolicy Bypass -File ".\런타임 준비.ps1"`).
+- 배포 조건과 고지는 앱 폴더(설치했으면 `%LOCALAPPDATA%\Programs\NoseOut`)의 `배포조건.md`, `THIRD_PARTY_NOTICES.md`, `licenses/`에 있습니다.
 
 ## 실행 환경과 설치
 
@@ -101,8 +100,8 @@ python -m venv .venv
 
 - 모델: EmbeddingGemma 2 Q8_0와 mmproj, `models/`에 준비합니다.
 - 엔진: llama.cpp b11461의 Windows 바이너리를 `vendor/llama/`에 준비합니다.
-- 음성·영상: FFmpeg와 FFprobe(6.0 이상)를 `vendor/ffmpeg/<버전>/bin/`에 준비합니다.
-- 말한 내용 받아쓰기(선택): `scripts/download_transcribe.ps1`이 엔진은 `vendor/transcribe/`에, 모델은 `models/`에 받습니다.
+- 음성·영상(FFmpeg 6.0 이상)과 받아쓰기(선택): 앱의 설정 > 영상·녹음에서 받으면 `vendor/ffmpeg/`, `vendor/transcribe/`, `models/`에
+  놓입니다. 따로 준비한 FFmpeg는 `vendor/ffmpeg/<버전>/bin/`, `NOSEOUT_FFMPEG`, PATH에서 찾습니다.
 - 리비전·다운로드 경로·해시는 [모델 검증 기록](docs/model-validation.md)의 재현 방법을 참고합니다.
 - 설치된 HEIC 라이브러리 wheel에는 GPL 구성요소가 있습니다. [제3자 고지](THIRD_PARTY_NOTICES.md)를 읽어 주세요.
 
@@ -228,8 +227,8 @@ Windows 로그인 시 실행은 `NoseOut.exe`로 실행했을 때만 켤 수 있
 공개용에서는 HEIC/HEIF 내용 분석과 선택적 Mesa 소프트웨어 OpenGL DLL을 제외한다. FFmpeg와 Microsoft 런타임 DLL은
 동봉하지 않는다. 사용 순서는 "VC++ 런타임 설치 → `NoseOut.exe`(또는 `처음 실행.bat`)"이다. NumPy가 찾는 앱 내부 런타임
 별칭은 EXE가 시작할 때 설치된 런타임에서 자동으로 준비하고(앱 폴더에 쓸 수 없으면 사용자 설정 폴더의 `runtime\`),
-`런타임 준비.ps1`은 수동 대안으로 남긴다. 음성·영상 분석은 `FFmpeg 다운로드.ps1`로 공식 파일을 별도로 받으면 사용할 수 있다.
-받아쓰기 엔진과 모델도 넣지 않고 `받아쓰기 다운로드.ps1`만 둔다.
+`런타임 준비.ps1`은 수동 대안으로 남긴다. FFmpeg와 받아쓰기 엔진·모델은 넣지 않고, 쓸 사람이 앱의
+설정에서 받는다. 받을 것의 주소와 해시는 `src/noseout/assets/parts.json` 한 곳에만 있다.
 실행 파일과 함께 Qt 등의 **정확한 대응 소스 ZIP도 같은 배포 위치에 제공해야 한다.**
 고지·교체 권리·외부 구성요소 조건은 [공개용 배포 조건](docs/binary-distribution.md)에 있다.
 제작 명령의 성공만으로 소스 제공까지 완료되었다고 보지 않는다.

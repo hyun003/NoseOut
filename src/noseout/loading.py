@@ -128,7 +128,7 @@ def pdf_page(path: str, number: int, width: int, words: list[str], found: str) -
 
 def video_still(path: str, second: float, size: QSize, should_stop: Callable[[], bool]) -> QImage:
     """영상의 한 장면. 목록의 작은 그림에만 쓴다(미리보기는 재생기가 그린다)."""
-    tool = media.find("ffmpeg")
+    tool = media.ready("ffmpeg")
     if tool is None:
         raise CannotShow("ffmpeg가 없습니다.")
     data = b""

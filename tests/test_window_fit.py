@@ -72,6 +72,7 @@ def test_settings_fit_and_keep_their_buttons(qt, area):  # noqa: F811
             assert scroll.verticalScrollBar().maximum() == 0     # 넓은 화면에서는 전처럼 한눈에 보인다
     finally:
         dialog.close()
+        dialog.parts.close_down()      # '영상·녹음' 탭을 열면 켜지는 스레드. 앱에서는 App.quit이 끈다
 
 
 def test_first_setup_fits_with_many_folders(qt, area, tmp_path):  # noqa: F811
