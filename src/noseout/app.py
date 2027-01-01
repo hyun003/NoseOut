@@ -415,7 +415,8 @@ def kind_label(hit) -> str:
 
 def merge(name_hits: list, content_hits: list, expanded: bool) -> tuple[list, list, set[str], int]:
     """(보일 이름 결과, 내용 결과, 이름도 맞은 내용 결과의 경로 키, 숨긴 이름 결과 수). 내용(AI) 결과의 순서·위치는 그대로
-    두고, 같은 파일이 이름으로도 맞았으면 이름 칸에서 빼고 내용 칸의 그 줄에 '이름·내용'으로 표시한다."""
+    두고, 같은 파일이 이름으로도 맞았으면 이름 칸에서 빼고 내용 칸의 그 줄에 '이름·내용'으로 표시한다. 내용은 맞지 않은 것(암호가 걸려
+    읽지 못한 문서)은 '이름'이다(Hit.named)."""
     content_keys = {os.path.normcase(h.path) for h in content_hits}
     names_only = [h for h in name_hits if os.path.normcase(h.path) not in content_keys]
     both = {os.path.normcase(h.path) for h in name_hits} & content_keys
@@ -759,7 +760,7 @@ def result_row(hit, both: bool, words: list[str]) -> Row:
     elif hit.excerpt:
         detail, marks = marked(hit.excerpt)
     return Row(path.name or hit.path, badge(hit.path, "folder" if getattr(hit, "is_dir", False) else hit.kind),
-               " · ".join(t for t in ("이름·내용" if both else "", where, when_line.day(dated) if dated else "") if t), detail or str(path.parent), not detail,
+               " · ".join(t for t in ("이름" if getattr(hit, "named", False) else "이름·내용" if both else "", where, when_line.day(dated) if dated else "") if t), detail or str(path.parent), not detail,
                marks or find_words(detail, words), moments, duration_of(hit),
                at=location(hit) if hit.segment == "speech" and detail else "")
 

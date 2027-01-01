@@ -92,6 +92,7 @@ class Hit:
     context: list[tuple[int, str]] | None = None     # 코드: 보여 줄 (줄 번호, 줄)
     moments: list[Moment] = field(default_factory=list)     # 영상·녹음: 기준을 넘은 모든 구간 (시각 순)
     body: str | None = None                          # 문서·코드: 찾은 묶음의 원문 (미리보기)
+    named: bool = False                              # 파일 이름만 맞았다: 내용은 맞지 않았거나, 읽지 못했거나 아직 읽지 않았다
     sure: bool = True                                # 캡처로 찾기: 거짓이면 비슷할 뿐 같은 장면인지 확실하지 않다
 
 
@@ -562,6 +563,10 @@ class Searcher:
             hit = Hit(path, kind, score, semantic[0] if semantic else None, semantic[1] if semantic else None,
                       kw[0] if kw else None, seg_kind, segment_id, loc, snippet or stored,
                       json.loads(info) if info else {}, loc_end)
+            if seg_kind == "name":       # 이름이 가장 잘 맞았다. 내용도 맞았는가
+                hit.named = f not in heard and self.store.db.execute(
+                    """SELECT 1 FROM fts JOIN segments s ON s.id = fts.rowid
+                       WHERE fts MATCH ? AND s.file = ? AND s.kind != 'name' LIMIT 1""", (query, f)).fetchone() is None
             if kind in ("audio", "video"):
                 pieces = self._pieces(f, z, z_gate) if z is not None else []
                 hit.moments = join_moments(pieces)
