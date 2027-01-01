@@ -1,49 +1,118 @@
-"""읽다가 엔진이나 앱이 끊긴 파일을 언제 다시 읽을지. 규칙은 모두 여기 있고, 어떻게 끊겼는지는 가리지 않는다 (표: docs/architecture.md 2.4.5).
+"""끝까지 읽지 못한 파일을 언제 다시 읽을지와, 작업 하나에서 엔진을 몇 번까지 띄울지. 규칙은 모두 여기 있다 (표: docs/architecture.md 2.4.5).
 
-끊긴 것이 그 파일 탓인지 엔진 탓인지는 한 번으로 알 수 없다. 그래서 다음만 지킨다.
-- 한 색인에서 한 파일은 두 번까지 읽는다: 제 차례에 한 번, 끊겼으면 나머지를 모두 읽은 뒤 맨 끝에서 한 번 더.
-- 실패로 적고 횟수를 세는 것은 맨 끝에서 또 끊겼고, 새로 띄운 엔진이 평범한 입력은 처리할 때뿐이다. 한 색인에 한 번만 오른다.
-- 같은 종류의 파일 ENGINE_DOUBT개가 이어서 끊기면 엔진을 의심해 색인을 멈춘다. '이어서'는 파일 하나를 끝까지 읽어야 끊긴다. 긴 파일의
-  앞부분이 읽힌 것으로는 잊지 않는다. 한 종류에서 그만큼이 쌓였고 그 뒤로 하나도 읽히지 않았으면 실패로 적지 않는다.
-- 엔진을 다시 띄우는 것은 파일이 몇 개든 작업 하나에 RELAUNCHES번까지다.
-- 센 횟수가 DOUBT_TRIES가 되면 하루에 한 번만 다시 읽는다. 앱이 통째로 죽은 파일은 CRASHES번이면 한 달에 한 번이다. 영영 그만두지는 않는다.
+끊긴 것이 그 파일 탓인지 엔진 탓인지는 한 번으로 알 수 없다. 가르려 하지 않고 다음만 지킨다.
+- 끝까지 읽지 못한 파일은 이번 작업에서 읽거나, 다음에 읽을 때가 정해져 있다. 그것을 정하는 것은 place() 하나이고, 읽을 목록과 화면에 보이는
+  '남은 파일'이 모두 여기서 나온다. 모르는 표시가 있으면 지금 맨 끝에 읽는다.
+- 사용자가 시킨 작업('색인 시작', '내용 분석')은 끊긴 파일을 모두 다시 읽는다. 자동 갱신은 맨 끝에서도 끊긴 파일을 하루에 한 번만 읽는다.
+  앱을 CRASHES번 죽인 파일은 누가 시켜도 한 달에 한 번이다: '색인 시작'을 누를 때마다 앱이 꺼지면 안 된다.
+- 한 작업에서 한 파일은 두 번까지 읽는다: 제 차례에 한 번, 끊겼으면 나머지를 모두 읽은 뒤 맨 끝에서 한 번 더. 맨 끝 차례는 폴더나 색인이 여럿이어도
+  작업에 하나이고, 덜 끊긴 것, 오래전에 끊긴 것부터 읽는다. 그래서 어느 파일이든 작업을 되풀이하면 차례가 온다.
+- 엔진을 띄우는 것은 파일과 폴더가 몇 개든 작업 하나에 LAUNCHES번까지다. 세는 곳은 실제로 띄우는 Job.launch 하나다.
+- 같은 종류의 파일 ENGINE_DOUBT개가 이어서 끊기면 거기서 멈춘다. '이어서'는 파일 하나를 끝까지 읽어야 끊긴다(긴 파일의 앞부분으로는 아니다).
 
 files.info에 적는 것 (파일이 바뀌거나 끝까지 읽히면 모두 없어진다)
-- cut: 마지막으로 끊긴 시각. 있으면 그 파일은 맨 끝에 읽는다      - tries: 맨 끝에서도 끊긴 횟수      - crashes: 읽다가 앱이 죽은 횟수
-- lost: 끊긴 입력의 종류. 엔진 탓일 수 있다는 뜻이다. 같은 종류의 파일이 하나라도 끝까지 읽히면 lost와 그때까지의 tries를 지운다:
-  엔진이 돌아왔으니 처음부터 다시 본다"""
+- cut: 마지막으로 끊긴 시각      - tries: 맨 끝에서도 끊긴 횟수      - crashes: 읽다가 앱이 죽은 횟수"""
 
 from __future__ import annotations
 
 import json
-import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Callable
 
 import requests
 
-from . import extractors
-from .engine import InputRejected
+from .engine import BadAnswer, InputRejected
 from .store import IndexStore
 
 ENGINE_DOUBT = 5
-DOUBT_TRIES = 3
+LAUNCHES = 10
 DOUBT_REST = 24 * 3600.0
-RELAUNCHES = 10
 CRASHES = 2
 CRASH_REST = 30 * DOUBT_REST
 ENGINE_STOPPED = "the engine stopped while reading this file, twice"
 ENGINE_SILENT = "the engine did not answer in time, twice"
+ENGINE_WRONG = "the engine did not give a usable answer for this file, twice"
 ENGINE_REFUSED = "engine rejected this input"
 APP_CLOSED = "the app closed while reading this file"
-MARKS = ("cut", "lost", "tries", "crashes", "suspect")       # suspect: 이전 버전이 적던 것
-_UNMARKED = "coalesce(" + ", ".join(f"json_extract(info, '$.{mark}')" for mark in ("cut", "tries", "crashes")) + ") IS NULL"
+MARKS = ("cut", "tries", "crashes", "lost", "suspect")       # lost, suspect: 이전 버전이 적던 것
+FIRST, LONG, LAST = "first", "long", "last"
+
+
+class EngineUnstable(RuntimeError):
+    """엔진이 파일과 무관하게 되풀이해서 멈춘다. 남은 파일은 실패로 적지 않았다."""
+
+
+class EnoughLaunches(EngineUnstable):
+    """이 작업에서는 엔진을 더 띄우지 않는다."""
+
+
+@dataclass(frozen=True)
+class Place:
+    """끝까지 읽지 못한 파일을 언제 읽는가."""
+    turn: str                     # FIRST: 처음 읽거나 바뀐 파일 | LONG: 긴 파일의 나머지 | LAST: 끊긴 적이 있어 맨 끝에
+    until: float = 0.0            # 이때까지 쉰다. 0이면 지금 읽는다
+    crashes: int = 0
+    tries: int = 0
+    at: float = 0.0
+
+    @property
+    def order(self) -> tuple:
+        return self.crashes, self.tries, self.at
+
+
+@dataclass(frozen=True)
+class Left:
+    """작업이 끝났는데 다 읽지 못한 파일."""
+    path: str
+    until: float                  # '색인 시작'을 눌러도 이때까지는 읽지 않는다. 0이면 누르면 바로 읽는다
+
+
+@dataclass
+class Case:
+    """맨 끝에서도 끊겼고 새 엔진은 멀쩡하지만, 아직 누구 탓인지 정하지 않은 파일."""
+    part: str
+    blame: Callable[[], None]
 
 
 @dataclass
 class Job:
-    """색인 작업 하나. 일반 색인·코드 색인·고른 파일을 차례로 맞춰도 다시 띄운 횟수는 함께 센다."""
-    relaunches: int = 0
+    """사용자가 보는 작업 하나: '색인 시작' 한 번, '내용 분석' 한 번, 자동 갱신 한 번. 폴더와 색인이 몇 개든 함께 쓴다."""
+    asked: bool = True                                           # 사용자가 시켰다 (자동 갱신이 아니다)
+    launches: int = 0
+    gave_up: bool = False                                        # 엔진이 되풀이해서 멈춰 맨 끝 차례를 그만뒀다
+    parts: list = field(default_factory=list)                    # 맞춘 것마다 (색인기, 그때 찾은 경로들, 결과)
+    cases: list[Case] = field(default_factory=list)
+    _works: set[str] = field(default_factory=set)                # 이 작업에서 파일 하나를 끝까지 읽어 낸 종류
+    _row: dict[str, dict[str, bool]] = field(default_factory=dict)   # 종류 → 마지막으로 그 종류를 끝까지 읽은 뒤로 이어서 끊긴 {파일: 전부터 파일 탓인가}
+
+    def launch(self, make: Callable[[], object]) -> object:
+        """엔진을 띄우는 길은 여기뿐이다."""
+        if self.launches >= LAUNCHES:
+            raise EnoughLaunches(f"the engine was launched {LAUNCHES} times; the files left are still waiting")
+        self.launches += 1
+        return make()
+
+    def finished(self, parts: set[str]) -> None:
+        """파일 하나를 끝까지 읽어 냈다. `parts`: 그 파일로 엔진에 보낸 종류."""
+        self._works |= parts
+        for part in parts:
+            self._row.pop(part, None)
+
+    def cut(self, part: str, path: str, blamed: bool) -> None:
+        """`blamed`: 이 작업 전에 이미 파일 탓으로 적은 파일이다."""
+        self._row.setdefault(part, {}).setdefault(path, blamed)
+
+    def doubtful(self) -> bool:
+        return any(len(files) >= ENGINE_DOUBT for files in self._row.values())
+
+    def judge(self) -> None:
+        """맨 끝 차례가 끝났다. 이 작업에서 그 종류를 하나도 읽어 내지 못한 채 멀쩡할 수도 있는 파일 ENGINE_DOUBT개가 끊겼으면 엔진 탓일 수 있으므로
+        대기로 둔다. 아니면 파일 탓으로 보고 실패로 적는다. 어느 쪽이든 다시 읽는 때는 같다: 사용자에게 보이는 이름만 다르다."""
+        for case in self.cases:
+            if case.part in self._works or sum(not blamed for blamed in self._row.get(case.part, {}).values()) < ENGINE_DOUBT:
+                case.blame()
+        self.cases.clear()
 
 
 def reason(error: Exception) -> str:
@@ -51,135 +120,57 @@ def reason(error: Exception) -> str:
         return str(error)
     if isinstance(error, requests.HTTPError):
         return f"{ENGINE_REFUSED} (HTTP {getattr(error.response, 'status_code', '?')})"
-    return ENGINE_SILENT if isinstance(error, requests.Timeout) else ENGINE_STOPPED
+    return ENGINE_SILENT if isinstance(error, requests.Timeout) else ENGINE_WRONG if isinstance(error, BadAnswer) else ENGINE_STOPPED
 
 
 def without_marks(info: dict) -> dict:
     return {key: value for key, value in info.items() if key not in MARKS}
 
 
-def _past(info: dict, detail: str | None) -> tuple[int, int]:
-    """(crashes, tries). 횟수를 적지 않던 이전 버전이 실패로 적은 파일은 한 번 더 읽어 보게 센다."""
+def _number(value) -> float:
+    """적혀 있는 횟수나 시각. 숫자로 쓸 수 없는 것은 0."""
+    return value if isinstance(value, (int, float)) and 0 <= value < 1e12 else 0
+
+
+def place(state: str, detail: str | None, info: dict, indexed_at: float | None, asked: bool, now: float) -> Place | None:
+    """files의 한 줄이 언제 읽힐 것인가. None이면 끝난 파일이다: 다 읽었거나, 파일 자체를 읽을 수 없어 바뀔 때까지 다시 읽지 않는다.
+    그 둘이 아니면 반드시 차례가 있다. 어떤 버전이 어떤 표시를 남겼든 같다."""
     detail = detail or ""
-    crashes = info.get("crashes", detail.endswith(APP_CLOSED) or info.get("suspect") == "app")
-    blamed = any(text in detail for text in (ENGINE_STOPPED, ENGINE_SILENT, ENGINE_REFUSED))
-    return int(crashes), int(info.get("tries", DOUBT_TRIES - 1 if blamed else 0))
+    app = APP_CLOSED in detail or info.get("suspect") == "app"
+    cut = app or any(mark in info for mark in MARKS) or any(
+        text in detail for text in (ENGINE_STOPPED, ENGINE_SILENT, ENGINE_WRONG, ENGINE_REFUSED))
+    if state in ("done", "skipped", "failed") and (not cut or state == "done" and not detail):
+        return None
+    if not cut:
+        return Place(LONG if state == "partial" else FIRST)
+    crashes, tries = int(_number(info.get("crashes", app))), int(_number(info.get("tries")))
+    at = _number(info.get("cut")) or _number(indexed_at)
+    rest = CRASH_REST if crashes >= CRASHES else DOUBT_REST if tries and not asked else 0.0
+    return Place(LAST, at + rest if 0 <= now - at < rest else 0.0, crashes, tries, at)
 
 
-class Retries:
-    """색인 파일 하나의 규칙. 색인을 시작할 때마다 begin을 부른다."""
+def waiting(store: IndexStore, asked: bool) -> list[tuple[Place, tuple]]:
+    """끝까지 읽지 못한 모든 파일과 그 차례. 파일은 (id, 경로, 종류, 크기, mtime)."""
+    now, out = time.time(), []
+    for *file, state, detail, at, info in store.db.execute(
+            """SELECT id, path, kind, size, mtime, state, detail, indexed_at, info FROM files
+               WHERE state != 'done' OR detail IS NOT NULL"""):
+        found = place(state, detail, json.loads(info) if info else {}, at, asked, now)
+        if found:
+            out.append((found, tuple(file)))
+    return out
 
-    def __init__(self, store: IndexStore, job: Job | None = None):
-        self.store, self._shared = store, job
-        self.begin()
 
-    def begin(self) -> None:
-        self.job = self._shared or Job()
-        self._row: dict[str, set[int]] = {}           # 종류 → 마지막으로 그 종류의 파일을 끝까지 읽은 뒤로 이어서 끊긴 파일들
-        self._lost: dict[int, str] = dict(self.store.db.execute(
-            """SELECT id, json_extract(info, '$.lost') FROM files
-               WHERE state IN ('pending', 'partial') AND json_extract(info, '$.lost') IS NOT NULL"""))
-        self._turned: set[int] = set()                # 이번 색인에서 맨 끝 차례까지 지난 파일
-        self._spent = False                           # 다시 띄울 횟수를 다 썼다
-        self.recovered = False                        # 전에 파일 탓으로 센 파일이 이번에 읽혔다: 엔진 탓이었다
+def now_at(store: IndexStore, file_id: int) -> Place | None:
+    state, detail, at = store.db.execute("SELECT state, detail, indexed_at FROM files WHERE id = ?", (file_id,)).fetchone()
+    return place(state, detail, store.info(file_id), at, True, time.time())
 
-    # 무슨 일이 생겼을 때
 
-    def cut(self, file_id: int, part: str, last: bool) -> bool:
-        """이 파일을 읽다가 끊겼다. 바로 적어 둔다: 여기서 색인이 멈추더라도 다음에는 이 파일을 맨 끝에 읽는다.
-        맨 끝 차례였고 엔진 탓으로 보여 실패로 적지 않을 것이면 True."""
-        self._row.setdefault(part, set()).add(file_id)
-        info = {**self.store.info(file_id), "cut": time.time()}
-        if "lost" in info or not info.get("tries"):
-            info["lost"] = self._lost[file_id] = part
-        doubted = last and list(self._lost.values()).count(part) >= ENGINE_DOUBT
-        if doubted:
-            info["tries"] = int(info.get("tries", 0)) + 1
-        self._write(file_id, info)
-        return doubted
-
-    def in_a_row(self, part: str) -> bool:
-        """같은 종류의 파일이 이어서 끊겼다."""
-        return len(self._row.get(part, ())) >= ENGINE_DOUBT
-
-    def may_relaunch(self) -> bool:
-        self._spent = self.job.relaunches >= RELAUNCHES
-        self.job.relaunches += not self._spent
-        return not self._spent
-
-    def blame(self, file_id: int) -> int:
-        """맨 끝에서도 끊겼고 엔진은 멀쩡하다: 파일 탓으로 한 번 센다. 센 횟수를 준다."""
-        self._lost.pop(file_id, None)
-        return _past(self.store.info(file_id), None)[1] + 1
-
-    def crashed(self, file_id: int) -> int:
-        """앞 실행이 이 파일을 읽다가 통째로 죽었다. 죽은 횟수를 준다. CRASHES보다 적으면 맨 끝에 한 번 더 읽는다."""
-        info = self.store.info(file_id)
-        crashes = _past(info, None)[0] + 1
-        if crashes < CRASHES:
-            self._write(file_id, {**info, "cut": time.time(), "crashes": crashes})
-        return crashes
-
-    def finished(self, parts: set[str], before: dict) -> None:
-        """파일 하나를 끝까지 읽어 냈다. `parts`: 그 파일로 엔진에 보낸 종류, `before`: 읽기 전의 info. 커밋은 부른 쪽이 한다."""
-        self.recovered = self.recovered or bool(before.get("tries"))
-        for part in parts:
-            self._row.pop(part, None)
-        for file_id in [f for f, part in self._lost.items() if part in parts]:
-            del self._lost[file_id]
-            self.store.db.execute("UPDATE files SET info = json_remove(info, '$.lost', '$.tries') WHERE id = ? AND state != 'done'", (file_id,))
-
-    # 무엇을 읽을지
-
-    def first_turn(self) -> list[tuple]:
-        """처음 읽거나 바뀌어 다시 읽을 파일 (id, 경로, 종류, 크기, mtime)."""
-        return self.store.db.execute(f"SELECT id, path, kind, size, mtime FROM files WHERE state = 'pending' AND {_UNMARKED}").fetchall()
-
-    def long_files(self) -> list[tuple]:
-        """첫 단계만 읽은 긴 파일 (id, 경로, 종류)."""
-        return [row for row in self.store.partial() if not set(MARKS) & set(self.store.info(row[0]))]
-
-    def last_turn(self, resting: bool = False) -> list[tuple]:
-        """맨 끝에 읽을 파일. 덜 끊긴 것, 오래전에 끊긴 것부터: 한 파일이 몇 번을 끊든 다른 파일을 계속 막지 못한다.
-        `resting`: 평소에는 쉬는 파일(DOUBT_TRIES번 센 것). 전에 센 파일이 이번에 읽혔으면 이것들도 엔진 탓이었을 수 있어 바로 읽어 본다."""
-        now, out = time.time(), []
-        for file_id, path, kind, size, mtime, state, detail, at, info in self.store.db.execute(
-                """SELECT id, path, kind, size, mtime, state, detail, indexed_at, info FROM files
-                   WHERE state IN ('pending', 'partial') AND info IS NOT NULL OR state = 'failed'
-                      OR state = 'done' AND detail IS NOT NULL"""):
-            info = json.loads(info) if info else {}
-            waiting = state in ("pending", "partial")
-            crashes, tries = _past(info, None if waiting else detail)
-            if file_id in self._turned or not (crashes or tries or waiting and "cut" in info):
-                continue
-            at = info.get("cut", 0) if waiting else at or 0
-            rest = CRASH_REST if crashes >= CRASHES else DOUBT_REST if tries >= DOUBT_TRIES else 0.0
-            rests = 0 <= now - at < rest
-            if rests == resting and not (resting and crashes):
-                out.append((crashes, tries, at, path, (file_id, path, kind, size, mtime)))
-        return [row for *_, row in sorted(out)]
-
-    def enough(self) -> bool:
-        """맨 끝 차례를 여기서 그만둘 것인가. 남은 파일은 다음 색인에서 읽는다. 이번에 센 파일이 뒤로 가므로 그때는 남은 것이 앞선다."""
-        return self._spent or any(map(self.in_a_row, self._row))
-
-    def reopen(self, file_id: int) -> None:
-        """맨 끝 차례가 된 파일을 읽을 상태로 돌린다. 긴 파일의 뒷부분에서 끊겼으면 그 자리부터 읽는다."""
-        self._turned.add(file_id)
-        state, detail, kind = self.store.db.execute("SELECT state, detail, kind FROM files WHERE id = ?", (file_id,)).fetchone()
-        if state in ("pending", "partial"):
-            return
-        info = self.store.info(file_id)
-        info.update((key, value) for key, value in zip(("crashes", "tries"), _past(info, detail)) if value)
-        count, most = ("pages", extractors.MAX_PAGES) if kind == "pdf" else ("chunks", extractors.MAX_CHUNKS)
-        cut, end = re.match(r"read to (\d+), not after: ", detail or ""), min(int(info.get(count, 0)), most)
-        state = "pending"
-        if cut and int(cut[1]) < end:
-            state = "partial"
-            info.update(read_to=cut[1], read_end=str(end))
-        self.store.db.execute("UPDATE files SET state = ?, detail = NULL WHERE id = ?", (state, file_id))
-        self._write(file_id, info)
-
-    def _write(self, file_id: int, info: dict) -> None:
-        self.store.db.execute("UPDATE files SET info = ? WHERE id = ?", (json.dumps(info, ensure_ascii=False), file_id))
-        self.store.commit()
+def mark(store: IndexStore, file_id: int, tries: int = 0, crashes: int = 0) -> int:
+    """읽다가 끊겼다. 바로 적어 둔다: 여기서 작업이 멈추더라도 다음에는 이 파일을 맨 끝에 읽는다. 앱이 죽은 횟수를 준다."""
+    before = now_at(store, file_id) or Place(FIRST)
+    counted = {"tries": before.tries + tries, "crashes": before.crashes + crashes}
+    info = {**without_marks(store.info(file_id)), "cut": time.time(), **{key: count for key, count in counted.items() if count}}
+    store.db.execute("UPDATE files SET info = ? WHERE id = ?", (json.dumps(info, ensure_ascii=False), file_id))
+    store.commit()
+    return counted["crashes"]

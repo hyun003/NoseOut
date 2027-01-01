@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -17,9 +18,9 @@ import requests
 
 from . import code as code_files
 from . import crawler, extractors, image_sizing, media, ocr, original, prompts, reading, retries, scope, search_text
-from .engine import Embedder, InputRejected, control
+from .engine import BadAnswer, Embedder, InputRejected, control
 from .original import Original
-from .retries import DOUBT_REST, DOUBT_TRIES, ENGINE_DOUBT, ENGINE_SILENT, ENGINE_STOPPED  # noqa: F401 (시험이 여기서 가져간다)
+from .retries import DOUBT_REST, ENGINE_DOUBT, ENGINE_SILENT, ENGINE_STOPPED, EngineUnstable  # noqa: F401 (시험이 여기서 가져간다)
 from .store import IndexStore, signed64
 from .workdir import working_folder
 
@@ -122,10 +123,6 @@ class IncompatibleIndex(RuntimeError):
     """다른 벡터로 만든 색인. 색인 파일은 바꾸지 않았다."""
 
 
-class EngineUnstable(RuntimeError):
-    """엔진이 파일과 무관하게 되풀이해서 멈춘다. 파일들은 실패로 적지 않았다."""
-
-
 @dataclass
 class VersionCheck:
     created: bool = False
@@ -220,6 +217,7 @@ class SyncReport:
     stopped: bool = False                                     # should_stop으로 중간에 멈춤 (남은 파일은 pending)
     planned: int = 0                                          # 이번에 읽을 파일 수
     estimated: float = 0.0                                    # 그 추정 분석 시간(초)
+    left: list[retries.Left] = field(default_factory=list)    # 마쳤는데도 다 읽지 못한 파일 (중지했으면 세지 않는다)
 
 
 def _plain(text: str, limit: int = 300) -> str:
@@ -255,10 +253,11 @@ class Indexer:
         `embedder`가 엔진을 띄우는 함수면 엔진이 죽었을 때 다시 띄운다. `release`: 그 함수가 엔진을 기억해 두는 경우 놓게 한다.
         `cancelled`: 앱을 끄는 중이라 지금 파일도 끝내지 않는다('중지'는 지금 파일을 끝낸다).
         `chosen`: 지금 사용자가 고른 범위. 색인하는 사이 바뀔 수 있어 파일을 읽기 직전마다 묻는다. 없으면 sync에 준 범위를 쓴다.
-        `job`: 색인기 여럿이 한 작업이면 함께 쓴다(엔진을 다시 띄우는 상한). 없으면 sync마다 하나다."""
+        `job`: 여러 번 맞추는 것이 한 작업이면 준다. 그때 `embedder`는 떠 있는 엔진을 주거나 job.launch로 띄우고(다른 색인기가 다시 띄울 수 있어 쓸
+        때마다 묻는다), 부른 쪽이 마지막에 read_last를 부른다. 없으면 맞출 때마다 하나이고 맨 끝 차례까지 여기서 한다."""
         self.store = store
-        self._embedder = embedder
         self._launch = embedder if callable(embedder) and not isinstance(embedder, Embedder) else None
+        self._embedder = None if self._launch else embedder     # 떠 있는 엔진
         self._release = release
         self._note = note or reading.ReadingNote()
         self._cancelled = cancelled or (lambda: False)
@@ -269,20 +268,22 @@ class Indexer:
         self.code = code
         self.versions = check_versions(store, CODE_COMPONENTS if code else COMPONENTS)
         store.ensure_path_index()
-        self._retries = retries.Retries(store, job)
+        self._shared = job
+        self.job = job or retries.Job()
         self._start_error: Exception | None = None
         self._should_stop: Callable[[], bool] = lambda: False   # 이번 sync의 중지. ffmpeg처럼 오래 걸리는 단계가 도중에도 본다
 
     @property
     def embedder(self) -> Embedder:
-        if callable(self._embedder) and not isinstance(self._embedder, Embedder):
+        if self._launch and (self._embedder is None or self._shared):
             try:
-                self._embedder = self._embedder()   # 필요할 때만 서버를 띄운다
+                self._embedder = self._launch() if self._shared else self.job.launch(self._launch)     # 필요할 때만 서버를 띄운다
             except Exception as error:
                 if self._should_stop() or self._cancelled():       # 띄우는 중에 멈췄다
                     raise extractors.Stopped from None
                 self._start_error = error           # 파일을 읽다가 났어도 파일 탓이 아니다(_index가 구분한다)
                 raise
+        self._embedder.cancelled = self._cancelled      # 글을 여러 요청으로 나눠 보내는 사이에도 본다(engine.Embedder._ask)
         return self._embedder
 
     def sync(self, roots: list[str | Path], finish_long: bool = True,
@@ -371,25 +372,24 @@ class Indexer:
                 self.store.remove_file(file_id)
                 report.removed += 1
         self.store.commit()
-        self._retries.begin()
+        if self._shared is None:
+            self.job = retries.Job()
+        self.job.parts.append((self, seen, report))
         self._take_note(report)
         self._tools_came(seen)
         # 이번에 고른 폴더에서 찾은 파일만 읽는다 (다른 폴더의 대기 파일은 그 폴더를 sync할 때)
-        todo = [row for row in self._retries.first_turn() if os.path.normcase(row[1]) in seen]
-        now = time.time()
-        todo.sort(key=lambda row: (priority(*row[2:], now), row[1]))
-        planned = todo + self._last(seen)
+        now, waiting = time.time(), self.waiting(seen)
+        todo = sorted((row for place, row in waiting if place.turn == retries.FIRST), key=lambda row: (priority(*row[2:], now), row[1]))
+        planned = todo + [row for place, row in waiting if place.turn == retries.LAST]
         report.planned = len(planned)
         report.estimated = sum(estimated_seconds(kind, size) for _, _, kind, size, _ in planned)
         if on_plan:
             on_plan(report.planned, report.estimated)
         options = (report.results, progress, should_stop, checkpoint)
         report.stopped = (self._read_files(todo, *options)
-                          or finish_long and self._read_files(self._long(seen), *options, to_end=True)
-                          # 읽다가 끊긴 파일은 맨 끝에: 또 끊기더라도 나머지는 이미 읽었다
-                          or self._read_files(self._last(seen), *options, to_end=finish_long, last=True)
-                          or self._retries.recovered and not self._retries.enough()
-                          and self._read_files(self._last(seen, resting=True), *options, to_end=finish_long, last=True))
+                          or finish_long and self._read_files(self._long(seen), *options, to_end=True))
+        if self._shared is None:
+            read_last(self.job, progress, should_stop, checkpoint, finish_long)
         report.seconds = time.perf_counter() - started
         return report
 
@@ -404,39 +404,48 @@ class Indexer:
         self._read_files(self._long(scope), results, progress, should_stop, checkpoint, to_end=True)
         return results
 
-    def _long(self, seen: set[str] | None) -> list[tuple]:
-        return [row for row in self._retries.long_files() if seen is None or os.path.normcase(row[1]) in seen]
+    def waiting(self, seen: set[str] | None) -> list[tuple[retries.Place, tuple]]:
+        """끝까지 읽지 못한 파일 가운데 이번에 읽을 것: (차례, (id, 경로, 종류, 크기, mtime))."""
+        return [(place, row) for place, row in retries.waiting(self.store, self.job.asked)
+                if not place.until and (seen is None or os.path.normcase(row[1]) in seen)]
 
-    def _last(self, seen: set[str], resting: bool = False) -> list[tuple]:
-        return [row for row in self._retries.last_turn(resting) if os.path.normcase(row[1]) in seen]
+    def _long(self, seen: set[str] | None) -> list[tuple]:
+        return sorted((row for place, row in self.waiting(seen) if place.turn == retries.LONG), key=lambda row: (row[2] != "pdf", row[1]))
+
+    def left(self) -> list[retries.Left]:
+        """지금 고른 범위에서 다 읽지 못하고 남은 파일. 이번에 살핀 폴더가 아니어도 센다."""
+        chosen = self._scope()
+        return [retries.Left(row[1], place.until) for place, row in retries.waiting(self.store, asked=True)
+                if not chosen or chosen.allows(row[1])]
 
     def _read_files(self, files: list[tuple], results: dict[str, str], progress: Callable[[int, int, str, str], None] | None,
-                    should_stop: Callable[[], bool] | None, checkpoint: Callable[[], None] | None,
-                    to_end: bool = False, last: bool = False) -> bool:
-        """파일을 차례로 읽는다. 중지해서 남겼으면 True. `to_end`: 긴 파일을 끝까지. `last`: 읽다가 끊긴 적이 있어 맨 끝에 읽는 파일들이다."""
-        for done, (file_id, path, kind, *_) in enumerate(files, 1):
-            while True:
-                if checkpoint:
-                    checkpoint()  # 이전 파일 커밋 뒤, 다음 트랜잭션을 열기 전에 기다린다
-                if should_stop and should_stop():
-                    return True
-                if last:
-                    self._retries.reopen(file_id)
-                try:
-                    result = self._index(file_id, path, kind, last)
-                except extractors.Stopped:
-                    return True            # 읽다 만 파일은 되돌렸다: pending으로 남아 다음에 처음부터 읽는다
-                if result is None:
-                    break                  # 색인하는 사이 사용자가 제외했거나 뺐다: 읽지 않고 대기로 남긴다
-                self.store.commit()
-                results[path] = result
-                if progress:
-                    progress(done, len(files), path, result)
-                if not to_end or not result.startswith("partial"):
-                    break
-            if last and self._retries.enough():
-                break
-        return False
+                    should_stop: Callable[[], bool] | None, checkpoint: Callable[[], None] | None, to_end: bool = False) -> bool:
+        """파일을 차례로 읽는다. 중지해서 남겼으면 True. `to_end`: 긴 파일을 끝까지."""
+        return any(self.read_file(file, done, len(files), results, progress, should_stop, checkpoint, to_end)
+                   for done, file in enumerate(files, 1))
+
+    def read_file(self, file: tuple, done: int, total: int, results: dict[str, str],
+                  progress: Callable[[int, int, str, str], None] | None, should_stop: Callable[[], bool] | None,
+                  checkpoint: Callable[[], None] | None, to_end: bool = False, last: bool = False) -> bool:
+        """파일 하나를 읽는다. 중지해서 남겼으면 True. `last`: 맨 끝 차례다."""
+        file_id, path, kind, *_ = file
+        while True:
+            if checkpoint:
+                checkpoint()  # 이전 파일 커밋 뒤, 다음 트랜잭션을 열기 전에 기다린다
+            if should_stop and should_stop():
+                return True
+            try:
+                result = self._index(file_id, path, kind, last)
+            except extractors.Stopped:
+                return True            # 읽다 만 파일은 되돌렸다: 적혀 있던 그대로 남아 다음에 읽는다
+            if result is None:
+                return False           # 색인하는 사이 사용자가 제외했거나 뺐다: 읽지 않고 그대로 남긴다
+            self.store.commit()
+            results[path] = result
+            if progress:
+                progress(done, total, path, result)
+            if not to_end or not result.startswith("partial"):
+                return False
 
     def _has_content(self, file_id: int) -> bool:
         return self.store.db.execute("SELECT 1 FROM segments WHERE file = ? AND kind != 'name' LIMIT 1",
@@ -449,38 +458,47 @@ class Indexer:
     def _scope(self) -> "Chosen | None":
         return self._chosen() if self._chosen else self._given
 
-    def _find(self, file_id: int, path: str, kind: str, last: bool) -> Original:
-        """지금 그 자리에 있는 파일(original.py). 색인의 기록과 달라졌으면 새로 적고 처음부터 읽는다. 맨 끝 차례면 적지도 읽지도 않는다:
-        앞 차례에서 끊긴 뒤에 바뀐 것이라 아직 저장하는 중일 수 있고, 다음 색인이 새 파일로 읽는다."""
+    def _find(self, file_id: int, path: str) -> Original:
+        """지금 그 자리에 있는 파일(original.py). 색인의 기록과 달라졌으면 읽지 않는다: 아직 저장하는 중일 수 있고, 계속 쓰이는 긴 파일을 이 색인에서
+        처음부터 되풀이하게 된다. 다음 색인이 새 파일로 읽는다."""
         now = original.look(path)
-        known = self.store.db.execute("SELECT size, mtime, inode FROM files WHERE id = ?", (file_id,)).fetchone()
-        if known != (now.size, now.mtime, now.inode):
-            if last:
-                raise original.Changed("읽는 사이 파일이 바뀌었습니다")
-            self.store.upsert_file(path, kind, now.size, now.mtime, now.inode, now.device)
-            self.store.commit()
+        if (now.size, now.mtime, now.inode) != self.store.db.execute("SELECT size, mtime, inode FROM files WHERE id = ?", (file_id,)).fetchone():
+            raise original.Changed("색인하는 사이 파일이 바뀌었습니다")
         return now
+
+    def _next_step(self, file_id: int, kind: str) -> tuple[int, int] | None:
+        """긴 파일에서 이번에 읽을 (시작, 끝). 처음부터 읽을 것이면 None. 뒷부분에서 끊겨 끝낸 파일은 그 자리부터 잇는다."""
+        state, detail = self.store.db.execute("SELECT state, detail FROM files WHERE id = ?", (file_id,)).fetchone()
+        info, cut = self.store.info(file_id), re.match(r"read to (\d+), not after: ", detail or "")
+        count, most = ("pages", extractors.MAX_PAGES) if kind == "pdf" else ("chunks", extractors.MAX_CHUNKS)
+        try:
+            if state == "partial":
+                start, end = int(info["read_to"]), int(info["read_end"])
+            elif state == "done" and cut:
+                start, end = int(cut[1]), min(int(info[count]), most)
+            else:
+                return None
+        except (KeyError, TypeError, ValueError):
+            return None                # 어디까지 읽었는지 모른다
+        return (start, min(start + self._step(kind), end)) if 0 < start < end else None
 
     def _index(self, file_id: int, path: str, kind: str, last: bool = False) -> str | None:
         """한 파일(긴 파일은 한 단계)을 한 번 읽는다. 지금 고른 범위 밖이면 읽지 않고 None. 사용자 파일은 여기서 찾은 Original로만 연다:
-        읽는 함수마다 열 때 다시 확인하고, 그 사이 바뀌었으면 이번에 넣은 것을 되돌린다."""
+        읽는 함수마다 열 때와 다 읽었을 때 확인하고, 그 사이 바뀌었으면 이번에 넣은 것을 되돌린다."""
         chosen = self._scope()
         if chosen and not chosen.allows(path):
             return None
         try:
-            source = self._find(file_id, path, kind, last)
+            source = self._find(file_id, path)
         except OSError as error:
             return f"retry later: {error}"
-        state = self.store.db.execute("SELECT state FROM files WHERE id = ?", (file_id,)).fetchone()[0]
-        info, step = self.store.info(file_id), None
-        if state == "partial":
-            step = (int(info["read_to"]), min(int(info["read_to"]) + self._step(kind), int(info["read_end"])))
+        step = self._next_step(file_id, kind)
         self._used.clear()
         self._note.begin(self.store.path, path, source.size, source.mtime)
         try:
             result = self._read(file_id, source, kind, step)
             if self.store.db.execute("SELECT 1 FROM files WHERE id = ? AND state = 'done' AND detail IS NULL", (file_id,)).fetchone():
-                self._retries.finished(self._used, info)
+                self.job.finished(self._used)
             return result
         except (requests.RequestException, InputRejected) as error:
             if error is self._start_error or self._launch is None and not isinstance(error, (InputRejected, requests.HTTPError)):
@@ -488,41 +506,52 @@ class Indexer:
             trouble = error
         finally:
             self._note.end()
-        return self._engine_trouble(file_id, step, trouble, last)
+        return self._engine_trouble(file_id, path, step, trouble, last)
 
-    def _engine_trouble(self, file_id: int, step: tuple[int, int] | None, error: Exception, last: bool) -> str:
+    def _engine_trouble(self, file_id: int, path: str, step: tuple[int, int] | None, error: Exception, last: bool) -> str:
         """읽다가 엔진이 끊겼거나, 답이 없었거나, 오류를 돌려줬다. 무엇이었든 같은 규칙으로 다룬다(retries.py). 이 파일을 여기서 다시 읽지 않는다.
         사용자의 다른 파일은 열지도 보내지도 않는다: 엔진이 멀쩡한지는 앱의 시험 자료로 본다."""
-        part = self._part
+        part, why = self._part, retries.reason(error)
         log.warning("the engine failed on a %s input", part, exc_info=error)
-        doubted = self._retries.cut(file_id, part, last)
+        state = self.store.db.execute("SELECT state FROM files WHERE id = ?", (file_id,)).fetchone()[0]
+        retries.mark(self.store, file_id, tries=int(last))
+        blamed = state in ("done", "failed")       # 전에 이미 파일 탓으로 적었다
+        self.job.cut(part, path, blamed)
         if self._should_stop():
             raise extractors.Stopped
-        if self._retries.in_a_row(part) and (doubted or not last):
+        if blamed:                                 # 엔진을 다시 확인하려고 띄우지 않는다
+            if not self._alive(error):
+                self._drop_engine()
+            return self._give_up(file_id, step, why, again=True)
+        if not last and self.job.doubtful():
             self._drop_engine()
             raise EngineUnstable(f"the engine stopped on {ENGINE_DOUBT} files in a row; none of them was marked as failed")
-        if not self._engine_works(part, error):
-            if last:
-                return f"put off: {retries.reason(error)}"
-            raise EngineUnstable(f"the engine was launched again {retries.RELAUNCHES} times; the files left are still waiting")
-        if not last or doubted:
-            return f"put off: {retries.reason(error)}"
-        return self._give_up(file_id, step, retries.reason(error), tries=self._retries.blame(file_id))
+        self._renew_engine(part, error)
+        if last:
+            results = next(report.results for indexer, _, report in reversed(self.job.parts) if indexer is self)
 
-    def _engine_works(self, part: str, error: Exception) -> bool:
-        """엔진을 다시 쓸 수 있게 한다. 이번 작업에서 더는 띄울 수 없으면 False. 새로 띄운 엔진이 시험 자료도 처리하지 못하면 그 오류를 낸다."""
-        if isinstance(error, (InputRejected, requests.HTTPError)):       # 서버는 살아 있다: 먼저 그대로 확인한다
+            def blame() -> None:
+                results[path] = self._give_up(file_id, step, why, again=True)
+                self.store.commit()
+
+            self.job.cases.append(retries.Case(part, blame))
+        return f"put off: {why}"
+
+    @staticmethod
+    def _alive(error: Exception) -> bool:
+        """오류를 돌려준 서버는 살아 있다."""
+        return isinstance(error, (InputRejected, requests.HTTPError))
+
+    def _renew_engine(self, part: str, error: Exception) -> None:
+        """엔진을 다시 쓸 수 있게 한다. 이번 작업에서 더 띄울 수 없거나, 새로 띄운 엔진이 시험 자료도 처리하지 못하면 그 오류를 낸다."""
+        if self._alive(error):                       # 먼저 그대로 확인한다
             try:
-                self._check_engine(part)
-                return True
+                return self._check_engine(part)
             except (requests.RequestException, EngineUnstable):
                 if self._launch is None:
                     raise
         self._drop_engine()
-        if not self._retries.may_relaunch():
-            return False
         self._check_engine(part)
-        return True
 
     def _drop_engine(self) -> None:
         if self._launch is None:
@@ -531,7 +560,7 @@ class Indexer:
             self._release()
         elif hasattr(self._embedder, "close"):
             self._embedder.close()
-        self._embedder = self._launch
+        self._embedder = None
 
     def _check_engine(self, part: str) -> None:
         with working_folder("check", self.store.path.parent) as folder:
@@ -571,19 +600,16 @@ class Indexer:
 
     def _take_note(self, report: SyncReport) -> None:
         """앞 실행이 파일을 읽다가 통째로 죽었으면 그 파일을 맨 끝에 한 번 더 읽고, 또 죽으면 실패로 적는다(retries.py). 그 뒤 파일이
-        바뀌었으면 세지 않는다."""
+        바뀌었거나 다 읽은 파일이면 세지 않는다."""
         note = reading.take(self.store.path)
-        row = note and self.store.db.execute(
-            "SELECT id, state, size, mtime FROM files WHERE path = ?", (note["path"],)).fetchone()
-        if not row or row[1] not in ("pending", "partial") or (row[2], row[3]) != (note["size"], note["mtime"]):
+        row = note and self.store.db.execute("SELECT id, kind, size, mtime FROM files WHERE path = ?", (note["path"],)).fetchone()
+        if not row or row[2:] != (note["size"], note["mtime"]) or retries.now_at(self.store, row[0]) is None:
             return
-        file_id, state = row[:2]
-        crashes = self._retries.crashed(file_id)
+        file_id, kind = row[:2]
+        crashes = retries.mark(self.store, file_id, crashes=1)
         log.warning("the app ended while reading a file (%d)", crashes)
         if crashes >= retries.CRASHES:
-            info = self.store.info(file_id)
-            step = (int(info["read_to"]), int(info["read_end"])) if state == "partial" else None
-            report.results[note["path"]] = self._give_up(file_id, step, retries.APP_CLOSED, crashes=crashes)
+            report.results[note["path"]] = self._give_up(file_id, self._next_step(file_id, kind), retries.APP_CLOSED, again=True)
             self.store.commit()
 
     def _read(self, file_id: int, source: Original, kind: str, step: tuple[int, int] | None) -> str:
@@ -627,12 +653,11 @@ class Indexer:
             log.exception("unexpected error while indexing a %s file", kind)
             return self._give_up(file_id, step, f"unexpected {type(error).__name__}: {error}")
 
-    def _give_up(self, file_id: int, step: tuple[int, int] | None, reason: str, state: str = "failed", **marks: int) -> str:
-        """이번 읽기를 끝낸다. 이번에 넣은 구간은 이미 되돌린 뒤다. `marks`(tries 또는 crashes)가 있으면 나중에 다시 읽는다(retries.py).
-        없으면 파일 자체의 문제다: 바뀔 때까지 다시 읽지 않는다 (원본과 같음)."""
-        reason = _plain(reason)
-        info = {k: v for k, v in retries.without_marks(self.store.info(file_id)).items() if k not in ("read_to", "read_end")}
-        info.update(marks)
+    def _give_up(self, file_id: int, step: tuple[int, int] | None, reason: str, state: str = "failed", again: bool = False) -> str:
+        """이번 읽기를 끝낸다. 이번에 넣은 구간은 이미 되돌린 뒤다. `again`: 끊긴 표시를 남겨 나중에 다시 읽는다(retries.py).
+        아니면 파일 자체의 문제다: 바뀔 때까지 다시 읽지 않는다 (원본과 같음)."""
+        reason, info = _plain(reason), self.store.info(file_id)
+        info = {k: v for k, v in (info if again else retries.without_marks(info)).items() if k not in ("read_to", "read_end")}
         if step is not None:
             # 긴 파일의 뒷부분이 깨졌다: 앞에서 읽은 부분은 검색되게 두고 끝낸다 (원본 stopReading)
             self.store.finish(file_id, "done", f"read to {step[0]}, not after: {reason}", info)
@@ -756,6 +781,7 @@ class Indexer:
                 self.store.finish(file_id, "skipped", "silent or shorter than 2 s")
                 return "skipped: silent or too short"
             duration = duration or end
+            source.check()
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}"})
             return f"done: {count} windows, {int(duration)} s"
 
@@ -770,6 +796,7 @@ class Indexer:
             if not frames and not sound:
                 self.store.finish(file_id, "skipped", "no frames or sound")
                 return "skipped: no frames or sound"
+            source.check()
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}", "frames": str(len(frames)),
                                                      "sound_windows": str(sound)})
             return f"done: {len(frames)} frames, {sound} sound windows, {int(duration)} s"
@@ -823,5 +850,35 @@ class Indexer:
     def _embed_texts(self, texts: list[str]) -> list:
         out = []
         for start in range(0, len(texts), TEXT_BATCH):
-            out.extend(self._ask("text", lambda e: e.embed_texts(texts[start:start + TEXT_BATCH])))
+            batch = texts[start:start + TEXT_BATCH]
+            vectors = self._ask("text", lambda e: e.embed_texts(batch))
+            if len(vectors) != len(batch):
+                raise BadAnswer("the engine sent the wrong number of vectors")      # 벡터 없는 글을 다 읽은 것으로 적지 않는다
+            out.extend(vectors)
         return out
+
+
+def read_last(job: retries.Job, progress: Callable[[int, int, str, str], None] | None = None, should_stop: Callable[[], bool] | None = None,
+              checkpoint: Callable[[], None] | None = None, finish_long: bool = True) -> None:
+    """작업의 맨 끝 차례. 읽다가 끊긴 파일을 작업이 맞춘 모든 폴더와 색인에서 모아 한 번에 읽는다: 또 끊기더라도 나머지는 이미 읽었고, 엔진을 띄울 수
+    있는 만큼만 읽어도 어느 폴더의 파일이든 차례가 온다. 여기서 멈추는 것은 오류가 아니다: 남은 파일과 다시 읽는 때를 결과에 적는다."""
+    groups: dict[int, tuple[Indexer, set[str], SyncReport]] = {}
+    for indexer, seen, report in job.parts:          # 한 색인을 여러 번 맞췄으면(폴더와 하나씩 고른 파일) 합친다
+        groups[id(indexer)] = (indexer, seen | groups.get(id(indexer), (None, set()))[1], report)
+    stopped = any(report.stopped for _, _, report in job.parts)
+    files = [] if stopped else sorted((*place.order, file[1], key, file) for key, (indexer, seen, _) in groups.items()
+                                      for place, file in indexer.waiting(seen) if place.turn == retries.LAST)
+    for done, (*_, key, file) in enumerate(files, 1):
+        indexer, _, report = groups[key]
+        try:
+            stopped = indexer.read_file(file, done, len(files), report.results, progress, should_stop, checkpoint, finish_long, last=True)
+        except retries.EnoughLaunches:
+            job.gave_up = True
+        job.gave_up = job.gave_up or job.doubtful()
+        if stopped or job.gave_up:
+            break
+    if not stopped:
+        job.judge()
+    for indexer, _, report in groups.values():
+        report.stopped = report.stopped or stopped
+        report.left = [] if stopped else indexer.left()

@@ -206,7 +206,7 @@ def _visit(path: Path, st: os.stat_result, root: Path, place: Place, result: Cra
         return
     if verdict != "index":
         return
-    if code and rules.extension(path.name) in ("ts", "mts") and rules.is_mpeg_ts(path):
+    if code and rules.extension(path.name) in ("ts", "mts") and not rules.is_placeholder(st) and rules.is_mpeg_ts(path):
         return  # 영상(MPEG-TS)이지 TypeScript가 아니다
     if not code and place.kind and detail != "screenshot" and (place.kind == BUILT or rules.is_project_file(path.name)):
         result.skipped[str(path)] = "built or vendored file" if place.kind == BUILT else "project file"
