@@ -846,6 +846,7 @@ def test_every_state_has_words(pc, tmp_path, choice):
 # 진짜 엔진
 
 
+# requires_engine을 함수에 더 가까이 적는다: 둘 다 없으면 가까운 것의 까닭으로 건너뛴다(엔진이 없는 것이 먼저다)
 requires_vulkan = pytest.mark.skipif(not engine.VULKAN_DLL.exists() or os.name != "nt", reason="missing ggml-vulkan.dll")
 
 
@@ -857,8 +858,8 @@ def test_answers_of_this_pc_are_right():
             assert set(devices.check(running)) == {"text", "picture", "sound"}
 
 
-@requires_engine
 @requires_vulkan
+@requires_engine
 def test_real_card_killed_while_working(tmp_path):
     """진짜 그래픽카드로 읽다가 엔진이 죽는다: 같은 요청을 CPU가 이어서 답하고, 벡터도 같다."""
     card = next((c for c in devices.cards() if not c.cuda), None)
@@ -874,8 +875,8 @@ def test_real_card_killed_while_working(tmp_path):
         assert not running.on_card and engine.cosine(first, second) > 0.999
 
 
-@requires_engine
 @requires_vulkan
+@requires_engine
 def test_broken_library_falls_back(tmp_path, monkeypatch):
     """Vulkan 파일이 없거나 깨졌다: 그래픽카드가 없는 것과 같고, 읽기는 CPU로 된다."""
     broken = tmp_path / "ggml-vulkan.dll"
