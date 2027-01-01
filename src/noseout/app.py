@@ -445,18 +445,18 @@ def content_note(info: dict) -> str:
     return f"분석을 마친 {searchable:,}개에서 찾았습니다."
 
 
-def left_note(left: list, engine_trouble: bool = False) -> str:
-    """다 읽지 못하고 남은 파일(retries.Left)과 언제 다시 읽는지. 없으면 빈 글."""
+def left_note(left: list, engine_trouble: bool = False, told: bool = False) -> str:
+    """다 읽지 못하고 남은 파일(retries.Left)과 언제 다시 읽는지. 없으면 빈 글. `told`: 어떻게 하면 다시 읽는지는 앞의 글이 이미 말했다."""
     resting = [file for file in left if file.until]
     if not left:
         return ""
     text = f"다 읽지 못한 파일이 {len(left):,}개 있습니다."
-    if len(resting) < len(left):
+    if len(resting) < len(left) and not told:
         text += " '색인 시작'을 누르면 다시 읽습니다."
     if resting:
-        day = time.localtime(min(file.until for file in resting))
-        text += (f" 그중 {len(resting):,}개는" if len(resting) < len(left) else "") + (
-            f" 읽을 때마다 앱이 꺼진 파일이라 {day.tm_mon}월 {day.tm_mday}일이 지나야 다시 읽습니다.")
+        days = [time.strftime("%m월 %d일", time.localtime(pick(file.until for file in resting))).replace(" 0", " ").lstrip("0") for pick in (min, max)]
+        when = days[0] if days[0] == days[1] else f"가장 빠른 것은 {days[0]}, 가장 늦은 것은 {days[1]}"
+        text += (f" 그중 {len(resting):,}개는" if len(resting) < len(left) else "") + f" 읽을 때마다 앱이 꺼진 파일이라 {when}이 지나야 다시 읽습니다."
     if engine_trouble:
         text += " 분석 엔진이 되풀이해서 멈췄습니다. GPU 메모리나 엔진 파일을 확인하세요."
     return text
@@ -2152,7 +2152,7 @@ class FoldersDialog(QWidget):
         self._idle()
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
-        self._tell(lambda left: message, None)
+        self._tell(lambda left: f"{message} {left_note(left or [], told=True)}".rstrip(), None)       # 수는 곧 다시 세어 붙는다(show_left)
         self.log.appendPlainText(f"오류: {message}")
 
     def _idle(self) -> None:
