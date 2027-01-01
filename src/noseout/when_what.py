@@ -11,11 +11,14 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from . import rules, search_text
+
+log = logging.getLogger("noseout")
 
 MODIFIED, CREATED, TAKEN = "modified", "created", "taken"
 
@@ -89,6 +92,7 @@ def _amount_words(name: str) -> str:
 
 
 RECENT_DAYS = 30                    # "최근"
+YEARS = range(1980, 2201)           # 파일에 적힐 만한 해. 이 밖의 날짜("60년 전", "최근 100년")는 알아듣지 않는다
 # 날짜 바로 뒤에 오면 그 날짜의 파일이 아니라 내용을 말하는 것이거나, 우리가 모르는 범위다
 _CHANGES = re.compile(r"\s*(?:[~\-]|(?:대비|기준|부터|까지|이후|이전|이래|이내|전|후|뒤|안|안에|중|동안|내내|쯤|경|무렵|즈음|초|말|초순|중순|하순|중반|후반|상반기|하반기"
                       r"|봄|여름|가을|겨울|주말|첫|첫째|둘째|셋째|넷째|다섯째|마지막)(?:에|에는|의)?(?!\S))")
@@ -131,8 +135,15 @@ _FILLER = {"내", "제", "그", "모든", "전체", "좀", "다"}
 
 
 def read(text: str, now: datetime | None = None) -> Reading | None:
-    """알아들은 것이 없으면 None. `now`는 이 컴퓨터의 시각(시험에서는 고정한다)."""
-    now = now or datetime.now()
+    """알아들은 것이 없으면 None. `now`는 이 컴퓨터의 시각(시험에서는 고정한다). 풀이하다 오류가 나도 None이다: 검색은 전처럼 된다."""
+    try:
+        return _read(text, now or datetime.now())
+    except Exception:  # noqa: BLE001
+        log.exception("reading dates in the query failed")
+        return None
+
+
+def _read(text: str, now: datetime) -> Reading | None:
     whole = _squeeze(search_text.normalized(text))
     whole = _unasked(whole)
     dates = list(_DATE.finditer(whole))
@@ -218,7 +229,7 @@ def _dated(text: str, found: re.Match, now: datetime):
     if _CHANGES.match(after) or _OTHER.search(f"{before} | {after}"):
         return None
     span = _span(found, now.date())
-    if span is None:
+    if span is None or span[0].year not in YEARS or span[1].year not in YEARS:
         return None
     by, verb = MODIFIED, None
     if said := _AFTER.match(after):
@@ -287,7 +298,7 @@ def _span(found: re.Match, today: date) -> tuple[date, date] | None:
         if found["year"]:
             word = found["year"]
             year = int(re.match(r"\d+", word)[0]) if word[0].isdigit() else today.year - {"올해": 0, "재작년": 2}.get(word, 1)
-            if not 1980 <= year <= 2200:
+            if year not in YEARS:
                 return None
             if not found["ymonth"]:
                 return _whole(date(year, 1, 1), "year")

@@ -77,6 +77,17 @@ def test_doubtful_words_are_left_alone(text):
     assert read(text) is None
 
 
+@pytest.mark.parametrize("text", ["60년 전", "60년 전 사진", "999년 전 사진", "최근 100년 파일", "지난 60년 문서", "999달 전 문서", "0일 전 파일"])
+def test_dates_no_file_has_are_left_alone(text):
+    """전에는 1970년보다 앞선 날짜에서 오류가 났다(Windows)."""
+    assert read(text) is None
+
+
+def test_an_error_while_reading_dates_is_not_an_error_of_the_search(monkeypatch):
+    monkeypatch.setattr(when_what, "_span", lambda *_: 1 / 0)
+    assert read("지난달 계약서 PDF") is None
+
+
 def test_label_says_the_days_it_means():
     assert read("지난달 PDF").label == "지난달(12월 1~31일) · PDF"
     assert read("3월 사진").label == "3월(2026년 3월 1~31일) · 사진"
