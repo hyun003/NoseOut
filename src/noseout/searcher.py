@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -185,7 +185,7 @@ class _Heard:
     """검색 한 번에서 한 파일의 받아쓴 문장들."""
     score: float              # 이 녹음을 찾은 것으로 볼 문장이 없으면 -inf (순위에 쓰지 않는다)
     best: int                 # Spoken의 행 번호
-    said: bool                # 검색어의 단어를 모두 말한 문장이 있다
+    said: int                 # 검색어의 단어를 모두 말한 문장이 있으면 2, 뒤에 다른 말을 붙여 쓴 것("3시30분")뿐이면 1, 없으면 0
     rows: list[tuple[int, float]]     # 찾은 문장 모두(행 번호, 점수): 뜻이 순간의 기준을 넘었거나, 검색어의 단어가 모두 들었다
 
 
@@ -197,7 +197,8 @@ class Spoken:
     단어: 검색어의 단어가 한 문장에 모두 있을 때만 후보가 된다. 절반만 맞아도 넣으면 흔한 단어 하나로 긴 녹음이 문서 검색마다 끼어든다.
     무엇을 말한 것으로 볼지는 saying.py가 정한다. 문서의 단어 찾기(terms)와 달리 한 글자 단어도 보고 띄어쓰기는 보지 않는다.
     순서: 검색어를 말한 녹음이 있으면, 말하지 않고 뜻만 비슷한 문장의 녹음은 그보다 위에 오지 않는다. 짧은 문장은 뜻 점수가 높게 나와
-    ("빙판"에 "완전 냉동.") 점수만으로는 앞선다(results/transcripts-rank.json)."""
+    ("빙판"에 "완전 냉동.") 점수만으로는 앞선다(results/transcripts-rank.json). 뒤에 다른 말을 붙여 쓴 것("3시"에 "3시30분")도 통째로 말한
+    녹음보다 위에 오지 않는다."""
 
     def __init__(self, store: IndexStore):
         rows = store.db.execute(
@@ -235,36 +236,35 @@ class Spoken:
             z = (z - float(self.background @ vector) - mean) / deviation
             z[~self.voiced] = -np.inf
         close = z >= SPEECH_MOMENT_GATE
-        share, worded = np.zeros(len(self)), np.zeros(len(self), bool)
+        share, (worded, exact, listed) = np.zeros(len(self)), np.zeros((3, len(self)), bool)
         if words:
-            maybe, said = self._look(words)
             needed = np.array([word.counts for word in words])
-            # 단어로든 뜻으로든 후보가 되는 문장 가운데 확실하지 않은 것만 글을 읽어 본다
-            unclear = (close | maybe[needed].all(axis=0)) & (maybe & ~said).any(axis=0)
-            for part in self._bodies(np.flatnonzero(unclear).tolist()):
-                for row, body in part:
-                    said[list(saying.said(body, words)), row] = True
-            worded = said[needed].all(axis=0)
-            whole = needed | np.array([word.article for word in words])
-            full = worded & said[whole].all(axis=0)
-            if not any(allowed(int(file)) for file in np.unique(self.file[full])):
-                whole = needed            # "a"까지 말한 문장이 없다: 관사로 본다
-            share = said[whole].mean(axis=0)
+            said, whole = self._said(words, needed, close)
+            worded = listed = said[needed].all(axis=0)
+            exact = whole[needed].all(axis=0)
+            asked = needed | np.array([word.article for word in words])
+            if not any(allowed(int(file)) for file in np.unique(self.file[worded & said[asked].all(axis=0)])):
+                asked = needed            # "a"까지 말한 문장이 없다: 관사로 본다
+            share = said[asked].mean(axis=0)
+            # 통째로 말한 문장이 있는 녹음은 그 문장으로만 매긴다. 붙여 쓴 문장도 찾은 문장으로는 보인다
+            strict = np.isin(self.file, self.file[exact])
+            share, worded = np.where(strict, whole[asked].mean(axis=0), share), np.where(strict, exact, worded)
         counts = (z >= SPEECH_GATE) | worded
         out: dict[int, _Heard] = {}
         scores = meaning_weight * np.maximum(z, 0) + words_weight * share ** 1.5
-        for row in np.flatnonzero(close | worded):
+        for row in np.flatnonzero(close | listed):
             file, row, score = int(self.file[row]), int(row), float(scores[row])
             if file not in out:
                 if not allowed(file):
                     continue
-                out[file] = _Heard(float("-inf"), row, False, [])
+                out[file] = _Heard(float("-inf"), row, 0, [])
             heard = out[file]
             heard.rows.append((row, score))
             if counts[row] and score > heard.score:
                 heard.score, heard.best = score, row
-        for file in set(self.file[worded & (share == 1)].tolist()) & out.keys():
-            out[file].said = True
+        for level, rows in ((1, worded & (share == 1)), (2, exact & (share == 1))):
+            for file in set(self.file[rows].tolist()) & out.keys():
+                out[file].said = level
         return out
 
     def _bodies(self, rows: Sequence[int], size: int = 500) -> Iterator[list[tuple[int, str]]]:
@@ -279,9 +279,21 @@ class Spoken:
                 (lines[0], lines[-1]) if close else lines))
             yield [(row, found.get(line, "")) for row, line in zip(part, lines)]
 
-    def _look(self, words: list[saying.Word]) -> tuple[np.ndarray, np.ndarray]:
+    def _said(self, words: list[saying.Word], needed: np.ndarray, close: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(말한 단어, 통째로 말한 단어). 단어마다 한 줄, 문장마다 한 칸. 붙여 쓴 것도 찾는 단어가 없으면 둘은 같은 배열이다."""
+        looks = [self._look(words, whole) for whole in ((False, True) if any(word.open for word in words) else (False,))]
+        # 단어로든 뜻으로든 후보가 되는 문장 가운데 확실하지 않은 것만 글을 읽어 본다
+        unclear = [(close | maybe[needed].all(axis=0)) & (maybe & ~sure).any(axis=0) for maybe, sure in looks]
+        for part in self._bodies(np.flatnonzero(np.logical_or.reduce(unclear)).tolist()):
+            for row, body in part:
+                for whole, (_, sure) in enumerate(looks):
+                    if unclear[whole][row]:
+                        sure[list(saying.said(body, words, bool(whole))), row] = True
+        return looks[0][1], looks[-1][1]
+
+    def _look(self, words: list[saying.Word], whole: bool) -> tuple[np.ndarray, np.ndarray]:
         """(말했을 수도 있는 문장, 확실히 말한 문장), 단어마다 한 줄. 영어는 다른 꼴("design"과 "designed")로 말한 것도 단어 색인이 어간으로 찾는다."""
-        maybe, sure = self.lines.look(words)
+        maybe, sure = self.lines.look(words, whole)
         for number, word in enumerate(words):
             if word.counts and word.forms[0].isascii() and word.forms[0].isalpha():
                 lines = np.array([line for (line,) in self.store.db.execute(
@@ -290,22 +302,6 @@ class Spoken:
                 rows = rows[(rows < len(self)) & (self.line[np.minimum(rows, len(self) - 1)] == lines)]
                 maybe[number, rows] = sure[number, rows] = True
         return maybe, sure
-
-    def words(self, text: str, prefix_last: bool) -> list[saying.Word]:
-        """_search의 pats와 같은 규칙: 받아쓴 문장 어디에도 없는 영문과 숫자는 더 긴 단어의 앞부분으로 찾는다."""
-        words = saying.query_words(text, STOPWORDS, strip_particle)
-        asked = [number for number, word in enumerate(words) if word.counts and word.extends and (
-                 len(word.forms[0]) >= 3 or len(word.forms[0]) == 2 and search_text.inflects(word.forms[0][-1]))]
-        maybe, sure = self._look(words) if asked else (None, None)
-
-        def unheard(number: int) -> bool:
-            # 다른 단어와 함께 봐야 한다: 붙여 쓴 "새API배포"의 "API"는 "새" 뒤라는 것을 알아야 말한 것이다
-            return not sure[number].any() and not any(
-                number in saying.said(body, words) for part in self._bodies(np.flatnonzero(maybe[number]).tolist()) for _, body in part)
-
-        last = len(words) - 1 if prefix_last else -1
-        return [replace(word, open=word.extends and number == last and len(word.forms[0]) >= 2 or number in asked and unheard(number))
-                for number, word in enumerate(words)]
 
     def text(self, row: int, query: str) -> str | None:
         """찾은 단어를 «»로 감싼 문장. 그 사이 지워졌거나 다른 문장이 되었으면 None (Searcher._still_there와 같은 이유)."""
@@ -483,11 +479,11 @@ class Searcher:
             if self.file_kind.get(f) in hinted:
                 score += 1
             scored[f] = score
-        heard, written, spoken_pats = {}, scored, []
+        heard, written, attached, spoken_pats = {}, scored, {}, []
         if len(self.spoken):
             spoken_pats = patterns(words, prefix_last)
             heard = self.spoken.search(None if centre is None else np.asarray(query_vector, np.float32),
-                                       centre or (0.0, 1.0), self.spoken.words(text, prefix_last),
+                                       centre or (0.0, 1.0), saying.query_words(text, STOPWORDS, strip_particle, prefix_last),
                                        (meaning_weight, words_weight), allowed)
             scored = dict(written)
             for f, found in heard.items():
@@ -495,14 +491,18 @@ class Searcher:
                     found.score += self.file_kind.get(f) in hinted
                     scored[f] = max(written.get(f, found.score), found.score)
             # 말한 녹음이 있으면, 말하지 않고 뜻(문장이나 30초 소리 창)만 비슷한 녹음은 그보다 위에 오지 않는다. 영상의 장면이 맞은 것은 다르다.
-            lowest = min((scored[f] for f, found in heard.items() if found.said), default=None)
-            if lowest is not None:
-                limit_to = float(np.nextafter(lowest, -np.inf))
-                # 소리가 더 가깝더라도 맞는 장면이 하나라도 있으면 소리만 비슷한 것이 아니다
-                pictured = set() if z is None else {
-                    int(f) for f in self.row_file[(self.row_modality == "image") & (z >= z_gate)]}
+            # 검색어를 통째로 말한 녹음(2)과 뒤에 다른 말을 붙여 쓴 녹음(1) 사이도 같다
+            said = {level: [f for f, found in heard.items() if found.said == level] for level in (2, 1)}
+            # 소리가 더 가깝더라도 맞는 장면이 하나라도 있으면 소리만 비슷한 것이 아니다
+            pictured = set() if z is None or not any(said.values()) else {
+                int(f) for f in self.row_file[(self.row_modality == "image") & (z >= z_gate)]}
+            limit_to = float("inf")
+            for level, files in said.items():
+                if not files:
+                    continue
+                limit_to = min(limit_to, float(np.nextafter(min(scored[f] for f in files), -np.inf)))
                 for f in (heard.keys() | self.spoken.done) & scored.keys():
-                    if f in pictured or f in heard and heard[f].said:
+                    if f in pictured or f in heard and heard[f].said >= level:
                         continue
                     own, spoken = written.get(f, float("-inf")), heard[f].score if f in heard else float("-inf")
                     # 아직 받아쓰는 중이면 나머지에서 말했을 수도 있고, 파일 이름이 맞은 녹음은 뜻만 비슷한 것이 아니다
@@ -510,9 +510,10 @@ class Searcher:
                             and self.row_modality[best[f][2]] == "audio"):
                         own = min(own, limit_to)
                     scored[f] = max(own, min(spoken, limit_to))
+            attached = {f: heard[f].score for f in said[1]}        # 같은 자리까지 내려온 것끼리는 제 점수의 순서를 지킨다
 
         hits = []
-        for f, score in sorted(scored.items(), key=lambda kv: (-kv[1], kv[0])):
+        for f, score in sorted(scored.items(), key=lambda kv: (-kv[1], -attached.get(kv[0], 0), kv[0])):
             if len(hits) >= limit:
                 break
             semantic = best.get(f)

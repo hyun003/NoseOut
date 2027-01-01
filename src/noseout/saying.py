@@ -4,9 +4,11 @@
 한 단어를 말한 것으로 보는 규칙은 하나다. 시작과 끝이 모두 맞아야 한다:
 - 시작: 문장의 단어가 시작하는 곳이거나, 앞선 검색어 단어(와 조사) 바로 뒤다. "서울시청앞"의 "앞"은 "시청" 바로 뒤다.
 - 끝: 문장의 단어가 끝나거나, 다음 검색어 단어가 바로 이어지거나, 남은 것이 그 단어에 붙을 수 있는 말이다. 두 글자 이상의 한글은 무엇이
-  붙어도 되고("청구서를", "시작했습니다"), 한글 한 글자는 조사와 '-이다'만("한"과 "한국"), 숫자와 영문은 한글만("API를"과 "Apiary")
-  된다. 숫자에 붙은 단위도 한 글자면 한글 한 글자와 같다("2차는"과 "2차원", "5개를"과 "5개월").
+  붙어도 되고("청구서를", "시작했습니다"), 한글 한 글자는 조사와 '-이다'만("한"과 "한국"), 숫자와 영문은 한글만("API를") 된다. 숫자에 붙은
+  단위도 한 글자면 한글 한 글자와 같다("2차는").
 - 숫자는 통째로 같아야 한다: "100"은 "1000", "100.5", "100만"이 아니고, "3:3"은 "3:30"이 아니다.
+이렇게 통째로 말한 것 말고 뒤에 다른 말을 붙여 쓴 것("3시"와 "3시30분", "3층"과 "3층회의실", "API"와 "Apiary")도 찾되 그 아래에 둔다(Word.open).
+단위가 달라지는 것("3시"와 "3시간")만 뺀다. 무엇을 말했는지는 그 문장만 보고 정한다: 다른 문장이 무엇을 말했는지에 따라 달라지지 않는다.
 띄어 말한 곳을 지나가는 단어("커피주문"과 "커피 주문했습니다")는 띄어 쓴 조각의 끝으로 본다. 쉼표나 마침표는 지나가지 않는다."""
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ import functools
 import re
 from bisect import bisect_right
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -30,6 +32,8 @@ _NUMBER = re.compile(rf"\d{_SCALE}*\Z")
 _MORE = re.compile(rf"[\d.:]|{_SCALE}(?!각|큼)")      # 숫자 뒤에 오면 다른 수가 되는 것. "2조각"과 "3만큼"은 아니다
 _COUNTED = re.compile(rf"\d{_SCALE}*[가-힣]\Z")
 _ABOUT = re.compile("짜리|어치|정도|가량|경|동안|이상|이하|미만|(?<!시)간|(?<!번)째")      # 단위 뒤에 붙어도 같은 수: "3일간", "100원짜리"
+# 한 글자 단위로 시작하는 다른 단위: "3시"와 "3시간", "3분"과 "3분의 1". 여기 없는 것은 붙여 쓴 말로 보고 아래에 둔다
+_OTHER_UNIT = re.compile(r"시간|시즌|차원|차선(?![거발정출])|개월|개년|개국|주년|분기(?!다)|분의\d|달러|인치|인분|단계|단지|세대|세기|세트|호선|등급")
 _TIME = re.compile(r"(\d{1,2}):(\d{2})")
 _PARTICLE = ("에게서|에게|에서|한테|으로|까지|부터|처럼|보다|만큼|이라도|라도|이나|이랑|랑|하고|마다|밖에|조차|마저|씩|쯤|뿐|"
              "은|는|이|가|을|를|에|의|도|와|과|로|만|나")
@@ -39,7 +43,7 @@ _ENDING = re.compile(rf"{_PARTICLES.pattern}|(?:이다|입니|이에요|이예�
 
 @dataclass(frozen=True)
 class Word:
-    """검색어의 단어. `forms`: 이 가운데 하나를 말하면 된다. `open`: 영문과 단위가 붙은 수도 더 긴 단어의 앞부분이면 된다.
+    """검색어의 단어. `forms`: 이 가운데 하나를 말하면 된다. `open`: 뒤에 다른 말을 붙여 쓴 것도 찾는다(통째로 말한 것보다 아래).
     `counts`: 말해야 하는 단어. 찾는 데 쓰지 않는 단어("이", "대한")는 세지 않지만, 앞뒤가 붙어 있을 때("이침략은") 잇는 데는 쓴다.
     `article`: "plan a review"의 "a". 관사인지 이름인지 알 수 없어, 그대로 말한 문장이 하나라도 있을 때만 센다."""
     forms: tuple[str, ...]
@@ -47,14 +51,9 @@ class Word:
     counts: bool = True
     article: bool = False
 
-    @property
-    def extends(self) -> bool:
-        """더 긴 단어의 앞부분일 수 있다(`open`이 뜻이 있다): 영문, 숫자("100km"), 단위가 붙은 수("3층건물")."""
-        return not search_text.inflects(self.forms[0][-1]) or _COUNTED.search(self.forms[0]) is not None
 
-
-def query_words(text: str, stopwords: set[str], strip_particle) -> list[Word]:
-    """검색어의 단어. 숫자나 영문 한 글자도 뺀 것 없이 센다."""
+def query_words(text: str, stopwords: set[str], strip_particle, prefix_last: bool = False) -> list[Word]:
+    """검색어의 단어. 숫자나 영문 한 글자도 뺀 것 없이 센다. `prefix_last`: 마지막 단어는 아직 입력하는 중일 수 있다."""
     text = _SPLIT.sub("", search_text.normalized(text))
     korean, out, before, pieces = search_text.inflects(text), [], "", list(_WORD.finditer(text))
     for found in pieces:
@@ -76,11 +75,17 @@ def query_words(text: str, stopwords: set[str], strip_particle) -> list[Word]:
     needed = [word.forms[0] for word in out if word.counts]
     if not needed or len(needed) == 1 and len(needed[0]) == 1 and not search_text.inflects(needed[0]):
         return []                 # "3"이나 "B"만으로는 무엇을 찾는지 알 수 없다
-    return out
+
+    def opens(number: int, word: str) -> bool:
+        """단위가 붙은 수("3층건물")와 세 글자 이상의 영문과 숫자("100km"). 두 글자 이상의 한글은 그러지 않아도 뒤에 무엇이든 붙는다."""
+        least = 2 if prefix_last and number == len(out) - 1 else 3
+        return _COUNTED.search(word) is not None or not search_text.inflects(word[-1]) and len(word) >= least
+
+    return [replace(word, open=word.counts and opens(number, word.forms[0])) for number, word in enumerate(out)]
 
 
-def said(text: str, words: list[Word]) -> set[int]:
-    """문장이 말한 검색어 단어의 번호. 세지 않는 단어는 넣지 않는다."""
+def said(text: str, words: list[Word], whole: bool = False) -> set[int]:
+    """문장이 말한 검색어 단어의 번호. 세지 않는 단어는 넣지 않는다. `whole`: 붙여 쓴 것은 빼고 통째로 말한 것만."""
     line, starts = _joined(text)
     spots = []                    # (시작, 끝, 단어 번호)
     for number, word in enumerate(words):
@@ -108,7 +113,7 @@ def said(text: str, words: list[Word]) -> set[int]:
             begun.append(spot)
     done: list[tuple[int, int, int]] = []
     for spot in reversed(begun):
-        if _ends(line, starts, spot[0], spot[1], words[spot[2]].open) or any(follows(spot, other) for other in done):
+        if _ends(line, starts, spot[0], spot[1], words[spot[2]].open and not whole) or any(follows(spot, other) for other in done):
             done.append(spot)
     # 이어진 단어의 뒤가 틀렸으면 앞도 거기서 끝난 것이 아니고, 앞이 틀렸으면 뒤도 시작이 없다
     kept: list[tuple[int, int, int]] = []
@@ -152,9 +157,11 @@ def _ends(line: str, starts: list[int], begin: int, end: int, open_: bool) -> bo
         return False
     if number or not search_text.inflects(line[end - 1]):
         return open_ or search_text.inflects(line[end]) and not line[end].isdigit()
+    counted = _COUNTED.search(line, begin, end)
+    if counted and _OTHER_UNIT.match(line, end - 1):
+        return False
     after = bisect_right(starts, end)
     piece = end - max(begin, starts[after - 1])          # 마지막으로 띄어 쓴 조각의 길이
-    counted = _COUNTED.search(line, begin, end)
     if piece >= 2 and not counted or counted and open_:
         return True
     stop = starts[after] if after < len(starts) else len(line)
@@ -188,6 +195,7 @@ def _units(text: str) -> np.ndarray:
 
 _SCALES = _units("십백천만억조")
 _DOTS = _units(".:")
+_UNIT_SECONDS = _units("".join(unit[1] for unit in _OTHER_UNIT.pattern.split("|")))      # 다른 단위의 둘째 글자. 모두 두 글자로 시작한다
 _PICTURES = re.compile("[^\\w\0-\uffff]")      # 두 칸짜리 가운데 글자가 아닌 것(그림 문자)
 
 
@@ -221,7 +229,7 @@ class Lines:
         self.units, self.marks = np.concatenate(units), np.concatenate(marks)
         self.stops = np.flatnonzero(self.units == 10).astype(np.int32)        # 문장마다 끝에 둔 줄바꿈
 
-    def look(self, words: list[Word]) -> tuple[np.ndarray, np.ndarray]:
+    def look(self, words: list[Word], whole: bool = False) -> tuple[np.ndarray, np.ndarray]:
         """(말했을 수도 있는 문장, 확실히 말한 문장). 단어마다 한 줄, 문장마다 한 칸. 앞의 것에만 든 문장은 said로 보아야 한다."""
         maybe, sure = np.zeros((2, len(words), len(self.stops)), bool)
         said = np.zeros(0, np.int64)         # 앞선 단어를 확실히 말한 자리의 끝
@@ -231,7 +239,7 @@ class Lines:
                 firsts = _units("".join(form[0] for other in words[number + 1:] for form in other.forms))
                 ends = [said]
                 for form in word.forms:
-                    at, certain = self._spots(form, word.open, lasts, firsts, said)
+                    at, certain = self._spots(form, word.open and not whole, lasts, firsts, said)
                     rows = np.searchsorted(self.stops, at)
                     maybe[number, rows] = True
                     sure[number, rows[certain]] = True
@@ -250,9 +258,9 @@ class Lines:
         # 시작: 단어의 처음이 아니면 앞선 단어나 그 조사 바로 뒤여야 한다
         before = self.units[at - 1]
         at = at[(self.marks[at] != _INSIDE) | (len(lasts) > 0) & ((kinds[before] == _KOREAN) | np.isin(before, lasts))]
-        # 끝: 영문과 숫자 뒤에 다른 영문이나 숫자가 이어지면 다음 단어의 처음이어야 한다
+        # 끝: 영문과 숫자, 단위 뒤에 다른 영문이나 숫자가 이어지면 다음 단어의 처음이어야 한다
         korean, counted = kinds[wanted[-1]] == _KOREAN, _COUNTED.search(form) is not None
-        if not korean and not open_:
+        if (counted or not korean) and not open_:
             after = self.units[at + len(wanted)]
             at = at[(self.marks[at + len(wanted)] != _INSIDE) | (kinds[after] == _KOREAN) | np.isin(after, firsts)]
         after, mark = self.units[at + len(wanted)], self.marks[at + len(wanted)]
@@ -272,7 +280,7 @@ class Lines:
         elif not korean:
             ends |= (kinds[after] == _KOREAN) | open_
         elif counted:
-            ends |= open_
+            ends |= open_ & ~np.isin(after, _UNIT_SECONDS)
         else:
             ends |= len(wanted) - last >= 2
         return at, certain & ends
