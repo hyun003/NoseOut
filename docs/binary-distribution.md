@@ -6,14 +6,13 @@
 ## 구성과 첫 실행
 
 - HEIC/HEIF 내용 분석은 제외한다. 이름 검색은 가능하다. 다른 지원 형식은 기존대로 처리한다.
-- FFmpeg는 동봉하지 않는다. 음성·영상 분석을 사용하려면 `FFmpeg 다운로드.ps1`을 직접 실행한다(선택).
-  고정한 공식 BtbN 파일을 내려받고 압축 파일·실행 파일 해시를 확인한다. 받은 프로그램은 자동 실행하지 않는다.
-  단기 일일 릴리스 대신 2년 보관 정책의 2026-09-30 월말 LGPL 릴리스를 고정한다. 상류 보관 종료 전에 URL·해시를 갱신해야 한다.
-  인터넷에서 받은 ZIP의 스크립트는 실행 정책에 막힐 수 있다. 그때는 그 폴더에서
-  `powershell -ExecutionPolicy Bypass -File ".\FFmpeg 다운로드.ps1"`로 그 한 번만 실행한다(시스템 정책은 바꾸지 않음).
-- 받아쓰기 엔진(transcribe.cpp 0.6.0)과 모델(koasr-nano-450m Q8_0)도 동봉하지 않는다. 말한 내용을 찾으려면 FFmpeg를 받은 뒤
-  `받아쓰기 다운로드.ps1`을 직접 실행한다(선택). `transcribe-download.json`에 고정한 배포처에서 받아 압축 파일과 파일마다의 해시를
-  확인하고, Vulkan용 DLL은 쓰지 않으므로 풀지 않는다. 앱은 받아쓰기를 시작할 때마다 같은 해시를 다시 확인하고 다르면 열지 않는다.
+- FFmpeg, 받아쓰기 엔진(transcribe.cpp 0.6.0)과 모델(koasr-nano-450m Q8_0)은 동봉하지 않는다. 쓸 사람이 앱의 설정 > 영상·녹음에서
+  [받기]를 눌러 각 배포처에서 직접 받는다(선택). 받기 전에 쓰임, 크기, 받는 곳, 라이선스를 보인다. 주소와 해시는
+  `src/noseout/assets/parts.json`에 고정했고, 크기와 SHA-256이 모두 맞는 파일만 제자리에 놓는다.
+- FFmpeg는 FFmpeg-Builds(예전 이름 BtbN)의 2026-09-30 월말 LGPL 빌드다. **배포처가 월말 빌드를 2년만 보관하므로 2028년 9월쯤
+  지워진다.** 그 전에 새 빌드로 바꾼 버전을 내야 한다. 지워진 뒤에는 새로 받는 사람에게 NoseOut을 새 버전으로 바꾸라고 알리고,
+  이미 받은 사람은 그대로 쓴다.
+- 받은 폴더에 FFmpeg(LGPL v3)와 transcribe.cpp(MIT)의 라이선스 글이 함께 놓인다. 모델의 Apache-2.0은 `licenses/Apache-2.0.txt`에 있다.
 - 검색 창의 미리보기 재생에는 Qt가 만든 FFmpeg 9.0.1 DLL(LGPL-2.1 이상)을 쓴다. PySide6-Addons 가운데 QtMultimedia만
   넣고, 다른 Addons 모듈이 섞이면 `scripts/build_exe.py`가 제작을 멈춘다. PyInstaller가 함께 끌어오는 가상 키보드(GPL 전용)와
   Qt Quick은 쓰지 않으므로 뺀다. 위의 FFmpeg 실행 파일을 받지
