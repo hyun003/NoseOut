@@ -259,3 +259,14 @@ def test_no_request_goes_out_after_quitting(tmp_path, how, at):
         assert len(made[0].sent) == at and set(found.values()) == {"pending"}
     else:
         assert found == {"a.txt": "done", "b.txt": "pending"}
+
+
+def test_an_answer_without_all_the_vectors_is_an_error(tmp_path):
+    """엔진이 성공이라고 답했지만 벡터가 모자란다: 벡터 없는 글을 다 읽었다고 적지 않는다."""
+    root = folder_with(tmp_path, {"a.txt": LONG * 26})
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        with pytest.raises((requests.RequestException, EngineUnstable)):       # 시험 자료의 답도 모자라다: 엔진 탓이다
+            Indexer(store, lambda: Requests(short=1)).sync([root])
+        assert states(store) == {"a.txt": "pending"}
+        Indexer(store, lambda: Requests()).sync([root])
+        assert store.db.execute("SELECT count(*), count(vec) FROM segments WHERE kind = 'chunk'").fetchone() == (8, 8)

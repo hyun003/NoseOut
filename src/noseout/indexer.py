@@ -18,7 +18,7 @@ import requests
 
 from . import code as code_files
 from . import crawler, extractors, image_sizing, media, ocr, original, prompts, reading, retries, scope, search_text
-from .engine import Embedder, InputRejected, control
+from .engine import BadAnswer, Embedder, InputRejected, control
 from .original import Original
 from .retries import DOUBT_REST, ENGINE_DOUBT, ENGINE_SILENT, ENGINE_STOPPED, EngineUnstable  # noqa: F401 (시험이 여기서 가져간다)
 from .store import IndexStore, signed64
@@ -825,7 +825,11 @@ class Indexer:
     def _embed_texts(self, texts: list[str]) -> list:
         out = []
         for start in range(0, len(texts), TEXT_BATCH):
-            out.extend(self._ask("text", lambda e: e.embed_texts(texts[start:start + TEXT_BATCH])))
+            batch = texts[start:start + TEXT_BATCH]
+            vectors = self._ask("text", lambda e: e.embed_texts(batch))
+            if len(vectors) != len(batch):
+                raise BadAnswer("the engine sent the wrong number of vectors")      # 벡터 없는 글을 다 읽은 것으로 적지 않는다
+            out.extend(vectors)
         return out
 
 

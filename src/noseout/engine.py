@@ -303,7 +303,9 @@ class Embedder:
         rows = self._ask("/embedding", {"content": content, "embd_normalize": 2}, limit)
         self._pace = max(self._pace, (time.perf_counter() - started) / work)
         try:
-            vectors = []
+            vectors, asked = [], len(content) if isinstance(content, list) else 1
+            if sorted(row["index"] for row in rows) != list(range(asked)):
+                raise BadAnswer("the engine sent the wrong number of vectors")
             for row in sorted(rows, key=lambda r: r["index"]):
                 embedding = np.asarray(row["embedding"], dtype=np.float32)
                 vectors.append(embedding.reshape(-1, embedding.shape[-1])[0])  # pooled: 한 행
