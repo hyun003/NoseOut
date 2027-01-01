@@ -3400,7 +3400,7 @@ class App(QObject):
         if not folders and not self.settings.code_folders and not self.settings.extra_files:
             self.folders.indexing_failed("먼저 검색할 폴더나 코드 폴더를 추가하세요.")
             return
-        if self.index_active:
+        if self.index_active or self.quitting:
             return
         self._begin_job(folders=folders)
         self.watch.manual_started()
@@ -3544,6 +3544,12 @@ class App(QObject):
         if self.quitting:
             return
         self.indexing.note.hold()    # 여기서부터 프로세스가 끊겨도(Windows 종료 포함) 읽던 파일 탓이 아니다
+        # 여기서부터 엔진에 새로 보내지 않는다. 멈추라는 신호를 모두 보낸 다음에 기다린다: 미리보기와 감시 스레드를 기다리는 동안 계속 보내지 않게
+        self.indexing.begin_quit()
+        self.indexing.stop_transcripts()
+        self.search.request_stop()
+        self.captures.request_stop()
+        self.names.request_stop()    # 걷는 중이면 다음 폴더 앞에서 멈춘다 (커밋한 것은 남는다)
         self._save_window()          # 창이 이미 숨겨져 있어도 마지막 크기·위치를 남긴다
         self.quitting = True
         self.hotkey.unregister()
@@ -3558,13 +3564,8 @@ class App(QObject):
         self._speech_refresh.stop()
         self._names_timer.stop()
         self._poll_timer.stop()
-        self.names.request_stop()      # 걷는 중이면 다음 폴더 앞에서 멈춘다 (커밋한 것은 남는다)
-        self.indexing.request_stop()
-        self.indexing.stop_transcripts()
-        self.search.request_stop()
-        self.captures.request_stop()
         if self.indexing.running:
-            # 지금 파일이 금방 끝나지 않으면 엔진을 끊어 되돌리고 끝낸다(파일마다 커밋하므로 이미 읽은 것은 남는다)
+            # 이미 보낸 것의 답이 금방 오지 않으면 엔진을 끊어 되돌리고 끝낸다(파일마다 커밋하므로 이미 읽은 것은 남는다)
             deadline = 3000
             waited = 0
             while self.indexing.running and waited < deadline:

@@ -527,6 +527,7 @@ class CaptureService(QObject):
                 raise captures.Stopped
             if self._engine is None:
                 self._engine = self._factory(self._stop.is_set)
+                self._engine.cancelled = self._stop.is_set      # 켜지는 사이 앱을 끄기 시작했으면 보내지 않는다
             try:
                 return self._engine.embed_image(png, captures.BUDGET)
             except requests.RequestException:
@@ -842,7 +843,7 @@ class IndexService(QObject):
         self._roots: list[str] = []
         self._paths: list[str] = []
         self.exclusions: list[str] = []
-        self._abort = threading.Event()     # 앱을 끄는 중: 지금 파일도 끝내지 않는다
+        self._abort = threading.Event()     # 앱을 끄는 중: 지금 파일도 끝내지 않고 더 보내지 않는다
         self._job = retries.Job()           # 지금 작업. 엔진을 띄운 횟수와 끊긴 파일을 색인기 여럿이 함께 센다
         self.note = ReadingNote()           # 지금 읽는 파일 (앱이 읽다가 죽으면 다음 색인이 그 파일을 맨 끝으로 미룬다)
         # 받아쓰기는 색인의 중지와 따로 멈춘다: 다른 작업에 자리를 내주는 것과 그만두는 것이 다르다
@@ -917,10 +918,15 @@ class IndexService(QObject):
                 self.paused = False
                 self.paused_changed.emit(False)
 
-    def abort_engine(self) -> None:
-        """앱을 끌 때 오래 걸리면: 엔진을 끊어 지금 파일을 되돌리고(rollback) 빨리 끝나게 한다."""
+    def begin_quit(self) -> None:
+        """앱을 끄기 시작하면 가장 먼저 부른다: 여기서부터 엔진에 새로 보내지 않는다(보내기 직전마다 _abort를 본다: Indexer._send, Embedder._ask).
+        이미 보낸 것의 답은 받는다. 그것으로 파일을 다 읽었으면 적고, 아니면 되돌려 다음에 읽는다."""
         self._abort.set()
         self.request_stop()
+
+    def abort_engine(self) -> None:
+        """앱을 끄는데 이미 보낸 것의 답이 오래 오지 않는다: 엔진을 끊어 지금 파일을 되돌리고(rollback) 빨리 끝나게 한다."""
+        self.begin_quit()
         closer = getattr(self._embedder, "close", None)
         if closer:
             closer()
