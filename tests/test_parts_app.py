@@ -3,6 +3,7 @@
 import os
 import re
 import sqlite3
+import subprocess
 import threading
 import time
 from contextlib import closing
@@ -10,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import requests
 
 pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
 from PySide6.QtCore import Qt  # noqa: E402
@@ -20,6 +22,8 @@ from noseout import app, fetch, media, parts, parts_panel, prefs, services  # no
 from parts_shop import CONTENT, cut, qt, shop, status  # noqa: E402,F401
 from speech_lab import RATE, Voices, said  # noqa: E402
 from test_review_fixes import FakeEmbedder  # noqa: E402
+
+TAKES_OPEN_FILES = media._takes_open_files
 
 
 def leftovers(shop):
@@ -227,7 +231,7 @@ def home(shop, tmp_path, monkeypatch):
     monkeypatch.delenv("DIGUPWIN_FFMPEG", raising=False)
     monkeypatch.setattr(app, "check_folder", lambda path: None)
     monkeypatch.setattr(services.SearchService, "start", lambda self: self.ready.emit("준비됨"))
-    read, turns = [], []
+    read, turns, cuts = [], [], []
 
     def probe(path, should_stop=None):
         turn = turns.pop(0) if turns else lambda: None      # 이 차례에 테스트가 시키는 일
@@ -244,6 +248,8 @@ def home(shop, tmp_path, monkeypatch):
 
     class Embedder(FakeEmbedder):
         def embed_audio(self, *args):
+            if cuts:
+                raise cuts.pop()                            # 읽다가 엔진이 끊긴다
             return self.embed_texts(["소리"])[0]
 
     voices = Voices(said((3, "다음 달 예산을 정합니다.")))
@@ -268,7 +274,8 @@ def home(shop, tmp_path, monkeypatch):
         applications.append(made)
         made.start()
         return made
-    start.voices, start.read, start.turns, start.folder, start.db = voices, read, turns, folder, base / "index.sqlite"
+    start.voices, start.read, start.turns, start.cuts = voices, read, turns, cuts
+    start.folder, start.db = folder, base / "index.sqlite"
     yield start
     for made in applications:
         made.quit()
@@ -392,14 +399,14 @@ def test_files_missed_by_an_earlier_index_are_read_in_the_one_that_is_running(ho
 
 
 def test_parts_that_do_not_work_are_not_tried_forever(home, shop, monkeypatch):
-    """받은 자리에 있지만 쓸 수 없다(다른 프로그램이 붙들고 있는 등): 색인의 처음과 끝에 한 번씩만 보고, 파일을 되풀이해서 읽지 않는다."""
+    """받은 자리에 있지만 쓸 수 없다(다른 프로그램이 붙들고 있는 등): 색인의 처음과 끝에 한 번씩 확인만 하고 파일은 다시 열지 않는다."""
     application, tried = home(watch=True), []
     monkeypatch.setattr(media, "ready", lambda tool: tried.append(tool))
     index_now(application)
     tried.clear()
     application.preferences.parts.start("media")
     assert wait_for(lambda: tried and not application.index_active)
-    assert not wait_for(lambda: len(tried) > 2, 3) and len(tried) == 2
+    assert not wait_for(lambda: len(tried) > 2, 3) and len(tried) == 2 and not home.turns and not home.read
     assert wait_for(lambda: "[색인 시작]을 누르면" in words(application.preferences.parts, "media")[1])
 
 
@@ -418,6 +425,59 @@ def test_files_that_could_not_be_read_are_told_apart(home, shop, monkeypatch):
     panel.start("media")
     assert wait_for(lambda: words(panel, "media")[1] == "빠졌던 영상·녹음 2개 가운데 1개를 분석했습니다. 1개는 읽지 못했습니다. "
                     "까닭은 '색인 현황'에 있습니다.")
+
+
+def test_an_engine_cut_after_receiving_does_not_lose_the_files(home, shop, monkeypatch):
+    """받은 뒤 이어서 분석하다가 엔진이 끊긴다: 끊긴 녹음은 그 작업의 맨 끝에서 다시 읽는다. 깨진 녹음과 이미 분석한 글은 다시 읽지 않는다."""
+    application = home(watch=True)
+    (home.folder / "깨진 녹음.mp3").write_bytes(b"broken")
+    index_now(application)
+    memo, real, opened = rows(home)["메모.txt"], media.probe, []
+
+    def probe(source, should_stop=None):
+        opened.append(Path(source.path).name)
+        if source.path.endswith("깨진 녹음.mp3"):
+            raise media.ExtractError("unreadable media: broken")
+        return real(source, should_stop)
+    monkeypatch.setattr(media, "probe", probe)
+    home.cuts.append(requests.ConnectionError("lost"))
+    application.preferences.parts.start("media")
+    assert wait_for(lambda: [rows(home)[name][0] for name in ("강의.m4a", "회의.mp3", "깨진 녹음.mp3")] == ["done", "done", "failed"], 20), rows(home)
+    assert wait_for(lambda: not application.index_active)
+    assert sorted(opened) in (sorted(["강의.m4a", "회의.mp3", "깨진 녹음.mp3", again]) for again in ("강의.m4a", "회의.mp3"))
+    assert opened[-1] == opened[0] or opened[-1] == opened[1]       # 끊긴 것은 나머지를 모두 읽은 뒤에
+    opened.clear()
+    index_now(application)
+    assert opened == [] and rows(home)["메모.txt"] == memo
+
+
+def test_ffmpeg_that_is_too_old_is_called_old_and_replaced_by_the_received_one(home, shop, monkeypatch):
+    """이 PC에 있는 FFmpeg가 6.0보다 오래됐다: 없다거나 쓰는 중이라고 하지 않고, 받으면 받은 것으로 이어서 분석한다."""
+    run, made = subprocess.run, media.probe
+    monkeypatch.setattr(media.programs, "find", lambda tool: f"C:/old/{tool}.exe")
+    monkeypatch.setattr(media, "_takes_open_files", TAKES_OPEN_FILES)
+    monkeypatch.setattr(media, "_recent_tools", set())
+    monkeypatch.setattr(media, "_old_tools", set())
+    monkeypatch.setattr(media.subprocess, "run", lambda args, **options: run(args, **options) if "-protocols" not in args else
+                        subprocess.CompletedProcess(args, 0, b"Input:\n  file\n  pipe\n" + (b"" if args[0].startswith("C:/old") else b"  fd\n")))
+
+    def probe(source, should_stop=None):
+        if not media._takes_open_files(media._tool("ffprobe")):       # media._Tool이 하는 것
+            raise media.ExtractError(f"ffprobe {parts.OLD_TOOL}")
+        return made(source, should_stop)
+    monkeypatch.setattr(media, "probe", probe)
+    application = home(watch=True)
+    panel = application.preferences.parts
+    index_now(application)
+    memo, log = rows(home)["메모.txt"], application.folders.log.toPlainText()
+    assert parts.OLD_TOOL_SAID in log and parts.NO_TOOL_SAID not in log and "older than" not in log
+    assert application.folders.parts_button.isVisibleTo(application.folders) and not application.missed
+    application.show_settings("parts")
+    assert words(panel, "media")[0] == "오래됨" and "6.0보다 오래되어" in words(panel, "media")[1] and words(panel, "media")[2] == ["받기"]
+    panel.start("media")
+    assert wait_for(lambda: {r[0] for r in rows(home).values()} == {"done"}), rows(home)
+    assert wait_for(lambda: words(panel, "media") == ("사용 중", "빠졌던 영상·녹음 2개를 분석했습니다.", []))
+    assert not application.folders.parts_button.isVisibleTo(application.folders) and rows(home)["메모.txt"] == memo
 
 
 def test_the_status_tab_points_to_the_button(home):

@@ -1,12 +1,15 @@
 """한글 문서(HWP 5.0, HWPX)의 글 읽기, 색인, 미리보기. 시험 파일은 코드로 만들고(hangul_files), 한글로 저장한 작은 공개 예제도 쓴다."""
 
+import io
 import json
 import os
+import re
 import struct
 import sys
 import time
 import tracemalloc
 import zipfile
+import zlib
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -622,6 +625,232 @@ def test_other_kinds_of_packing_are_refused(tmp_path):
 def test_reading_stops_when_asked(tmp_path, make):
     with pytest.raises(Stopped):
         hangul.read(str(make(tmp_path / "a", ["문단"] * 9000)), lambda: True)
+
+
+# 한 일의 양
+
+
+def section(path: Path, body: str) -> Path:
+    return write_hwpx(path, xml=f'<s xmlns="u">{body}</s>')
+
+
+def nested(body: list, depth: int, kind: str = "table") -> list:
+    for _ in range(depth):
+        body = [[Table([[body]]) if kind == "table" else Part("box", body)]]
+    return body
+
+
+def names_beside(rows: int, names: int = 1) -> list:
+    """세로로 합친 항목 이름이 줄마다 되풀이되는 표."""
+    return [[Table([[*[Cell("이름" * 30, rows=rows)] * names, "1"], *[["1"] for _ in range(rows - 1)]])]]
+
+
+@BOTH
+@pytest.mark.parametrize("kind", ["table", "box"])
+def test_closing_what_is_around_a_table_does_not_read_its_lines_again(tmp_path, monkeypatch, make, kind):
+    class Loose:
+        count, pattern = 0, extractors._LOOSE
+
+        def search(self, text):
+            self.count += len(text)
+            return self.pattern.search(text)
+
+    def scanned(depth: int) -> int:
+        loose = Loose()
+        monkeypatch.setattr(extractors, "_LOOSE", loose)
+        text, note = hangul.read(str(make(tmp_path / "a", nested(names_beside(300), depth, kind))))
+        assert text == "\n".join(["이름" * 30 + "\t1"] * 300) and note is None
+        return loose.count
+
+    small, big = scanned(4), scanned(16)
+    assert big <= small                            # 겹마다 다시 훑으면 세 배가 넘는다
+
+
+@BOTH
+def test_names_repeated_by_merged_cells_are_work(tmp_path, monkeypatch, make):
+    """합친 칸의 이름을 줄이나 열마다 되풀이해 불어난 글도, 바깥이 겹친 만큼 예산에 든다."""
+    made = []
+    monkeypatch.setattr(hangul, "Budget", lambda *args: made.append(extractors.Budget(*args)) or made[-1])
+    columns = 120
+    across = [[Table([[*map(str, range(columns)), "끝"], *[[Cell("이름" * 10, columns=columns - 1), "", "1"] for _ in range(columns)]])]]
+    for body in (names_beside(400, 20), across):
+        for depth in (0, 10):
+            text, note = hangul.read(str(make(tmp_path / "a", nested(body, depth))))
+            assert note is None and len(text) > 200_000
+            assert hangul.MAX_WORK - made[-1].left > len(text) * (1 + 2 * depth) / 64
+    # 예산을 다 쓴 뒤에는 마지막 표라도 얼마쯤만 더 되풀이한다
+    monkeypatch.setattr(hangul, "MAX_WORK", 30_000)
+    monkeypatch.setattr(hangul, "SPARE", 10_000, raising=False)
+    cut, note = hangul.read(str(make(tmp_path / "a", nested(names_beside(400, 20), 10))))
+    assert made[-1].left > -30_000 and note == hangul.CUT and cut.startswith("이름" * 30 + "\t")
+
+
+def test_names_come_as_they_are_written(tmp_path, monkeypatch):
+    real, given = hangul._HwpxSection._start, []
+    monkeypatch.setattr(hangul._HwpxSection, "_start",
+                        lambda self, name, attributes: given.append(len(name) + sum(map(len, attributes))) or real(self, name, attributes))
+    for address in ("v", "v" * 50_000):
+        given.clear()
+        body = "".join(f'<x:a{i} x:b="1"/>' for i in range(300))
+        text, note, peak = measured(write_hwpx(tmp_path / "a", xml=f'<s xmlns="u" xmlns:x="{address}"><p><t>앞</t></p>{body}</s>'))
+        assert (text, note) == ("앞", None) and sum(given) < 5000 and peak < 2 << 20
+
+
+def test_any_prefix_reads_the_same(tmp_path):
+    """접두어는 문서마다 다를 수 있다: 다른 이름, 기본 이름공간, 태그마다 다시 적은 것."""
+    body = [[Part("head", "머리말"), "앞 ", Gone("지운 글"), Equation("E=mc^2"), Part("note", "각주")], ["이름: ", Field("이름을 쓰세요")],
+            [Table([[Cell("항목", rows=2), "1"], ["2"]], caption="표 1")], [Picture("조직도"), Part("box", "상자")]]
+    xml, home = section_xml(body), "http://www.hancom.co.kr/hwpml/2011/paragraph"
+    whole = hangul.read(str(write_hwpx(tmp_path / "a", xml=xml)))
+    assert whole[1] is None and all(word in whole[0] for word in ("머리말", "E=mc^2", "각주", "항목\t2", "조직도", "상자")) and "지운" not in whole[0]
+    renamed = re.sub(r"(</?)hp:", r"\1본문.1:", xml).replace("xmlns:hp=", "xmlns:본문.1=")
+    default = re.sub(r"(</?)hp:", r"\1", xml).replace("xmlns:hp=", "xmlns=")
+    again = re.sub(r"(</)hp:", r"\1q:", re.sub(r"<hp:(\w+)", rf'<q:\1 xmlns:q="{home}"', xml))
+    for other in (renamed, default, again, xml.replace("UTF-8", "UTF-16").encode("utf-16")):
+        assert other != xml and hangul.read(str(write_hwpx(tmp_path / "a", xml=other))) == whole
+
+
+def test_what_the_parser_keeps_is_counted(tmp_path, monkeypatch):
+    """처음 보는 이름과 아직 끝나지 않은 태그: 꺼낸 글에는 나타나지 않지만 해석기가 들고 있다."""
+    def read(more: str) -> tuple[str, str | None]:
+        return hangul.read(str(section(tmp_path / "a", f"<p><t>앞</t></p>{more}<p><t>뒤</t></p>")))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hangul, "MAX_WORK", 30_000)
+        assert read("<x/>" * 5000) == ("앞\n뒤", None)
+        assert read("".join(f"<x{i}/>" for i in range(5000)))[1] == hangul.CUT
+    monkeypatch.setattr(extractors, "MAX_TAG", 1 << 18, raising=False)
+    assert read(f'<x a="{"a" * 150_000}"/><!--{"a" * 150_000}-->') == ("앞\n뒤", None)
+    for long in (f'<x a="{"a" * 900_000}"/>', f'<!--{"a" * 900_000}-->'):
+        assert read(long) == ("앞", hangul.CUT)
+
+
+def test_a_list_of_too_many_parts_is_refused_before_it_is_read(tmp_path, monkeypatch):
+    class Source(io.BytesIO):
+        taken = 0
+
+        def read(self, size=-1):
+            data = super().read(size)
+            self.taken += len(data)
+            return data
+
+    path = write_hwpx(tmp_path / "a", ["글"])
+    with zipfile.ZipFile(path, "a") as archive:
+        for i in range(600):
+            archive.writestr(f"BinData/image{i}.png", b"")
+    assert hangul.read(str(path)) == ("글", None)
+    monkeypatch.setattr(extractors, "MAX_LISTING", 20_000, raising=False)
+    source = Source(path.read_bytes())
+    with pytest.raises(ExtractError) as error:
+        hangul.read(source)
+    assert str(error.value) == hangul.TOO_BIG and source.taken < 1000
+
+
+def test_stopping_is_heard_inside_the_zip_reader(tmp_path):
+    xml = '<s xmlns="u"><p><t>글</t></p></s>'.encode()
+    with zipfile.ZipFile(tmp_path / "a", "w") as archive:
+        archive.writestr("Contents/section0.xml", b"\0\0\0\xff\xff" * (1 << 21) + deflate(xml))
+        part = archive.infolist()[0]
+        part.compress_type, part.file_size, part.CRC = zipfile.ZIP_DEFLATED, len(xml), zlib.crc32(xml)
+    with open(tmp_path / "a", "r+b") as file:        # 항목의 머리에도 같은 압축 방식을 적는다: 목록과 다르면 새 zipfile이 거절한다
+        file.seek(8)
+        file.write(struct.pack("<H", zipfile.ZIP_DEFLATED))
+    assert hangul.read(str(tmp_path / "a")) == ("글", None)
+    with pytest.raises(Stopped):
+        hangul.read(str(tmp_path / "a"), lambda: True)
+
+
+def linked(path: Path, data: bytes, table: int, order: list[int]) -> Path:
+    """복합 파일의 사슬을 `order` 순서로 다시 잇는다. `table`: 그 표의 자리를 적은 머리의 위치."""
+    data = bytearray(data)
+    at = 512 + struct.unpack_from("<I", data, table)[0] * 512
+    for number, after in zip(order, [*order[1:], 0xFFFFFFFE]):
+        struct.pack_into("<I", data, at + number * 4, after)
+    path.write_bytes(data)
+    return path
+
+
+def test_sectors_all_over_the_file_are_more_work(tmp_path, monkeypatch):
+    count, reads, real = 8000, [], hangul._Storage._read
+    data = compound({"FileHeader": hwp_header(0), "BodyText": {"Section0": b"\xff" * (count * 512)}})
+    monkeypatch.setattr(hangul._Storage, "_read", lambda storage, number: reads.append(number) or real(storage, number))
+    monkeypatch.setattr(hangul, "MAX_WORK", 3000)
+    for order, least, most in ((list(range(count)), count, count + 200), ([x for i in range(count // 2) for x in (i, i + count // 2)], 300, 1000)):
+        reads.clear()
+        with pytest.raises(ExtractError):
+            hangul.read(str(linked(tmp_path / "a.hwp", data, 76, order)))
+        assert least <= len(reads) <= most
+
+
+def short_chains(path: Path, count: int, together: int) -> Path:
+    """작은 구역들이 사슬을 `together`개씩 함께 쓰는 HWP."""
+    size, first = 63, 4                            # 구역 하나와 그 앞의 FileHeader가 쓰는 작은 섹터의 수
+    data = compound({"FileHeader": hwp_header(0), "BodyText": {f"Section{i}": b"\xff" * size * 64 for i in range(count)}})
+    for at in range(0, count, together):
+        data = linked(path, data, 60, list(range(first + at * size, first + min(at + together, count) * size))).read_bytes()
+    return path
+
+
+def test_following_short_chains_is_work(tmp_path, monkeypatch):
+    path = short_chains(tmp_path / "a.hwp", 60, 60)
+    monkeypatch.setattr(hangul, "MAX_WORK", 8000)
+    assert steps(lambda: read_or_reason(path)) < 250_000          # 세지 않으면 70만쯤
+
+
+def test_the_same_tracked_range_again_and_again(tmp_path):
+    def raw(count: int) -> bytes:
+        return record(66, 0) + record(67, 1, "지운글".encode("utf-16-le")) + record(70, 1, struct.pack("<3I", 0, 2, 0x11 << 24) * count)
+
+    assert hangul.read(str(write_hwp(tmp_path / "a", raw=raw(1), flags=0x4001))) == ("글", None)
+    text, note, peak = measured(write_hwp(tmp_path / "a", raw=raw(300_000), flags=0x4001))
+    assert (text, note) == ("글", None) and peak < 14 << 20         # 하나씩 들고 있으면 30MB가 넘는다
+
+
+def tracked(path: Path, count: int) -> Path:
+    ranges = b"".join(struct.pack("<3I", i * 4, i * 4 + 2, 0x11 << 24) for i in range(count))
+    return write_hwp(path, raw=record(66, 0) + record(67, 1, "지운남은".encode("utf-16-le") * count) + record(70, 1, ranges), flags=0x4001)
+
+
+def many_sections(path: Path, count: int) -> Path:
+    with zipfile.ZipFile(path, "w") as archive:
+        for i in range(count):
+            archive.writestr(f"Contents/section{i}.xml", section_xml(["글"]))
+    return path
+
+
+SHAPES = {
+    "문단 hwp": lambda path, n: write_hwp(path, ["글"] * n * 3),
+    "문단 hwpx": lambda path, n: write_hwpx(path, ["글"] * n * 3),
+    "컨트롤 글자": lambda path, n: write_hwp(path, raw=record(66, 0) + record(67, 1, ("가\n" + "\x0b" * 8).encode("utf-16-le") * n * 3)),
+    "지운 자리": lambda path, n: tracked(path, n * 3),
+    "사슬": lambda path, n: short_chains(path, n // 5, 10),
+    "디렉터리": lambda path, n: path.write_bytes(compound({"FileHeader": hwp_header(0), "BodyText": {"Section0": b""}, **{f"S{i}": b"" for i in range(n * 2)}})) and path,
+    "구역": many_sections,
+    "처음 보는 이름": lambda path, n: section(path, "<p><t>앞</t></p>" + "".join(f"<x{i}/>" for i in range(n * 5))),
+    "조각": lambda path, n: section(path, f"<p>{'<t>가</t><lineBreak/>' * n * 3}</p>"),
+    "누름틀": lambda path, n: write_hwpx(path, [["값 ", Field("여기에 쓰세요")]] * n),
+    "지운 표시": lambda path, n: section(path, "<p>" + "".join(f'<deleteBegin Id="{i}"/>' for i in range(n * 5)) + "</p>"),
+    "머리말": lambda path, n: write_hwpx(path, [[Part("head", f"머리 {i}"), "글"] for i in range(n)]),
+    "설명": lambda path, n: write_hwpx(path, [[Picture("그림입니다.\n사람이 쓴 줄\n" * n)]]),
+    "칸": lambda path, n: write_hwpx(path, [[Table([["항목", "", "값"] for _ in range(n)])]]),
+    "되풀이한 이름": lambda path, n: write_hwpx(path, names_beside(n, 3)),
+    "겹친 표": lambda path, n: write_hwpx(path, nested(names_beside(n), 8)),
+}
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_twice_the_input_is_twice_the_work(tmp_path, monkeypatch, shape):
+    """입력이 두 배면 도는 줄과 쓴 예산도 두 배쯤이고, 도는 줄은 쓴 예산에 비례한다. 라이브러리 안에서 하는 일은 여기서 보이지 않는다:
+    그것은 위의 시험들이 저마다 센다."""
+    made = []
+    monkeypatch.setattr(hangul, "Budget", lambda *args: made.append(extractors.Budget(*args)) or made[-1])
+    work, spent = [], []
+    for count in (300, 600):
+        path = SHAPES[shape](tmp_path / "a", count)
+        work.append(steps(lambda: read_or_reason(path)))
+        spent.append(hangul.MAX_WORK - made[-1].left)
+    assert work[1] < work[0] * 2.5 and spent[1] < spent[0] * 2.5
+    assert work[1] < spent[1] * 60
 
 
 # 색인과 미리보기

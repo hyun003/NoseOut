@@ -44,6 +44,7 @@ log = logging.getLogger("noseout")
 _job: _ServerJob | None = None      # 이 앱이 띄운 ffmpeg·ffprobe를 묶는 Windows 작업 개체
 _job_lock = threading.Lock()
 _recent_tools: set[str] = set()     # 연 파일을 받을 수 있다고 확인한 것
+_old_tools: set[str] = set()        # 마지막으로 실행해 보니 그러지 못한 것
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # 시간 제한. 전체 시간으로 자르면 긴 정상 영상이 실패하므로 "새 결과가 나오지 않는 시간"으로 자른다: 길어도 나아가고 있으면 끝까지 읽는다.
 # - ffprobe는 파일 앞부분과 목차만 읽어 보통 1초 안에 끝난다. 2분은 잠든 디스크와 느린 네트워크 폴더까지 본 값이다.
@@ -113,12 +114,20 @@ def _takes_open_files(tool: str) -> bool:
             return False
         if b"fd" in done.stdout.split():
             _recent_tools.add(tool)
+            _old_tools.discard(tool)
+        elif done.returncode == 0:
+            _old_tools.add(tool)
     return tool in _recent_tools
 
 
 def usable() -> bool:
     """영상과 녹음을 색인할 도구가 있는가. 앱이 받은 파일은 내용까지 확인한 뒤에만 실행해 본다."""
     return all(path and _takes_open_files(path) for path in map(ready, ("ffmpeg", "ffprobe")))
+
+
+def too_old() -> bool:
+    """지금 쓰게 될 도구가 오래되어 영상과 녹음을 읽지 못하는가. 프로그램을 띄우지 않고 앞서 확인한 것만 보므로 화면 스레드에서 불러도 된다."""
+    return any(find(tool) in _old_tools for tool in ("ffmpeg", "ffprobe"))
 
 
 def _own_job() -> _ServerJob | None:
@@ -149,7 +158,7 @@ class _Tool:
         job = _own_job()
         if isinstance(source, Original):
             if not _takes_open_files(args[0]):
-                raise ExtractError(f"{self.name} is older than version 6 {parts.NEEDED}")
+                raise ExtractError(f"{self.name} {parts.OLD_TOOL}")
             with source.open() as file:
                 self.process = subprocess.Popen(args, stdout=stdout, stderr=stderr, stdin=file, creationflags=_NO_WINDOW)
         else:
