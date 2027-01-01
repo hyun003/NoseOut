@@ -1132,13 +1132,31 @@ def test_app_folder_moved_to_another_place_and_linked(kit, place, tmp_path, runn
 @installs
 def test_settings_folder_moved_to_another_place_and_linked(kit, place, tmp_path):
     """설정 폴더를 옮기고 연결해 두었을 때 '지우기'를 고르면, 옮긴 곳에서도 앱이 만드는 이름만 지운다."""
+    from noseout.app import Settings
+
     moved = tmp_path / "옮긴 설정"
     kit.install(kit.setup_new, folder=place)
-    put(moved, "settings.json", "index.sqlite", f"runtime/msvcp140-{'0a' * 16}.dll", "내 메모.txt")
+    put(moved, "index.sqlite", f"runtime/msvcp140-{'0a' * 16}.dll", "내 메모.txt")
+    Settings().save(moved / "settings.json")
     link(DATA, moved)
     try:
         assert kit.uninstall(place, "/REMOVEDATA") == 0
         assert DATA.is_junction() and set(everything(moved)) == {"내 메모.txt"}
+    finally:
+        os.rmdir(DATA)
+
+
+@installs
+def test_settings_folder_linked_to_an_unrelated_folder_is_left_alone(kit, place, tmp_path):
+    """설정 폴더가 NoseOut과 관계없는 폴더를 가리키면, 이름이 같은 파일이 있어도 지우지 않는다."""
+    other = tmp_path / "다른 프로그램"
+    kit.install(kit.setup_new, folder=place)
+    put(other, "settings.json", "index.sqlite", "app.log", f"runtime/msvcp140-{'0a' * 16}.dll", "noseout-pdf-abcd1234/page-1.png")
+    before = everything(other)
+    link(DATA, other)
+    try:
+        assert kit.uninstall(place, "/REMOVEDATA") == 0
+        assert DATA.is_junction() and everything(other) == before and not place.exists()
     finally:
         os.rmdir(DATA)
 

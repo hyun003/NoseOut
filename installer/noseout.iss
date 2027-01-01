@@ -2197,13 +2197,24 @@ const
     'names.sqlite|names.sqlite-wal|names.sqlite-shm|names.sqlite-journal|' +
     'app.log|app.log.1|app.log.2|app.lock|startup-error.log|migrated-from-DigUpWin.json';
 
+// 설정 폴더가 다른 곳을 가리키면 그곳이 이 앱의 설정 폴더인지 settings.json의 내용으로 확인한다.
+function DataIsOurs: Boolean;
+var
+  Text: AnsiString;
+begin
+  Result := not IsLink(DataDir) or (LoadStringFromLockedFile(DataDir + '\settings.json', Text) and
+    (Pos('"hotkey":', Text) > 0) and (Pos('"exclusions":', Text) > 0));
+end;
+
 function RemoveSettings: Boolean;
 var
   Folders: TStringList;
   Kinds, Shapes: TArrayOfString;
   I, K: Integer;
 begin
-  Result := True;
+  Result := DataIsOurs;
+  if not Result then
+    Exit;
   // 소리·장면·PDF를 읽을 때 만드는 임시 폴더(workdir.py). 앱과 같이, 모르는 파일이 하나라도 있으면 통째로 둔다.
   Kinds := ['audio', 'video', 'pdf', 'check'];
   Shapes := ['<h32>.wav', '<h32>.wav|frame-<h32>-<d6>.jpg', 'page-<d1>.png', 'control.png|control.wav'];
