@@ -75,7 +75,7 @@ def find(tool: str) -> str | None:
 
 
 def ready(tool: str) -> str | None:
-    """실행하기 바로 전에 찾는다. 앱이 받은 파일은 내용까지 확인한다(처음 한 번, 0.1초쯤). 화면 스레드에서는 find를 쓴다."""
+    """실행하기 바로 전에 찾는다. 앱이 받은 파일은 내용까지 확인한다(앱을 켠 뒤 처음 한 번, 0.1~0.4초). 화면 스레드에서는 find를 쓴다."""
     refused = None
     while (path := find(tool)) and path != refused:
         if parts.trusted(path, ROOT):

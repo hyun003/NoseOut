@@ -141,16 +141,23 @@ def test_an_archive_with_other_contents_is_refused(shop, monkeypatch):
         assert shop.state() == parts.MISSING and not parts.PARTS["ffmpeg"].home(shop.root).exists()
 
 
-def test_a_changed_program_is_not_started(shop, monkeypatch):
-    shop.get()
+@pytest.fixture
+def only_received(shop, monkeypatch):
+    """받은 것 말고는 FFmpeg가 없는 PC."""
     monkeypatch.setattr(media, "ROOT", shop.root)
     monkeypatch.setattr(media.programs, "find", lambda tool: None)
     monkeypatch.delenv("NOSEOUT_FFMPEG", raising=False)
     monkeypatch.delenv("DIGUPWIN_FFMPEG", raising=False)
+
+
+@pytest.mark.parametrize("traceless", [False, True])
+def test_a_changed_program_is_not_started(shop, only_received, traceless):
+    """받은 뒤 처음 쓸 때 내용을 다시 읽는다. 크기와 고친 시각까지 그대로여도 바뀐 것을 안다."""
+    shop.get()
     path = parts.PARTS["ffmpeg"].home(shop.root) / "bin" / "ffmpeg.exe"
-    assert media.ready("ffmpeg") == media.find("ffmpeg") == str(path)
-    path.write_bytes(b"!" * path.stat().st_size)                 # 크기는 같다
-    os.utime(path, ns=(1, 1))
+    before = path.stat()
+    path.write_bytes(b"!" * before.st_size)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns) if traceless else (1, 1))
     assert media.find("ffmpeg") == str(path)                     # 읽지 않고는 모른다
     assert media.ready("ffmpeg") is None and media.find("ffmpeg") is None
     with pytest.raises(media.ExtractError, match=re.escape(parts.NO_TOOL)):
@@ -159,6 +166,33 @@ def test_a_changed_program_is_not_started(shop, monkeypatch):
     other.mkdir(parents=True)
     (other / "ffmpeg.exe").write_bytes(b"x")
     assert media.ready("ffmpeg") == str(other / "ffmpeg.exe")
+    assert parts.state(parts.PARTS["ffmpeg"], shop.root) == parts.DAMAGED      # [다시 받기]가 보인다
+    shop.get()
+    assert shop.has() == CONTENT["ffmpeg"] and media.ready("ffmpeg") == str(path)
+
+
+@windows_only
+def test_a_program_in_use_cannot_be_changed(shop, only_received, tmp_path):
+    """한 번 확인한 프로그램은 앱이 켜져 있는 동안 바뀌지 않는다. 그래서 다시 읽지 않아도 된다."""
+    shop.get()
+    path = Path(media.ready("ffmpeg"))
+    (tmp_path / "other.exe").write_bytes(b"!")
+    for change in (lambda: path.write_bytes(b"!"), path.unlink, lambda: os.replace(tmp_path / "other.exe", path),
+                   lambda: path.parent.rename(tmp_path / "moved")):
+        with pytest.raises(PermissionError):
+            change()
+    assert media.ready("ffmpeg") == str(path) and path.read_bytes() == CONTENT["ffmpeg"]["bin/ffmpeg.exe"]
+    shop.get()                                                   # 쓰는 중이어도 온전하면 할 일이 없다
+    assert len(shop.asked) == 1
+
+
+@windows_only
+def test_a_program_someone_is_writing_is_not_started(shop, only_received):
+    shop.get()
+    path = parts.PARTS["ffmpeg"].home(shop.root) / "bin" / "ffmpeg.exe"
+    with open(path, "r+b"):
+        assert media.ready("ffmpeg") is None
+    assert media.ready("ffmpeg") == str(path)
 
 
 # 잘 안 될 때: 무엇이 안 됐는지 알리고, 다시 누르면 된다

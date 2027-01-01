@@ -4,6 +4,7 @@
 - 받는 자리는 앱 폴더 바로 아래의 임시 폴더다. 이름은 `.ffmpeg-download-`나 `.transcribe-download-` 뒤에 받을 파일의 SHA-256
   앞 32자다. 이름이 늘 같아 끊긴 곳부터 이어 받고, 제거 프로그램이 지우는 이름의 틀(installer/noseout.iss)과도 맞는다.
 - 크기와 SHA-256이 모두 맞는 파일만 제자리로 옮긴다. 확인이 끝나기 전에는 있던 부품을 건드리지 않는다.
+- FFmpeg는 앱을 켠 뒤 처음 쓸 때 내용을 다시 읽고, 그때부터 앱을 끌 때까지 바꾸지 못하게 열어 둔다(trusted).
 - 압축 파일에서는 목록에 있는 파일만, 목록에 적힌 자리에 쓴다. 압축 파일에 적힌 이름은 고르는 데만 쓰므로 폴더 밖에 쓸 수 없다.
 """
 
@@ -185,13 +186,65 @@ def program(tool: str, root: Path) -> Path | None:
     return path if path and _looks_right(path, file) else None
 
 
+_held: dict[str, BinaryIO] = {}         # 경로 → 확인하고 열어 둔 파일
+_held_lock = threading.Lock()
+
+
 def trusted(path: str | Path, root: Path) -> bool:
     """실행하기 바로 전에 본다. 우리가 받은 자리의 파일이면 내용이 목록과 같아야 한다. 사용자가 따로 준비한 FFmpeg는 그대로 쓴다."""
     for part in PARTS.values():
         for file in part.files:
             if os.path.normcase(part.home(root) / file.name) == os.path.normcase(path):
-                return intact(Path(path), file)
+                with _held_lock:
+                    return _hold(Path(path), file)
     return True
+
+
+def _hold(path: Path, file: File) -> bool:
+    """내용을 확인한 파일을 앱이 끝날 때까지 열어 둔다. 그동안 Windows가 쓰기, 지우기, 이름 바꾸기를 막으므로 다시 읽지 않아도 된다.
+    크기와 고친 시각만 보고 지난번 확인(intact)을 믿지는 않는다. 다른 프로그램이 쓰는 중인 파일은 열리지 않는다: 이번에는 쓰지 않는다."""
+    key = os.path.normcase(path)
+    with contextlib.suppress(OSError):           # 드라이브를 뺐다 꽂았으면 열어 둔 것이 소용없다
+        if key in _held and os.path.samestat(os.fstat(_held[key].fileno()), os.stat(path)):
+            return True
+    if key in _held:
+        _held.pop(key).close()
+    try:
+        source = open(path, "rb", opener=_open_unchangeable)
+    except OSError:
+        log.warning("a received program could not be opened for checking")
+        return False
+    try:
+        right, stamp = hashlib.file_digest(source, "sha256").hexdigest() == file.sha256, _stamp(path)
+    except OSError:
+        source.close()
+        return False
+    if stamp:
+        with _known_lock:
+            _known[key] = (stamp, right)         # 틀렸으면 화면에도 '손상됨'으로 보이고 다시 받을 수 있다
+    if right:
+        _held[key] = source
+    else:
+        source.close()
+    return right
+
+
+def _open_unchangeable(path: str, flags: int) -> int:
+    """읽기로 열고, 닫을 때까지 다른 프로그램에는 읽기와 실행만 허락한다."""
+    if os.name != "nt":
+        return os.open(path, flags)
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = wintypes.HANDLE
+    k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                              wintypes.HANDLE]
+    handle = k.CreateFileW(path, 0x80000000, 0x1, None, 3, 0x80, None)      # GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT)
 
 
 def part_received(part: Part, root: Path) -> int:
