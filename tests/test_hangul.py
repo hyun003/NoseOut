@@ -444,9 +444,9 @@ def test_reasons_are_kept_and_shown(window, tmp_path):  # noqa: F811
     view.index = tmp_path / "index.sqlite"
     show(window, [hits["배포용.hwp"], hits["보통.hwp"]])
     window.move_selection(1)
-    assert view.path.toPlainText().endswith(f"배포용.hwp\n{note}") and view.text.toPlainText() == "얼룩말 공고문"
+    assert view.place.text() == note and view.text.toPlainText() == "얼룩말 공고문"
     window.move_selection(1)
-    assert view.path.toPlainText().endswith("보통.hwp")
+    assert view.path.toPlainText().endswith("보통.hwp") and view.place.isHidden()
     for name, reason in (("암호.hwp", hangul.LOCKED), ("깨짐.hwp", hangul.UNKNOWN), ("빈 문서.hwp", "글이 없습니다"), ("배포용.hwp", note)):
         show(window, [found_name(str(root / name), "doc", size=2048)])
         window.move_selection(1)
