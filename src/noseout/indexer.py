@@ -30,6 +30,7 @@ log = logging.getLogger("noseout")
 PHOTO_BUDGET = 140
 SCREENSHOT_BUDGET = 280
 PAGE_BUDGET = 280
+OCR_NOT_READY, OCR_FAILED = "not ready", "failed"      # files.info의 "ocr": 글자를 읽지 못한 까닭 (_ocr_came)
 FRAME_BUDGET = 70
 TEXT_BATCH = 16
 # 긴 파일 나눠 읽기 (원본 IndexOptions): BIG_PDF_PAGES쪽 이하 PDF는 한 번에, 더 긴 PDF는 PDF_STEP쪽씩,
@@ -232,6 +233,17 @@ def _budget(kind: str) -> int:
     return SCREENSHOT_BUDGET if kind == "screenshot" else PHOTO_BUDGET
 
 
+def _letters_of(picture: str | bytes | None) -> tuple[str, str | None]:
+    """그림의 글자와, 읽지 못했으면 그 까닭. 글자가 없는 그림은 ("", None)이다."""
+    try:
+        return ocr.read(picture), None
+    except ocr.NotReady:
+        return "", OCR_NOT_READY
+    except ocr.Failed:
+        log.warning("Windows OCR failed on a picture", exc_info=True)
+        return "", OCR_FAILED
+
+
 def unread_without_tool(db: sqlite3.Connection) -> list[tuple[int, str]]:
     """FFmpeg가 없어 읽지 못한 영상과 녹음 (id, 경로). 버전이 바뀌어 다시 읽으려다 못 읽은 파일(done으로 남는다)도 들어간다."""
     return db.execute("""SELECT id, path FROM files WHERE state IN ('failed', 'done') AND kind IN ('audio', 'video')
@@ -400,6 +412,7 @@ class Indexer:
         self.job.parts.append((self, seen, report))
         self._take_note(report)
         self._tools_came(seen)
+        self._ocr_came(seen)
         # 이번에 고른 폴더에서 찾은 파일만 읽는다 (다른 폴더의 대기 파일은 그 폴더를 sync할 때)
         now, waiting = time.time(), self.waiting(seen)
         todo = sorted((row for place, row in waiting if place.turn == retries.FIRST), key=lambda row: (priority(*row[2:], now), row[1]))
@@ -658,6 +671,15 @@ class Indexer:
         self.store.commit()
         return [row for _, row in self.waiting(seen) if row[0] in again]
 
+    def _ocr_came(self, seen: set[str]) -> None:
+        """글자 인식기가 준비되지 않아 글자 없이 적은 스크린샷과 스캔한 PDF를, 준비된 뒤의 첫 색인에서 다시 읽는다. 읽다가 오류가 난 것은 다시 읽지
+        않는다: 같은 그림은 또 같은 오류를 낸다."""
+        again = [(file_id,) for file_id, path in self.store.db.execute(
+            "SELECT id, path FROM files WHERE state = 'done' AND info LIKE ?", (f'%"ocr": "{OCR_NOT_READY}"%',)) if os.path.normcase(path) in seen]
+        if again and ocr.available():
+            self.store.db.executemany("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", again)
+            self.store.commit()
+
     def _take_note(self, report: SyncReport) -> None:
         """앞 실행이 파일을 읽다가 통째로 죽었으면 그 파일을 맨 끝에 한 번 더 읽고, 또 죽으면 실패로 적는다(retries.py). 그 뒤 파일이
         바뀌었거나 그 자리에 다른 파일이 왔거나 다 읽은 파일이면 세지 않는다. 그때 미리 풀던 사진들도 같다: 맨 끝에서는 하나씩 읽으므로 앱을
@@ -762,12 +784,12 @@ class Indexer:
             details["shot"] = info.taken
         if kind == "screenshot":
             # 화면 속 글자는 키워드 검색용(에러 코드, 이름을 그대로 찾게). 뜻은 그림 벡터만 (원본과 같음)
-            text = ocr.text_of_image(picture.screen)
+            text, missed = _letters_of(picture.screen)
             if text:
                 self.store.add_segment(file_id, "ocr", "text", excerpt=search_text.excerpt(text), text=text)
-            details["ocr_chars"] = str(len(text))
+            details |= {"ocr": missed} if missed else {"ocr_chars": str(len(text))}
             self.store.finish(file_id, "done", info=details)
-            return f"done: ocr {len(text)} chars"
+            return f"done: ocr {missed}" if missed else f"done: ocr {len(text)} chars"
         self.store.finish(file_id, "done", info=details)
         return "done"
 
@@ -797,14 +819,15 @@ class Indexer:
                 self.store.add_segment(file_id, "page", "text", loc=page.number, excerpt=search_text.excerpt(page.text),
                                        text=page.text, vector=by_page.get(page.number))
             image_pages = [p for p in pages if p.image_path is not None]
-            read_by_ocr = 0
+            read_by_ocr, missed = 0, set()
             for page in image_pages:
                 vector = self._ask("image", lambda e: e.embed_image(page.image_path, PAGE_BUDGET))
                 # 스캔이나 그림이 대부분인 페이지: 글자는 OCR로 읽어 키워드 검색에만 (원본 macOS와 같음). 글자가 조금 있어도
                 # 쪽 번호나 머리글뿐이거나 그림이 쪽의 절반을 넘으면 읽는다
                 words = page.text
                 if not page.own or page.pictured:
-                    seen = ocr.text_of_image(page.image_path)
+                    seen, why = _letters_of(page.image_path)
+                    missed.add(why)
                     read_by_ocr += bool(seen)
                     words = "\n".join(text for text in ((words, seen) if page.own else (seen, words)) if text)      # 발췌는 앞에서 딴다
                 excerpt = search_text.excerpt(words) if words else None
@@ -817,6 +840,9 @@ class Indexer:
             info = self.store.info(file_id) if step else {}
             info["pages"] = str(total)
             info["scanned_pages"] = str(int(info.get("scanned_pages", 0)) + len(image_pages))
+            for why in (OCR_FAILED, OCR_NOT_READY):          # 둘 다이면 다시 읽을 까닭을 남긴다
+                if why in missed and info.get("ocr") != OCR_NOT_READY:
+                    info["ocr"] = why
             return self._finish_step(file_id, info, read_to, end, f"pages {start + 1}-{read_to} of {total}",
                                      f"{len(pages)} pages, {len(image_pages)} as images"
                                      + (f" ({len(short)} also as text)" if short else "")

@@ -671,8 +671,19 @@ def _shot_at(image: Image.Image) -> str | None:
                  if when_what.taken_at(text := str(camera.get(tag) or "").strip("\0 ")) is not None), None)
 
 
+_formats = threading.Lock()
+
+
+def _know_formats() -> None:
+    """Pillow는 형식마다 읽는 코드를 처음 쓸 때 불러온다. 그 사이 다른 스레드가 그림을 열면 아직 반만 등록된 것을 보고 멀쩡한 그림을 모르는 형식이라
+    한다. 사진은 여러 스레드가 함께 열므로 먼저 모두 불러 둔다(한 번, 0.05초)."""
+    with _formats:
+        Image.init()
+
+
 def shot_at(source: str | BinaryIO) -> str | None:
     """촬영한 때만. 그림은 풀지 않는다."""
+    _know_formats()
     with opened(source) as file, Image.open(file) as image:
         return _shot_at(image)
 
@@ -685,6 +696,7 @@ def image_info(source: str | BinaryIO) -> ImageInfo:
 def decoded(source: str | BinaryIO, before: Callable[[int], None] = lambda pixels: None) -> tuple[ImageInfo, Image.Image]:
     """image_info와 함께, 푼 그림을 보이는 방향으로 세워 준다. 큰 사진은 푸는 것이 오래 걸려 한 번만 한다.
     `before(픽셀 수)`: 머리만 읽고 아직 풀지 않았을 때 불린다."""
+    _know_formats()
     try:
         with opened(source) as file, Image.open(file) as image:
             taken = _shot_at(image)
