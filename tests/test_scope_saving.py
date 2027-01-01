@@ -50,7 +50,8 @@ class Lab:
         self.extra = str(Path(d["drive"]) / "drive.txt")
         self.more = str(Path(d["fresh"]) / "fresh.txt")
         self.saved = app.Settings(folders=[d["docs"]], exclusions=[d["hidden"]], code_folders=[d["code"]],
-                                  name_folders=[d["drive"]], extra_files=[self.extra], name_method=method)
+                                  name_folders=[d["drive"]], extra_files=[self.extra], name_method=method,
+                                  update_check="off")      # 켜면 새 버전 알림을 묻고 물은 횟수를 적는다: 여기서 견주는 설정이 달라진다
         self.saved.save(self.settings_path)
         volume = os.path.splitdrive(str(tmp_path))[0] + "\\"
         self.qt = qt_app
