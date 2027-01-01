@@ -17,7 +17,8 @@ PROJECT_MARKERS = {
     "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "Gemfile", "composer.json", "CMakeLists.txt",
 }
 PROJECT_BUNDLE_EXTENSIONS = {"xcodeproj", "xcworkspace", "sln"}
-DOC_EXTENSIONS = {"txt", "text", "md", "markdown", "html", "htm", "docx"}  # rtf, doc, odt: 이후 단계
+HANGUL_EXTENSIONS = {"hwp", "hwpx"}
+DOC_EXTENSIONS = {"txt", "text", "md", "markdown", "html", "htm", "docx"} | HANGUL_EXTENSIONS  # rtf, doc, odt: 이후 단계
 CODE_EXTENSIONS = {
     "py", "ipynb", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "m", "mm", "swift", "ts", "tsx", "cts", "js", "jsx",
     "mjs", "cjs", "go", "rs", "java", "kt", "kts", "scala", "rb", "php", "cs", "fs", "sh", "bash", "zsh", "fish",

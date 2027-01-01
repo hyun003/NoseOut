@@ -18,7 +18,7 @@ from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPixmap, QPoly
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea,
                                QSizePolicy, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from . import look, stats
+from . import look, rules, stats
 from .loading import Answer, FrameReader, Job, Loader
 from .results import clock, find_words, paint_strip, spans
 from .searcher import Moment, look_at, shown_at
@@ -676,6 +676,8 @@ class Preview(QWidget):
             self.settle.start()
         else:
             self._say(self._about(hit))
+            if rules.extension(hit.path) in rules.HANGUL_EXTENSIONS and not getattr(hit, "is_dir", False):
+                self.settle.start()
 
     def _path_text(self, pages: int = 0) -> str:
         hit = self.hit
@@ -689,7 +691,8 @@ class Preview(QWidget):
             where = f", {int(hit.loc)}번째 부분"
         elif hit.segment == "cells" and hit.loc:
             where = f", {int(hit.loc)}번째 셀"
-        return hit.path + where
+        note = (getattr(hit, "info", None) or {}).get("note") if getattr(hit, "body", None) else None
+        return hit.path + where + (f"\n{note}" if note else "")
 
     def _about(self, hit) -> str:
         """내용으로 찾은 것이 아닌 결과(이름 일치, 폴더, 다른 종류의 파일)."""
@@ -726,6 +729,8 @@ class Preview(QWidget):
         ratio = self.devicePixelRatioF()
         size = QSize(max(320, round(self.stack.width() * ratio)), max(320, round(self.stack.height() * ratio)))
         what = {"pdf": "pdf", "audio": "check", "video": "check"}.get(hit.kind, "picture")
+        if rules.extension(hit.path) in rules.HANGUL_EXTENSIONS:
+            what = "why"
         if what == "pdf":
             size.setWidth(min(2400, round(size.width() * 1.25)))
         page = int(hit.loc) if hit.loc is not None and hit.segment in ("page", "page_image") else 1
@@ -735,7 +740,10 @@ class Preview(QWidget):
     def _loaded(self, answer: Answer) -> None:
         if answer.job.number != self.number or self.hit is None:
             return
-        if answer.problem:
+        if answer.job.what == "why":
+            if answer.why:
+                self._say(f"{self._about(self.hit)}\n\n{answer.why}")
+        elif answer.problem:
             self._say(answer.problem, offer_open=True)
         elif answer.job.what == "check":
             self._play(self.hit, answer)

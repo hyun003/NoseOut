@@ -12,7 +12,7 @@ from typing import Callable
 from PySide6.QtCore import QObject, QRectF, QSize, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter
 
-from . import extractors, media, rules, scope, transcripts
+from . import extractors, media, rules, scope, stats, transcripts
 
 log = logging.getLogger("noseout")
 
@@ -143,7 +143,7 @@ def video_still(path: str, second: float, size: QSize, should_stop: Callable[[],
 @dataclass
 class Job:
     number: int
-    what: str                   # "check"(영상·녹음: 열 수 있는지와 받아쓴 문장) | "picture" | "pdf" | "still"
+    what: str                   # "check"(영상·녹음: 열 수 있는지와 받아쓴 문장) | "picture" | "pdf" | "still" | "why"(내용을 읽지 못한 까닭)
     path: str
     size: QSize = field(default_factory=lambda: QSize(800, 800))
     page: int = 1
@@ -151,7 +151,7 @@ class Job:
     words: list[str] = field(default_factory=list)
     found: str = "#F4CE14"
     key: object = None          # 부른 쪽이 돌려받는 표시
-    index: object = None        # 받아쓴 문장이 든 색인
+    index: object = None        # 받아쓴 문장과 읽지 못한 까닭이 든 색인
 
 
 @dataclass
@@ -163,6 +163,7 @@ class Answer:
     at: float | None = None     # PDF: 첫 일치의 세로 위치
     lines: list = field(default_factory=list)       # 받아쓴 문장 (시작, 끝, 글)
     read_to: float | None = None                    # 아직 받아쓰는 중이면 어디까지 했는지
+    why: str | None = None      # 내용을 읽지 못했거나 일부만 읽은 까닭
 
 
 class Loader(QObject):
@@ -180,10 +181,12 @@ class Loader(QObject):
             return
         answer = Answer(job)
         try:
-            answer.problem = problem(job.path)
+            answer.problem = None if job.what == "why" else problem(job.path)
             if answer.problem is None:
                 if job.what == "check":
                     answer.lines, answer.read_to = transcripts.read(job.index, job.path)
+                elif job.what == "why":
+                    answer.why = stats.unread_reason(job.index, job.path)
                 elif job.what == "picture":
                     answer.image = picture(job.path, job.size)
                 elif job.what == "pdf":

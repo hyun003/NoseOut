@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import time
@@ -41,6 +42,26 @@ def _connect(path: Path) -> sqlite3.Connection:
     db = sqlite3.connect(path, timeout=1)
     db.execute("PRAGMA query_only = ON")
     return db
+
+
+NO_TEXT = "이 문서에는 글이 없습니다. 문서 안의 그림에 든 글은 읽지 않습니다."
+
+
+def unread_reason(index: Path | None, path: str) -> str | None:
+    """이름으로만 찾은 한글 문서의 내용을 읽지 못했거나 일부만 읽은 까닭. 아직 읽지 않았으면 None."""
+    if index is None or not _wal_ready(index):
+        return None
+    try:
+        with closing(_connect(index)) as db:
+            row = db.execute("SELECT state, detail, info FROM files WHERE path = ? COLLATE NOCASE", (path,)).fetchone()
+    except sqlite3.Error:
+        return None
+    if row is None or row[0] == "pending":
+        return None
+    state, detail, info = row
+    if state in ("done", "partial"):
+        return json.loads(info or "{}").get("note")
+    return NO_TEXT if detail == "no text" else detail
 
 
 def _size(path: Path) -> int:

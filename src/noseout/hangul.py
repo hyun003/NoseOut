@@ -1,0 +1,807 @@
+"""한글 문서(HWP 5.0, HWPX)에서 글을 읽는 순서대로 꺼낸다. 표준 라이브러리만 쓰고, 한글 프로그램이 없어도 된다.
+
+본 제품은 한글과컴퓨터의 ᄒᆞᆫ글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.
+
+  HWP 5.0 ─► _Storage(복합 파일) ─► _HwpSection(레코드) ─┐
+  HWPX ────► zipfile ──────────────► _HwpxSection(XML) ──┴─► _Page(표, 글상자, 각주를 제자리에 놓는다) ─► 글
+
+인터넷에서 받은 파일을 여는 코드다. 재귀를 쓰지 않고, 푸는 크기, 기록의 수, 겹친 깊이, 글의 양에 한도를 둔다. 한도에 걸리거나 파일이
+중간에 깨졌으면 읽은 데까지 돌려주고 그 까닭을 함께 준다. 문서가 가리키는 바깥의 것은 열지 않는다.
+암호가 걸린 문서와 배포용 문서는 풀지 않는다."""
+
+from __future__ import annotations
+
+import os
+import re
+import struct
+import zipfile
+import zlib
+from array import array
+from bisect import bisect_right
+from typing import BinaryIO, Callable
+from xml.parsers import expat
+
+from .extractors import MAX_DOCX_XML_BYTES, MAX_TABLE_CHARS, ExtractError, LeftOut, Stopped
+
+NOTICE = "본 제품은 한글과컴퓨터의 ᄒᆞᆫ글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다."
+
+MAX_BODY_BYTES = MAX_DOCX_XML_BYTES     # 압축을 푼 본문(HWP의 레코드, HWPX의 XML)
+MAX_CHARS = MAX_TABLE_CHARS             # 꺼내는 글
+MAX_ITEMS = 4_000_000                   # 레코드, 컨트롤 글자, XML 태그의 수. 글 백만 자에 백만 개쯤 나온다
+MAX_DEPTH = 32                          # 표와 글상자가 겹친 깊이
+MAX_XML_DEPTH = 1000
+LABEL = 60                              # 이보다 짧은 칸은 항목 이름으로 본다: 한 줄로 쓰고, 세로로 합쳤으면 줄마다 되풀이한다
+BLOCK = 1 << 16
+
+LOCKED = "암호가 걸린 한글 문서라 내용을 읽지 못했습니다. 파일 이름으로만 찾을 수 있습니다."
+SECURED = "보안(DRM) 설정이 된 한글 문서라 내용을 읽지 못했습니다. 파일 이름으로만 찾을 수 있습니다."
+DISTRIBUTED = "복사와 편집을 막은 배포용 한글 문서라 내용을 읽지 못했습니다. 파일 이름으로만 찾을 수 있습니다."
+OLD = "한글 3.0 이전 형식의 오래된 문서라 내용을 읽지 못했습니다. 파일 이름으로만 찾을 수 있습니다."
+UNKNOWN = "한글 문서(HWP 5.0, HWPX)가 아니거나 앞부분이 손상돼 내용을 읽지 못했습니다."
+PREVIEW = {LOCKED: "암호가 걸린 문서라 문서에 함께 저장된 미리보기 글(앞부분)만 읽었습니다.",
+           SECURED: "보안(DRM) 설정이 된 문서라 문서에 함께 저장된 미리보기 글(앞부분)만 읽었습니다.",
+           DISTRIBUTED: "복사와 편집을 막은 배포용 문서라 문서에 함께 저장된 미리보기 글(앞부분)만 읽었습니다."}
+CUT = "문서가 너무 커서 앞부분만 읽었습니다."
+DEEP = "표나 글상자가 너무 여러 겹이라 가장 안쪽은 읽지 않았습니다."
+DAMAGED = "문서가 손상돼 읽을 수 있는 부분만 읽었습니다."
+
+
+def read(path: str, cancelled: Callable[[], bool] = lambda: False) -> tuple[str, str | None]:
+    """(글, 다 읽지 못했으면 그 까닭). 읽을 수 없는 종류면 LeftOut. 확장자가 아니라 머리로 형식을 가린다: 확장자만 .hwp인 HWPX가 있다."""
+    try:
+        with open(path, "rb") as file:
+            head = file.read(32)
+            if head.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+                return _hwp(file, cancelled)
+            if head.startswith(b"PK"):
+                return _hwpx(file, cancelled)
+    except (struct.error, zipfile.BadZipFile, zipfile.LargeZipFile, NotImplementedError, RuntimeError, EOFError, zlib.error) as error:
+        raise ExtractError(f"손상된 한글 문서라 읽지 못했습니다. ({type(error).__name__})") from None
+    if head.startswith(b"HWP Document File V"):
+        raise LeftOut(OLD)
+    raise ExtractError(UNKNOWN)
+
+
+class _Full(Exception):
+    """한도에 걸렸다: 지금까지 읽은 것으로 끝낸다."""
+
+
+# 글 짜기
+
+
+class _Frame:
+    """문단들이 담기는 곳 하나: 본문, 표의 칸, 글상자, 캡션, 각주, 머리말. object는 표나 그림 자체이고 그 안에 칸과 글상자가 온다."""
+
+    __slots__ = ("kind", "lines", "text", "wrote", "after", "inline", "cells", "at", "top", "bottom")
+
+    def __init__(self, kind: str, inline: bool = True):
+        self.kind = kind
+        self.lines: list[str] = []
+        self.text: list[str] | None = None        # 지금 문단의 글
+        self.wrote = False                        # 지금 문단에 글자가 있는가
+        self.after: list[str] = []                # 지금 문단 뒤에 놓을 것
+        self.inline = inline                      # 글자처럼 취급하는 개체
+        self.cells: list[tuple[int, int, int, str]] = []     # 표의 칸: 줄, 열, 합친 줄 수, 글
+        self.at = (0, 0, 1)                       # 칸의 줄, 열, 합친 줄 수
+        self.top = True                           # 캡션이 위에 있는가
+        self.bottom: list[str] = []
+
+
+class _Page:
+    """읽는 순서대로 받은 글을 짠다.
+    - 글자처럼 취급하는 표와 그림은 그 자리에, 떠 있는 것은 문단 앞(앞에 글자가 없을 때)이나 뒤에 놓는다. 문장을 가르지 않는다.
+    - 각주는 그 문단(표 안이면 표) 바로 뒤, 머리말은 그 문단 앞, 꼬리말과 미주는 구역 끝에 놓는다. 구역마다 되풀이되는 머리말과
+      꼬리말은 한 번만 넣는다.
+    - 표는 줄마다 한 줄이고 칸은 탭으로 가른다."""
+
+    def __init__(self):
+        self.size = 0
+        self.stack = [_Frame("body")]
+        self.hidden = 0                 # 버리는 곳(메모, 숨은 설명, 너무 깊은 곳) 안으로 몇 겹
+        self.gone = False               # 변경 추적에서 지운 곳
+        self.deep = False
+        self.heads: list[str] = []
+        self.notes: list[str] = []
+        self.tail: list[str] = []
+        self.seen: set[str] = set()
+        self.fields: list[tuple[list[str] | None, int, str]] = []       # 열린 필드: 문단의 글, 그 안의 자리, 안내문
+
+    def write(self, text: str) -> None:
+        frame = self.stack[-1]
+        if self.hidden or self.gone or not text:
+            return
+        if self.size > MAX_CHARS:
+            raise _Full
+        text = text[:MAX_CHARS]
+        self.size += len(text)
+        if frame.text is None:
+            frame.lines.append(text)
+            return
+        frame.text.append(text)
+        frame.wrote = frame.wrote or not text.isspace()
+
+    def start_paragraph(self) -> None:
+        if self.hidden:
+            return
+        self.end_paragraph()
+        frame = self.stack[-1]
+        frame.text, frame.wrote = [], False
+
+    def end_paragraph(self) -> None:
+        frame = self.stack[-1]
+        if self.hidden or frame.text is None:
+            return
+        line = "\n".join(part for part in map(str.strip, "".join(frame.text).split("\n")) if part)
+        frame.text = None
+        if len(self.stack) == 1:
+            frame.lines += self.heads
+            self.heads = []
+        if line or frame.kind == "body":
+            frame.lines.append(line)
+        frame.lines += frame.after
+        frame.after = []
+        if len(self.stack) == 1 and self.notes:
+            frame.lines += self.notes
+            self.notes = []
+
+    def start_field(self, guide: str) -> None:
+        if not self.hidden:
+            text = self.stack[-1].text
+            self.fields.append((text, len(text or ()), guide.strip()))
+
+    def end_field(self) -> None:
+        """채우지 않은 누름틀에는 안내문("이름을 입력하세요")이 본문의 글로 들어 있다. 사람이 쓴 글이 아니므로 뺀다."""
+        if not self.hidden and self.fields:
+            text, at, guide = self.fields.pop()
+            if guide and text is self.stack[-1].text and "".join(text[at:]).strip() == guide:
+                del text[at:]
+
+    def open(self, kind: str, inline: bool = True) -> _Frame | None:
+        if self.hidden or kind == "hidden" or len(self.stack) >= MAX_DEPTH * 2:     # 표 하나가 개체와 칸의 두 겹이다
+            self.deep = self.deep or not self.hidden and kind != "hidden"
+            self.hidden += 1
+            return None
+        self.stack.append(_Frame(kind, inline))
+        return self.stack[-1]
+
+    def close(self) -> None:
+        if self.hidden:
+            self.hidden -= 1
+            return
+        self.end_paragraph()
+        frame = self.stack.pop()
+        parent = self.stack[-1]
+        if frame.kind == "object":
+            lines = [line for line in frame.lines + self._rows(frame.cells) + frame.bottom if line.strip()]
+            if lines:
+                self._place(parent, "\n".join(lines), frame.inline)
+            return
+        text = "\n".join(line for line in frame.lines if line.strip())
+        if not text:
+            return
+        if frame.kind == "cell":
+            parent.cells.append((*frame.at, text))
+        elif frame.kind == "caption":
+            (parent.lines if frame.top else parent.bottom).append(text)
+        elif frame.kind == "note":
+            self.notes.append(text)
+        elif frame.kind == "end":
+            self.tail.append(text)
+        elif frame.kind in ("head", "foot"):
+            if text not in self.seen:
+                self.seen.add(text)
+                (self.heads if frame.kind == "head" else self.tail).append(text)
+        else:
+            self._place(parent, text, True)
+
+    @staticmethod
+    def _place(parent: _Frame, block: str, inline: bool) -> None:
+        if parent.text is None:
+            parent.lines.append(block)
+        elif inline or not parent.wrote:
+            parent.text.append(f"\n{block}\n")
+        else:
+            parent.after.append(block)
+
+    def _rows(self, cells: list[tuple[int, int, int, str]]) -> list[str]:
+        """줄마다 칸을 왼쪽부터 잇는다. 세로로 합친 항목 이름은 걸친 줄마다 되풀이해 값과 떨어지지 않게 한다. 가로로 합친 칸은 한 번만 쓴다."""
+        numbers = sorted({cell[0] for cell in cells})
+        rows: dict[int, list[tuple[int, str]]] = {number: [] for number in numbers}
+        place = {number: i for i, number in enumerate(numbers)}
+        for row, column, span, text in cells:
+            if len(text) <= LABEL:
+                text = text.replace("\n", " ")
+                below = place[row] + 1
+                # 합친 칸을 부풀린 표가 메모리를 다 쓰지 않게 되풀이한 것도 센다
+                while below < len(numbers) and numbers[below] < row + span and self.size <= MAX_CHARS:
+                    self.size += len(text) + 16
+                    rows[numbers[below]].append((column, text))
+                    below += 1
+            rows[row].append((column, text))
+        return ["\t".join(text for _, text in sorted(row, key=lambda cell: cell[0])) for row in rows.values()]
+
+    def end_section(self) -> None:
+        self.hidden, self.gone, self.fields = 0, False, []
+        while len(self.stack) > 1:
+            self.close()
+        self.end_paragraph()
+        self.stack[0].lines += self.heads + self.notes + self.tail
+        self.heads, self.notes, self.tail = [], [], []
+
+    def finish(self) -> str:
+        self.end_section()
+        return "\n".join(self.stack[0].lines)
+
+
+_MADE = re.compile(r"\s*(\S{1,6}( \S{1,4})?입니다|This is [\w ]{1,20})\.?\s*")
+_MADE_LINE = re.compile(r"[^:：]{1,30}[:：].*")
+
+
+def _described(text: str) -> str:
+    """개체 설명문에서 사람이 쓴 것만. 한글이 저절로 넣는 "그림입니다.", "원본 그림의 이름: …", "사진 찍은 날짜: …"는 뺀다: 문서마다 똑같고,
+    원본의 이름에는 만든 사람의 폴더가 들어 있기도 하다."""
+    lines = text.replace("\r", "\n").split("\n")
+    if lines and _MADE.fullmatch(lines[0]):
+        lines = [line for line in lines[1:] if not _MADE_LINE.fullmatch(line.strip())]
+    return "\n".join(line.strip() for line in lines if line.strip())
+
+
+_HANGUL = re.compile(r"[가-힣]")
+
+
+def _equation(script: str) -> str:
+    """수식은 글로 읽히는 것만: 한글 낱말이 든 식("이익 = 매출 - 비용")은 명령어를 뺀 글로, 한글이 없으면 명령어 없는 짧은 식("E=mc^2")만."""
+    plain = re.sub(r"[{}~`\"&#]+|\\", " ", script)
+    if _HANGUL.search(plain):
+        plain = re.sub(r"(?<![A-Za-z])[A-Za-z]{3,}(?![A-Za-z])", " ", plain)
+    elif len(plain) > LABEL or re.search(r"[A-Za-z]{3}", plain):
+        return ""
+    return " ".join(plain.split())
+
+
+# HWP 5.0: 복합 파일
+
+
+class _Storage:
+    """OLE 복합 파일(MS-CFB)에서 이름으로 스트림을 읽는다. 파일이 말하는 수를 믿지 않고 파일 크기로 나올 수 있는 만큼만 따라간다."""
+
+    def __init__(self, file: BinaryIO):
+        self.file = file
+        self.damaged = False
+        file.seek(0, os.SEEK_END)
+        self.length = file.tell()
+        file.seek(0)
+        head = file.read(512)
+        shift, mini = struct.unpack_from("<HH", head, 30)
+        if shift not in (9, 12) or mini != 6:
+            raise ExtractError(UNKNOWN)
+        self.sector = 1 << shift
+        self.sectors = self.length // self.sector + 1           # 파일에 있을 수 있는 섹터의 수: 이보다 긴 사슬은 맴도는 것이다
+        directory, _, self.cutoff, mini_fat, _, more = struct.unpack_from("<6I", head, 48)
+        per = self.sector // 4
+        tables = list(struct.unpack_from("<109I", head, 76))
+        for _ in range(self.sectors // per + 1):                # 큰 파일은 FAT의 자리가 섹터로 이어진다
+            if more >= self.sectors or len(part := self._words(more)) < per:
+                break
+            tables += part[:-1]
+            more = part[-1]
+        self.fat = array("I")
+        for number in tables[:self.sectors // per + 1]:
+            if number >= self.sectors:
+                break
+            self.fat += self._words(number)
+        listing = self._join(self._chain(directory, self.fat), 1 << 24)
+        self.entries = []
+        for at in range(0, len(listing) - 127, 128):
+            used, kind, _, left, right, child = struct.unpack_from("<HBB3I", listing, at + 64)
+            start, size = struct.unpack_from("<II", listing, at + 116)
+            name = listing[at:at + max(0, min(used, 64) - 2)].decode("utf-16-le", "replace")
+            self.entries.append((name, kind, left, right, child, start, size))
+        if not self.entries:
+            raise ExtractError(UNKNOWN)
+        self.mini_fat = array("I", self._join(self._chain(mini_fat, self.fat), self.length)[:self.length // 64 * 4])
+        self.mini: bytes | None = None
+        self.root = self._under(0)
+
+    def _words(self, number: int) -> array:
+        data = self._read(number)
+        return array("I", data[:len(data) // 4 * 4])
+
+    def _read(self, number: int) -> bytes:
+        self.file.seek((number + 1) * self.sector)
+        return self.file.read(self.sector)
+
+    def _chain(self, number: int, table: array) -> list[int]:
+        out = []
+        while number < len(table) and len(out) <= self.length // 64:
+            out.append(number)
+            number = table[number]
+            if number == out[0]:
+                break
+        if number != 0xFFFFFFFE and out:
+            self.damaged = True
+        return out
+
+    def _join(self, chain: list[int], most: int) -> bytes:
+        return b"".join(self._read(number) for number in chain[:most // self.sector + 1])
+
+    def _under(self, number: int) -> dict[str, int]:
+        """저장소 안의 이름 → 항목. 항목은 이진 트리로 이어져 있다. 서로를 가리켜도 한 번씩만 본다."""
+        found, seen, todo = {}, set(), [self.entries[number][4]]
+        while todo:
+            at = todo.pop()
+            if at >= len(self.entries) or at in seen:
+                continue
+            seen.add(at)
+            name, _, left, right, *_ = self.entries[at]
+            found.setdefault(name, at)
+            todo += [left, right]
+        return found
+
+    def folder(self, name: str) -> dict[str, int]:
+        at = self.root.get(name)
+        return self._under(at) if at is not None and self.entries[at][1] == 1 else {}
+
+    def stream(self, at: int, most: int) -> bytes:
+        *_, start, size = self.entries[at]
+        size = min(size, most, self.length)
+        if self.entries[at][6] >= self.cutoff:
+            data = self._join(self._chain(start, self.fat), size)
+        else:
+            if self.mini is None:
+                self.mini = self._join(self._chain(self.entries[0][5], self.fat), self.length)
+            data = b"".join(self.mini[i * 64:i * 64 + 64] for i in self._chain(start, self.mini_fat)[:size // 64 + 1])
+        self.damaged = self.damaged or len(data) < size
+        return data[:size]
+
+
+def _inflate(data: bytes, most: int) -> tuple[bytes, bool]:
+    """(푼 것, 끝까지 풀었는가). `most`보다 많이 풀지 않는다."""
+    engine, out, size = zlib.decompressobj(-15), [], 0
+    try:
+        for at in range(0, len(data), BLOCK):
+            piece = engine.decompress(data[at:at + BLOCK], most - size)
+            out.append(piece)
+            size += len(piece)
+            if engine.eof or size >= most:
+                break
+    except zlib.error:
+        return b"".join(out), False
+    return b"".join(out), engine.eof
+
+
+def _numbered(names, pattern: str) -> list[str]:
+    found = [(int(match[1]), name) for name in names if (match := re.fullmatch(pattern, name))]
+    return [name for _, name in sorted(found)]
+
+
+def _hwp(file: BinaryIO, cancelled: Callable[[], bool]) -> tuple[str, str | None]:
+    storage = _Storage(file)
+    at = storage.root.get("FileHeader")
+    header = storage.stream(at, 256) if at is not None else b""
+    if not header.startswith(b"HWP Document File") or len(header) < 40:
+        raise ExtractError(UNKNOWN)
+    flags = struct.unpack_from("<I", header, 36)[0]
+    blocked = LOCKED if flags & 2 else SECURED if flags & 0x510 else DISTRIBUTED if flags & 4 else None
+    if blocked:
+        at = storage.root.get("PrvText")
+        return _preview(storage.stream(at, BLOCK) if at is not None else b"", blocked)
+    page, note, left, items = _Page(), None, MAX_BODY_BYTES, [MAX_ITEMS]
+    body = storage.folder("BodyText")
+    sections = _numbered(body, r"Section(\d{1,5})")
+    try:
+        for name in sections:
+            data, whole = storage.stream(body[name], MAX_BODY_BYTES + 1), True
+            if flags & 1:
+                data, whole = _inflate(data, left + 1)
+            if len(data) > left:
+                note, data = CUT, data[:left]
+            elif not whole:
+                storage.damaged = True
+            left -= len(data)
+            whole = _HwpSection(page, bool(flags & 0x4000), items, cancelled).read(data)
+            page.end_section()
+            storage.damaged = storage.damaged or not whole and note is None
+            if note:
+                break
+    except _Full:
+        note = CUT
+    return _result(page, note or (DAMAGED if storage.damaged or not sections else None))
+
+
+def _result(page: _Page, note: str | None) -> tuple[str, str | None]:
+    text = page.finish()
+    if note == DAMAGED and not text.strip():
+        raise ExtractError("손상된 한글 문서라 읽지 못했습니다.")
+    return text, note or (DEEP if page.deep else None)
+
+
+def _preview(data: bytes, blocked: str) -> tuple[str, str | None]:
+    """막아 둔 문서는 풀지 않고, 문서가 평문으로 함께 저장한 미리보기 글만 쓴다. 그것도 없으면 까닭만 남긴다."""
+    text = data[:len(data) // 2 * 2].decode("utf-16-le", "replace").strip("\0\ufeff \r\n")
+    if "\ufffd" in text or not any(ch.isalnum() for ch in text):
+        raise LeftOut(blocked)
+    # 표의 줄은 <칸><칸>으로 적혀 있다
+    lines = [line[1:-1].replace("><", "\t") if line.startswith("<") and line.endswith(">") else line for line in text.splitlines()]
+    return "\n".join(lines), PREVIEW[blocked]
+
+
+# HWP 5.0: 레코드 (공개 문서의 태그 번호)
+
+PARA, PARA_TEXT, RANGE, CTRL, LIST = 66, 67, 70, 71, 72
+SHAPE, TABLE, EQUATION, TEXT_ART, FORM, MEMO = 76, 77, 88, 90, 91, 93
+_OBJECTS = {b"tbl ", b"gso ", b"eqed"}
+_NOTES = {b"head": "head", b"foot": "foot", b"fn  ": "note", b"en  ": "end"}
+# 1~8, 11, 12, 14~23번 글자는 뒤의 일곱 자리까지가 하나다. 그중 아래의 것에는 CTRL_HEADER가 딸린다
+_CONTROL = re.compile(r"[\x01-\x09\x0b\x0c\x0e-\x17][\s\S]{0,7}|[\x00\x0a\x0d\x18-\x1f]")
+_VISIBLE = re.compile(r"[\x20-\uffff]|[\x09][\s\S]{0,7}|[\x0a\x18-\x1f]|[\x01-\x08\x0b\x0c\x0e-\x17][\s\S]{0,7}")
+_EXTENDED = frozenset("\x01\x02\x03\x0b\x0c\x0e\x0f\x10\x11\x12\x15\x16\x17")
+_SPACES = {"\x09": "\t", "\x0a": "\n", "\x18": "-", "\x1e": " ", "\x1f": " "}
+DELETED = 0x11        # 영역 태그의 종류: 변경 추적에서 지운 곳. 공개 문서에는 없다
+
+
+class _Level:
+    """레코드의 겹 하나: 문단, 컨트롤, 문단 리스트."""
+
+    __slots__ = ("level", "kind", "id", "began", "units", "at", "gone", "opened")
+
+    def __init__(self, level: int, kind: int, name: bytes = b""):
+        self.level = level
+        self.kind = kind
+        self.id = name
+        self.began = False            # 개체의 본체(TABLE, SHAPE)가 나왔다: 그 앞의 리스트는 캡션이다
+        self.units = ""               # 문단의 글. 한 글자가 UTF-16 한 자리다
+        self.at = 0
+        self.gone: list[tuple[int, int]] = []     # 변경 추적에서 지운 자리
+        self.opened = 0
+
+
+class _HwpSection:
+    def __init__(self, page: _Page, tracked: bool, items: list[int], cancelled: Callable[[], bool]):
+        self.page = page
+        self.tracked = tracked
+        self.items = items
+        self.cancelled = cancelled
+        self.levels: list[_Level] = []
+
+    def read(self, data: bytes) -> bool:
+        """구역 하나. 끝까지 온전했으면 True."""
+        at, end, unpack = 0, len(data), struct.Struct("<I").unpack_from
+        levels, memo = self.levels, None
+        while at + 4 <= end:
+            self._count(1)
+            word = unpack(data, at)[0]
+            tag, level, size = word & 0x3FF, word >> 10 & 0x3FF, word >> 20
+            at += 4
+            if size == 0xFFF:
+                if at + 4 > end:
+                    return False
+                size = unpack(data, at)[0]
+                at += 4
+            if tag in _USED:
+                # 구역 끝에 모여 있는 메모. 뒤에 오는 같은 깊이의 리스트와 문단이 메모의 글이다
+                if memo is not None and level < memo:
+                    memo = None
+                if tag == MEMO:
+                    memo = level if memo is None else memo
+                elif memo is None:
+                    # 리스트의 문단은 리스트와 같은 깊이에 이어진다
+                    while levels and (levels[-1].level > level or levels[-1].level == level and not (levels[-1].kind == LIST and tag == PARA)):
+                        self._leave()
+                    self._record(tag, level, data[at:at + size])
+            at += size
+        while levels:
+            self._leave()
+        return at == end
+
+    def _count(self, number: int) -> None:
+        before = self.items[0] >> 12
+        self.items[0] -= number
+        if self.items[0] >> 12 != before:
+            if self.items[0] <= 0:
+                raise _Full
+            if self.cancelled():
+                raise Stopped
+
+    def _leave(self) -> None:
+        last = self.levels.pop()
+        if last.kind == PARA:
+            self._advance(last, to_end=True)
+            self.page.end_paragraph()
+        for _ in range(last.opened):
+            self.page.close()
+
+    def _enter(self, entry: _Level, kind: str | None = None, inline: bool = True) -> _Frame | None:
+        self.levels.append(entry)
+        if kind is None:
+            return None
+        entry.opened = 1
+        return self.page.open(kind, inline)
+
+    def _advance(self, para: _Level, to_end: bool = False) -> bool:
+        """문단의 글을 다음 컨트롤 자리까지 쓴다. 그 컨트롤이 지운 곳에 있으면 True."""
+        units, at = para.units, para.at
+        for match in _CONTROL.finditer(units, at):
+            self._count(1)
+            self.page.write(_text(units[at:match.start()]))
+            at = match.end()
+            sign = units[match.start()]
+            if sign in _SPACES:
+                self.page.write(_SPACES[sign])
+            elif sign == "\x04":                         # 필드의 끝
+                self.page.end_field()
+            elif sign in _EXTENDED and not to_end:
+                para.at = at
+                before = bisect_right(para.gone, (match.start(), 1 << 32)) - 1
+                return before >= 0 and match.start() < para.gone[before][1]
+        self.page.write(_text(units[at:]))
+        para.at = len(units)
+        return False
+
+    @staticmethod
+    def _erase(para: _Level, spans: list[tuple[int, int]]) -> None:
+        """지운 자리의 글자를 아무것도 아닌 글자(0)로 바꾼다. 컨트롤은 딸린 CTRL_HEADER와 짝이 맞게 남긴다."""
+        parts, at = [], 0
+        for start, end in sorted(spans):
+            if para.gone and start <= para.gone[-1][1]:
+                start, end = para.gone[-1][1], max(end, para.gone[-1][1])
+                para.gone[-1] = (para.gone[-1][0], end)
+            else:
+                para.gone.append((start, end))
+            parts += [para.units[at:start], _VISIBLE.sub(lambda match: "\0" * len(match[0]), para.units[start:end])]
+            at = max(at, end)
+        para.units = "".join(parts) + para.units[at:]
+
+    def _record(self, tag: int, level: int, data: bytes) -> None:
+        page, levels = self.page, self.levels
+        top = levels[-1] if levels else None
+        if tag == PARA:
+            self._enter(_Level(level, PARA))
+            page.start_paragraph()
+        elif tag == PARA_TEXT:
+            if top and top.kind == PARA and not top.units:
+                top.units = array("I", array("H", data[:len(data) // 2 * 2])).tobytes().decode("utf-32-le", "surrogatepass")
+        elif tag == RANGE:
+            if self.tracked and top and top.kind == PARA:
+                self._count(len(data) // 12)
+                spans = [(start, end) for start, end, what in struct.iter_unpack("<3I", data[:len(data) // 12 * 12])
+                         if what >> 24 == DELETED and start < end]
+                if spans and not top.gone:
+                    self._erase(top, spans)
+        elif tag == CTRL:
+            gone = self._advance(top) if top and top.kind == PARA else False
+            self._control(level, data[3::-1], data, gone)
+        elif tag == LIST:
+            self._list(level, data)
+        elif tag in (SHAPE, TABLE):
+            for entry in reversed(levels):
+                if entry.kind == CTRL:
+                    entry.began = True
+                    break
+        elif tag == EQUATION:
+            if top:
+                top.began = True
+            page.write(_equation(_counted(data, 4)))
+        elif tag == TEXT_ART:
+            page.write(_counted(data, 32))
+        elif tag == FORM:
+            page.write(_strings(data.decode("utf-16-le", "replace"), "Caption|Text"))      # 단추, 확인란, 입력 칸에 보이는 글
+
+    def _control(self, level: int, name: bytes, data: bytes, gone: bool) -> None:
+        entry = _Level(level, CTRL, name)
+        if gone or name in (b"tcmt", b"secd"):           # 지운 것, 숨은 설명, 구역 정의에 딸린 바탕쪽
+            self._enter(entry, "hidden")
+        elif name in _OBJECTS:
+            self._enter(entry, "object", bool(data[4] & 1) if len(data) > 4 else True)
+            self.page.write(_described(_counted(data, 44)))
+        else:
+            self._enter(entry)
+            if name[:1] == b"%":                         # 필드. 시작한 자리는 지금 문단의 글이다
+                self.page.start_field(_strings(_counted(data, 9), "Direction"))
+            elif name == b"tcps":                          # 글자 겹침
+                self.page.write(_counted(data, 4))
+            elif name == b"tdut":                        # 덧말: 본말과 덧말
+                main = _counted(data, 4)
+                over = _counted(data, 6 + 2 * len(main))
+                self.page.write(f"{main}({over})" if over.strip() else main)
+
+    def _list(self, level: int, data: bytes) -> None:
+        owner = next((entry for entry in reversed(self.levels) if entry.kind == CTRL), None)
+        entry = _Level(level, LIST)
+        if owner is None:
+            self._enter(entry, "hidden")
+        elif owner.id in _NOTES:
+            self._enter(entry, _NOTES[owner.id])
+        elif owner.id in _OBJECTS and not owner.began:
+            if frame := self._enter(entry, "caption"):
+                frame.top = len(data) < 12 or data[8] & 3 in (0, 2)
+        elif owner.id == b"tbl ":
+            if (frame := self._enter(entry, "cell")) and len(data) >= 16:
+                column, row, _, span = struct.unpack_from("<4H", data, 8)
+                frame.at = (row, column, span)
+        else:
+            self._enter(entry, "box")
+
+
+_USED = frozenset((PARA, PARA_TEXT, RANGE, CTRL, LIST, SHAPE, TABLE, EQUATION, TEXT_ART, FORM, MEMO))
+
+
+def _text(units: str) -> str:
+    """UTF-16 한 자리씩인 글을 보통 글자로. 두 자리로 나뉜 글자(드문 한자, 그림 문자)를 합친다."""
+    if units.isascii() or not re.search(r"[\ud800-\udfff]", units):
+        return units
+    return units.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+def _counted(data: bytes, at: int) -> str:
+    """길이(2바이트)와 그만큼의 글자."""
+    if len(data) < at + 2:
+        return ""
+    size = struct.unpack_from("<H", data, at)[0]
+    return data[at + 2:at + 2 + size * 2].decode("utf-16-le", "replace").replace("\0", "")
+
+
+def _strings(text: str, names: str) -> str:
+    """`Caption:wstring:5:명령 단추`처럼 적힌 속성에서 그 이름의 글."""
+    found = re.finditer(rf"(?<!\w)(?:{names}):wstring:(\d{{1,5}}):", text)
+    return " ".join(text[match.end():match.end() + int(match[1])] for match in found)
+
+
+# HWPX
+
+
+def _hwpx(file: BinaryIO, cancelled: Callable[[], bool]) -> tuple[str, str | None]:
+    with zipfile.ZipFile(file) as archive:
+        names = archive.namelist()
+        sections = _numbered(names, r"Contents/section(\d{1,5})\.xml")
+        if not sections:
+            raise ExtractError(UNKNOWN)
+        if "META-INF/manifest.xml" in names and b"encryption-data" in _part(archive, "META-INF/manifest.xml", 1 << 20):
+            preview = _part(archive, "Preview/PrvText.txt", BLOCK) if "Preview/PrvText.txt" in names else b""
+            try:
+                return _preview(preview.decode("utf-8").encode("utf-16-le"), LOCKED)
+            except UnicodeDecodeError:
+                raise LeftOut(LOCKED) from None
+        page, note, left, items = _Page(), None, [MAX_BODY_BYTES], [MAX_ITEMS]
+        try:
+            for name in sections:
+                whole = _HwpxSection(page, items, cancelled).read(archive, name, left)
+                page.end_section()
+                note = note or (None if whole else DAMAGED)
+        except _Full:
+            note = CUT
+    return _result(page, note)
+
+
+def _part(archive: zipfile.ZipFile, name: str, most: int) -> bytes:
+    with archive.open(name) as part:
+        return part.read(most)
+
+
+_SHAPES = {"tbl", "pic", "rect", "ellipse", "arc", "polygon", "curve", "line", "connectLine", "container", "ole", "equation", "textart",
+           "video", "chart", "btn", "checkBtn", "radioBtn", "comboBox", "listBox", "edit", "scrollBar"}
+_FRAMES = {"header": "head", "footer": "foot", "footNote": "note", "endNote": "end", "drawText": "box", "tc": "cell", "caption": "caption"}
+# 메모는 fieldBegin 안에 있다. switch의 default는 case와 같은 것을 옛 방식으로 한 번 더 적은 것이다
+_HIDDEN = {"hiddenComment", "fieldBegin", "masterPage", "default"}
+_MARKS = {"tab": "\t", "lineBreak": "\n", "hyphen": "-", "nbSpace": " ", "fwSpace": " "}
+_SAID = {"t", "script", "shapeComment", "mainText", "subText", "text"}
+
+
+class _HwpxSection:
+    """구역의 XML을 흘려 읽는다. 나무를 만들지 않으므로 큰 문서도 메모리를 쓰지 않는다."""
+
+    def __init__(self, page: _Page, items: list[int], cancelled: Callable[[], bool]):
+        self.page = page
+        self.items = items
+        self.cancelled = cancelled
+        self.names: list[str] = []
+        self.said: list[str] | None = None       # 모으는 중인 글 (수식, 설명, 덧말)
+        self.main = ""
+        self.guide = ""
+        self.gone: set[str] = set()              # 변경 추적에서 지운 곳. 여러 문단에 걸치기도 한다
+
+    def read(self, archive: zipfile.ZipFile, name: str, left: list[int]) -> bool:
+        parser = expat.ParserCreate(namespace_separator=" ")
+        parser.buffer_text = True
+        parser.StartElementHandler = self._start
+        parser.EndElementHandler = self._end
+        parser.CharacterDataHandler = self._said
+        parser.StartDoctypeDeclHandler = self._doctype
+        try:
+            with archive.open(name) as part:
+                while data := part.read(BLOCK):
+                    left[0] -= len(data)
+                    if left[0] < 0:
+                        raise _Full
+                    parser.Parse(data)
+                parser.Parse(b"", True)
+        except (expat.ExpatError, zipfile.BadZipFile, zlib.error, EOFError, LookupError, ValueError):   # 뒤의 둘은 모르는 인코딩
+            return False
+        return True
+
+    @staticmethod
+    def _doctype(*_args) -> None:
+        raise ExtractError("정상적인 한글 문서에 없는 내용(DOCTYPE)이 들어 있어 읽지 않았습니다.")
+
+    def _start(self, name: str, attributes: dict[str, str]) -> None:
+        name = name.rpartition(" ")[2]
+        self.names.append(name)
+        self.items[0] -= 1
+        if not self.items[0] & 0xFFF:
+            if self.items[0] <= 0:
+                raise _Full
+            if self.cancelled():
+                raise Stopped
+        if len(self.names) > MAX_XML_DEPTH:
+            raise _Full
+        page = self.page
+        if name == "p":
+            page.start_paragraph()
+        elif name in _MARKS:
+            page.write(_MARKS[name])
+        elif name in _SAID and name != "t":
+            self.said = []
+        elif name in _SHAPES:
+            page.open("object")
+            page.write(attributes.get("text", "") if name == "textart" else attributes.get("caption", ""))
+        elif name in _FRAMES:
+            frame = page.open(_FRAMES[name])
+            if frame and name == "caption":
+                frame.top = attributes.get("side") in ("TOP", "LEFT")
+        elif name in _HIDDEN:
+            page.open("hidden")
+            self.guide = ""
+        elif name == "stringParam" and attributes.get("name") == "Direction":
+            self.said = []
+        elif name == "fieldEnd":
+            page.end_field()
+        elif name == "deleteBegin":
+            self.gone.add(attributes.get("Id", ""))
+            page.gone = True
+        elif name == "deleteEnd":
+            self.gone.discard(attributes.get("Id", ""))
+            page.gone = bool(self.gone)
+        elif name == "compose":
+            page.write(attributes.get("composeText", ""))
+        elif not page.hidden:
+            frame = page.stack[-1]
+            if name == "pos" and frame.kind == "object":
+                frame.inline = attributes.get("treatAsChar") == "1"
+            elif name == "cellAddr":
+                frame.at = (_number(attributes.get("rowAddr")), _number(attributes.get("colAddr")), frame.at[2])
+            elif name == "cellSpan":
+                frame.at = (*frame.at[:2], _number(attributes.get("rowSpan"), 1))
+
+    def _said(self, text: str) -> None:
+        if self.said is not None:
+            self.said.append(text)
+        elif self.names[-1] == "t":
+            self.page.write(text)
+
+    def _end(self, name: str) -> None:
+        name = self.names.pop()
+        page = self.page
+        if name == "p":
+            page.end_paragraph()
+        elif name in _SHAPES or name in _FRAMES or name in _HIDDEN:
+            page.close()
+            if name == "fieldBegin":
+                page.start_field(self.guide)
+        elif name == "stringParam" and self.said is not None:
+            self.guide, self.said = "".join(self.said), None
+        elif name in _SAID and name != "t":
+            text, self.said = "".join(self.said or ()), None
+            if name == "script":
+                page.write(_equation(text))
+            elif name == "shapeComment":
+                page.write(_described(text))
+            elif name == "mainText":
+                self.main = text
+            elif name == "subText":
+                page.write(f"{self.main}({text})" if text.strip() else self.main)
+            else:
+                page.write(text)
+
+
+def _number(text: str | None, least: int = 0) -> int:
+    return max(least, int(text)) if text and text.isdecimal() and len(text) < 6 else least
