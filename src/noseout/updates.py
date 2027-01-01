@@ -135,8 +135,8 @@ def stored(data: dict) -> dict:
 
 
 def follow_system_proxy(_manager: QNetworkAccessManager) -> None:
-    """Windows의 프록시 설정을 따르게 한다. 찾는 일을 Qt가 manager.get() 안에서 하게 둔다: 파이썬에서 systemProxyForQuery를 부르면 자동
-    구성 스크립트를 찾는 동안 파이썬 잠금을 놓지 않아, 다른 스레드에서 불러도 화면이 멈춘다(재서 확인했다)."""
+    """Windows의 프록시 설정을 따르게 한다. 찾는 일을 Qt가 manager.get() 안에서 하게 둔다: 파이썬에서 부르는
+    systemProxyForQuery는 파이썬 잠금을 놓지 않아(재서 확인했다), 자동 구성 스크립트를 찾는 동안 다른 스레드에서 불러도 화면이 멈출 수 있다."""
     QNetworkProxyFactory.setUseSystemConfiguration(True)
 
 
@@ -319,8 +319,12 @@ class Updates(QObject):
         self.save(update_skipped=self.settings().update_latest)
         self.changed.emit()
 
-    def open_page(self) -> bool:
-        return bool(self.open_url(page(self.settings().update_latest)))
+    def open_page(self) -> str:
+        """릴리스 페이지를 기본 브라우저에서 연다. 열지 못했으면 알릴 말을 준다."""
+        tag = self.settings().update_latest
+        if numbers(tag) is None or self.open_url(page(tag)):
+            return ""
+        return f"브라우저를 열지 못했습니다. 주소: {page(tag)}"
 
     # 확인하기
 
@@ -481,8 +485,8 @@ class UpdateLine(QWidget):
             self.left.emit()
 
     def _go(self) -> None:
-        if not self.updates.open_page():
-            self.text.setText(f"브라우저를 열지 못했습니다. 주소: {page(self.updates.settings().update_latest)}")
+        if problem := self.updates.open_page():
+            self.text.setText(problem)
 
 
 class CheckRow(QWidget):
@@ -499,7 +503,7 @@ class CheckRow(QWidget):
         self.result = QLabel()
         self.result.setWordWrap(True)
         self.result.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
-        self.result.linkActivated.connect(lambda _: self.updates.open_page())
+        self.result.linkActivated.connect(lambda _: self._go())
         self.result.hide()
         top = QHBoxLayout()
         top.addWidget(self.box)
@@ -524,6 +528,10 @@ class CheckRow(QWidget):
         if self.updates is not None and not self.updates.checking():
             self.updates.result, self.updates.found = "", False
         self.refresh()
+
+    def _go(self) -> None:
+        if problem := self.updates.open_page():
+            self.result.setText(problem)
 
     def value(self) -> str:
         """체크하지 않았으면 '아직 묻지 않음'을 '끔'으로 바꾸지 않는다."""

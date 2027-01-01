@@ -67,7 +67,14 @@ def test_sentence_and_page():
     assert updates.came_out("0.3.0") == "새 버전 0.3.0이 나왔습니다"
     assert [updates.came_out(f"0.3.{n}")[10] for n in range(10)] == list("이이가이가가이이이가")
     assert updates.page("v0.3.0") == "https://github.com/hyun003/NoseOut/releases/tag/v0.3.0"
-    assert updates.numbers(updates.current_version())
+    assert updates.current_version() == updates.VERSION_FILE.read_text(encoding="ascii").strip()
+
+
+def test_version_of_the_exe(monkeypatch):
+    monkeypatch.setattr(updates.sys, "frozen", True, raising=False)
+    assert updates.current_version().startswith("3.14.")             # 지금 도는 python.exe의 버전 정보
+    monkeypatch.setattr(updates.sys, "executable", __file__)
+    assert updates.current_version() == "" and not updates.newer("9.9.9", "")      # 모르면 알리지 않는다
 
 
 @pytest.mark.parametrize("body, kind", [
@@ -370,6 +377,22 @@ def test_turning_it_off_drops_the_answer(desk, clock):
     assert d.settings.update_latest == "" and made.news() is None and not made._busy
 
 
+def test_a_check_stuck_where_it_cannot_be_stopped(desk, clock, monkeypatch):
+    """프록시를 찾는 일은 중간에 그만두게 할 수 없다: 답을 기다리지 않고, 앱을 끌 때도 잠깐만 기다린다."""
+    monkeypatch.setattr(updates, "LONGEST", -4.8)                   # 0.2초 뒤에 버린다
+    d, go = desk(update_check="on"), threading.Event()
+    made = d.made()
+    made.asker = lambda address, stop: (go.wait(10), ("found", "v0.3.0"))[1]
+    made.check_now()
+    assert wait_for(lambda: not made.checking(), 3) and made.result == updates.ANSWERS["later"]
+    started = time.perf_counter()
+    made.close()
+    assert time.perf_counter() - started < 1 and made._thread.is_alive()
+    go.set()
+    wait_for(lambda: False, 0.2)
+    assert d.settings.update_latest == ""
+
+
 def test_skip_this_version_only(desk, clock):
     d = desk(update_check="on")
     made = d.made()
@@ -588,6 +611,10 @@ def test_browser_that_does_not_open(make_app, tmp_path):
     one.updates.open_url = lambda url: False
     one.window.update_line.go.click()
     assert updates.page("v0.3.0") in one.window.update_line.text.text()
+    one.preferences.update_row.result.linkActivated.emit("page")
+    assert updates.page("v0.3.0") in one.preferences.update_row.result.text()
+    one.settings.update_latest = ""
+    assert one.updates.open_page() == ""                            # 번호가 없으면 아무것도 열지 않는다
 
 
 def test_settings_tab(make_app, shop, tmp_path):
