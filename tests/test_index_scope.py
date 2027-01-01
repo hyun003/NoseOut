@@ -43,13 +43,13 @@ def touched(monkeypatch):
     def opened(module, name, answer=None):
         real = getattr(module, name)
 
-        def call(path, *args, **options):
-            log.append(Path(path).name)
-            return answer(path, *args, **options) if answer else real(path, *args, **options)
+        def call(source, *args, **options):
+            log.append(Path(getattr(source, "path", None) or extractors.name_of(source)).name)
+            return answer(source, *args, **options) if answer else real(source, *args, **options)
         monkeypatch.setattr(module, name, call)
 
-    def windows(path, folder, duration, should_stop=None):
-        out = folder / f"{Path(path).stem}.wav"
+    def windows(source, folder, duration, should_stop=None):
+        out = folder / f"{Path(source.path).stem}.wav"
         out.write_bytes(b"x")
         yield media.Piece(str(out), 0.0, 30.0)
 

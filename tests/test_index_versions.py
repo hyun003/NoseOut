@@ -174,7 +174,7 @@ def test_only_html_without_text_is_read_again_for_the_open_head(folder, tmp_path
     with IndexStore(tmp_path / "i.sqlite") as store:
         with monkeypatch.context() as old:
             read = extractors.read_text
-            old.setattr(extractors, "read_text", lambda path: "" if path.endswith("open.html") else read(path))
+            old.setattr(extractors, "read_text", lambda file: "" if file.name.endswith("open.html") else read(file))
             Indexer(store, FakeEmbedder()).sync([folder])
         old_components(store, "doc.html.head")
         before = vectors_by_file(store)
@@ -197,7 +197,8 @@ def without_short_text(store: IndexStore) -> None:
 
 
 def test_only_pdfs_with_a_short_page_are_read_again_for_its_text(folder, tmp_path):
-    """전에는 글자가 조금 든 쪽을 그림으로만 읽었다. 그런 쪽이 있는 PDF만 다시 읽고, 그 전에도 찾던 것은 그대로 나온다."""
+    """전에는 글자가 조금 든 쪽을 그림으로만 읽었고, 쪽 번호라도 있으면 그림 속 글자를 읽지 않았다. 그런 쪽이 있는 PDF만 다시 읽고,
+    그 전에도 찾던 것은 그대로 나온다."""
     (folder / "엘리베이터_점검_안내.pdf").unlink()       # 위와 같은 까닭
     write_text_pdf(folder / "notice.pdf", [["Parking garage closed for repainting on Monday"]], "Notice")
     write_text_pdf(folder / "number.pdf", [["- 3 -"]], "Number")
@@ -207,11 +208,28 @@ def test_only_pdfs_with_a_short_page_are_read_again_for_its_text(folder, tmp_pat
         without_short_text(store)
         before = vectors_by_file(store)
         indexer = Indexer(store, CountingEmbedder())
-        assert (indexer.versions.changed_components, indexer.versions.requeued) == (["pdf.short_text"], 1)
+        assert (indexer.versions.changed_components, indexer.versions.requeued) == (["pdf.short_text"], 2)
         assert vectors_by_file(store) == before
         assert [hit.path for hit in Searcher(store).search("repainting", None)] == [str(folder / "notice.pdf")]
-        assert [Path(p).name for p in indexer.sync([folder]).results] == ["notice.pdf"]
+        assert {Path(p).name for p in indexer.sync([folder]).results} == {"notice.pdf", "number.pdf"}
         assert structure(store) == fresh
+        assert Indexer(store, CountingEmbedder()).versions.requeued == 0
+
+
+def test_long_pdfs_with_misjudged_headers_are_read_again(folder, tmp_path):
+    """앞선 판은 30쪽씩만 보아 긴 PDF의 끝에서 머리글을 글로 보았다: 글과 그림 구간이 함께 있는 긴 PDF만 다시 읽는다."""
+    notice = "Parking garage closed for repainting on Monday"
+    write_text_pdf(folder / "long.pdf", [[notice], *([wrap(LONG)[0] * 3, *wrap(LONG)] for _ in range(60))], "Long")
+    write_text_pdf(folder / "plain.pdf", [wrap(LONG) for _ in range(61)], "Plain")
+    write_text_pdf(folder / "short.pdf", [[notice]], "Short")
+    with build(folder, tmp_path / "i.sqlite") as store:
+        components = {**current_components(), "pdf.short_text": "words5"}
+        store.db.execute("UPDATE meta SET value = ? WHERE key = 'components'", (json.dumps(components),))
+        store.db.execute("UPDATE files SET state = 'done'")
+        store.commit()
+        scanned = "엘리베이터_점검_안내.pdf"      # 스캔에서 읽은 글자가 200자보다 적다
+        indexer = Indexer(store, CountingEmbedder())
+        assert {Path(p).name for p in indexer.sync([folder]).results} == {"long.pdf", scanned}
         assert Indexer(store, CountingEmbedder()).versions.requeued == 0
 
 

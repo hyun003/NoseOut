@@ -1,5 +1,7 @@
 """문서·PDF·이미지에서 내용 꺼내기 (모델 없이)."""
 
+import time
+
 import pytest
 
 from noseout import extractors
@@ -159,6 +161,36 @@ def test_html_with_a_closed_head_reads_as_before(tmp_path):
     assert extractors.read_text(str(path)).split() == ["하나", "둘", "셋", "넷"]
 
 
+@pytest.mark.parametrize("source, text", [
+    ("<head><script/>숨김<script>foo</script></head><p>내용", "내용"),
+    ("<head><style/>숨김<style>bad</style></head><p>내용", "내용"),
+    ("<head><SCRIPT src='a>b.js' />숨김</script></head><p>내용", "내용"),
+    ("<body><p>앞<script src=a.js/>숨김 <p>숨김</p> 1<2 <script>foo</script><p>뒤", "앞 뒤"),
+    ("<head><template><template>속</template>숨김</template><p>본문", "본문"),
+    ("<head><template><template/>속</template>숨김</template><p>본문", "본문"),
+    ("<head><title/>숨김</title><p>본문", "본문"),
+    ("<head><template><template>속</head><body>본문", "본문"),                      # 닫지 않은 것이 본문까지 가리지 않는다
+    ("<head><script src='a.js'/><title>제목</title></head><p>본문", "본문"),       # 닫는 태그가 없으면 나머지를 버리지 않는다
+    ("<p>앞<script>x</script><script/>뒤", "앞 뒤"),
+    ("<p>앞<svg><style/><text>그림 속</text></svg>뒤<style>x</style>", "앞 그림 속 뒤"),       # SVG에서는 정말 닫힌 태그다
+])
+def test_html_reads_only_what_a_browser_shows(tmp_path, source, text):
+    page = tmp_path / "page.html"
+    page.write_text(source, encoding="utf-8")
+    assert extractors.read_text(str(page)).split() == text.split()
+
+
+@pytest.mark.parametrize("piece", ["<script/>", "<style/>가", "<template>", "<template/>", "</template>", "<svg>"])
+def test_broken_html_takes_linear_time(piece):
+    def seconds(count):
+        started = time.process_time()
+        extractors._html_text("<head>" + piece * count + "</script></style>")
+        return time.process_time() - started
+
+    seconds(100)
+    assert seconds(32_000) < 40 * max(seconds(2_000), 0.01)      # 16배 길어졌다
+
+
 def test_pdf_text_pages(test_data, tmp_path):
     pages, total, title = extractors.pdf_pages(str(test_data / "documents" / "lease_agreement.pdf"), tmp_path)
     assert total == 3 and title == "Residential Lease - 48 Maple Street"
@@ -176,10 +208,11 @@ def test_short_page_has_words_of_its_own():
     head = "주식회사 한빛상사 2026년 사업 보고서 대외비 {}쪽"
     pages = [page(1, head.format(1) + "\n지하 주차장 바닥을 3월에 다시 칠합니다"), page(2, head.format(2)),
              page(3, head.format(3) + "\n" + "긴 글 " * 100, drawn=False), page(4, "- 4 -"), page(5, ""), page(6, "목차")]
-    assert extractors.own_words(pages) == {1: "지하 주차장 바닥을 3월에 다시 칠합니다"}
-    assert extractors.own_words([page(1, "1234 5678 90 11 12 13 14 15\n16 17 18")]) == {}
+    own_words = lambda pages: extractors.own_words(pages, extractors.repeated_lines(p.text for p in pages))  # noqa: E731
+    assert own_words(pages) == {1: "지하 주차장 바닥을 3월에 다시 칠합니다"}
+    assert own_words([page(1, "1234 5678 90 11 12 13 14 15\n16 17 18")]) == {}
     two = [page(n, "이번 주 토요일 오전에 물이 나오지 않습니다") for n in (1, 2)]       # 같은 안내문 두 장은 머리글이 아니다
-    assert set(extractors.own_words(two)) == {1, 2}
+    assert set(own_words(two)) == {1, 2}
 
 
 def test_pdf_scanned_page_is_rendered(test_data, tmp_path):

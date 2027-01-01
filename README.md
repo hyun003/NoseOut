@@ -29,7 +29,7 @@ Windows 11용 로컬 파일 검색 프로그램입니다. 파일 이름·경로�
 - 문서·PDF·그림·스크린샷 OCR·음성·영상 검색, `code:` 접두사의 별도 코드 검색
 - 한글은 입력 중인 마지막 글자까지 바로 찾기
 - 한글 문서(HWP 5.0, HWPX)의 본문, 표, 글상자, 각주, 머리말로 찾기. 한글 프로그램이 없어도 됨
-- 프로젝트 폴더(`.git`, `package.json` 등이 있는 폴더) 안의 문서·사진·영상·녹음도 검색. 의존성, 빌드 결과, 캐시 폴더와 HTML은 제외
+- 프로젝트 폴더(`.git`, `package.json` 등이 있는 폴더) 안의 문서·사진·영상·녹음도 검색. 의존성, 빌드 결과, 캐시 폴더, HTML, Git이 무시하는 파일은 제외
 - 영상·녹음은 찾는 것이 나온 순간을 모두 시간 막대에 표시하고, 검색 창 안에서 그 순간부터 재생
 - 영상·녹음에서 말한 내용을 PC 안에서 받아써, 말한 단어와 비슷한 뜻으로 찾기(따로 받는 부품 필요, 아래 '말한 내용 받아쓰기')
 - 화면 캡처를 붙여 넣으면 그 장면이 나온 영상의 시각, PDF의 쪽, 원본 사진 찾기(아래 '캡처로 원본 찾기')
@@ -81,7 +81,7 @@ python -m venv .venv
 
 - 모델: EmbeddingGemma 2 Q8_0와 mmproj, `models/`에 준비합니다.
 - 엔진: llama.cpp b11461의 Windows 바이너리를 `vendor/llama/`에 준비합니다.
-- 음성·영상: FFmpeg와 FFprobe를 `vendor/ffmpeg/<버전>/bin/`에 준비합니다.
+- 음성·영상: FFmpeg와 FFprobe(6.0 이상)를 `vendor/ffmpeg/<버전>/bin/`에 준비합니다.
 - 말한 내용 받아쓰기(선택): `scripts/download_transcribe.ps1`이 엔진은 `vendor/transcribe/`에, 모델은 `models/`에 받습니다.
 - 리비전·다운로드 경로·해시는 [모델 검증 기록](docs/model-validation.md)의 재현 방법을 참고합니다.
 - 설치된 HEIC 라이브러리 wheel에는 GPL 구성요소가 있습니다. [제3자 고지](THIRD_PARTY_NOTICES.md)를 읽어 주세요.
