@@ -40,7 +40,7 @@ MAX_WORK = 6_000_000
 SECTION = 50                            # 구역 하나를 여는 일. 빈 구역만 수만 개여도 센다
 MAX_DEPTH = 32                          # 표와 글상자가 겹친 깊이
 MAX_XML_DEPTH = 1000
-MAX_GRID = 1 << 18                      # 표 하나의 줄 × 열. 넘으면 빈 칸을 적지 않는다
+MAX_GRID = 1 << 18                      # 표 하나의 줄 × 열. 넘으면 빈 칸을 적지 않고 그렇다고 알린다
 LABEL = 60                              # 이보다 짧은 칸은 항목 이름으로 본다: 한 줄로 쓰고, 세로로 합쳤으면 줄마다 되풀이한다
 
 LOCKED = "암호가 걸린 한글 문서라 내용을 읽지 못했습니다. 파일 이름으로만 찾을 수 있습니다."
@@ -53,6 +53,7 @@ PREVIEW = {LOCKED: "암호가 걸린 문서라 문서에 함께 저장된 미리
            DISTRIBUTED: "복사와 편집을 막은 배포용 문서라 문서에 함께 저장된 미리보기 글(앞부분)만 읽었습니다."}
 CUT = "문서가 너무 커서 앞부분만 읽었습니다."
 DEEP = "표나 글상자가 너무 여러 겹이라 가장 안쪽은 읽지 않았습니다."
+WIDE = "표가 너무 커서 빈 칸을 표시하지 못했습니다. 값이 어느 열의 것인지는 원본에서 확인하세요."
 DAMAGED = "문서가 손상돼 읽을 수 있는 부분만 읽었습니다."
 BROKEN = "손상된 한글 문서라 읽지 못했습니다."
 TOO_BIG = "문서가 너무 크거나 복잡해 내용을 읽지 못했습니다. 파일 이름으로만 찾을 수 있습니다."
@@ -125,6 +126,7 @@ class _Page:
         self.size = 0                   # 꺼낸 글자 수. 글 없이 메모리를 쓰는 것(칸)도 글자로 친다
         self.unpaid = 0                 # 아직 예산에 적지 않은 글자
         self.cut = False                # 한도 때문에 빠진 것이 있다
+        self.wide = False               # 표가 너무 커서 빈 칸을 적지 않았다
         self.paragraphs = 0
         self.stack = [_Frame("body")]
         self.hidden = 0                 # 버리는 곳(메모, 숨은 설명, 너무 깊은 곳) 안으로 몇 겹
@@ -187,7 +189,7 @@ class _Page:
         if self.hidden or frame.text is None:
             return
         line, frame.text = "".join(frame.text), None
-        line = tidy_lines(line, owe=self.budget.owe)
+        line = tidy_lines(line, self.budget.owe)
         if len(self.stack) == 1:
             frame.lines += self.heads
             self.heads = []
@@ -313,6 +315,8 @@ class _Page:
         columns = sorted({cell[1] for cell in cells})
         area = len(rows) * len(columns)
         if area > MAX_GRID or self.size + area > MAX_CHARS:
+            used = {column for row in rows for column, _, text in row if text}            # 글이 없는 열의 빈 칸은 작은 표에서도 적지 않는다
+            self.wide = self.wide or any(not text and column in used for row in rows for column, _, text in row)
             return table_lines([[text for _, _, text in sorted(row, key=lambda cell: cell[0]) if text] for row in rows], self.budget.owe)
         self.size += area
         self.budget.owe(area >> 5)
@@ -380,7 +384,7 @@ _MADE = re.compile(
 
 def _described(text: str, budget: Budget) -> str:
     """개체 설명문에서 사람이 쓴 줄만. 한글이 저절로 넣는 줄은 문서마다 똑같고, 원본의 이름에는 만든 사람의 폴더가 들어 있기도 하다."""
-    out, at, count, text = [], 0, 0, tidy_lines(text.replace("\r", "\n"), owe=budget.owe)
+    out, at, count, text = [], 0, 0, tidy_lines(text.replace("\r", "\n"), budget.owe)
     while at < len(text):
         end = text.find("\n", at)
         end = len(text) if end < 0 else end
@@ -580,7 +584,7 @@ def _result(page: _Page, note: str | None) -> tuple[str, str | None]:
     note = CUT if page.cut else note
     if note in (CUT, DAMAGED) and (not text or text.isspace()):
         raise ExtractError(BROKEN if note == DAMAGED else TOO_BIG)
-    return text, note or (DEEP if page.deep else None)
+    return text, note or (DEEP if page.deep else WIDE if page.wide else None)
 
 
 def _preview(data: bytes, blocked: str) -> tuple[str, str | None]:

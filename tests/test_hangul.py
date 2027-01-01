@@ -97,6 +97,28 @@ def test_empty_cells_for_looks_do_not_litter_the_text(tmp_path):
     assert both(tmp_path, [[Table(grid)]]).split("\n")[1:] == [f"{i}호기 |" for i in range(1, 9)]
 
 
+def test_bars_people_wrote_stay(tmp_path):
+    """칸에 든 |는 글이다. |뿐인 줄도 빼지 않는다."""
+    assert both(tmp_path, [[Table([["|"]])], "끝"]) == "|\n끝"
+    assert both(tmp_path, [[Table([["이름", "기본액", "추가액"], ["|", "", ""], ["", "|", "|"], ["다", "", "사만원"]])]]) == \
+        "이름 | 기본액 | 추가액\n| |\n| | | |\n다 | | 사만원"
+    bars = Table([["가", "1"], ["|", "|"], ["|", ""]])
+    assert seen(both(tmp_path, [[Table([["앞", [[bars]], "", [[bars]], "뒤"], ["1", "2", "3", "4", ""]])]])) == \
+        "앞 |\n가 | 1\n| | |\n| |\n가 | 1\n| | |\n| |\n| 뒤\n1 | 2 | 3 | 4 |"
+
+
+@BOTH
+def test_a_table_too_big_to_show_its_empty_cells_says_so(tmp_path, monkeypatch, make):
+    """빈 칸이 정말 빠졌을 때만 알린다."""
+    monkeypatch.setattr(hangul, "MAX_GRID", 8)
+    head = ["항목", "전월", "금월"]
+    for rows, expected in (([head, ["교통비", "", "삼만원"], ["식비", "만원", "이만원"]], ("항목\t전월\t금월\n교통비\t삼만원\n식비\t만원\t이만원", hangul.WIDE)),
+                           ([head, ["교통비", "", "삼만원"]], ("항목 | 전월 | 금월\n교통비 | | 삼만원", None)),
+                           ([head, ["교통비", "만원", "삼만원"], ["식비", "만원", "이만원"]], ("항목\t전월\t금월\n교통비\t만원\t삼만원\n식비\t만원\t이만원", None)),
+                           ([["1", "", "가"], ["2", "", "나"], ["3", "", "다"]], ("1\t가\n2\t나\n3\t다", None))):       # 모양을 내려고 비운 열
+        assert hangul.read(str(make(tmp_path / "a", [[Table(rows)]]))) == expected
+
+
 def test_rows_of_a_table_inside_a_cell_stay_apart(tmp_path):
     inner = Table([["갑부서", "자두"], ["을부서", "포도"]])
     assert seen(both(tmp_path, [[Table([["기타", [[inner]], "마침"]])]])) == "기타\n갑부서 자두\n을부서 포도\n마침"

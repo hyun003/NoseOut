@@ -174,7 +174,7 @@ def table_lines(rows: list[list[str | None]], owe: Callable[[int], None] = lambd
     if any("" in row for row in rows):
         rows = _columns(rows, owe)              # 빈 칸이 없으면 합칠 열도 없다
     if not any("" in row for row in rows):
-        return [tidy_lines("\t".join(filter(_filled, row)), "| ", owe) for row in _counted(rows, owe)]
+        return [tidy_lines("\t".join(filter(_filled, row)), owe) for row in _counted(rows, owe)]
     out = []
     for row in _counted(rows, owe):
         end = len(row)
@@ -184,12 +184,26 @@ def table_lines(rows: list[list[str | None]], owe: Callable[[int], None] = lambd
             while end > 1 and row[end - 1] is None:
                 end -= 1
             row = row[:end]
-        cells: list[str] = []
-        for cell in row[:end]:
-            if cell is None and cells and len(cells[-1]) <= MAX_REPEATED_CELL:
-                cell = cells[-1]
-            cells.append(cell if _filled(cell) else "")
-        out.append(tidy_lines("|".join(f" {cell} " if cell else " " for cell in cells) + ("|" if "" in row[end:] else ""), "| ", owe))
+        lines: list[str] = []
+        line: list[str] = []                    # 지금 줄
+        said, last = False, ""                  # 지금 줄에 글이 있는가, 왼쪽 칸
+        for number, cell in enumerate(row[:end]):
+            if cell is None and number and len(last) <= MAX_REPEATED_CELL:
+                cell = last
+            last = cell if _filled(cell) else ""
+            if number:
+                line.append("|")
+            if last.startswith("\n"):           # 안쪽 표의 줄은 따로 둔다. 그 앞뒤에 |만 남으면 뺀다: 칸에 든 |는 글이므로 남긴다
+                if said:
+                    lines.append("".join(line))
+                lines.append(last)
+                line, said = [], False
+            else:
+                line.append(f" {last} " if last else " ")
+                said = said or bool(last)
+        if said:
+            lines.append("".join(line) + ("|" if "" in row[end:] else ""))
+        out.append(tidy_lines("\n".join(lines), owe))
     return out
 
 
@@ -234,15 +248,15 @@ def _columns(rows: list[list[str | None]], owe: Callable[[int], None]) -> list[l
     return out
 
 
-_LOOSE = re.compile(r"(?:\A|\n)(?:\s|\|[\s|]*(?:\n|\Z))|\s(?:\n|\Z)")      # 앞뒤에 공백이 있는 줄, |와 공백뿐인 줄
+_LOOSE = re.compile(r"(?:\A|\n)\s|\s(?:\n|\Z)")      # 앞뒤에 공백이 있는 줄, 빈 줄
 
 
-def tidy_lines(text: str, blank: str | None = None, owe: Callable[[int], None] = lambda amount: None) -> str:
-    """줄마다 앞뒤 공백을 떼고 글이 없는 줄(공백뿐이거나 `blank`의 글자뿐인 줄)은 뺀다. 아주 짧은 줄이 수천만 개여도 그만큼의 글자 객체를
+def tidy_lines(text: str, owe: Callable[[int], None] = lambda amount: None) -> str:
+    """줄마다 앞뒤 공백을 떼고 빈 줄은 뺀다. 아주 짧은 줄이 수천만 개여도 그만큼의 글자 객체를
     한꺼번에 만들지 않게 BLOCK글자쯤씩 나눠 하고, 이미 다듬은 글(안쪽 표의 줄)은 나누지 않는다."""
     text = text.strip()
     if "\n" not in text:
-        return text if text.strip(blank) else ""
+        return text
     out, at = [], 0
     while at < len(text):
         end = text.find("\n", at + BLOCK)
@@ -250,7 +264,7 @@ def tidy_lines(text: str, blank: str | None = None, owe: Callable[[int], None] =
         owe(1 + (end - at >> 6))
         part = text[at:end]
         if _LOOSE.search(part):
-            part = "\n".join(line for line in map(str.strip, part.split("\n")) if line.strip(blank))
+            part = "\n".join(line for line in map(str.strip, part.split("\n")) if line)
         if part:
             out.append(part)
         at = end + 1
