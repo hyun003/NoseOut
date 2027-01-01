@@ -1,6 +1,7 @@
 """따로 받는 부품을 안전하게 받기와, 잘 안 될 때. 컴퓨터 안의 작은 서버와 가짜 부품만 쓴다."""
 
 import getpass
+import json
 import os
 import re
 import shutil
@@ -19,7 +20,7 @@ from PySide6.QtCore import QUrl  # noqa: E402
 from PySide6.QtNetwork import QNetworkProxy  # noqa: E402
 
 from noseout import fetch, media, parts  # noqa: E402
-from parts_shop import CONTENT, Shop, cut, qt, sha, shop, status, tarred, zipped  # noqa: E402,F401
+from parts_shop import CONTENT, Shop, cut, junction, qt, sha, shop, status, tarred, zipped  # noqa: E402,F401
 
 windows_only = pytest.mark.skipif(os.name != "nt", reason="Windows file locks")
 
@@ -28,7 +29,8 @@ def fails(shop, kind, key="ffmpeg"):
     with pytest.raises(parts.Trouble) as caught:
         shop.get(key)
     assert caught.value.kind == kind, caught.value.text
-    assert re.search("다시|누르|바꾸|옮기", caught.value.text) and not re.search("[0-9a-f]{20}|Error|Exception", caught.value.text)
+    said = caught.value.text.replace(str(shop.root), "").replace(parts.PARTS[key].stash(Path()).name, "")      # 폴더의 이름은 그대로 보인다
+    assert re.search("다시|누르|바꾸|옮기", said) and not re.search("[0-9a-f]{20}|Error|Exception", said)
     return caught.value.text
 
 
@@ -168,6 +170,8 @@ def test_a_changed_program_is_not_started(shop, only_received, traceless):
     assert media.ready("ffmpeg") == str(other / "ffmpeg.exe")
     assert parts.state(parts.PARTS["ffmpeg"], shop.root) == parts.DAMAGED      # [다시 받기]가 보인다
     assert media.ready("ffprobe") == str(path.with_name("ffprobe.exe"))        # 온전한 쪽을 쓰는 중이어도 다시 받을 수 있다
+    fails(shop, "not ours")                                      # 누가 바꿨는지 알 수 없어 덮어쓰지 않는다
+    path.unlink()
     shop.get()
     assert shop.has() == CONTENT["ffmpeg"] and media.ready("ffmpeg") == str(path)
 
@@ -313,13 +317,13 @@ def denied(code):
 
 
 def test_antivirus(shop, monkeypatch):
-    real, busy = os.replace, [denied(5), denied(32)]
+    real, busy = os.rename, [denied(5), denied(32)]
 
-    def replace_(source, target):
+    def rename_(source, target):
         if busy:
             raise busy.pop(0)
         real(source, target)
-    monkeypatch.setattr(parts.os, "replace", replace_)
+    monkeypatch.setattr(parts.os, "rename", rename_)
     shop.get()                                                   # 검사하느라 잠깐 잡은 것은 기다린다
     assert shop.state() == parts.READY and not busy
     shutil.rmtree(parts.PARTS["ffmpeg"].home(shop.root))
@@ -330,13 +334,13 @@ def test_antivirus(shop, monkeypatch):
 
 
 def test_antivirus_takes_the_file_away_after_it_was_put_in_place(shop, monkeypatch):
-    real = os.replace
+    real = os.rename
 
-    def replace_(source, target):
+    def rename_(source, target):
         real(source, target)
         if Path(target).is_dir():
             (Path(target) / "bin" / "ffmpeg.exe").unlink()
-    monkeypatch.setattr(parts.os, "replace", replace_)
+    monkeypatch.setattr(parts.os, "rename", rename_)
     fails(shop, "blocked")
     assert shop.state() == parts.DAMAGED
 
@@ -396,28 +400,232 @@ def test_stopping_keeps_what_was_received(shop):
 
 
 def test_leftovers_of_other_versions_are_cleared_but_nothing_else(shop):
-    old, mine = shop.root / f".ffmpeg-download-{'a' * 32}", shop.root / ".ffmpeg-download-mine"
-    for folder in (old, mine):
-        folder.mkdir()
-        (folder / "a.zip").write_bytes(b"x")
+    old, script, mine, mixed = (shop.root / f".ffmpeg-download-{name}" for name in ("a" * 32, "b" * 32, "mine", "c" * 32))
+    for file in (old / "in-use", old / "download", old / "files/bin/a.exe", script / "ffmpeg.zip", script / "expanded/b.txt",
+                 mine / "download", mixed / "download", mixed / "내 영상.mp4"):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"x")
     shop.get()
-    assert not old.exists() and (mine / "a.zip").exists()
+    assert not old.exists() and not script.exists() and (mine / "download").exists()
+    assert [p.name for p in mixed.iterdir()] == ["내 영상.mp4"]
+
+
+# 사용자의 파일을 바꾸지 않기
+
+KEYS = pytest.mark.parametrize("key", ["ffmpeg", "engine", "model"])
+
+
+def everything(folder):
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def first_file(shop, key):
+    part = parts.PARTS[key]
+    return part.home(shop.root) / part.files[0].name
 
 
 @windows_only
-def test_damaged_files_in_use_are_replaced_later_without_receiving_again(shop):
+@KEYS
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("same_size", [False, True])
+def test_a_file_that_is_not_ours_is_left_alone(shop, tmp_path, key, linked, same_size):
+    """같은 이름의 다른 파일이 있으면 받기 전에 멈추고, 그것을 옮기면 받는다. 폴더를 다른 곳으로 이어 두었어도 같다."""
+    part, outside = parts.PARTS[key], tmp_path / "다른 곳"
+    outside.mkdir()
+    if linked:
+        junction(part.home(shop.root), outside)
+    file = first_file(shop, key)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(b"?" * (part.files[0].size if same_size else 9))
+    (file.parent / "내 메모.txt").write_bytes(b"memo")
+    place = outside if linked else part.home(shop.root)
+    before = everything(place)
+    for _ in range(2):
+        text = fails(shop, "not ours", key)
+        assert file.name in text and str(file.parent) in text and not shop.asked and everything(place) == before
+    parts.discard(part, shop.root)
+    assert everything(place) == before
+    file.rename(tmp_path / "옮긴 파일")
+    shop.get(key)
+    memo = (file.parent / "내 메모.txt").relative_to(part.home(shop.root)).as_posix()
+    assert shop.state(key) == parts.READY and everything(place) == CONTENT[key] | {memo: b"memo"}
+
+
+@windows_only
+@KEYS
+@pytest.mark.parametrize("above", [False, True])
+def test_a_linked_folder_goes_on_working(shop, tmp_path, key, above):
+    """부품을 둘 폴더나 그 위의 폴더를 일부러 다른 곳으로 이어 쓰는 사람: 비어 있거나 앱이 받은 파일만 있으면 그대로 받고, 없어진 것도 채운다."""
+    part, outside = parts.PARTS[key], tmp_path / "다른 곳"
+    outside.mkdir()
+    folder = shop.root / Path(part.folder).parts[0] if above else part.home(shop.root)
+    junction(folder, outside)
+    shop.get(key)
+    assert shop.has(key) == CONTENT[key] and folder.is_junction() and len(everything(outside)) == len(CONTENT[key])
+    first_file(shop, key).unlink()
+    shop.get(key)
+    shop.get(key)
+    assert shop.has(key) == CONTENT[key] and folder.is_junction() and len(shop.asked) == 2 and not leftovers(shop)
+
+
+@windows_only
+@KEYS
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_file_that_appears_at_the_last_moment_is_left_alone(shop, tmp_path, monkeypatch, key, linked):
+    """비어 있는 것을 확인하고 옮기기 바로 전에 그 이름의 파일이나 연결이 생겨도 덮어쓰지 않는다."""
+    part, outside, real = parts.PARTS[key], tmp_path / "다른 곳", os.rename
+    file, place = first_file(shop, key), outside if linked else part.home(shop.root)
+    mine = {part.files[0].name: b"mine"}
+
+    def rename(source, target):
+        if not file.exists():
+            (place / part.files[0].name).parent.mkdir(parents=True, exist_ok=True)
+            (place / part.files[0].name).write_bytes(b"mine")
+            if linked:
+                if part.home(shop.root).exists():
+                    part.home(shop.root).rmdir()
+                junction(part.home(shop.root), outside)
+        real(source, target)
+    monkeypatch.setattr(parts.os, "rename", rename)
+    fails(shop, "not ours", key)
+    assert mine.items() <= everything(place).items()
+    monkeypatch.undo()
+
+
+@windows_only
+def test_a_linked_temporary_folder_is_not_written_or_emptied(shop, tmp_path):
+    part, outside = parts.PARTS["ffmpeg"], tmp_path / "다른 곳"
+    for name in ("in-use", "download", "files/a.txt"):
+        (outside / name).parent.mkdir(parents=True, exist_ok=True)
+        (outside / name).write_bytes(b"mine")
+    before = everything(outside)
+    junction(part.stash(shop.root), outside)
+    junction(shop.root / f".ffmpeg-download-{'a' * 32}", outside)
+    fails(shop, "folder")
+    parts.discard(part, shop.root)
+    shop.get("model")                                            # 다른 부품을 받을 때 옛 임시 폴더를 치운다
+    assert everything(outside) == before and not shop.asked[1:]
+    os.rmdir(part.stash(shop.root))
+    part.stash(shop.root).mkdir()
+    junction(part.stash(shop.root) / "files", outside)
+    fails(shop, "folder")
+    parts.discard(part, shop.root)
+    assert everything(outside) == before
+
+
+@windows_only
+@KEYS
+def test_a_link_to_nowhere_is_explained(shop, tmp_path, key):
+    """연결한 드라이브를 뺐다."""
+    part = parts.PARTS[key]
+    (tmp_path / "없어질 곳").mkdir()
+    junction(part.home(shop.root), tmp_path / "없어질 곳")
+    (tmp_path / "없어질 곳").rmdir()
+    assert str(part.home(shop.root)) in fails(shop, "folder", key) and not shop.asked
+    os.rmdir(part.home(shop.root))
+    part.home(shop.root).write_bytes(b"mine")                    # 폴더 자리에 파일이 있다
+    fails(shop, "folder", key)
+    assert part.home(shop.root).read_bytes() == b"mine"
+
+
+@pytest.fixture
+def other_drive(shop, tmp_path, monkeypatch):
+    """부품 폴더를 다른 드라이브로 이어 두었다. 이름만 바꿔 옮길 수 없다고 하는 것을 흉내 낸다."""
+    outside, real = tmp_path / "다른 드라이브", os.rename
+    outside.mkdir()
+
+    def rename(source, target):
+        if outside.resolve() in Path(target).resolve().parents and outside.resolve() not in Path(source).resolve().parents:
+            error = OSError(18, "The system cannot move the file to a different disk drive")
+            error.winerror = 17
+            raise error
+        real(source, target)
+    monkeypatch.setattr(parts.os, "rename", rename)
+    return outside
+
+
+@windows_only
+@KEYS
+def test_a_folder_linked_to_another_drive(shop, other_drive, key):
+    junction(parts.PARTS[key].home(shop.root), other_drive)
+    file = first_file(shop, key)
+    file.parent.mkdir(exist_ok=True)
+    leftover = file.with_name(f"{file.name}.noseout-part")
+    leftover.write_bytes(b"mine")                                # 이름은 같아도 앱이 쓰다 만 것이 아니다
+    assert leftover.name in fails(shop, "not ours", key)
+    assert leftover.read_bytes() == b"mine" and not file.exists()
+    leftover.write_bytes(CONTENT[key][parts.PARTS[key].files[0].name][:1000])      # 앱이 쓰다가 꺼졌다
+    shop.get(key)
+    assert everything(other_drive) == CONTENT[key] and len(shop.asked) == 1 and not leftovers(shop)
+
+
+@windows_only
+def test_stopping_or_filling_up_another_drive_leaves_nothing_there(shop, other_drive, monkeypatch):
+    junction(parts.PARTS["model"].home(shop.root), other_drive)
+    file = first_file(shop, "model")
+    with pytest.raises(parts.Stopped):
+        shop.get("model", stop=lambda: file.with_name(f"{file.name}.noseout-part").exists())
+    assert not everything(other_drive)
+    real = parts._settle
+
+    def settle(out):
+        if other_drive.resolve() in Path(out.name).resolve().parents:
+            raise OSError(28, "No space left")
+        real(out)
+    monkeypatch.setattr(parts, "_settle", settle)
+    fails(shop, "full", "model")
+    assert not everything(other_drive)
+    monkeypatch.setattr(parts, "_settle", real)
+    shop.get("model")
+    assert everything(other_drive) == CONTENT["model"] and len(shop.asked) == 1
+
+
+def test_a_changed_license_text_is_kept_and_does_not_stop_anything(shop):
+    shop.get()
+    home = parts.PARTS["ffmpeg"].home(shop.root)
+    (home / "LICENSE.txt").write_bytes(b"my note")
+    (home / "bin" / "ffmpeg.exe").unlink()
+    shop.get()
+    assert shop.has() == CONTENT["ffmpeg"] | {"LICENSE.txt": b"my note"} and shop.state() == parts.READY
+
+
+def test_a_file_that_cannot_be_read_now_is_not_called_someone_elses(shop, monkeypatch):
+    shop.get("engine")
+    (parts.PARTS["engine"].home(shop.root) / "ggml.dll").unlink()
+    parts._known.clear()
+    monkeypatch.setattr(parts, "digest", lambda *args: (_ for _ in ()).throw(denied(32)))
+    assert "transcribe.dll" in fails(shop, "in use", "engine")
+
+
+@KEYS
+def test_everything_is_on_the_disk_before_it_is_put_in_place(shop, monkeypatch, key):
+    """제자리에 놓은 뒤 전원이 나가도 크기만 맞고 내용이 빈 파일이 남지 않는다."""
+    done, rename, fsync = [], os.rename, os.fsync
+    monkeypatch.setattr(parts.os, "rename", lambda *names: (done.append("rename"), rename(*names)))
+    monkeypatch.setattr(parts.os, "fsync", lambda number: (done.append("fsync"), fsync(number)))
+    shop.get(key)
+    assert done == ["fsync"] * len(CONTENT[key]) + ["rename"]
+
+
+def test_a_new_version_never_takes_the_place_of_an_old_file():
+    """제자리의 파일은 바꾸지 않으므로, 새 버전의 부품은 폴더나 파일의 이름이 달라야 한다(assets/parts.json)."""
+    listed = json.loads(parts.LIST.read_text(encoding="utf-8"))
+    now = [f"{part.folder}/{file.name}".lower() for part in parts.read_list().values() for file in part.files]
+    old = {line.split("|")[2].lower() for line in listed["removed_too"]}
+    assert len(now) == len(set(now)) and not old & set(now)
+
+
+@windows_only
+def test_missing_files_are_filled_in_while_the_others_are_in_use(shop):
     shop.get("engine")
     home = parts.PARTS["engine"].home(shop.root)
-    good, bad = home / "ggml.dll", home / "transcribe.dll"
+    good, gone = home / "ggml.dll", home / "transcribe.dll"
     os.utime(good, ns=(10**18, 10**18))
-    bad.write_bytes(b"?" * bad.stat().st_size)
+    gone.unlink()
     assert shop.state("engine") == parts.DAMAGED
-    with open(bad, "rb"):
-        assert "쓰는 중" in fails(shop, "in use", "engine")
-        assert bad.exists() and good.stat().st_mtime_ns == 10**18
-    asked = len(shop.asked)
-    shop.get("engine")
-    assert len(shop.asked) == asked and shop.has("engine") == CONTENT["engine"]
+    with open(good, "rb"):
+        shop.get("engine")
+    assert shop.has("engine") == CONTENT["engine"]
     assert good.stat().st_mtime_ns == 10**18                     # 온전한 파일은 건드리지 않는다
 
 

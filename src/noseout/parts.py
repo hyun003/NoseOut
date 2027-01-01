@@ -3,7 +3,9 @@
 - 무엇을 어디서 받는지는 assets/parts.json에만 적는다. 받아쓰기 도우미와 설치 파일을 만드는 도구도 그 파일을 읽는다.
 - 받는 자리는 앱 폴더 바로 아래의 임시 폴더다. 이름은 `.ffmpeg-download-`나 `.transcribe-download-` 뒤에 받을 파일의 SHA-256
   앞 32자다. 이름이 늘 같아 끊긴 곳부터 이어 받고, 제거 프로그램이 지우는 이름의 틀(installer/noseout.iss)과도 맞는다.
-- 크기와 SHA-256이 모두 맞는 파일만 제자리로 옮긴다. 확인이 끝나기 전에는 있던 부품을 건드리지 않는다.
+- 크기와 SHA-256이 모두 맞는 파일만, **비어 있는 자리에만** 놓는다. 그 자리에 내용이 다른 파일이 있으면 누구의 것인지 알 수 없으므로 바꾸거나 지우지
+  않고 알린다. 확인한 뒤에 생긴 파일도 같다(_move). 폴더를 다른 곳으로 이어 두어도 이 규칙만으로 그곳의 파일이 그대로 남는다.
+- 그래서 새 버전의 부품은 경로가 달라야 한다(tests/test_parts.py가 parts.json을 확인한다).
 - FFmpeg는 앱을 켠 뒤 처음 쓸 때 내용을 다시 읽고, 그때부터 앱을 끌 때까지 바꾸지 못하게 열어 둔다(trusted).
 - 압축 파일에서는 목록에 있는 파일만, 목록에 적힌 자리에 쓴다. 압축 파일에 적힌 이름은 고르는 데만 쓰므로 폴더 밖에 쓸 수 없다.
 """
@@ -272,6 +274,7 @@ def get(part: Part, root: Path, fetch: Callable, stop: Callable[[], object] = la
     if odd := strangers(part, root):
         raise Trouble("strangers", f"받아쓰기 폴더에 이 앱의 것이 아닌 파일이 있어 쓸 수 없습니다: {', '.join(odd[:3])}. "
                       f"{part.home(root)} 폴더에서 그 파일을 옮긴 뒤 다시 누르세요.")
+    _empty_places(part, root, stop)        # 놓을 수 없는 것은 받기 전에 알린다
     _sweep(root)
     try:
         with _alone(part, root) as stash:
@@ -351,12 +354,39 @@ def _write(source: BinaryIO, target: Path, file: File, stop: Callable[[], object
                 break
             sha.update(block)
             out.write(block)
+        _settle(out)
     if left or sha.hexdigest() != file.sha256:
         raise KeyError(file.name)
 
 
+def _settle(out: BinaryIO) -> None:
+    """디스크에 다 쓰일 때까지 기다린다. 제자리에 놓은 뒤 전원이 나가면 크기만 맞고 내용이 빈 파일이 남을 수 있다."""
+    out.flush()
+    os.fsync(out.fileno())
+
+
+def _empty_places(part: Part, root: Path, stop: Callable[[], object]) -> list[File]:
+    """아직 놓지 않은 파일. 그 자리에 앱이 받은 것이라고 확인되지 않은 것이 있으면 Trouble. 라이선스 글은 달라도 그대로 두고 넘어간다."""
+    empty, other = [], []
+    for file in part.files:
+        for folder in reversed(Path(part.folder, file.name).parents):
+            if os.path.lexists(root / folder) and not os.path.isdir(root / folder):
+                raise _no_folder(root / folder)
+        target = part.home(root) / file.name
+        if not os.path.lexists(target):
+            empty.append(file)
+        elif file.opened and not intact(target, file, stop):
+            stamp = _stamp(target)
+            if stamp and stamp[0] == file.size and _remembered(target, stamp) is None:
+                raise Trouble("in use", f"다른 프로그램이 쓰고 있어 {target.name} 파일을 확인하지 못했습니다. 잠시 뒤 다시 누르세요.")
+            other.append(target)
+    if other:
+        raise _not_ours(other)
+    return empty
+
+
 def _put(part: Part, root: Path, stash: Path, download: Path, stop: Callable[[], object]) -> None:
-    """확인한 파일을 제자리로. 같은 드라이브라 이름만 바뀐다. 이미 있는 폴더에서는 틀린 파일만 바꾸고 나머지는 그대로 둔다."""
+    """확인한 파일을 빈 자리에 놓는다. 같은 드라이브면 이름만 바뀐다. 이미 있는 파일은 온전한 것도 아닌 것도 건드리지 않는다."""
     home, made = part.home(root), stash / "files"
     if part.inside:
         if made.exists():                  # 지난번에 꺼내다 멈췄다
@@ -366,40 +396,94 @@ def _put(part: Part, root: Path, stash: Path, download: Path, stop: Callable[[],
         except BaseException:
             shutil.rmtree(made, ignore_errors=True)      # 공간이 모자라 멈췄을 수 있다
             raise
-    home.parent.mkdir(parents=True, exist_ok=True)
-    if part.inside and not home.exists():
-        _move(made, home, stop)
     else:
-        for file in part.files:
+        with open(download, "r+b") as received:
+            _settle(received)
+    empty = _empty_places(part, root, stop)
+    home.parent.mkdir(parents=True, exist_ok=True)
+    if not (part.inside and _move(made, home, stop)):
+        for file in empty:
             target = home / file.name
-            if not intact(target, file, stop):
-                target.parent.mkdir(parents=True, exist_ok=True)
-                _move(made / file.name if part.inside else download, target, stop)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not _move(made / file.name if part.inside else download, target, stop) and file.opened:
+                raise _not_ours([target])
     # 옮긴 자리에서 한 번 더 읽는다: 백신이 여는 순간 막거나 치우면 여기서 드러난다
     if state(part, root, lambda path, file: intact(path, file, stop)) != READY:
         raise _blocked()
 
 
-def _move(source: Path, target: Path, stop: Callable[[], object]) -> None:
-    """백신은 방금 만든 프로그램을 몇 초 동안 잡고 있곤 한다. PATIENCE초까지 다시 해 본다."""
+def _move(source: Path, target: Path, stop: Callable[[], object]) -> bool:
+    """빈 자리로 옮긴다. 그 이름이 이미 있으면 False. Windows의 rename은 이름이 있으면 실패하므로, 확인한 뒤에 생긴 것도 덮어쓰지 않는다.
+    백신은 방금 만든 프로그램을 몇 초 동안 잡고 있곤 한다. PATIENCE초까지 다시 해 본다."""
     until = time.monotonic() + PATIENCE
     while True:
         try:
-            os.replace(source, target)
-            return
+            os.rename(source, target)
+            return True
+        except FileExistsError:
+            return False
         except PermissionError as error:
-            if getattr(error, "winerror", None) in (225, 226) or not source.exists():
-                raise _blocked() from error
-            if time.monotonic() > until:
-                if target.exists():
-                    raise Trouble("in use", "지금 쓰는 중이라 바꾸지 못했습니다. NoseOut을 끄고 다시 켠 뒤 누르세요. 받은 것은 남아 "
-                                  "있어 다시 받지 않습니다.") from error
+            if getattr(error, "winerror", None) in (225, 226) or not source.exists() or time.monotonic() > until:
                 raise _blocked() from error
         except FileNotFoundError as error:
             raise _blocked() from error
+        except OSError as error:
+            if error.errno != errno.EXDEV and getattr(error, "winerror", None) != 17:
+                raise
+            return source.is_file() and _copy(source, target, stop)      # 폴더면 부른 쪽이 파일마다 다시 부른다
         if stop():
             raise Stopped
         time.sleep(0.25)
+
+
+def _copy(source: Path, target: Path, stop: Callable[[], object]) -> bool:
+    """다른 드라이브로 이어 둔 폴더에 놓는다. 이름만 바꿔 옮길 수 없으므로 옆에 임시 이름으로 다 쓴 뒤 이름을 바꾼다."""
+    temporary = target.with_name(f"{target.name}.noseout-part")
+    if os.path.lexists(temporary):         # 지난번에 쓰다 꺼졌으면 받은 것의 앞부분이다
+        if _is_link(temporary) or not _begins(source, temporary):
+            raise _not_ours([temporary])
+        temporary.unlink()
+    out = open(temporary, "xb")
+    try:
+        with out, open(source, "rb") as received:
+            while block := received.read(BLOCK):
+                if stop():
+                    raise Stopped
+                out.write(block)
+            _settle(out)
+        return _move(temporary, target, stop)
+    except OSError as error:
+        if (trouble := explain(error, Path(os.path.realpath(target.parent)))).kind == "full":
+            raise trouble from error
+        raise
+    finally:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
+
+
+def _begins(whole: Path, part: Path) -> bool:
+    """`part`의 내용이 `whole`의 앞부분인가."""
+    with open(whole, "rb") as source, open(part, "rb") as piece:
+        while block := piece.read(BLOCK):
+            if source.read(len(block)) != block:
+                return False
+    return True
+
+
+def _is_link(path: Path) -> bool:
+    return os.path.islink(path) or os.path.isjunction(path)
+
+
+def _not_ours(files: list[Path]) -> Trouble:
+    log.warning("%d file(s) in the place of a part are not what the app received and were left alone", len(files))
+    names = ", ".join(f.name for f in files[:3]) + (f" 외 {len(files) - 3}개" if len(files) > 3 else "")
+    return Trouble("not ours", f"NoseOut이 받은 것과 내용이 다른 파일이 있어 바꾸지 않고 멈췄습니다: {names}. {files[0].parent} 폴더를 열어, "
+                   "필요한 파일이면 다른 곳으로 옮기고 필요 없으면 지운 뒤 다시 누르세요.")
+
+
+def _no_folder(folder: Path) -> Trouble:
+    return Trouble("folder", f"부품을 둘 폴더를 열 수 없습니다: {folder}. 다른 곳으로 연결해 둔 폴더이면 그 드라이브가 꽂혀 있는지 확인하고, "
+                   "아니면 그 이름의 파일이나 연결을 다른 곳으로 옮긴 뒤 다시 누르세요.")
 
 
 def _blocked() -> Trouble:
@@ -433,10 +517,16 @@ def explain(error: OSError, root: Path) -> Trouble:
 def _alone(part: Part, root: Path) -> Iterator[Path]:
     """임시 폴더를 혼자 쓴다. 같은 앱 폴더에서 NoseOut을 두 개 켤 수 있다(설정 폴더가 다를 때). 잠금은 앱이 죽으면 Windows가 푼다."""
     stash = part.stash(root)
+    if _is_link(stash) or stash.exists() and not stash.is_dir():
+        raise _no_folder(stash)
     stash.mkdir(parents=True, exist_ok=True)
     with open(stash / "in-use", "ab") as handle:
         if not _lock(handle):
             raise Trouble("another", "다른 NoseOut이 같은 것을 받고 있습니다. 끝난 뒤 다시 누르세요.")
+        # 이어 둔 곳에 쓰지 않는다. 파일을 하나 열어 둔 동안에는 이 폴더를 연결로 바꿀 수 없다
+        for path in (stash, stash / "in-use", stash / "download", stash / "files"):
+            if _is_link(path):
+                raise _no_folder(path)
         yield stash
 
 
@@ -460,13 +550,24 @@ def discard(part: Part, root: Path) -> None:
     _remove(part.stash(root))
 
 
+# 임시 폴더에 앱이 만드는 이름. 뒤의 넷은 0.1.0까지 있던 받기 스크립트가 만들었다
+INSIDE = ("in-use", "download", "files", "ffmpeg.zip", "engine.tar.gz", "model.gguf", "expanded")
+
+
 def _remove(folder: Path) -> None:
-    if not TEMPORARY.fullmatch(folder.name) or not folder.is_dir():
+    """임시 폴더에서 앱이 만드는 이름만 지우고, 비었으면 폴더도 지운다. 폴더나 그 안의 것이 다른 곳으로 이어져 있으면 그대로 둔다."""
+    if not TEMPORARY.fullmatch(folder.name) or _is_link(folder) or not folder.is_dir():
         return
     try:
-        # 쓰는 중이면 이 파일부터 지워지지 않는다
-        (folder / "in-use").unlink(missing_ok=True)
-        shutil.rmtree(folder)
+        for name in INSIDE:                # 쓰는 중이면 맨 앞의 in-use부터 지워지지 않는다
+            path = folder / name
+            if _is_link(path):
+                continue
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+        folder.rmdir()
     except OSError:
         log.info("a temporary folder for parts could not be removed now")
 

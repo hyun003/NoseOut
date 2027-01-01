@@ -157,6 +157,9 @@ def test_damage_is_found_when_the_tab_is_opened(panel, shop):
     os.utime(path, ns=(5, 5))
     panel.show()
     assert wait_for(lambda: words(panel, "media")[0] == "손상됨") and words(panel, "media")[2] == ["다시 받기"]
+    panel.cards["media"].get_button.click()                     # 누가 바꿨는지 알 수 없는 파일은 그대로 두고 어떻게 할지 알린다
+    assert wait_for(lambda: "ffprobe.exe" in words(panel, "media")[1]) and not panel.arrived and len(shop.asked) == 1
+    path.unlink()
     panel.cards["media"].get_button.click()
     assert wait_for(lambda: panel.arrived == ["media"]) and shop.has() == CONTENT["ffmpeg"]
 
