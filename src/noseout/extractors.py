@@ -8,6 +8,7 @@ import os
 import re
 import threading
 import zipfile
+from bisect import bisect_left
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -47,6 +48,7 @@ MAX_DOCX_XML_BYTES = 128 * 1024 * 1024
 # docx 표의 크기 제한. 열은 Word의 한도인 63개, 표에서 읽는 글은 MAX_TEXT_BYTES와 같은 수까지다(색인하는 양인 900만 자를 덮는다).
 MAX_TABLE_COLUMNS = 63
 MAX_TABLE_CHARS = 32 * 1024 * 1024
+BLOCK = 1 << 16           # 긴 글은 이만큼씩 나눠 다룬다
 MAX_REPEATED_CELL = 20    # 가로로 합친 칸은 이보다 길면 열마다 되풀이하지 않는다
 
 
@@ -60,6 +62,41 @@ class Stopped(Exception):
 
 class LeftOut(ExtractError):
     """읽을 수는 있지만 색인하지 않기로 한 파일(코드 색인: 바이너리, 생성·압축된 코드, 개인 키). failed가 아니라 skipped."""
+
+
+class Full(Exception):
+    """한도에 걸렸다: 지금까지 읽은 것으로 끝낸다."""
+
+
+class Budget:
+    """파일 하나를 읽는 일의 양. 되풀이하는 자리는 모두 여기를 지나고, 한도와 중지는 여기서만 본다.
+    시간이 아니라 양으로 센다: 긴 문서는 나눠 색인하느라 여러 번 읽는데, PC가 바쁘다고 읽을 때마다 다른 자리에서 잘리면 조각이 어긋난다."""
+
+    LOOK = 4096          # 이만큼 일할 때마다(10ms쯤) 중지를 본다
+
+    def __init__(self, work: int, cancelled: Callable[[], bool] = lambda: False):
+        self.left = work
+        self.cancelled = cancelled
+        self.next_look = work - self.LOOK
+
+    def spend(self, amount: int = 1) -> None:
+        """새로 읽는 일. 다 썼으면 Full."""
+        self.left -= amount
+        if self.left < self.next_look:
+            self._look()
+            if self.left <= 0:
+                raise Full
+
+    def owe(self, amount: int = 0) -> None:
+        """이미 읽은 것을 짜는 일. 읽은 것을 잃지 않게 다 썼어도 끝내고, 그다음 읽기가 멈춘다."""
+        self.left -= amount
+        if self.left < self.next_look:
+            self._look()
+
+    def _look(self) -> None:
+        self.next_look = max(0, self.left - self.LOOK)
+        if self.cancelled():
+            raise Stopped
 
 
 @contextmanager
@@ -82,7 +119,7 @@ def name_of(source: str | BinaryIO) -> str:
 
 def chunks(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP, limit: int = MAX_CHUNKS) -> list[str]:
     """~size자 조각, 조금씩 겹치고 공백에서 끊는다 (원본 Extractors.chunks와 같은 규칙)."""
-    clean = re.sub(r"[ \t ]+", " ", text)
+    clean = _one_space(text)
     clean = re.sub(r"\n\s*\n\s*\n+", "\n\n", clean).strip()
     out: list[str] = []
     start = 0
@@ -107,7 +144,22 @@ def chunks(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP, limi
     return out
 
 
-def table_lines(rows: list[list[str | None]]) -> list[str]:
+def _one_space(text: str) -> str:
+    """이어진 공백을 하나로. 공백이 수천만 개여도 그만큼의 글자 객체를 한꺼번에 만들지 않게, 공백이 아닌 글자 앞에서 나눠 한다."""
+    out, at = [], 0
+    while at < len(text):
+        cut = _NO_SPACE.search(text, at + BLOCK)
+        end = cut.start() if cut else len(text)
+        out.append(_SPACES.sub(" ", text[at:end]))
+        at = end
+    return "".join(out)
+
+
+_SPACES = re.compile(r"[ \t ]+")
+_NO_SPACE = re.compile(r"[^ \t ]")
+
+
+def table_lines(rows: list[list[str | None]], owe: Callable[[int], None] = lambda amount: None) -> list[str]:
     """표의 줄마다 한 줄. 빈 칸이 있는 표는 칸 사이에 |를 넣어, 글만 보고도 값이 어느 열인지 알게 한다: 탭은 chunks에서 이어진 공백
     하나가 되어 빈 칸이 사라진다. 빈 칸이 없는 표는 탭으로만 잇는다.
 
@@ -115,38 +167,49 @@ def table_lines(rows: list[list[str | None]]) -> list[str]:
         교통비 | | 삼만원
 
     칸은 글, ""(빈 칸), None(왼쪽 칸과 합친 칸), " "(윗줄의 긴 글과 합친 칸)이다. 글이 없는 줄은 빼고, 줄 끝의 이어진 빈 칸은 하나만
-    적는다. 가로로 합친 칸은 |를 넣는 표에서만, 짧은 것만 열마다 되풀이한다: 머리줄과 값은 짧고, 서식의 제목과 주소는 길다."""
-    rows = _columns([row for row in rows if any(map(_filled, row))])
+    적는다. 가로로 합친 칸은 |를 넣는 표에서만, 짧은 것만 열마다 되풀이한다: 머리줄과 값은 짧고, 서식의 제목과 주소는 길다.
+
+    칸의 수에 비례해 일한다: 한 줄에만 칸이 많은 표에서도 줄 수 × 열 수만큼 돌지 않는다. `owe`: 한 일을 적는 곳(Budget.owe)."""
+    rows = [row for row in rows if any(map(_filled, row))]
+    if any("" in row for row in rows):
+        rows = _columns(rows, owe)              # 빈 칸이 없으면 합칠 열도 없다
     if not any("" in row for row in rows):
-        return [_tidy("\t".join(filter(_filled, row))) for row in rows]
+        return [tidy_lines("\t".join(filter(_filled, row)), "| ", owe) for row in _counted(rows, owe)]
     out = []
-    for row in rows:
+    for row in _counted(rows, owe):
         end = len(row)
         while row[end - 1] is not None and not _filled(row[end - 1]):
             end -= 1
-        while end == len(row) and len(row) > 1 and row[-1] is None:       # 끝까지 합친 칸은 한 번만
-            row = row[:-1]
-            end -= 1
+        if end == len(row):                     # 끝까지 합친 칸은 한 번만
+            while end > 1 and row[end - 1] is None:
+                end -= 1
+            row = row[:end]
         cells: list[str] = []
         for cell in row[:end]:
             if cell is None and cells and len(cells[-1]) <= MAX_REPEATED_CELL:
                 cell = cells[-1]
             cells.append(cell if _filled(cell) else "")
-        out.append(_tidy("|".join(f" {cell} " if cell else " " for cell in cells) + ("|" if "" in row[end:] else "")))
+        out.append(tidy_lines("|".join(f" {cell} " if cell else " " for cell in cells) + ("|" if "" in row[end:] else ""), "| ", owe))
     return out
+
+
+def _counted(rows: list[list[str | None]], owe: Callable[[int], None]) -> Iterator[list[str | None]]:
+    for row in rows:
+        owe(1 + (len(row) >> 3))
+        yield row
 
 
 def _filled(cell: str | None) -> bool:
     return bool(cell) and not cell.isspace()
 
 
-def _columns(rows: list[list[str | None]]) -> list[list[str | None]]:
+def _columns(rows: list[list[str | None]], owe: Callable[[int], None]) -> list[list[str | None]]:
     """나눌 까닭이 없는 이웃한 열을 하나로 합친다: 글이 없는 열, 다른 줄의 칸 너비 때문에만 갈라진 열. 어느 줄에서든 둘 다 글이 있거나,
     줄에 따라 글이 왼쪽에도 오른쪽에도 있으면 다른 열이다. 이렇게 해야 모양을 내려고 나눈 칸이 빈 칸으로 보이지 않는다."""
     width = max(map(len, rows), default=0)
     texts: list[set[int]] = [set() for _ in range(width)]         # 열 → 글이 있는 줄, 빈 칸이 있는 줄
     blanks: list[set[int]] = [set() for _ in range(width)]
-    for number, row in enumerate(rows):
+    for number, row in enumerate(_counted(rows, owe)):
         for i, cell in enumerate(row):
             if cell:
                 texts[i].add(number)
@@ -161,17 +224,37 @@ def _columns(rows: list[list[str | None]]) -> list[list[str | None]]:
             text, blank = texts[i], blanks[i]
         else:
             text |= texts[i]
-            blank = (blank | blanks[i]) - text
+            blank -= texts[i]
+            blank |= blanks[i] - text
+    stops = [*starts[1:], width]
     out = []
-    for row in rows:
-        parts = [row[start:stop] for start, stop in zip(starts, [*starts[1:], width]) if start < len(row)]
+    for row in _counted(rows, owe):
+        parts = [row[start:stop] for start, stop in zip(starts[:bisect_left(starts, len(row))], stops)]
         out.append([next(filter(_filled, part), "" if "" in part and part[0] is not None else part[0]) for part in parts])
     return out
 
 
-def _tidy(line: str) -> str:
-    """칸 안에 줄이 여럿이면 표의 한 줄도 여러 줄이 된다: 줄마다 앞뒤 공백을 떼고 글이 없는 줄은 뺀다."""
-    return "\n".join(part for part in map(str.strip, line.split("\n")) if part.strip("| "))
+_LOOSE = re.compile(r"(?:\A|\n)(?:\s|\|[\s|]*(?:\n|\Z))|\s(?:\n|\Z)")      # 앞뒤에 공백이 있는 줄, |와 공백뿐인 줄
+
+
+def tidy_lines(text: str, blank: str | None = None, owe: Callable[[int], None] = lambda amount: None) -> str:
+    """줄마다 앞뒤 공백을 떼고 글이 없는 줄(공백뿐이거나 `blank`의 글자뿐인 줄)은 뺀다. 아주 짧은 줄이 수천만 개여도 그만큼의 글자 객체를
+    한꺼번에 만들지 않게 BLOCK글자쯤씩 나눠 하고, 이미 다듬은 글(안쪽 표의 줄)은 나누지 않는다."""
+    text = text.strip()
+    if "\n" not in text:
+        return text if text.strip(blank) else ""
+    out, at = [], 0
+    while at < len(text):
+        end = text.find("\n", at + BLOCK)
+        end = len(text) if end < 0 else end
+        owe(1 + (end - at >> 6))
+        part = text[at:end]
+        if _LOOSE.search(part):
+            part = "\n".join(line for line in map(str.strip, part.split("\n")) if line.strip(blank))
+        if part:
+            out.append(part)
+        at = end + 1
+    return "\n".join(out)
 
 
 def read_text(source: str | BinaryIO) -> str:
