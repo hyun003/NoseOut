@@ -14,6 +14,8 @@ import os
 import threading
 from pathlib import Path
 
+from .store import signed64
+
 log = logging.getLogger("noseout")
 
 
@@ -30,6 +32,13 @@ def _body(path: str, size: int, mtime: float, inode: int | None) -> dict:
     return {"path": path, "size": size, "mtime": mtime} | ({} if inode is None else {"inode": inode})
 
 
+def _inode_at(path: str) -> int | None:
+    try:
+        return signed64(os.stat(path).st_ino)
+    except (OSError, ValueError):
+        return None
+
+
 class ReadingNote:
     """색인 스레드가 적고 지운다. 정상 종료를 시작하면(hold) 화면 스레드가 지우고 더 적지 않게 한다."""
 
@@ -41,7 +50,7 @@ class ReadingNote:
 
     def begin(self, index: Path, path: str, size: int, mtime: float, inode: int | None = None) -> None:
         with self._lock:
-            self._now = (location(index), _body(path, size, mtime, inode))
+            self._now = (location(index), _body(path, size, mtime, _inode_at(path) if inode is None else inode))
             self._save()
 
     def end(self) -> None:
@@ -54,7 +63,7 @@ class ReadingNote:
         """미리 읽는 스레드가 부른다. 여기서 앱이 죽으면 지금 차례인 파일만 탓하지 않게 함께 적는다: 다음 작업은 적힌 것을 모두 맨 끝에 하나씩
         읽으므로 어느 것이 앱을 죽이는지 가려진다."""
         with self._lock:
-            self._ahead[path] = (location(index), _body(path, size, mtime, inode))
+            self._ahead[path] = (location(index), _body(path, size, mtime, _inode_at(path) if inode is None else inode))
             self._save()
 
     def end_ahead(self, path: str) -> None:
