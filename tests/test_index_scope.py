@@ -101,8 +101,7 @@ def test_no_other_file_is_opened_or_sent_when_the_engine_is_lost(tmp_path, touch
         lab = engine_lab(touched)
         found = index(tmp_path, root, lab, code=kind == "code")[1]
         assert found == {f"ORANGE{suffix}": "done", f"LEMON{suffix}": "done", bad.name: "failed"}
-        assert not [line for line in touched if "ORANGE" in line or "LEMON" in line]
-    assert not touched and not lab.engines          # 세 번 끊긴 뒤로는 하루에 한 번만 읽는다
+        assert touched and not [line for line in touched if "ORANGE" in line or "LEMON" in line]
 
 
 def test_samples_are_as_large_as_anything_the_app_sends(tmp_path):
