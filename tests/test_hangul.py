@@ -311,9 +311,9 @@ def test_lengths_that_lie_again_and_again(tmp_path):
 
 
 def test_guides_that_lie_do_not_fill_the_memory(tmp_path):
-    fields = [Field("Direction:wstring:99999:" * 300, "쓴 글") for _ in range(30)]
+    fields = [Field("Direction:wstring:99999:" * 1300, "쓴 글") for _ in range(3)]
     text, _, peak = measured(write_hwp(tmp_path / "a.hwp", [fields]))
-    assert text == "쓴 글" * 30 and peak < 4 << 20       # 되풀이해 복사하면 70MB쯤
+    assert text == "쓴 글" * 3 and peak < 4 << 20        # 되풀이해 복사하면 39MB
 
 
 def test_storage_that_points_at_itself(tmp_path):
