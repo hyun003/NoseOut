@@ -355,8 +355,8 @@ def test_files_outside_the_scope_are_left_alone(home):
     application = home.start(exclusions=[str(home.lab.folder / "private")])
     assert wait_for(lambda: home.done() == [(1,)] and not application.speech_active)
     assert len(home.ask("SELECT * FROM transcripts")) == 1
-    counted = stats.collect(home.base, [str(home.lab.folder)], [], [], [])["ai"]["speech"]
-    assert counted == {"done": 1, "waiting": 1, "failed": 0}
+    counted = stats.collect(home.base, [str(home.lab.folder)], [], [], [])["ai"]
+    assert counted["speech"] == {"done": 1, "waiting": 0, "failed": 0} and counted["done"] == 1      # 제외한 것은 색인에도 없다
 
 
 def test_nothing_said_or_named_is_logged(home, caplog):
