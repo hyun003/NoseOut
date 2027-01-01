@@ -274,6 +274,7 @@ class Indexer:
                     raise extractors.Stopped from None
                 self._start_error = error           # 파일을 읽다가 났어도 파일 탓이 아니다(_index가 구분한다)
                 raise
+        self._embedder.cancelled = self._cancelled      # 글을 여러 요청으로 나눠 보내는 사이에도 본다(engine.Embedder._ask)
         return self._embedder
 
     def sync(self, roots: list[str | Path], finish_long: bool = True,

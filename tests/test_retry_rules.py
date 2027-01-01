@@ -218,3 +218,44 @@ def test_nothing_is_sent_after_stopping(tmp_path, how, moment):
     service.prepare()
     service.run([str(root)])                         # 다음에 이어서 읽는다
     assert done[-1]["done"] == 2 and not done[-1]["failed"]
+
+
+class Requests(engine.Embedder):
+    """진짜 임베더에서 서버만 뺀 것: 글을 토큰으로 바꾸고 나누어 보내는 것은 그대로다. 요청마다 `seen(몇 번째인가)`를 부른다."""
+
+    def __init__(self, seen=lambda number: None, short=0):
+        self.eos, self.seen, self.short, self.sent = 1, seen, short, []
+
+    def close(self):
+        pass
+
+    def _post(self, path, body, limit):
+        self.sent.append(path)
+        self.seen(len(self.sent))
+        if path == "/tokenize":
+            return {"tokens": [2] * 300}
+        rows = [{"index": n, "embedding": [1.0] + [0.0] * 767} for n in range(len(body["content"]))]
+        return rows[:len(rows) - self.short]
+
+
+@pytest.mark.parametrize("at", [1, 5, 8, 9])            # 토큰으로 바꾸는 요청 8개, 벡터를 만드는 요청 2개 가운데 몇 번째인가
+@pytest.mark.parametrize("how", ["stop", "quit"])
+def test_no_request_goes_out_after_quitting(tmp_path, how, at):
+    """글 하나를 토큰으로 바꾸고 나눠 보내느라 요청이 여럿이다. 끄기 시작하면 그 사이라도 다음 요청을 보내지 않고, 중지는 읽던 파일까지만 읽는다."""
+    root = folder_with(tmp_path, {"a.txt": LONG * 26, "b.txt": LONG * 60})
+    made, done = [], []
+
+    def seen(number):
+        if number == at:
+            (service.request_stop if how == "stop" else service.abort_engine)()
+
+    service = services.IndexService(tmp_path / "index.sqlite", embedder_factory=lambda: made.append(Requests(seen)) or made[-1])
+    service.finished.connect(done.append)
+    service.run([str(root)])
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        found = states(store)
+    assert len(made) == 1 and done[0]["stopped"] and len(made[0].sent) <= 10
+    if how == "quit":
+        assert len(made[0].sent) == at and set(found.values()) == {"pending"}
+    else:
+        assert found == {"a.txt": "done", "b.txt": "pending"}

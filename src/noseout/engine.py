@@ -164,6 +164,8 @@ class Embedder:
     """llama-server 하나를 소유하는 임베더. `with Embedder() as e:` 로 쓰면 끝날 때 서버를 종료한다."""
 
     process = None
+    closed = False
+    cancelled: Callable[[], bool] = staticmethod(lambda: False)     # 앱을 끄는 중인가. 부른 쪽이 넣는다
     _pace = 0.0              # 지금까지 가장 느렸던 요청이 글 한 토큰에 쓴 시간(초). 아직 재지 못했으면 0
 
     def __init__(self, config: ServerConfig | None = None, startup_timeout: float = 600,
@@ -232,6 +234,7 @@ class Embedder:
         raise TimeoutError("llama-server did not become ready")
 
     def close(self) -> None:
+        self.closed = True
         # 종료 버튼과 작업 스레드의 finally가 겹쳐도 같은 핸들을 두 번 닫지 않는다.
         with self._close_lock:
             if self._job:
@@ -256,6 +259,12 @@ class Embedder:
         self.close()
 
     # 임베딩
+
+    def _ask(self, path: str, body: dict, limit: float) -> object:
+        """요청 하나. 글 여러 개는 토큰으로 바꾸고 나눠 보내느라 요청이 여럿이다: 그 사이 앱을 끄기 시작했으면 다음 것을 보내지 않는다."""
+        if self.closed or self.cancelled():
+            raise requests.ConnectionError("the engine was closed")
+        return self._post(path, body, limit)
 
     def _post(self, path: str, body: dict, limit: float) -> object:
         """서버에 요청 하나를 보내고 답을 받는다. `limit`초를 넘기거나 멈췄다고 보이면 서버를 끝내고 ReadTimeout을 낸다: 이 서버는 받던 쪽이
@@ -291,7 +300,7 @@ class Embedder:
         work = max(sum(map(len, content)), MAX_TOKENS // 4) if isinstance(content, list) else MEDIA_WORK
         limit = min(max(PATIENCE * self._pace * work, IDLE_SECONDS), SLOWEST_SECONDS) if self._pace else SLOWEST_SECONDS
         started = time.perf_counter()
-        rows = self._post("/embedding", {"content": content, "embd_normalize": 2}, limit)
+        rows = self._ask("/embedding", {"content": content, "embd_normalize": 2}, limit)
         self._pace = max(self._pace, (time.perf_counter() - started) / work)
         try:
             vectors = []
@@ -316,7 +325,7 @@ class Embedder:
             raise InputRejected(f"engine rejected this input (HTTP {error.response.status_code})") from error
 
     def _tokenize(self, text: str) -> list[int]:
-        answer = self._post("/tokenize", {"content": text, "add_special": True, "parse_special": True}, SLOWEST_SECONDS)
+        answer = self._ask("/tokenize", {"content": text, "add_special": True, "parse_special": True}, SLOWEST_SECONDS)
         try:
             return list(answer["tokens"])
         except (KeyError, TypeError) as error:
