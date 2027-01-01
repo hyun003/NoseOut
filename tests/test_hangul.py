@@ -422,7 +422,7 @@ def test_merged_cells_cannot_multiply_the_text(tmp_path, monkeypatch):
 
 
 def test_empty_cells_cannot_multiply_the_text(tmp_path):
-    """글 한 칸마다 줄과 열이 하나씩 느는 표, 모두 비운 표."""
+    """글 한 칸마다 줄과 열이 하나씩 느는 표, 모두 비운 표, 칸마다 오른쪽 끝까지 합친 표."""
     cells = "".join(f'<tc><cellAddr rowAddr="{i}" colAddr="{i}"/><cellSpan rowSpan="9" colSpan="99999"/><subList><p><t>가</t></p></subList></tc>'
                     for i in range(20_000))
     text, _, peak = measured(write_hwpx(tmp_path / "a.hwpx", xml=f'<s xmlns="u"><p><tbl>{cells}</tbl></p></s>'))
@@ -430,6 +430,15 @@ def test_empty_cells_cannot_multiply_the_text(tmp_path):
     cells = "".join(f'<tc><cellAddr rowAddr="{i >> 6}" colAddr="{i & 63}"/></tc>' for i in range(60_000))
     text, _, peak = measured(write_hwpx(tmp_path / "a.hwpx", xml=f'<s xmlns="u"><p><t>앞</t><tbl>{cells}</tbl></p></s>'))
     assert text == "앞" and peak < 60 << 20
+    # 첫 표는 MAX_GRID를 넘어 빈 칸을 적지 않는다. 그 안쪽의 표는 합친 칸을 자리마다 한 번씩만 펼친다
+    for rows, columns in ((500, 500), (1, 1500)):
+        cells = "".join(f'<tc><cellAddr rowAddr="{i % rows}" colAddr="{i}"/><cellSpan rowSpan="9" colSpan="99999"/><p><t>{"가" if i % 2 else ""}</t></p></tc>'
+                        for i in range(columns))
+        path, read = write_hwpx(tmp_path / "a.hwpx", xml=f'<s xmlns="u"><p><tbl>{cells}</tbl></p></s>'), []
+        work = steps(lambda: read.append(hangul.read(str(path))))
+        text, note = read[0]
+        assert rows * columns <= hangul.MAX_GRID and note is None and columns // 2 <= text.count("가") and len(text) < 500_000
+        assert work < 10 * rows * columns + 300 * columns
 
 
 def wide(count: int) -> str:
