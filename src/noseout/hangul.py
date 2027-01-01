@@ -275,17 +275,22 @@ def _is_label(text: str) -> bool:
     return len(text) <= LABEL and not text.startswith("\n")
 
 
-_MADE = re.compile(r"\s*(\S{1,6}( \S{1,4})?입니다|This is [\w ]{1,20})\.?\s*")
-_MADE_LINE = re.compile(r"[^:：]{1,30}[:：].*")
+# 한글이 개체 설명문에 저절로 넣는 줄. 한글로 저장한 문서 900개의 설명문에서 본 것만 적었다. 모르는 줄은 사람이 쓴 것으로 본다
+_MADE = re.compile(
+    r"(그림|수식|사각형|묶음 개체|선|타원|호|곡선|다각형|개체 연결선|글맵시|동영상|OLE 개체) ?입니다\."
+    r"|This is Picture\."
+    r"|개체 형식은 .+(Image|문서)입니다\."
+    r"|원본 그림의 이름: .*|원본 그림의 크기: 가로 \d+pixel, 세로 \d+pixel"
+    r"|Original Picture Name: .*|Original Picture Size: \d+ \(W\) by \d+ \(H\) pixels"
+    r"|사진 찍은 날짜:( \d+년 \d+월 \d+일,? 오[전후] \d+:\d+)?"
+    r"|(카메라 제조 업체|카메라 모델|프로그램 이름|Software|F-스톱|노출 시간|IOS 감도|ISO 감도|색 대표|노출 모드|프로그램 노출|측광 모드|플래시 모드"
+    r"|35mm 초점 거리|EXIF 버전|대비|채도|선명도|화이트 밸런스) : .*")
 
 
 def _described(text: str) -> str:
-    """개체 설명문에서 사람이 쓴 것만. 한글이 저절로 넣는 "그림입니다.", "원본 그림의 이름: …", "사진 찍은 날짜: …"는 뺀다: 문서마다 똑같고,
-    원본의 이름에는 만든 사람의 폴더가 들어 있기도 하다."""
-    lines = text.replace("\r", "\n").split("\n")
-    if lines and _MADE.fullmatch(lines[0]):
-        lines = [line for line in lines[1:] if not _MADE_LINE.fullmatch(line.strip())]
-    return "\n".join(line.strip() for line in lines if line.strip())
+    """개체 설명문에서 사람이 쓴 줄만. 한글이 저절로 넣는 줄은 문서마다 똑같고, 원본의 이름에는 만든 사람의 폴더가 들어 있기도 하다."""
+    lines = map(str.strip, text.replace("\r", "\n").split("\n"))
+    return "\n".join(line for line in lines if line and not _MADE.fullmatch(line))
 
 
 _HANGUL = re.compile(r"[가-힣]")

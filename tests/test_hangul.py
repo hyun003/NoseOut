@@ -130,6 +130,21 @@ def test_only_what_people_wrote_about_a_picture(tmp_path):
                            [Picture("This is Picture.\nOriginal Picture Name: a.png")]]) == "회사 조직도\n글\n매출 그래프\n"
 
 
+@pytest.mark.parametrize("text", ["한강대교입니다.", "This is Seoul.", "우리 그림입니다.", "교량명: 성수대교", "사진 찍은 날짜: 준공식 날", "프로그램 이름: 봄맞이 음악회",
+                                  "원본 그림의 크기: 벽 하나", "행사 사진 : 시청 앞"])
+def test_lines_people_wrote_are_kept_between_the_ones_hangul_writes(tmp_path, text):
+    assert both(tmp_path, [[Picture(text)]]) == text
+    made = "그림입니다.\r\n원본 그림의 이름: C:\\Users\\hong\\회의: 1.png\r\n"
+    assert both(tmp_path, [[Picture(f"{made}{text}\r\n사진 찍은 날짜: 2026년 08월 06일 오후 2:58")]]) == text
+
+
+@pytest.mark.parametrize("text", ["그림입니다.", "묶음 개체입니다.", "개체 연결선 입니다.", "This is Picture.", "OLE 개체입니다.\n개체 형식은 Bitmap Image입니다.",
+                                  "그림입니다.\n원본 그림의 크기: 가로 40pixel, 세로 30pixel\n사진 찍은 날짜: 2019년 12월 30일, 오후 5:12\n카메라 모델 : SM-G950N\n"
+                                  "프로그램 이름 : Adobe Photoshop 27.9 (Macintosh)\nF-스톱 : 1.7\n노출 시간 : 1/66초\n35mm 초점 거리 : 26\nEXIF 버전 : 0220"])
+def test_lines_hangul_writes_by_itself_are_left_out(tmp_path, text):
+    assert both(tmp_path, [["앞", Picture(text), "뒤"]]) == "앞뒤"
+
+
 @pytest.mark.parametrize("script, text", [("이익 = {매출 - 비용} over 인원", "이익 = 매출 - 비용 인원"), ("E=mc^2", "E=mc^2"),
                                           ("int _{0} ^{1} {x dx}", ""), ("x" * 100, "")])
 def test_only_equations_that_read_as_text(tmp_path, script, text):
