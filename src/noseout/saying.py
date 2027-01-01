@@ -52,7 +52,8 @@ _ENDING = re.compile(rf"{_PARTICLES.pattern}|(?:{'|'.join((*OPEN_COPULA, *COPULA
 class Word:
     """검색어의 단어. `forms`: 이 가운데 하나를 말하면 된다. `open`: 뒤에 다른 말을 붙여 쓴 것도 찾는다(통째로 말한 것보다 아래).
     `counts`: 말해야 하는 단어. 찾는 데 쓰지 않는 단어("이", "대한")는 세지 않지만, 앞뒤가 붙어 있을 때("이침략은") 잇는 데는 쓴다.
-    `article`: "plan a review"의 "a". 관사인지 이름인지 알 수 없어, 그대로 말한 문장이 하나라도 있을 때만 센다."""
+    `article`: "plan a review"의 "a". 관사인지 이름인지 알 수 없어, 그대로 말한 문장이 하나라도 있을 때만 센다. "토요일에 만나는 곳"의 "곳"도 그렇다:
+    찾는 것이 무엇인지 말할 뿐이고 녹음에서는 "인천공항에서"처럼 다른 말로 나온다."""
     forms: tuple[str, ...]
     open: bool = False
     counts: bool = True
@@ -62,6 +63,9 @@ class Word:
 
 def _forms(word: Word) -> tuple[str, ...]:
     return (*word.forms, word.bare) if word.bare else word.forms
+
+
+ASKED = frozenset({"곳", "때", "날"})          # 검색어 맨 끝에서 무엇을 묻는지만 말하는 것. 다른 단어가 둘 이상일 때만 그렇게 본다
 
 
 def query_words(text: str, stopwords: set[str], strip_particle, noun_endings: frozenset[str] = frozenset(),
@@ -89,6 +93,8 @@ def query_words(text: str, stopwords: set[str], strip_particle, noun_endings: fr
                      article=word == "a" and not name, bare=bare)
         if not entry.counts or entry not in out:
             out.append(entry)
+    if sum(word.counts for word in out) > 2 and pieces[-1].group() in ASKED and out[-1].forms[0] in ASKED:
+        out[-1] = replace(out[-1], counts=False, article=True)
     needed = [word.forms[0] for word in out if word.counts]
     if not needed or len(needed) == 1 and len(needed[0]) == 1 and not search_text.inflects(needed[0]):
         return []                 # "3"이나 "B"만으로는 무엇을 찾는지 알 수 없다

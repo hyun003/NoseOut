@@ -6,6 +6,7 @@ import sqlite3
 import time
 import tracemalloc
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -15,7 +16,7 @@ from noseout import media, prompts, rules, saying, speech, transcripts
 from noseout.engine import InputRejected
 from noseout.extractors import Stopped
 from noseout.searcher import NOUN_ENDINGS, STOPWORDS, Moment, Searcher, Spoken, strip_particle
-from noseout.store import DIM
+from noseout.store import DIM, IndexStore
 from noseout.transcripts import EngineTrouble, Transcriber
 from ranking_data import QUERIES, build, near, vector
 from speech_lab import TOPIC, Voices, lab, said  # noqa: F401
@@ -902,6 +903,23 @@ def test_only_doubtful_sentences_are_read(talks, monkeypatch):
     for query, found, most in (("회의 자료", "가나", 1), ("자료", "가", 1), ("산호초", "", 0), ("plan B review", "", 0), ("pla", "", 0), ("일정 20", "가", 0)):
         read.clear()
         assert order(query, None) == found and len(read) <= most, (query, read[:3])
+
+
+def test_the_word_for_what_is_asked_need_not_be_said(tmp_path):
+    """ "토요일에 만나는 곳"을 찾으면 "토요일에는 인천공항에서 만나요"라고 말한 녹음이 나온다."""
+    def found(name, query, *lines):
+        with IndexStore(tmp_path / f"{name}.sqlite") as store:
+            store.ensure_transcripts()
+            for number, line in enumerate(lines):
+                file = store.upsert_file(str(tmp_path / f"{number}.wav"), "audio", 1, 1.0, number, 1)
+                store.finish(file, "done")
+                store.commit()
+                speak(store, file, (1.0, 3.0, line, None))
+            return [Path(hit.path).stem for hit in Searcher(store).search(query, None)]
+    assert found("a", "토요일에 만나는 곳", "이번 주 토요일에는 인천공항에서 만나요.", "토요일에는 쉽니다.") == ["0"]
+    assert found("b", "토요일에 만나는 곳", "토요일에는 공항에서 만나요.", "토요일에 만나는 곳은 공항입니다.")[0] == "1"      # 그대로 말한 것이 먼저다
+    assert found("c", "좋은 곳", "좋은 아침입니다.") == []                    # 남는 말이 하나뿐이면 흔한 말 하나로 끼어들지 않는다
+    assert found("d", "곳 이름 목록", "이름 목록을 봅시다.") == []              # 맨 끝에서만이다
 
 
 def test_an_article_counts_only_when_some_sentence_says_it(talks):
