@@ -11,8 +11,9 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 from functools import cached_property
+from itertools import chain
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 import requests
 
@@ -937,10 +938,17 @@ def read_last(job: retries.Job, progress: Callable[[int, int, str, str], None] |
     stopped = any(report.stopped for _, _, report in job.parts)
     files = [] if stopped else [(place, (file[1], key, file)) for key, (indexer, seen, _) in groups.items()
                                 for place, file in indexer.waiting(seen) if place.turn == retries.LAST]
-    for done, (_, key, file) in enumerate(job.in_turn(files), 1):
+
+    def came() -> Iterator[tuple]:
+        """맨 끝 차례에 읽던 영상과 녹음도 그 사이에 FFmpeg를 받았으면 빠뜨리지 않는다(_tools_came). 제 차례에 읽은 것은 여기서 다루지 않는다."""
+        for key, (indexer, *_) in groups.items():
+            turn = {os.path.normcase(file[1]) for _, (_, of, file) in files if of == key}
+            yield from (("", key, file) for file in indexer._tools_came(turn))
+
+    for done, (_, key, file) in enumerate(chain(job.in_turn(files), came()), 1):
         indexer, _, report = groups[key]
         try:
-            stopped = indexer.read_file(file, done, len(files), report.results, progress, should_stop, checkpoint, finish_long, last=True)
+            stopped = indexer.read_file(file, done, max(done, len(files)), report.results, progress, should_stop, checkpoint, finish_long, last=True)
         except retries.EnoughLaunches:
             job.gave_up = True
         job.gave_up = job.gave_up or job.doubtful()

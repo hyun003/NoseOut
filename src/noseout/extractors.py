@@ -13,8 +13,10 @@ from bisect import bisect_left
 from contextlib import contextmanager
 from dataclasses import dataclass
 from html.parser import HTMLParser
+from itertools import groupby, islice
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator
+from xml.parsers import expat
 
 from PIL import ExifTags, Image, ImageOps
 
@@ -51,6 +53,10 @@ MAX_DOCX_XML_BYTES = 128 * 1024 * 1024
 MAX_TABLE_COLUMNS = 63
 MAX_TABLE_CHARS = 32 * 1024 * 1024
 BLOCK = 1 << 16           # 긴 글은 이만큼씩 나눠 다룬다
+# 문서가 아무리 커도 이보다 작다. 한글로 저장한 HWPX 3,491개에서 목록은 길어야 31KB, 태그 하나는 1.2KB, 서로 다른 이름은 321개였다
+MAX_LISTING = 1 << 20     # ZIP에 든 항목의 목록. 이름만 적힌 항목이 2만 개쯤 들어간다
+MAX_TAG = 1 << 23         # XML의 태그나 주석 하나. 해석기는 하나가 다 올 때까지 모은다
+NAME = 16                 # XML에서 처음 보는 이름 하나의 일. 해석기가 끝까지 들고 있다
 MAX_REPEATED_CELL = 20    # 가로로 합친 칸은 이보다 길면 열마다 되풀이하지 않는다
 
 
@@ -99,6 +105,52 @@ class Budget:
         self.next_look = max(0, self.left - self.LOOK)
         if self.cancelled():
             raise Stopped
+
+
+class Metered:
+    """zipfile에 넘기는 파일. zipfile이 안에서 읽는 것도 예산에 들고(2KB가 1) 그 사이에도 중지를 본다. 한 번에 크게 읽는 것은 항목의
+    목록뿐이다. 너무 긴 목록은 읽기 전에 그만둔다."""
+
+    def __init__(self, file: BinaryIO, budget: Budget):
+        self.file, self.budget = file, budget
+        self.seek, self.tell, self.seekable = file.seek, file.tell, file.seekable
+
+    def read(self, size: int = -1) -> bytes:
+        if not 0 <= size <= MAX_LISTING:
+            raise Full
+        self.budget.spend(1 + (size >> 11))
+        return self.file.read(size)
+
+
+def read_xml(part: BinaryIO, budget: Budget, left: list[int], start: Callable, end: Callable, text: Callable) -> None:
+    """XML을 흘려 읽으며 태그(`start`, `end`)와 글(`text`)을 넘긴다. 나무를 만들지 않으므로 큰 문서도 메모리를 쓰지 않는다.
+    이름은 적힌 그대로(`hp:p`) 온다. 이름공간의 주소를 이름마다 붙이지 않아야 일과 메모리가 파일의 크기에 비례한다. 해석기가 안에 쥐고
+    있는 것도 예산과 한도를 지난다: 처음 보는 이름, 아직 끝나지 않은 태그.
+    `left`: 더 풀어도 되는 바이트 수. 한 문서의 여러 부분이 함께 쓴다."""
+    names: dict[str, str] = {}
+    parser = expat.ParserCreate(intern=names)
+    parser.buffer_text = True
+    parser.StartElementHandler, parser.EndElementHandler, parser.CharacterDataHandler = start, end, text
+    parser.StartDoctypeDeclHandler = _doctype
+    known = given = done = 0
+    while data := part.read(BLOCK):
+        left[0] -= len(data)
+        if left[0] < 0:
+            raise Full
+        budget.spend(1 + (len(data) >> 8))
+        parser.Parse(data)
+        given += len(data)
+        done = max(done, parser.CurrentByteIndex)         # 끝난 태그까지. 아직 보지 않았으면 -1
+        if given - done > MAX_TAG:
+            raise Full
+        if len(names) > known:
+            budget.spend(sum(NAME + (len(name) >> 3) for name in islice(reversed(names), len(names) - known)))
+            known = len(names)
+    parser.Parse(b"", True)
+
+
+def _doctype(*_args) -> None:
+    raise ExtractError("정상적인 문서에 없는 내용(DOCTYPE)이 들어 있어 읽지 않았습니다.")
 
 
 @contextmanager
@@ -176,7 +228,7 @@ def table_lines(rows: list[list[str | None]], owe: Callable[[int], None] = lambd
     if any("" in row for row in rows):
         rows = _columns(rows, owe)              # 빈 칸이 없으면 합칠 열도 없다
     if not any("" in row for row in rows):
-        return [tidy_lines("\t".join(filter(_filled, row)), owe) for row in _counted(rows, owe)]
+        return [tidy_pieces([piece for cell in row if _filled(cell) for piece in ("\t", cell)], owe) for row in _counted(rows, owe)]
     out = []
     for row in _counted(rows, owe):
         end = len(row)
@@ -205,7 +257,7 @@ def table_lines(rows: list[list[str | None]], owe: Callable[[int], None] = lambd
                 said = said or bool(last)
         if said:
             lines.append("".join(line) + ("|" if "" in row[end:] else ""))
-        out.append(tidy_lines("\n".join(lines), owe))
+        out.append(tidy_pieces([piece for line in lines for piece in ("\n", line)], owe))
     return out
 
 
@@ -248,6 +300,23 @@ def _columns(rows: list[list[str | None]], owe: Callable[[int], None]) -> list[l
         parts = [row[start:stop] for start, stop in zip(starts[:bisect_left(starts, len(row))], stops)]
         out.append([next(filter(_filled, part), "" if "" in part and part[0] is not None else part[0]) for part in parts])
     return out
+
+
+class Tidied(str):
+    """앞뒤의 줄바꿈 말고는 이미 다듬은 줄들: 칸이나 글상자 안에 놓인 표의 글. 표시해 두지 않으면 바깥의 표와 글상자를 닫을 때마다 처음부터
+    다시 훑어, 겹친 만큼 느려진다."""
+
+    __slots__ = ()
+
+
+def tidy_pieces(pieces: list[str], owe: Callable[[int], None] = lambda amount: None) -> str:
+    """조각을 이어 다듬은 글. tidy_lines("".join(pieces))와 같고, 이미 다듬은 조각은 훑지 않고 그 자리에 둔다."""
+    if Tidied not in map(type, pieces):
+        return tidy_lines("".join(pieces), owe)
+    out = []
+    for done, some in groupby(pieces, lambda piece: type(piece) is Tidied):
+        out += [piece.strip("\n") for piece in some] if done else [tidy_lines("".join(some), owe)]
+    return "\n".join(filter(None, out))
 
 
 _LOOSE = re.compile(r"(?:\A|\n)\s|\s(?:\n|\Z)")      # 앞뒤에 공백이 있는 줄, 빈 줄

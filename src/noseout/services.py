@@ -85,7 +85,8 @@ BROKEN_NAME = ("폴더 이름이나 그 위 폴더 이름에 깨진 글자가 �
 
 def said(reason: str) -> str:
     """색인에 적힌 실패 이유를 화면에 보일 말로. 사용자가 고칠 수 있는 것만 바꾼다."""
-    return parts.NO_TOOL_SAID if reason.endswith(parts.NO_TOOL) else reason
+    return next((text for mark, text in ((parts.NO_TOOL, parts.NO_TOOL_SAID), (parts.OLD_TOOL, parts.OLD_TOOL_SAID)) if reason.endswith(mark)),
+                reason)
 
 
 def folder_message(problem: str) -> str:

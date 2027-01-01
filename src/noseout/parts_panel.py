@@ -43,7 +43,7 @@ def megabytes(size: int) -> str:
 
 
 def usable_ffmpeg() -> bool:
-    return bool(media.find("ffmpeg") and media.find("ffprobe"))
+    return bool(media.find("ffmpeg") and media.find("ffprobe")) and not media.too_old()
 
 
 def chosen_ffmpeg() -> str:
@@ -408,6 +408,10 @@ class PartsPanel(QScrollArea):
             card.show_state("손상됨", note or "파일이 없어졌거나 바뀌어 쓰지 않습니다. 다시 받으면 고쳐집니다.", "다시 받기")
         elif parts.READY in states:
             card.show_state("일부만 있음", note, "받기")
+        elif key == "media" and media.too_old():
+            card.show_state("오래됨", note or (f"환경 변수 {own}으로 정한 FFmpeg가 6.0보다 오래되어 쓸 수 없습니다. 받은 것을 쓰려면 그 환경 변수를 "
+                                          "지우고 NoseOut을 다시 켜세요." if own else
+                                          "이 PC에 있는 FFmpeg가 6.0보다 오래되어 쓸 수 없습니다. 받으면 받은 것을 씁니다."), "받기")
         else:
             card.show_state("없음", note, "받기")
 
