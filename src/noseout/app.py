@@ -2224,7 +2224,8 @@ class SettingsDialog(QDialog):
         note = ("모두 이 PC 안에서 합니다. 다른 분석이 끝난 뒤 천천히 받아쓰고, 자동으로 받아써서 틀린 곳이 있을 수 있습니다. "
                 "끄면 새로 받아쓰지 않으며, 이미 받아쓴 문장은 계속 찾을 수 있습니다.")
         if missing:
-            note = f"아직 없는 것이 있어 받아쓰지 않습니다: {', '.join(missing)}. <a href='parts'>영상·녹음에서 받기</a>"
+            note = f"아직 없는 것이 있어 받아쓰지 않습니다: {', '.join(missing)}. " \
+                   f"<a href='parts' style='color: {look.current().ink}'>영상·녹음에서 받기</a>"
         self.speech_note.setText(note)
         self.speech_note.setFocusPolicy(Qt.FocusPolicy.StrongFocus if missing else Qt.FocusPolicy.NoFocus)
 

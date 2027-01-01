@@ -144,7 +144,7 @@ class Card(QWidget):
         use.setWordWrap(True)
         sizes = QLabel(f"받는 크기 {megabytes(sum(p.size for p in chosen))} · 설치 뒤 {megabytes(sum(p.unpacked for p in chosen))}")
         sizes.setObjectName("sub")
-        sources = QLabel("<br>".join(f"{p.name} · {p.source} · {p.license} (<a href='{p.key}'>라이선스 보기</a>)" for p in chosen))
+        sources = QLabel()
         sources.setObjectName("sub")
         sources.setWordWrap(True)
         # 링크에도 Tab으로 갈 수 있게
@@ -174,6 +174,10 @@ class Card(QWidget):
         for widget in (use, sizes, sources, self.bar, self.note):
             layout.addWidget(widget)
         layout.addLayout(buttons)
+
+    def paint_with(self, ink: str) -> None:
+        self.sources.setText("<br>".join(f"{p.name} · {p.source} · {p.license} (<a href='{p.key}' style='color: {ink}'>라이선스 보기</a>)"
+                                         for p in (parts.PARTS[name] for name in self.bundle.parts)))
 
     def show_state(self, state: str, note: str = "", get: str = "", cancel: bool = False, percent: int | None = None) -> None:
         """`get`: 받기 단추의 글. 비어 있으면 숨긴다. `percent`: 막대. None이면 숨긴다."""
@@ -258,9 +262,7 @@ class PartsPanel(QScrollArea):
 #parts QPushButton#plain:disabled {{ color: {colors.sub}; background: {colors.ground}; }}
 """)
         for card in self.cards.values():
-            palette = card.sources.palette()
-            palette.setColor(palette.ColorRole.Link, palette.color(palette.ColorRole.WindowText))
-            card.sources.setPalette(palette)
+            card.paint_with(colors.ink)
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
