@@ -2295,10 +2295,11 @@ var
   Target, Answer: String;
 #endif
 begin
-  Result := not IsAdmin or WizardSilent or Ask('관리자 권한으로 실행했습니다',
+  // 첫 단추가 기본이다. Enter를 눌러 지나치면 그만두게 한다.
+  Result := not IsAdmin or WizardSilent or (SuppressibleTaskDialogMsgBox('관리자 권한으로 실행했습니다',
     '[취소]를 누른 뒤 설치 파일을 두 번 눌러 그냥 실행하세요.'#13#10#13#10 +
     '이대로 설치하면 제거할 때 Windows가 권한을 묻습니다. 다른 계정의 관리자 암호를 넣었다면 지금 쓰는 계정이 아니라 그 계정에 설치됩니다.',
-    '이대로 설치', '취소');
+    mbInformation, MB_YESNO, ['취소', '이대로 설치'], 0, IDYES) = IDNO);
 #ifdef Testing
   // /TESTSIGNATURE=파일이면 런타임 파일을 확인한 결과만 적고 끝낸다.
   Target := ExpandConstant('{param:testsignature|}');
