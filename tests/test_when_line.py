@@ -8,8 +8,9 @@ from PySide6.QtTest import QTest
 
 from noseout import app, when_line, when_what
 from noseout.names import NameHit
+from noseout.results import HEAD, INDEX, MORE_LISTED, ROW
 from test_names_app import groups, name_hit, rows
-from test_ui import qt  # noqa: F401
+from test_ui import FakeHit, qt  # noqa: F401
 
 NOW = datetime(2027, 1, 20, 14, 30)
 
@@ -106,7 +107,81 @@ def test_only_a_date_and_a_kind_lists_the_files_without_the_engine(window):
                                                          listed_hit(r"C:\d\가.pdf", "2025-12-03")])
     assert groups(window) == ["이름 일치 · 1개", "날짜와 종류가 맞음 · 2개"]
     assert [row[2] for row in rows(window)] == ["", when_line.day(window.hits[1].date), "2025년 12월 3일"]
-    assert "해당하는 파일 2개" in window.status.text() and window.words == []
+    assert window.narrow_words == []
+
+
+def content_hit(name: str, listed: bool = False) -> FakeHit:
+    hit = FakeHit(rf"C:\d\{name}", "doc", "chunk", 1.0, f"{name}의 글")
+    hit.listed = listed
+    return hit
+
+
+def shown(window) -> list[list[str]]:
+    """묶음마다 [제목, 파일들…, 더 보기]."""
+    out = [[""]]
+    for item in (window.list.item(i) for i in range(window.list.count())):
+        title, number = item.data(ROW).title, item.data(INDEX)
+        out.append([title]) if number == HEAD else out[-1].append(title if number >= 0 else "+")
+    return [group for group in out if group != [""]]
+
+
+def test_a_file_named_as_typed_stays_on_top_of_the_list_of_dates(window):
+    """"오늘 PDF.pdf"는 날짜와 종류도 맞지만 150번째 자리로 밀리지 않는다."""
+    type_in(window, "오늘 PDF")
+    listed = [listed_hit(rf"C:\d\{i}.pdf", "2027-01-20") for i in range(149)] + [listed_hit(r"C:\d\오늘 PDF.pdf", "2027-01-20")]
+    window.show_name_results(window.request, "오늘 PDF", [name_hit(r"C:\d\오늘 PDF.pdf"), *listed])
+    top, rest = shown(window)
+    assert top == ["이름 일치 · 1개", "오늘 PDF.pdf"] and rest[0] == "날짜와 종류가 맞음 · 149개"
+    assert len(rest) == 150 and "오늘 PDF.pdf" not in rest and window.count.text() == "파일 150개"
+
+
+def test_what_was_found_without_the_date_is_still_in_sight(window):
+    """"3월 회의록"이라고 적힌 다른 달의 문서: 날짜가 맞는 것이 많아도 그 아래 바로 보이고, 차례는 전과 같다."""
+    type_in(window, "3월 회의록")
+    window.show_name_results(window.request, "3월 회의록", [listed_hit(rf"C:\d\회의록 {i}.txt", "2026-03-05") for i in range(6)])
+    found = [content_hit("회의록 5.txt", True), content_hit("적어 둔 것.txt", True)]
+    plain = [content_hit("정답.txt"), content_hit("회의록 5.txt"), content_hit("회의록 0.txt"), content_hit("다른 것.txt")]
+    window.show_results(window.request, "3월 회의록", found + plain)
+    assert shown(window) == [["날짜가 맞음 · 7개", "회의록 0.txt", "회의록 1.txt", "회의록 2.txt", "+"],
+                             ["날짜와 상관없이 · 3개", "정답.txt", "회의록 5.txt", "다른 것.txt"]]
+    window.list.setCurrentItem(next(item for item in window.nav if item.data(INDEX) == MORE_LISTED))
+    window.open_selected()
+    assert shown(window) == [["날짜가 맞음 · 7개", *(f"회의록 {i}.txt" for i in range(6)), "적어 둔 것.txt"],
+                             ["날짜와 상관없이 · 2개", "정답.txt", "다른 것.txt"]]
+    assert window.count.text() == "파일 9개"
+
+
+def test_nothing_in_the_range_says_so_above_what_was_found_before(window):
+    type_in(window, "3월 회의록")
+    window.show_name_results(window.request, "3월 회의록", [])
+    window.show_results(window.request, "3월 회의록", [content_hit("정답.txt")])
+    assert shown(window) == [["날짜가 맞는 파일 없음 · 날짜와 상관없이 · 1개", "정답.txt"]]
+    type_in(window, "지난달 계약서 PDF")
+    window.show_results(window.request, "지난달 계약서 PDF", [content_hit("정답.txt")])
+    assert groups(window) == ["날짜와 종류가 맞는 파일 없음 · 날짜·종류와 상관없이 · 1개"]
+    type_in(window, "예산 엑셀")                       # 종류만 알아들었다
+    window.show_results(window.request, "예산 엑셀", [content_hit("예산.xlsx", True), content_hit("정답.txt")])
+    assert groups(window) == ["종류가 맞음 · 1개", "종류와 상관없이 · 1개"]
+
+
+def test_a_file_found_by_name_and_content_is_shown_once_with_what_was_found(window):
+    """이름이 그대로 맞은 파일은 내용도 맞았다고 아래 묶음으로 내려가지 않는다."""
+    type_in(window, "3월 회의록")
+    window.show_name_results(window.request, "3월 회의록", [name_hit(r"C:\d\3월 회의록.txt"), listed_hit(r"C:\d\3월 회의록.txt", "2026-03-05")])
+    window.show_results(window.request, "3월 회의록", [content_hit("3월 회의록.txt", True), content_hit("정답.txt"), content_hit("3월 회의록.txt")])
+    assert shown(window) == [["이름 일치 · 1개", "3월 회의록.txt"], ["날짜와 상관없이 · 1개", "정답.txt"]]
+    assert rows(window)[0][2].startswith("이름·내용") and rows(window)[0][3] == "3월 회의록.txt의 글"
+
+
+def test_the_grid_has_no_titles_so_each_tile_says_it_is_out_of_the_range(window):
+    type_in(window, "지난달 바다 사진")
+    window.show_name_results(window.request, window.text, [listed_hit(rf"C:\d\바다 {i}.jpg", "2026-12-05") for i in range(9)])
+    window.show_results(window.request, window.text, [content_hit("옛 바다.jpg")])
+    assert len(window.hits) == 4
+    window.set_view("grid")
+    assert len(window.hits) == 10 and window.grid.item(9).data(ROW).right == "날짜·종류와 상관없이"
+    window.set_view("list")
+    assert len(window.hits) == 4
 
 
 def test_nothing_found_says_how_to_turn_it_off(window):

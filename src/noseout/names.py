@@ -121,7 +121,7 @@ class NameHit:
     focus: int | None = None
     source: str = "name"
     date: float | None = None       # 날짜나 종류로 좁혀 찾았을 때 그 날짜 (narrowing.py)
-    listed: bool = False            # 이름이 맞은 것이 아니라 날짜와 종류에 해당한다
+    listed: bool = False            # 알아들은 날짜와 종류에 맞아 찾은 것 (narrowing.py). 쓴 말이 그대로 이름에 든 것과 따로 묶는다
 
 
 @dataclass

@@ -1,5 +1,7 @@
 """알아들은 날짜와 종류(when_what.Reading)에 맞는 파일만 찾는다. 이름 목록(names.sqlite)과 내용 색인(index.sqlite)이 함께 쓴다.
 
+여기서는 고르기만 한다. 쓴 말 그대로 찾은 것과 어떻게 묶어 보일지는 app.arranged가 정한다.
+
 - 이름: 남은 말이 있으면 지금처럼 이름으로 찾되 범위 안에서, 없으면 해당하는 파일을 새것부터.
 - 내용: 범위에 드는 파일의 번호만 골라 검색기의 allowed_files로 준다. 점수의 평균과 표준편차는 전체에서 구한 그대로라, 좁은 범위 안에서
   그나마 나은 것이 잘 맞는 것처럼 올라오지 않는다.
@@ -88,7 +90,7 @@ def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None 
                                 FROM {tables} WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?""", [*head, *params, limit]).fetchall()
     hits = index.hits(row[:7] for row in rows)
     for hit, row in zip(hits, rows):
-        hit.listed, hit.date = not words, row[7]
+        hit.listed, hit.date = True, row[7]
     return hits
 
 

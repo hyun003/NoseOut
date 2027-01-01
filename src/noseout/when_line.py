@@ -77,9 +77,9 @@ class WhenLine(QWidget):
         self.show()
 
     def nothing(self) -> str:
-        """맞는 파일이 없을 때."""
-        return "일치하는 파일 없음 · 위의 '끄기'를 누르면 날짜와 종류를 가리지 않고 찾습니다."
+        """날짜와 종류만 말했는데 맞는 파일이 없을 때."""
+        return "위의 '끄기'를 누르면 날짜와 종류를 가리지 않고 찾습니다."
 
     def partial(self) -> str:
-        """날짜로 좁혔는데 목록의 날짜가 아직 다 차지 않았을 때."""
-        return "파일 날짜를 확인하는 중이라 아직 일부입니다." if self.dating and self.reading is not None and self.reading.dated else ""
+        """날짜로 좁혔는데 목록의 날짜가 아직 다 차지 않았을 때 묶음 제목에 붙일 말."""
+        return "아직 일부(날짜 확인 중)" if self.dating and self.reading is not None and self.reading.dated else ""

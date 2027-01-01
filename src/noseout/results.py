@@ -13,9 +13,9 @@ from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, Q
 from . import look
 from .searcher import Moment
 
-INDEX = Qt.ItemDataRole.UserRole           # 결과 번호(0부터), '더 보기' -1, 묶음 제목 -2
+INDEX = Qt.ItemDataRole.UserRole           # 결과 번호(0부터), '더 보기' -1과 -3, 묶음 제목 -2
 ROW = Qt.ItemDataRole.UserRole + 1         # Row
-MORE, HEAD = -1, -2
+MORE, HEAD, MORE_LISTED = -1, -2, -3       # 이름 일치 더 보기, 묶음 제목, 날짜와 종류가 맞는 것 더 보기
 
 
 @dataclass
@@ -194,7 +194,7 @@ class _ListDelegate(_Delegate):
         inside = rect.adjusted(look.PAD, 0, -look.PAD, -1)
         if number < 0:
             painter.setFont(look.font(look.SMALL))
-            painter.setPen(QColor(ink if number == MORE else sub))
+            painter.setPen(QColor(sub if number == HEAD else ink))
             painter.drawText(inside, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, row.title)
             painter.restore()
             return

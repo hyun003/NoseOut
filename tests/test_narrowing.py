@@ -6,11 +6,13 @@ import sqlite3
 import time
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from noseout import names, narrowing, ntfs, services, watcher, when_what
+from noseout.indexer import check_versions
 from noseout.searcher import Searcher
 from noseout.store import DIM, IndexStore
 from test_names_app import wait_for
@@ -68,7 +70,6 @@ def test_files_of_the_range_newest_first(listing):
 def test_left_over_words_are_searched_inside_the_range(listing):
     _, index = listing
     assert found(index, "지난달 계약서") == ["계약서.docx"]
-    assert not narrowing.find_names(index, read("지난달 계약서"))[0].listed
 
 
 def test_a_list_is_cut_at_the_newest(listing, monkeypatch):
@@ -83,7 +84,7 @@ def test_received_means_the_day_it_was_made_here(listing):
     assert found(index, "어제 받은 파일") == ["옛 계약서.docx"] and found(index, "어제 수정한 파일") == []
 
 
-def test_words_typed_as_they_are_still_find_names_outside_the_range(listing, tmp_path, qt):  # noqa: F811
+def test_words_typed_as_they_are_still_find_names_outside_the_range(listing, tmp_path, qt, monkeypatch):  # noqa: F811
     root, index = listing
     index.db.commit()
     service = services.NameSearchService(tmp_path / "names.sqlite", [str(root)], [str(root / "빼는 곳")])
@@ -91,9 +92,11 @@ def test_words_typed_as_they_are_still_find_names_outside_the_range(listing, tmp
     service.results.connect(lambda _request, _text, hits: got.append([(hit.name, hit.listed) for hit in hits]))
     service.search(1, "지난달 문서", None, read("지난달 문서"))
     assert got[0][0] == ("지난달 문서 목록.txt", False) and ("계약서.docx", True) in got[0]
-    assert len(got[0]) == len(set(got[0]))
     service.search(2, "지난달 문서", None, None)            # 껐을 때
     assert got[1] == [("지난달 문서 목록.txt", False)]
+    monkeypatch.setattr(narrowing, "find_names", lambda *_: 1 / 0)
+    service.search(3, "지난달 문서", None, read("지난달 문서"))      # 좁히다 오류가 나도 이름으로는 찾는다
+    assert got[2] == got[1]
     service.shutdown()
 
 
@@ -127,6 +130,32 @@ def test_a_narrow_range_does_not_make_weak_matches_look_strong(content):
     assert searcher.search("x", query, allowed_files=allowed) == []
     inside = searcher.search("x", unit(3), allowed_files=allowed)
     assert [(hit.path, hit.score) for hit in inside] == [(hit.path, hit.score) for hit in searcher.search("x", unit(3))]
+
+
+def test_what_was_typed_is_searched_everywhere_as_before(tmp_path, qt, monkeypatch):  # noqa: F811
+    """"3월 회의록"이라고 적힌 9월의 문서도 나온다. 알아듣지 않았을 때와 같은 차례, 같은 점수로."""
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        check_versions(store)
+        for number, (name, text, when) in enumerate([("정답", "3월 회의록", "2026-09-10 09:00"), ("봄", "회의록 모음", "2026-03-10 09:00"),
+                                                     ("딴것", "아무 글", "2026-03-11 09:00"), ("반쪽", "지난 회의록", "2025-09-10 09:00")]):
+            file = store.upsert_file(rf"C:\t\{name}.txt", "doc", 1, at(when), number, 1)
+            store.add_segment(file, kind="chunk", modality="text", loc=1, text=text, vector=unit(number))
+            store.finish(file, "done")
+        store.commit()
+    service = services.SearchService(tmp_path / "index.sqlite", roots=["C:\\t"], exclusions=[])
+    service.embedder = SimpleNamespace(embed_texts=lambda prompts: [unit(0)], close=lambda: None)
+    service._open()
+    got = []
+    service.results.connect(lambda _request, _text, hits: got.append([(Path(hit.path).stem, hit.listed, hit.score) for hit in hits]))
+    service.search(1, "3월 회의록", None, None)
+    service.search(2, "3월 회의록", None, read("3월 회의록"))
+    before, after = got
+    assert before[0][0] == "정답" and [hit for hit in after if not hit[1]] == before
+    assert [name for name, listed, _ in after if listed] == ["봄"]
+    monkeypatch.setattr(narrowing, "files", lambda *_: 1 / 0)
+    service.search(3, "3월 회의록", None, read("3월 회의록"))
+    assert got[2] == before
+    service.shutdown()
 
 
 def test_photos_use_the_day_they_were_taken(tmp_path):

@@ -343,7 +343,8 @@ class SearchService(QObject):
 
     @Slot(int, str, object, object)
     def search(self, request: int, text: str, kinds: set[str] | None = None, reading: when_what.Reading | None = None) -> None:
-        """`reading`: 검색어에서 알아들은 날짜와 종류. 남은 말로 그 범위 안에서만 찾는다."""
+        """`reading`: 검색어에서 알아들은 날짜와 종류. 남은 말로 그 범위 안에서 찾은 것(Hit.listed)을 앞에 더한다. 쓴 말 그대로 찾은 것은 늘
+        전과 같다: 한 파일이 두 번 들 수 있고, 무엇을 어디에 보일지는 화면이 정한다(app.arranged)."""
         if request < self.latest or self.embedder is None or self._stop.is_set():
             return
         code = code_files.query_text(text)
@@ -357,17 +358,31 @@ class SearchService(QObject):
             self.results.emit(request, text, [])
             return
         try:
-            said = reading.rest if reading else text
-            vector = self._embed(request, prompts.query(said))
+            vector = self._embed(request, prompts.query(text))
             if vector is None:
                 return
-            allowed = self.allowed_files
-            if reading is not None:
-                allowed = narrowing.files(self.store, reading, allowed, self.db.with_name("names.sqlite"))
-            self.results.emit(request, text, self.searcher.search(said, vector, kinds=kinds, limit=30, allowed_files=allowed))
+            hits = self.searcher.search(text, vector, kinds=kinds, limit=30, allowed_files=self.allowed_files)
+            if reading is not None and reading.rest:
+                vector = self._embed(request, prompts.query(reading.rest))
+                if vector is None:
+                    return
+                hits = self._within(reading, vector, kinds) + hits
+            self.results.emit(request, text, hits)
         except Exception as error:  # noqa: BLE001
             log.exception("search failed")
             self.failed.emit(request, friendly(error))
+
+    def _within(self, reading: when_what.Reading, vector, kinds: set[str] | None) -> list:
+        """날짜와 종류에 맞는 파일 안에서 남은 말로 찾은 것. 여기서 난 오류로 전처럼 찾은 것까지 잃지 않는다."""
+        try:
+            allowed = narrowing.files(self.store, reading, self.allowed_files, self.db.with_name("names.sqlite"))
+            hits = self.searcher.search(reading.rest, vector, kinds=kinds, limit=30, allowed_files=allowed)
+        except Exception:  # noqa: BLE001
+            log.exception("narrowed search failed")
+            return []
+        for hit in hits:
+            hit.listed = True
+        return hits
 
     def _search_code(self, request: int, text: str, query: str) -> None:
         """코드 검색: 코드 색인만, 원본처럼 코드용 검색 프롬프트로 (종류 필터는 쓰지 않는다)."""
@@ -833,7 +848,7 @@ class NameSearchService(QObject):
 
     @Slot(int, str, object, object)
     def search(self, request: int, text: str, kinds: set[str] | None = None, reading: when_what.Reading | None = None) -> None:
-        """`reading`이 있으면 그 범위의 파일도 찾는다. 쓴 말이 그대로 이름에 든 것("3월 회의 녹음.m4a")은 범위 밖이어도 전처럼 나온다."""
+        """쓴 말이 그대로 이름에 든 것은 늘 전과 같다. `reading`이 있으면 그 날짜와 종류에 맞는 파일(NameHit.listed)을 뒤에 더한다."""
         if request < self.latest:
             return
         if code_files.query_text(text) is not None or not self.roots:
@@ -843,15 +858,16 @@ class NameSearchService(QObject):
             if self.index is None:
                 self.index = names.NameIndex(self.db, readonly=True)
             hits = self.index.search(text, kinds=kinds, roots=self.roots, exclusions=self.exclusions)
-            if reading is not None:
-                within = narrowing.find_names(self.index, reading, kinds, self.roots, self.exclusions, self.db.with_name("index.sqlite"))
-                found = {hit.path for hit in within}
-                hits = [hit for hit in hits if hit.path not in found] + within
         except Exception:  # noqa: BLE001
             # 이름 목록을 읽지 못해도 AI 검색은 계속된다. 다음 검색에서 다시 연다.
             log.exception("name search failed")
             self.shutdown()
             hits = []
+        if reading is not None and self.index is not None:
+            try:
+                hits += narrowing.find_names(self.index, reading, kinds, self.roots, self.exclusions, self.db.with_name("index.sqlite"))
+            except Exception:  # noqa: BLE001
+                log.exception("narrowed name search failed")
         self.results.emit(request, text, hits)
 
     @Slot(list, list)
