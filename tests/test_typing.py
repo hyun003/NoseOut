@@ -1,0 +1,186 @@
+"""한글을 입력하는 동안의 검색: 조합 중인 글자까지 찾고, 확정될 때 같은 검색을 되풀이하지 않는다 (엔진 없이, 화면 없는 Qt).
+
+Windows 한글 입력기가 보내는 것처럼 QInputMethodEvent로 조합 중인 글자(preedit)와 확정된 글자(commit)를 넣는다."""
+
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtGui import QColor, QImage, QInputMethodEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from noseout import app as app_module  # noqa: E402
+from test_ui import FakeHit, press, qt, wait_for  # noqa: E402, F401
+
+CAT = [("", "ㄱ"), ("", "고"), ("", "공"), ("고", "야"), ("", "양"), ("양", "ㅇ"), ("", "이")]     # 확정된 글자, 조합 중인 글자
+
+
+def compose(window, commit: str, preedit: str) -> None:
+    event = QInputMethodEvent(preedit, [])
+    event.setCommitString(commit)
+    QApplication.sendEvent(window.box, event)
+
+
+@pytest.fixture
+def window(qt):  # noqa: F811
+    window = app_module.SearchWindow()
+    window.debounce.setInterval(15)
+    window.engine_is_ready("준비됨")
+    window.sent, window.named = [], []
+    window.query.connect(lambda request, text: window.sent.append(text))
+    window.name_query.connect(lambda request, text: window.named.append(text))
+    yield window
+    window.shutdown()
+
+
+def settle(window) -> None:
+    """입력이 멎어 검색이 나갈 때까지."""
+    assert wait_for(lambda: not window.debounce.isActive(), 5)
+
+
+def files(*names):
+    return [FakeHit(rf"C:\d\{name}", "doc", "chunk", 1.0) for name in names]
+
+
+def shown(window) -> list[str]:
+    return [hit.path.rsplit("\\", 1)[1] for hit in window.hits]
+
+
+def test_the_syllable_being_typed_is_searched(window):
+    """천천히 칠 때: 화면에 보이는 말로 찾고, 홀로 남은 자모("고양ㅇ")로는 새로 찾지 않는다."""
+    for commit, preedit in CAT:
+        compose(window, commit, preedit)
+        settle(window)
+    assert window.box.text() == "고양" and window.box.visible_text() == "고양이"
+    assert window.sent == window.named == ["고", "공", "고야", "고양", "고양이"]
+
+
+def test_fast_typing_searches_once(window):
+    window.debounce.setInterval(300)
+    for commit, preedit in CAT:
+        compose(window, commit, preedit)
+    settle(window)
+    assert window.sent == ["고양이"]
+
+
+@pytest.mark.parametrize("after", ["enter", "down", "escape", "focus"])
+def test_finishing_the_syllable_does_not_search_again(window, monkeypatch, after):
+    """Enter, 화살표, Esc, 다른 곳 누르기: 입력기가 글자를 먼저 확정한다. 결과와 고른 줄이 그대로여야 한다."""
+    opened = []
+    monkeypatch.setattr(app_module.opener, "open_result", lambda path, *_: opened.append(path))
+    for commit, preedit in CAT:
+        compose(window, commit, preedit)
+    settle(window)
+    window.show_results(window.request, "고양이", files("하나.txt", "둘.txt"))
+    press(window.box, Qt.Key.Key_Down)
+    press(window.box, Qt.Key.Key_Down)
+    compose(window, "이", "")
+    if after == "enter":
+        press(window.box, Qt.Key.Key_Return)
+        assert opened == [r"C:\d\둘.txt"]
+    elif after == "down":
+        press(window.box, Qt.Key.Key_Up)
+    elif after == "focus":
+        window.list.setFocus()
+    settle(window)
+    assert window.box.text() == "고양이" and window.sent == ["고양이"]
+    assert window.current_hit().path == (r"C:\d\하나.txt" if after == "down" else r"C:\d\둘.txt") and window.touched
+
+
+def test_a_syllable_typed_in_the_middle(window):
+    window.box.setText("서울 시청")
+    window.box.setCursorPosition(2)
+    for preedit in ("ㅇ", "여", "역"):
+        compose(window, "", preedit)
+        settle(window)
+    assert window.sent == ["서울 시청", "서울여 시청", "서울역 시청"]
+    compose(window, "역", "")
+    settle(window)
+    assert window.box.text() == "서울역 시청" and len(window.sent) == 3
+
+
+def test_erasing_while_composing(window):
+    """조합 중에 지우면 입력기가 글자를 한 획씩 되돌린다."""
+    for commit, preedit in [*CAT, ("", "ㅇ"), ("", "")]:
+        compose(window, commit, preedit)
+        settle(window)
+    assert window.box.visible_text() == "고양" and window.sent[-2:] == ["고양이", "고양"]
+    window.box.clear()
+    settle(window)
+    assert window.content_state == "idle" and not window.hits
+
+
+@pytest.mark.parametrize("text, query", [
+    ("고양ㅇ", "고양"), ("고양이 ㅅ", "고양이"), ("ㅅ 고양이", "고양이"), ("고양ㅇ 사진", "고양 사진"), (" 고양이 ", "고양이"),
+    ("ㄱ", "ㄱ"), ("ㅋㅋㅋ", "ㅋㅋㅋ"), ("웃음ㅋㅋ", "웃음ㅋㅋ"), ("보기 ㄱ반", "보기 ㄱ반"), ("", ""), ("  ", ""), ("code: ㅇ", "code:"),
+])
+def test_what_is_searched(window, text, query):
+    window.box.setText(text)
+    assert window.box.query() == query
+
+
+def test_other_input_methods_wait_for_the_word(window):
+    """병음이나 가나를 고르는 동안에는 전처럼 찾지 않는다."""
+    for preedit in ("m", "mao", "ねk"):
+        compose(window, "", preedit)
+        settle(window)
+    assert window.sent == []
+    compose(window, "猫", "")
+    settle(window)
+    assert window.sent == ["猫"]
+
+
+def test_results_change_at_once(window):
+    """새 결과를 기다리는 동안 목록이 비지 않는다. 내용 결과가 늦으면 먼저 온 이름 결과를 보인다."""
+    window._hold.setInterval(5000)
+    compose(window, "", "고")
+    settle(window)
+    window.show_results(window.request, "고", files("하나.txt"))
+    compose(window, "", "공")
+    settle(window)
+    status = window.status.text()
+    window.show_name_results(window.request, "공", [])
+    assert shown(window) == ["하나.txt"] and window.status.text() == status
+    window.show_results(window.request, "공", files("둘.txt"))
+    assert shown(window) == ["둘.txt"]
+    window._hold.setInterval(10)
+    compose(window, "고", "야")
+    settle(window)
+    window.show_name_results(window.request, "고야", files("이름.txt"))
+    assert wait_for(lambda: shown(window) == ["이름.txt"], 5) and "찾는 중" in window.status.text()
+    compose(window, "", "양")
+    settle(window)
+    assert wait_for(lambda: not window.hits, 5) and window.status.text() == "찾는 중…"
+
+
+def test_the_same_words_are_searched_again_when_something_else_changed(window):
+    window.box.setText("고양이")
+    settle(window)
+    window.invalidate_results()                 # 종류나 범위가 바뀌었다
+    window._send()
+    assert window.sent == ["고양이"] * 2
+    window.show_error(window.request, "엔진이 멈췄습니다")
+    window.box.setText("고양이 ")
+    settle(window)
+    assert window.sent == ["고양이"] * 3
+
+
+def test_composing_replaces_a_pasted_capture(window):
+    captures = []
+    window.capture_query.connect(lambda request, source: captures.append(source))
+    picture = QImage(400, 300, QImage.Format.Format_RGB32)
+    picture.fill(QColor("white"))
+    window.box.picture.emit(picture)
+    settle(window)
+    compose(window, "", "ㄱ")
+    assert window.capture is None
+    compose(window, "", "고")
+    settle(window)
+    assert window.sent == ["고"] and len(captures) == 1
+    # 조합하다가 캡처를 붙여 넣으면 글자는 지워지고 캡처만 남는다. 뒤늦은 입력기 신호로 다시 찾지 않는다
+    window.box.picture.emit(picture)
+    compose(window, "", "")
+    settle(window)
+    assert window.capture is not None and window.box.visible_text() == "" and len(captures) == 2 and window.sent == ["고"]

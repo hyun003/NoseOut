@@ -14,6 +14,7 @@ import errno
 import json
 import logging
 import os
+import re
 import sys
 import time
 from dataclasses import asdict, dataclass, field, replace
@@ -53,6 +54,7 @@ VIEWS = {"list": "목록", "grid": "그림 격자"}          # 검색 결과의 
 SMALL_SIZE, LARGE_SIZE = (560, 460), (960, 640)      # 검색 창의 기본 크기: 처음, 미리보기를 열었을 때
 OLD_SIZES = ([820, 540], [1180, 760])                # 창이 둘이던 때의 기본 크기: 사용자가 정한 크기가 아니다
 SETTLE_SECONDS = 0.5      # 창을 띄우거나 놓은 뒤 Windows가 자리를 다듬는 시간
+HOLD_MS = 150             # 새 결과를 기다리며 이전 결과를 그대로 두는 시간
 STATS_MS = 3000           # 분석·등록 중 색인 현황을 다시 세는 간격
 POLL_MS = 1000            # USN 변경 기록을 읽는 간격 (이름 목록, ntfs.py)
 NAME_METHODS = {"auto": "자동 (변경 기록 사용, 권한 요청 없음)", "ntfs": "빠른 NTFS (처음 등록에 관리자 권한)",
@@ -610,16 +612,51 @@ def picture_in(mime) -> QImage | str | None:
     return image if isinstance(image, QImage) and not image.isNull() else None
 
 
+_JAMO = "ㄱ-ㅣ"                       # 홀로 쓴 자음과 모음
+_UNFINISHED = re.compile(f"(?<=[가-힣])[{_JAMO}](?!\\w)|(?<!\\S)[{_JAMO}](?!\\S)")
+
+
+def finished(text: str) -> str:
+    """찾을 말. 아직 글자가 되지 않은 자모 하나("고양ㅇ", "고양이 ㅅ")는 뺀다: 그대로 찾으면 나오던 결과가 사라진다.
+    그것뿐이면("ㄱ") 쓴 그대로 찾는다."""
+    return _UNFINISHED.sub("", text).strip() or text.strip()
+
+
 class QueryBox(QLineEdit):
-    """검색 칸. 그림을 붙여 넣거나 끌어다 놓으면 글자 대신 `picture`로 알린다."""
+    """검색 칸. 그림을 붙여 넣거나 끌어다 놓으면 글자 대신 `picture`로 알린다. 조합 중인 한글은 text()에 없으므로
+    찾을 말은 query()로 읽는다."""
 
     picture = Signal(object)
     erased = Signal()                 # 빈 칸에서 Backspace
+    composed = Signal()               # 조합 중인 글자가 바뀌었다
+
+    def __init__(self):
+        super().__init__()
+        self._composing = ""
+
+    def inputMethodEvent(self, event):  # noqa: N802
+        before = self._composing
+        # 글자가 확정되면 아래에서 textChanged가 바로 나간다: 그때 이미 새 상태여야 확정된 글자를 두 번 세지 않는다
+        self._composing = event.preeditString()
+        super().inputMethodEvent(event)
+        if self._composing != before:
+            self.composed.emit()
+
+    def visible_text(self) -> str:
+        """화면에 보이는 그대로: 조합 중인 글자까지."""
+        at = self.cursorPosition()
+        return self.text()[:at] + self._composing + self.text()[at:]
+
+    def query(self) -> str:
+        """찾을 말. 한글이 아닌 입력기의 조합(병음, 가나)은 전처럼 확정된 뒤에 찾는다."""
+        if re.search("[가-힣]", self._composing):
+            return finished(self.visible_text())
+        return finished(self.text()) if self.text().strip() else ""
 
     def keyPressEvent(self, event):  # noqa: N802
         if event.matches(QKeySequence.StandardKey.Paste) and self.paste_picture():
             return
-        if event.key() == Qt.Key.Key_Backspace and not self.text():
+        if event.key() == Qt.Key.Key_Backspace and not self.visible_text():
             self.erased.emit()
         super().keyPressEvent(event)
 
@@ -755,6 +792,8 @@ class SearchWindow(QWidget):
         self.items: list = []            # self.hits와 같은 순서의 목록 줄 (그룹 머리 줄 제외)
         self.nav: list = []              # ↑↓로 움직이는 줄: 결과 줄과 '더 보기' 줄
         self.text = ""
+        self._asked: str | None = ""     # 마지막으로 찾은 말 (None: 그대로여도 다시 찾는다)
+        self._typing = ""                # 입력이 멎기를 기다리는 말
         self.capture: QImage | str | None = None     # 찾는 캡처. 이것이 있는 동안 검색 칸은 비어 있다
         self.capture_note = ""           # 캡처를 찾는 동안 하는 일, 끝난 뒤에는 찾지 못한 종류의 안내
         self.words: list[str] = []       # 노란색으로 표시할 단어
@@ -886,8 +925,14 @@ class SearchWindow(QWidget):
         self.debounce = QTimer(self)
         self.debounce.setSingleShot(True)
         self.debounce.setInterval(250)
-        self.debounce.timeout.connect(self._send)
+        self.debounce.timeout.connect(self._send_typed)
+        # 새 결과가 금방 오면 이전 결과에서 한 번에 바꾼다: 글자마다 목록이 비었다 차지 않는다
+        self._hold = QTimer(self)
+        self._hold.setSingleShot(True)
+        self._hold.setInterval(HOLD_MS)
+        self._hold.timeout.connect(self._show_waiting)
         self.box.textChanged.connect(self._typed)
+        self.box.composed.connect(self._typed)
         self.box.picture.connect(self.set_capture)
         self.box.erased.connect(self.clear_capture)
         self.chip.clicked.connect(self.clear_capture)
@@ -948,10 +993,21 @@ class SearchWindow(QWidget):
         self.request += 1
         self.superseded.emit(self.request)
 
-    def _typed(self, text: str) -> None:
-        if text and self.capture is not None:       # 글로 찾기 시작했다
-            self._drop_capture()
-        self.debounce.start()
+    def _typed(self, *_args) -> None:
+        if self.capture is not None:
+            if not self.box.visible_text():
+                return
+            self._drop_capture()       # 글로 찾기 시작했다
+        query = self.box.query()
+        if query != self._typing or not self.debounce.isActive():
+            self._typing = query
+            self.debounce.start()
+
+    def _send_typed(self) -> None:
+        """입력이 멎었다. 찾을 말이 그대로면(조합하던 글자가 확정됐을 뿐이면) 다시 찾지 않는다."""
+        if self.capture is None and self.box.query() == self._asked and self.content_state != "error":
+            return
+        self._send()
 
     def set_capture(self, source) -> None:
         """그림을 붙여 넣거나 끌어다 놓았다."""
@@ -973,6 +1029,7 @@ class SearchWindow(QWidget):
 
     def _drop_capture(self) -> None:
         self._next_request()
+        self._asked = None
         self.capture, self.capture_note = None, ""
         self.touched, self.picked = False, None
         self.chip.show_image(QImage())
@@ -1031,10 +1088,12 @@ class SearchWindow(QWidget):
             self.set_capture(source)
 
     def _send(self) -> None:
-        text = self.box.text().strip()
+        text = self.box.query()
         self._next_request()
+        self.debounce.stop()
+        self._hold.stop()
+        self._asked = text if self.capture is None else None
         if self.capture is not None:
-            self.debounce.stop()
             self.names_expanded = False
             self.name_hits, self.content_hits, self.content_error, self.capture_note = [], [], "", ""
             self.text, self.content_state = "", "waiting"
@@ -1059,8 +1118,17 @@ class SearchWindow(QWidget):
                                 else "검색 엔진을 준비하는 중… 준비되면 바로 찾습니다. 이름 일치는 먼저 보여 줍니다.")
             return
         self.content_state = "waiting"
-        self.status.setText("찾는 중…")
+        if self.hits:
+            self._hold.start()
+        else:
+            self.status.setText("찾는 중…")
         self.query.emit(self.request, text)
+
+    def _show_waiting(self) -> None:
+        """내용 결과가 늦는다: 이전 결과를 그만 보이고 먼저 온 이름 결과를 보인다."""
+        self._render(self.text)
+        if not self.name_hits:
+            self.status.setText("찾는 중…")
 
     def engine_is_ready(self, message: str) -> None:
         self.engine_ready = True
@@ -1068,13 +1136,14 @@ class SearchWindow(QWidget):
         if self.capture is not None:       # 캡처 찾기는 이 엔진을 기다리지 않는다
             return
         self.status.setText(message)
-        if self.box.text().strip():
+        if self.box.query():
             self._send()
 
     def show_results(self, request: int, text: str, hits: list) -> None:
         """내용(AI) 결과. 순서·위치(쪽·시점·줄)는 받은 그대로 보인다."""
         if request < self.request:          # 더 최근 검색이 있다
             return
+        self._hold.stop()
         self.shown_request = request
         self.content_hits = list(hits)
         self.content_state = "done" if text else "idle"
@@ -1082,14 +1151,15 @@ class SearchWindow(QWidget):
         self._render(text)
 
     def show_name_results(self, request: int, text: str, hits: list) -> None:
-        if request < self.request or not self.box.text().strip():
+        if request < self.request or not self.box.query():
             return
         self.name_hits = list(hits)
-        self._render(text)
+        if not self._hold.isActive():
+            self._render(text)
 
     def refresh_names(self) -> None:
         """이름 목록이 커밋되면(등록 중·감시 반영) 지금 검색어로 이름만 다시 찾는다. 요청 번호는 그대로라 내용 결과는 남는다."""
-        text = self.box.text().strip()
+        text = self.box.query()
         if text and code_files.query_text(text) is None:
             self.name_query.emit(self.request, text)
 
@@ -1370,6 +1440,7 @@ class SearchWindow(QWidget):
 
     def invalidate_results(self) -> None:
         self._next_request()
+        self._asked = None
         if self.capture is not None:
             self.debounce.start()        # 바뀐 범위로 다시 찾는다
         self.name_hits, self.content_state = [], "idle"
@@ -1429,7 +1500,8 @@ class SearchWindow(QWidget):
         if self.capture is not None:
             return
         if request == -1 or request >= self.request:
-            if self.box.text().strip() and self.content_state in ("waiting", "error"):
+            if self.box.query() and self.content_state in ("waiting", "error"):
+                self._hold.stop()
                 self.content_state, self.content_error = "error", message
                 self._render(self.text)
             self.status.setText(f"이름 일치 {len(self.name_hits)}개 · {message}" if self.name_hits else message)
@@ -2989,7 +3061,7 @@ class App(QObject):
         self._update_jobs()
         self.refresh_stats()
         self._names_changed()
-        if not self.window.box.text().strip() and summary.get("added"):
+        if not self.window.box.query() and summary.get("added"):
             # 덧붙이기만 한다: 엔진 시작 실패·다른 엔진의 색인 같은 안내를 덮어쓰지 않게(최종 점검에서 발견)
             note = f"이름 {summary['files'] + summary['folders']:,}개 등록됨(이름으로 바로 찾기)"
             text = self.window.status.text().split(" · 이름 ")[0]
@@ -3017,7 +3089,7 @@ class App(QObject):
         # 간격을 다시 읽기 시간의 10배 이상으로 두어 막히는 시간이 색인 중 10%를 넘지 않게 한다.
         if self.search.refresh_ms:
             self._refresh_timer.setInterval(max(REFRESH_MS, int(self.search.refresh_ms[-1] * 10)))
-        if not self.window.box.text().strip() and self.window.capture is None:
+        if not self.window.box.query() and self.window.capture is None:
             self.window.status.setText(f"색인 중 · {message}" if self.index_active else message)
 
     def _tray_activated(self, reason) -> None:
