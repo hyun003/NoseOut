@@ -253,3 +253,37 @@ def test_changed_rules_are_followed_while_the_app_runs(tmp_path):
         assert changed(repo / ".gitignore") == {"일기.txt", "사진.txt"}
     assert watch._relevant("modified", str(repo / ".git" / "index")) is None      # 저장소의 다른 파일에는 반응하지 않는다
     watch.shutdown()
+
+
+@needs_git
+def test_rules_of_a_submodule_and_marks_of_a_build_are_followed_while_the_app_runs(tmp_path):
+    """하위 모듈의 info/exclude는 바깥 저장소의 .git 안에 있다. 빌드 표지는 생기거나 없어질 때만 폴더를 다시 살핀다."""
+    library = put(tmp_path / "라이브러리", {"안내.md": "가"})
+    root = put(tmp_path / "작업", {"앱/읽기.md": "나", "앱/만든 것/기록.md": "다"})
+    for folder in (library, root / "앱"):
+        git(folder, "init", "-q")
+    git(library, "add", ".")
+    git(library, "commit", "-qm", "1")
+    git(root / "앱", "submodule", "add", "-q", str(library), "모듈")
+    watch = WatchService([str(root)], [], index=tmp_path / "index.sqlite")
+
+    def after(action: str, path: Path) -> set[str]:
+        target = watch._relevant(action, str(path))
+        assert target is not None and watch.ai_allows(target)
+        indexer.Indexer(store, FakeEmbedder()).sync_paths([root], [target])
+        return {Path(p).name for p in store.files_under(str(root.resolve()))}
+
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        indexer.Indexer(store, FakeEmbedder()).sync([root])
+        rule = put(root / "앱" / ".git" / "modules" / "모듈", {"info/exclude": "새것.md\n"}) / "info" / "exclude"
+        put(root, {"앱/모듈/새것.md": "라"})
+        assert after("modified", rule) == {"안내.md", "읽기.md", "기록.md"}
+        rule.write_text("", encoding="utf-8")
+        assert after("modified", rule) == {"안내.md", "읽기.md", "기록.md", "새것.md"}
+        for mark in crawler.rules.BUILT_MARKERS:
+            path = put(root / "앱" / "만든 것", {mark: ""}) / mark
+            assert after("added", path) == {"안내.md", "읽기.md", "새것.md"}
+            assert watch._relevant("modified", str(path)) != str(path.parent)
+            path.unlink()
+            assert after("removed", path) == {"안내.md", "읽기.md", "기록.md", "새것.md"}
+    watch.shutdown()
