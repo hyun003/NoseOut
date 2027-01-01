@@ -626,8 +626,10 @@ class NameService(QObject):
         self.exclusions: list[str] = []
         self.code_roots: list[str] = []
         self.name_roots: list[str] = []     # 이름만 검색하는 범위(드라이브 전체 등)
+        self.held: list[str] = []           # 뺐지만 아직 되돌릴 수 있는 범위: 지우지도 더 모으지도 않는다
         self._stop = threading.Event()      # 앱 종료
         self._cancel = threading.Event()    # 지금 전체 걷기만 중지 (다음 scan에서 처음부터 다시 맞춘다)
+        self._replaced = False              # 좁아진 범위로 곧 다시 맞춘다: 지금 걷기가 멈춘 것을 알리지 않는다
         self._control = threading.Condition()
         self._pause = False
         self.paused = False
@@ -650,6 +652,14 @@ class NameService(QObject):
         """화면에서 부른다: 지금 걷기를 폴더 경계에서 멈춘다. 이미 등록한 이름은 남는다(커밋 단위)."""
         self._cancel.set()
         self.resume()
+
+    def replace(self) -> None:
+        """화면에서 부른다: 걷는 곳이 범위에서 빠졌다. 지금 걷기를 멈추고, 이어서 오는 scan_with가 새 범위로 맞춘다. 잠시 멈춘 것은 멈춘 채로 둔다."""
+        if self.busy:
+            self._replaced = True
+            self._cancel.set()
+            with self._control:
+                self._control.notify_all()
 
     def _should_stop(self) -> bool:
         """폴더 경계마다 불린다. 일시정지면 여기서 기다린다(걸은 자리를 잃지 않는다). 기다리는 동안 이름 검색은 다른
@@ -690,6 +700,8 @@ class NameService(QObject):
         self.busy = True
         try:
             report = work(self._open())
+            if self._replaced and report.stopped:
+                return
             self.finished.emit({"added": report.added, "changed": report.changed, "removed": report.removed,
                                 "unavailable": list(report.unavailable), "trouble": report.trouble,
                                 "seconds": report.seconds, "stopped": report.stopped, **self._open().counts()})
@@ -707,13 +719,15 @@ class NameService(QObject):
     @Slot(list, list, list, list, object)
     def scan_with(self, roots: list, exclusions: list, code_roots: list, name_roots: list, options: dict) -> None:
         """고른 범위 전체를 맞춘다(처음 등록, 앱 시작, 폴더·제외 목록 변경, '색인 시작', '다시 등록').
-        options: method(auto|ntfs|walk), prompt(이번에 UAC를 띄워도 되는가: 사용자가 누른 등록만), force(저장 상태를 무시하고 다시 등록).
+        options: method(auto|ntfs|walk), prompt(이번에 UAC를 띄워도 되는가: 사용자가 누른 등록만), force(저장 상태를 무시하고 다시 등록),
+        held(뺐지만 아직 되돌릴 수 있는 범위: names.NameIndex.set_scope).
         - walk: 기존처럼 폴더 순회. 검색·코드 폴더를 먼저, 이름 범위(드라이브 등)를 나중에 걷는다.
         - auto·ntfs: USN을 쓸 수 있는 볼륨은 저장한 위치부터 따라잡기만 하고(저장된 목록으로 바로 검색), 처음이거나 기록을 잃은
           볼륨만 다시 등록한다(ntfs + prompt면 MFT, 아니면 폴더 순회). 나머지(네트워크 등)는 폴더 순회. 일시정지·중지할 수 있다."""
         self.roots, self.exclusions = list(roots), list(exclusions)
-        self.code_roots, self.name_roots = list(code_roots), list(name_roots)
+        self.code_roots, self.name_roots, self.held = list(code_roots), list(name_roots), list(options.get("held", ()))
         self.method = options.get("method", self.method)
+        self._replaced = False
         self._cancel.clear()
 
         def work(index: names.NameIndex):
@@ -727,14 +741,14 @@ class NameService(QObject):
 
     def _walk(self, index: names.NameIndex, report, only: list[str] | None) -> None:
         index.scan(self.roots, self.exclusions, should_stop=self._should_stop, progress=self._progress,
-                   code_roots=self.code_roots, name_roots=self.name_roots, only=only, report=report)
+                   code_roots=self.code_roots, name_roots=self.name_roots, only=only, report=report, held=self.held)
 
     def _sync_all(self, index: names.NameIndex, prompt: bool, force: bool):
         started = time.perf_counter()
         report = names.ScanReport()
         self._stage = "checking"
         self.stage.emit("checking")
-        index.set_scope(self.roots, self.exclusions, self.code_roots, self.name_roots)
+        index.set_scope(self.roots, self.exclusions, self.code_roots, self.name_roots, self.held)
         self.dating.emit(not index.counts()["files"] or bool(index.undated()))       # 아래에서 폴더를 걸으며 채우기도 한다
         if self.method == "walk":
             for state in index.volume_states():
@@ -757,7 +771,7 @@ class NameService(QObject):
             if not report.stopped:
                 index.reveal(report, self._should_stop, self._progress)
             statuses = engine.statuses
-        report.trouble = index.db.execute("SELECT COUNT(*) FROM trouble").fetchone()[0]
+        report.trouble = index.counts()["trouble"]
         report.seconds = time.perf_counter() - started
         self._emit_method(index, statuses)
         self._undated = [] if report.stopped else index.undated()
@@ -823,13 +837,13 @@ class NameService(QObject):
             log.exception("USN poll failed")
             return
         if lost and not self._stop.is_set():
-            self.scan_with(self.roots, self.exclusions, self.code_roots, self.name_roots, {"method": self.method})
+            self.scan_with(self.roots, self.exclusions, self.code_roots, self.name_roots, {"method": self.method, "held": self.held})
 
     @Slot(list, list)
     def apply(self, targets: list, rescans: list) -> None:
         """감시가 알려 준 변경만 맞춘다. 범위는 마지막 scan의 것."""
         if self.index is None:
-            self._open().set_scope(self.roots, self.exclusions, self.code_roots, self.name_roots)
+            self._open().set_scope(self.roots, self.exclusions, self.code_roots, self.name_roots, self.held)
         self._run(lambda index: index.apply(list(targets), list(rescans), should_stop=self._stop.is_set))
 
     @Slot(list)

@@ -789,36 +789,49 @@ def result_row(hit, both: bool, words: list[str]) -> Row:
 
 
 class Notice(QWidget):
-    """검색 칸 아래의 알림. 단축키를 쓸 수 없거나 설정 파일을 읽지 못했을 때만 나온다."""
+    """검색 칸 아래의 알림. 단축키를 쓸 수 없거나, 설정 파일을 읽지 못했거나 저장하지 못했을 때만 나온다. 까닭마다 한 줄이고 단추는 자기 줄에 붙는다:
+    저장하지 못했다는 글 옆에 '단축키 바꾸기'가 놓이지 않는다."""
+    KINDS = ("settings", "save", "hotkey")
     pressed = Signal(str)
 
     def __init__(self):
         super().__init__()
         self.setObjectName("notice")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.line = QLabel()
-        self.line.setTextFormat(Qt.TextFormat.PlainText)
-        self.line.setWordWrap(True)
-        self.button, self.where = LineButton("", ""), ""
-        self.button.hide()
-        on_press(self.button, lambda: self.where, self.pressed.emit)
-        layout = QHBoxLayout(self)
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(look.PAD, 7, look.PAD - 4, 7)
-        layout.setSpacing(8)
-        layout.addWidget(self.line, 1)
-        layout.addWidget(self.button, 0, Qt.AlignmentFlag.AlignTop)
+        layout.setSpacing(6)
+        self.rows: dict[str, tuple[QWidget, QLabel, LineButton]] = {}
+        self._where: dict[str, str] = {}
+        for kind in self.KINDS:
+            row, text, go = QWidget(), words(), LineButton("", "")
+            inside = QHBoxLayout(row)
+            inside.setContentsMargins(0, 0, 0, 0)
+            inside.setSpacing(8)
+            inside.addWidget(text, 1)
+            inside.addWidget(go, 0, Qt.AlignmentFlag.AlignTop)
+            on_press(go, partial(self._where.get, kind, ""), self.pressed.emit)
+            row.hide()
+            layout.addWidget(row)
+            self.rows[kind] = row, text, go
+        self.hide()
+
+    def say(self, kind: str, text: str, where: str = "") -> None:
+        """`where`: 그 일을 하러 갈 곳(start.GO). 빈 글이면 단추가 없다."""
+        row, line_, go = self.rows[kind]
+        line_.setText(text)
+        self._where[kind] = where
+        go.setText(start.GO.get(where, ""))
+        go.setVisible(bool(where))
+        row.show()
+        self.show()
+
+    def unsay(self, kind: str) -> None:
+        self.rows[kind][0].hide()
+        self.setVisible(any(not row.isHidden() for row, _, _ in self.rows.values()))
 
     def text(self) -> str:
-        return self.line.text()
-
-    def setText(self, text: str) -> None:  # noqa: N802
-        self.line.setText(text)
-
-    def offer(self, where: str) -> None:
-        """그 일을 하러 갈 곳(start.GO). 빈 글이면 단추를 없앤다."""
-        self.where = where
-        self.button.setText(start.GO.get(where, ""))
-        self.button.setVisible(bool(where))
+        return "\n".join(text.text() for row, text, _ in self.rows.values() if not row.isHidden())
 
 
 class SearchWindow(QWidget):
@@ -910,7 +923,6 @@ class SearchWindow(QWidget):
         self.when = when_line.WhenLine(FootButton("Ctrl+D", "끄기"))      # 날짜와 종류로 알아들은 것
         self.notice = Notice()
         self.notice.pressed.connect(self.go)
-        self.notice.hide()
 
         # 알아들은 날짜와 종류, 종류 필터, 보기. 이 줄은 늘 같은 높이라 목록은 늘 같은 자리에서 시작한다
         self.kind_filter = Choice("파일 종류")
@@ -1937,14 +1949,14 @@ class SearchWindow(QWidget):
 class PathSection(QWidget):
     """폴더(나 파일) 목록 하나: 제목, 한 줄 설명, 목록, 넣고 빼는 단추, 안 된 까닭, 되돌리기.
 
-    뺀 것은 설정 창을 닫을 때까지 되돌릴 수 있다. 그동안 뺀 것의 이름과 읽은 내용은 지우지 않으므로(App._scan_names) 다시 읽지 않는다."""
+    뺀 것은 설정 창을 닫을 때까지 마지막 것부터 하나씩 되돌릴 수 있다. 그동안 뺀 것의 이름과 읽은 내용은 지우지 않으므로(App._scan_names) 다시 읽지
+    않는다."""
 
     changed = Signal(list)
 
     def __init__(self, title: str, note: str, nothing: str, add: QPushButton | None, remove: QPushButton, paths: list[str], what: str = "폴더"):
         """`what`: 목록에 든 것을 부르는 말 (뺐다고 알릴 때)."""
         super().__init__()
-        self.before: list[str] | None = None         # 처음 빼기 전의 목록
         self.what = what
         self.list = PathList(title, nothing)
         self.list.show_paths(paths)
@@ -1982,58 +1994,59 @@ class PathSection(QWidget):
         self._tell()
         self.enable()
 
+    def _has(self, path: str) -> bool:
+        return any(scope.same(path, one) for one in self.paths())
+
     def put(self, path: str) -> bool:
-        self.problem.hide()
+        self.trouble(None)
         self.list.add(path)
         self.changed.emit(self.paths())
         self._tell()
-        return path in self.paths()             # 저장하지 못했으면 App이 목록을 되돌렸다
+        return self._has(path)                 # 저장하지 못했으면 App이 목록을 되돌렸다
 
     def take(self) -> None:
         chosen = self.list.selectedItems()
         if not chosen or self.busy:
             return
-        before, row, first = self.paths(), self.list.row(chosen[0]), self.before is None
-        if first:
-            self.before = before                # 알리기 전에 적어 둔다: 듣는 쪽이 되돌릴 수 있는 것을 묻는다(FoldersDialog.removed)
-        for item in chosen:
-            self.list.takeItem(self.list.row(item))
-        self.problem.hide()
+        self.trouble(None)
+        path, row = chosen[0].text(), self.list.row(chosen[0])
+        self.list.takeItem(row)
+        # 알리기 전에 적어 둔다: 듣는 쪽이 되돌릴 수 있는 것을 묻는다(FoldersDialog.removed). 저장하지 못했으면 App이 목록을 되돌리고, 목록에 다시
+        # 있는 것은 되돌릴 것에서 빠진다(_tell)
+        self.undo.offer(self._removed_text(path), partial(self._bring_back, path, row), self.list, path)
         self.changed.emit(self.paths())
-        if first and self.paths() == before:    # 저장하지 못해 App이 목록을 되돌렸다
-            self.before = None
         self._tell()
         if self.list.count():
             self.list.setCurrentRow(min(row, self.list.count() - 1))
 
+    def _removed_text(self, path: str) -> str:
+        path = path.rstrip("\\/")
+        drive = not os.path.basename(path)
+        name = f"{path.rstrip(':')} 드라이브" if drive else f"{os.path.basename(path)} {self.what}"
+        return f"{name}{'를' if drive or self.what == '폴더' else '을'} 뺐습니다."
+
     def gone(self) -> list[str]:
         """빼서 되돌릴 수 있는 것."""
-        now = {os.path.normcase(path) for path in self.paths()}
-        return [path for path in self.before or [] if os.path.normcase(path) not in now]
+        return [one.what for one in self.undo.done if not self._has(one.what)]
 
     def _tell(self) -> None:
-        gone = self.gone()
-        if not gone:
-            self.undo.drop()
-            return
-        last = gone[-1].rstrip("\\/")
-        drive = not os.path.basename(last)
-        name = f"{last.rstrip(':')} 드라이브" if drive else f"{os.path.basename(last)} {self.what}"
-        self.undo.offer(f"{name} 등 {len(gone):,}개를 뺐습니다." if len(gone) > 1 else
-                        f"{name}{'를' if drive or self.what == '폴더' else '을'} 뺐습니다.", self.bring_back, self.list)
+        self.undo.keep(lambda one: not self._has(one.what))
 
-    def bring_back(self) -> None:
-        gone, now = {os.path.normcase(path) for path in self.gone()}, self.paths()
-        kept = {os.path.normcase(path) for path in now}
-        back = [path for path in self.before or [] if os.path.normcase(path) in gone | kept]
-        known = {os.path.normcase(path) for path in back}
-        self.before = None
-        self.changed.emit(back + [path for path in now if os.path.normcase(path) not in known])
+    def _bring_back(self, path: str, row: int) -> bool:
+        """`path` 하나만 있던 자리에 다시 넣는다. 그 사이에 더하거나 뺀 것은 그대로다."""
+        now = self.paths()
+        self.trouble(None)
+        self.changed.emit([*now[:row], path, *now[row:]])
+        return self._has(path)
+
+    def trouble(self, text: str | None) -> None:
+        """넣거나 빼지 못한 까닭."""
+        self.problem.setText(text or "")
+        self.problem.setVisible(bool(text))
 
     def forget(self) -> None:
-        self.before = None
         self.undo.drop()
-        self.problem.hide()
+        self.trouble(None)
 
 
 class FoldersDialog(QWidget):
@@ -2127,11 +2140,15 @@ class FoldersDialog(QWidget):
         layout.addWidget(self.watch_state)
         self.fold = Fold()
         self.fold.inside.addWidget(self.coding)
-        self.fold.inside.addWidget(SettingRow("코드를 열 편집기", self.editor_box, note=self.editor_note))
+        self.editor_row = SettingRow("코드를 열 편집기", self.editor_box, note=self.editor_note)
+        self.fold.inside.addWidget(self.editor_row)
         self.fold.inside.addWidget(line())
         self.fold.inside.addWidget(self.picked)
         self.fold.inside.addWidget(line())
-        self.fold.inside.addWidget(SettingRow("파일 이름을 모으는 방법", self.method_box, self.walk_check_button, note=self.method_state))
+        self.method_row = SettingRow("파일 이름을 모으는 방법", self.method_box, self.walk_check_button, note=self.method_state)
+        self.fold.inside.addWidget(self.method_row)
+        self.places = {"folders": self.included, "name_folders": self.naming, "exclusions": self.excluded, "code_folders": self.coding,
+                       "extra_files": self.picked, "watch": self.watch_row, "code_editor": self.editor_row, "name_method": self.method_row}
         layout.addWidget(self.fold)
         layout.addStretch(1)
         self._make_working()
@@ -2210,6 +2227,11 @@ class FoldersDialog(QWidget):
         for box in (self.method_box, self.editor_box, self.watch_box):
             box.blockSignals(False)
 
+    def trouble(self, name: str, text: str | None) -> None:
+        """그 설정을 저장하지 못했다. 값은 이미 되돌렸고, 까닭을 그 설정이 있는 자리에 쓴다."""
+        if name in self.places:
+            self.places[name].trouble(text)
+
     def removed(self) -> dict[str, list[str]]:
         """빼서 아직 되돌릴 수 있는 것: 이름을 지우지 않는다."""
         return {"folders": self.included.gone(), "code_folders": self.coding.gone(), "name_folders": self.naming.gone()}
@@ -2249,7 +2271,7 @@ class FoldersDialog(QWidget):
         if problem:
             self.warn_folder(problem)
             return False
-        if os.path.normcase(path) in {os.path.normcase(f) for f in section.paths()}:
+        if any(scope.same(path, one) for one in section.paths()):
             return False
         return section.put(path)
 
@@ -2282,8 +2304,7 @@ class FoldersDialog(QWidget):
 
     def warn_folder(self, problem: str) -> None:
         """고를 수 없는 폴더: 까닭을 그 자리에 쓴다."""
-        self._asked.problem.setText(problem)
-        self._asked.problem.show()
+        self._asked.trouble(problem)
 
     # 빼기
 
@@ -2668,6 +2689,7 @@ class SettingsDialog(QDialog):
         self.base: Path | None = None
         self._loading = False
         self.speech_missing = speech.missing        # App이 자기 것으로 바꾼다
+        self.hotkey_idle = lambda: False            # App이 정한다: 단축키가 지금 등록되어 있지 않은가
         self._failure_rows: list[tuple[str, str]] = []
 
         self.nav = QListWidget()
@@ -2912,7 +2934,7 @@ class SettingsDialog(QDialog):
 
     def opened(self) -> None:
         """창을 새로 연다: 지난번에 안 된 까닭은 지운다."""
-        for row in self.rows.values():
+        for row in (*self.rows.values(), *self.folders.places.values()):
             row.trouble(None)
         self.about_problem.hide()
         self.update_row.opened()
@@ -2934,7 +2956,7 @@ class SettingsDialog(QDialog):
         if self._loading:
             return True
         value = self.values()[name]
-        if value == self.applied_values()[name]:
+        if value == self.applied_values()[name] and not (name == "hotkey" and self.hotkey_idle()):      # 등록되지 않은 단축키는 다시 등록해 본다
             self.rows[name].trouble(None)
             return True
         problem = self.apply({name: value})
@@ -2973,6 +2995,9 @@ class SettingsDialog(QDialog):
     def reset_window(self) -> bool:
         problem = self.apply({})                 # 지금 창의 자리를 먼저 적는다
         before = list(self.current().window_small), list(self.current().window_large)
+        if not problem and self._first_place(*before):
+            self.general_undo.tell("이미 처음 크기입니다.")
+            return False
         problem = problem or self.apply({"window": ([], [])})
         if problem:
             self.general_undo.tell(problem)
@@ -2980,11 +3005,18 @@ class SettingsDialog(QDialog):
         self.general_undo.offer("검색 창을 처음 크기로 바꿨습니다.", lambda: self._put_back({"window": before}), self.reset_window_button)
         return True
 
+    @staticmethod
+    def _first_place(small: list[int], large: list[int]) -> bool:
+        screens = screen_rects()
+        return all(prefs.fit_rect(now, screens, size) == prefs.fit_rect([], screens, size) for now, size in ((small, SMALL_SIZE), (large, LARGE_SIZE)))
+
     def restore_defaults(self) -> bool:
-        """일반과 받아쓰기의 설정만. 폴더, 읽은 내용, 창의 자리는 그대로다."""
+        """위의 항목과 받아쓰기의 설정만. 폴더, 읽은 내용, 창의 자리는 그대로다."""
         before = self.applied_values()
         after = {name: value for name, value in GENERAL_DEFAULTS.items() if before[name] != value
                  and not (name == "update_check" and before[name] == "ask")}        # 아직 묻지 않은 것도 꺼진 것이다
+        if "hotkey" not in after and self.hotkey_idle():
+            self.rows["hotkey"].trouble(self.apply({"hotkey": before["hotkey"]}))   # 값은 같지만 등록되지 않았다: 다시 등록해 본다
         if not after:
             self.general_undo.tell("이미 모두 처음 값입니다.")
             return False
@@ -2997,11 +3029,12 @@ class SettingsDialog(QDialog):
                                 lambda: self._put_back({name: before[name] for name in after}), self.defaults_button)
         return True
 
-    def _put_back(self, values: dict) -> None:
+    def _put_back(self, values: dict) -> bool:
         problem = self.apply(values)
         self.load(self.current())
         if problem:
             self.general_undo.tell(problem)
+        return not problem
 
     def _open_issues(self) -> None:
         """정해진 주소만 연다. 경로, 로그, PC 정보는 붙이지 않는다."""
@@ -3143,6 +3176,7 @@ class App(QObject):
                                           self.window)
         self.preferences.base = base
         self.preferences.speech_missing = lambda: self.speech_missing()
+        self.preferences.hotkey_idle = lambda: self.hotkey_live and not self.hotkey.registered
         self.preferences.load(self.settings)
         self.preferences.refresh_requested = self.refresh_stats
         self.folders.name_folders_changed.connect(self._save_name_folders)
@@ -3380,9 +3414,7 @@ class App(QObject):
         if self.hotkey_live and not self.hotkey.register():
             self._hotkey_notice()
         if settings_notice:
-            shown = [self.window.notice.text()] if self.hotkey_live and not self.hotkey.registered else []
-            self.window.notice.setText("\n".join([settings_notice, *shown]))
-            self.window.notice.show()
+            self.window.notice.say("settings", settings_notice)
             self.folders.log.appendPlainText(settings_notice)
         self.qt.aboutToQuit.connect(self.quit)
         # 색과 글자 크기: 밝고 어두움과 고대비는 Qt가 알려 주고, Windows의 텍스트 크기는 앱으로 돌아올 때 다시 읽는다
@@ -3408,8 +3440,7 @@ class App(QObject):
         self.settings_lost = "locked" if problem.data is None else "damaged"
         if problem.data is None:
             return (f"{head} 원래 파일은 그대로 두었습니다. 다른 프로그램이 쓰는 중일 수 있으니 NoseOut을 끄고 다시 켜 보세요. "
-                    "끄지 않아도 파일이 열린 뒤 설정을 바꾸면 원래 설정을 되살립니다. 그때까지 직접 바꾼 것은 그대로 두고 함께 "
-                    "저장합니다.")
+                    "끄지 않아도 파일이 열린 뒤 설정을 바꾸면 원래 설정을 되살립니다. 그때까지는 설정을 바꿔도 저장하지 않습니다.")
         try:
             kept = prefs.keep_copy(self.settings_path, problem.data)
         except OSError as error:
@@ -3420,9 +3451,9 @@ class App(QObject):
         return (f"{head} 원래 파일은 설정 폴더에 {kept.name} 파일로 보관했습니다. 읽은 내용은 그대로 있으니 폴더를 "
                 "다시 고르면 이어서 쓸 수 있습니다.")
 
-    def _regain_settings(self, **now) -> bool:
-        """켤 때 읽지 못한 설정 파일이 이제 읽히면 그것을 지금 설정으로 삼는다. 읽지 못한 사이 사용자가 바꾼 것(_unsaved, 설정 창에서 손댄
-        입력, 옮긴 창)과 지금 바꾸는 것(`now`)이 저장돼 있던 것보다 우선이고, 바꾸지 않은 것은 저장돼 있던 값이다."""
+    def _regain_settings(self) -> bool:
+        """켤 때 읽지 못한 설정 파일이 이제 읽히면 그것을 지금 설정으로 삼는다. 읽지 못한 사이 일어난 일(_unsaved)과 옮긴 창이 저장돼 있던 것보다
+        우선이고, 나머지는 저장돼 있던 값이다. 지금 바꾸는 것은 부른 쪽이 그 위에 얹는다."""
         if not self.settings_lost or not self.settings_path.exists():
             return False
         try:
@@ -3431,11 +3462,11 @@ class App(QObject):
             self.settings_lost = "locked" if problem.data is None else "damaged"
             return False
         log.info("settings became readable")
-        before, self.settings = self.settings, replace(saved, **{**self._unsaved, **now})
+        before, self.settings = self.settings, replace(saved, **self._unsaved)
         # 부른 쪽이 곧 저장한다. 그것이 안 되면 한 칸씩 저장하는 것들이 저장할 때 자기 것은 함께 쓴다 (_save_updates)
         self.settings_lost, self._unsaved = "", {k: v for k, v in self._unsaved.items() if k in OWN_FIELDS}
-        self.window.notice.offer("")
-        self.window.notice.hide()
+        for kind in Notice.KINDS:
+            self.window.notice.unsay(kind)
         self.window.code_editor = self.settings.code_editor
         if self.window.view_mode.currentData() == before.result_view:
             self.window.set_view(saved.result_view)
@@ -3463,6 +3494,7 @@ class App(QObject):
             self._give_up_damaged()
         settings.save(self.settings_path)
         self.settings_lost, self._unsaved = "", {}
+        self.window.notice.unsay("save")
 
     def _give_up_damaged(self) -> None:
         """덮어써도 되는지 쓰기 직전에 다시 본다. 되살리려고 읽은 뒤에 잠금이 풀렸을 수 있으므로 앞의 판정을 믿지 않는다. 지금 읽은 내용이 깨져
@@ -3519,9 +3551,7 @@ class App(QObject):
         return saved
 
     def _hotkey_notice(self) -> None:
-        self.window.notice.setText(f"{self.hotkey.error} 트레이 아이콘을 눌러 검색 창을 열 수 있습니다.")
-        self.window.notice.offer("hotkey")
-        self.window.notice.show()
+        self.window.notice.say("hotkey", f"{self.hotkey.error} 트레이 아이콘을 눌러 검색 창을 열 수 있습니다.", "hotkey")
 
     def start(self) -> None:
         self.stats_thread.start()
@@ -3572,7 +3602,7 @@ class App(QObject):
     def _new_setup(self) -> SetupDialog:
         setup = SetupDialog(setup_candidates(), os.environ.get("SystemDrive", "C:") + "\\", self.window)
         setup.accepted.connect(self._setup_accepted)
-        setup.rejected.connect(lambda: self._persist())   # 다시 묻지 않는다
+        setup.rejected.connect(lambda: self._persist(lost="다음에 켜면 처음에 폴더를 고르는 창이 다시 나옵니다."))   # 저장하면 다시 묻지 않는다
         return setup
 
     def _setup_accepted(self) -> None:
@@ -3736,10 +3766,13 @@ class App(QObject):
                 self._persist()    # 읽지 못한 사이 바꾼 것을 되살린 설정과 함께 남긴다
         self.name_job = {"state": "checking", "added": 0}
         self._update_jobs()
-        options = {"method": method or self.settings.name_method, "prompt": prompt, "force": force}
-        kept = self.folders.removed()      # 설정에서 뺐지만 아직 되돌릴 수 있는 곳: 이름을 지우지 않는다. 찾을 때는 이미 빠져 있다(name_scope)
-        self.name_scan_with.emit(self.settings.folders + kept["folders"], list(self.settings.exclusions),
-                                 self.settings.code_folders + kept["code_folders"], self.settings.name_folders + kept["name_folders"], options)
+        # 설정에서 뺐지만 아직 되돌릴 수 있는 곳(held): 모아 둔 이름은 지우지 않되 더 모으지도 세지도 않는다. 찾을 때는 이미 빠져 있다(name_scope)
+        options = {"method": method or self.settings.name_method, "prompt": prompt, "force": force, "held": self._held()}
+        self.name_scan_with.emit(list(self.settings.folders), list(self.settings.exclusions), list(self.settings.code_folders),
+                                 list(self.settings.name_folders), options)
+
+    def _held(self) -> list[str]:
+        return [path for paths in self.folders.removed().values() for path in paths]
 
     def _save_name_folders(self, folders: list) -> None:
         self._change_scope(name_folders=list(folders))
@@ -3887,8 +3920,8 @@ class App(QObject):
     # 설정 저장·적용
 
     def _change_settings(self, **values) -> bool:
-        """검색 범위와 이름 목록 방식을 바꾼다. 저장에 성공했을 때만 적용한다: 저장하지 못한 범위로 이름 목록을 맞추면 저장된 설정에는 있는
-        폴더의 이름이 지워진다. 실패하면 화면의 목록도 지금 설정으로 되돌린다."""
+        """폴더, 저절로 읽기, 편집기, 이름 모으는 방법을 바꾼다. 저장에 성공했을 때만 적용한다: 저장하지 못한 범위로 이름 목록을 맞추면 저장된 설정에는
+        있는 폴더의 이름이 지워지고, 저장하지 못한 값은 다음에 켤 때 말없이 돌아간다. 실패하면 화면도 지금 설정으로 되돌리고 그 자리에 까닭을 쓴다."""
         before = self.settings
         if self._regain_settings():      # 화면의 목록은 빈 설정에서 출발했다: 거기에 더한 것만 저장된 목록에 더한다
             for name, value in values.items():
@@ -3897,40 +3930,43 @@ class App(QObject):
                     known = {os.path.normcase(p) for p in saved + getattr(before, name)}
                     values[name] = saved + [p for p in value if os.path.normcase(p) not in known]
         new = replace(self.settings, **values)
-        if self._persist(new, "바꾸려던 폴더는 적용하지 않았습니다. 잠시 뒤 다시 해 보세요."):
+        problem = self._keep(new, "이번 변경은 적용하지 않았습니다. 잠시 뒤 다시 해 보세요.")
+        if problem is None:
             self.settings = new
         self.folders.show_scope(self.settings)
-        return new is self.settings
-
-    def _apply_now(self, **values) -> None:
-        """범위가 아닌 설정: 저장하지 못해도 지금 적용한다. 설정 파일을 아직 읽지 못했으면 기억해 두었다가 되살린 설정에 얹는다."""
-        if not self._regain_settings(**values):
-            self.settings = replace(self.settings, **values)
-            if self.settings_lost:
-                self._unsaved.update(values)
-        self.folders.show_scope(self.settings)
-        self._persist()
+        for name in values:
+            self.folders.trouble(name, problem)
+        if problem is not None and not self.preferences.isVisible():     # 설정 창이 보이면 그 자리에 썼다
+            self.window.notice.say("save", problem)
+        return problem is None
 
     def _change_scope(self, **values) -> bool:
+        before = self.settings
         changed = self._change_settings(**values)
         if changed:
+            lost = any(set(getattr(before, name)) - set(getattr(self.settings, name)) for name in ("folders", "code_folders", "name_folders"))
+            if lost or set(self.settings.exclusions) - set(before.exclusions):
+                self.names.replace()         # 지금 그 폴더의 이름을 모으는 중이면 더 모으지 않는다 (이어서 _scan_names가 맞춘다)
             self._scope_changed()
         return changed
 
-    def _persist(self, settings: Settings | None = None, lost: str = "이번 변경은 지금 적용했습니다. 다음에 설정을 저장할 때 "
-                 "함께 저장하고, 그 전에 NoseOut을 끄면 사라집니다.") -> bool:
-        """설정 파일을 안전하게 바꿔 넣는다. 실패하면 기존 파일은 그대로이고, 화면에 알린다. lost: 실패했을 때 이번 변경이 어떻게 되는지."""
+    def _persist(self, lost: str = "이번 변경은 지금 적용했습니다. 다음에 설정을 저장할 때 함께 저장하고, 그 전에 NoseOut을 끄면 사라집니다.") -> bool:
+        """지금 설정을 저장한다. 실패하면 검색 창에 알린다."""
+        problem = self._keep(self.settings, lost)
+        if problem is not None:
+            self.window.notice.say("save", problem)
+        return problem is None
+
+    def _keep(self, settings: Settings, lost: str) -> str | None:
+        """설정 파일을 안전하게 바꿔 넣는다. 실패하면 기존 파일은 그대로이고 안 된 까닭을 돌려준다. lost: 그때 이번 변경이 어떻게 되는지."""
         try:
-            self._save_settings(settings or self.settings)
-            return True
+            self._save_settings(settings)
+            return None
         except OSError as error:
             log.exception("settings save failed")
-            message = (f"설정 파일을 저장하지 못했습니다({error.strerror or error}). 저장된 설정 파일은 그대로입니다. "
-                       f"{lost}")
-            self.window.notice.setText(message)
-            self.window.notice.show()
+            message = f"설정 파일을 저장하지 못했습니다({error.strerror or error}). 저장된 설정 파일은 그대로입니다. {lost}"
             self.folders.log.appendPlainText(message)
-            return False
+            return message
 
     def apply_preferences(self, values: dict) -> str | None:
         """설정 창에서 바꾼 값. 단축키·시작 항목(외부 상태)을 먼저 바꾸고 설정 파일을 저장한다. 어느 단계든 실패하면 이미 바꾼 외부 상태를
@@ -3941,6 +3977,16 @@ class App(QObject):
         self._regain_settings()
         if set(values) == {"update_check"} and placed is None and not self.settings_lost and self.settings_path.exists():
             return None if self.updates.turn(values["update_check"] == "on") else updates.NOT_SAVED      # 이 칸만 쓴다
+        if self.hotkey_live and not self.hotkey.registered and "hotkey" in values \
+                and prefs.normalize_hotkey(values["hotkey"]) == prefs.normalize_hotkey(self.settings.hotkey):
+            # 충돌로 등록하지 못한 같은 단축키: 그 사이에 비었을 수 있으니 다시 등록해 본다. 바뀐 값이 아니라 저장할 것이 없고, 안 되어도 함께 바꾸는
+            # 다른 설정은 막지 않는다
+            if self.hotkey.change(prefs.normalize_hotkey(values["hotkey"])):
+                self.window.notice.unsay("hotkey")
+            elif set(values) == {"hotkey"}:
+                return f"{self.hotkey.error} 트레이 아이콘을 눌러 검색 창을 열 수 있습니다."
+            if set(values) == {"hotkey"} and placed is None:
+                return None
         self._remember_window()
         new = replace(self.settings, **values)
         new.hotkey = prefs.normalize_hotkey(new.hotkey)
@@ -3956,10 +4002,6 @@ class App(QObject):
                     log.exception("settings rollback step failed")
 
         hotkey_changed = prefs.normalize_hotkey(self.settings.hotkey) != new.hotkey
-        if not hotkey_changed and self.hotkey_live and not self.hotkey.registered and "hotkey" in values:
-            # 시작 때 충돌로 등록하지 못한 같은 단축키: 다른 설정 적용을 막지 않고 다시 시도만 한다
-            if self.hotkey.change(new.hotkey):
-                undo.append(self.hotkey.unregister)
         if hotkey_changed:
             problem = prefs.hotkey_problem(new.hotkey)
             if problem:
@@ -4009,8 +4051,9 @@ class App(QObject):
         self.window.set_view(new.result_view)
         if placed is not None:
             self.window.put_geometry(*map(list, placed))
+        self.window.notice.unsay("settings")
         if self.hotkey.registered:
-            self.window.notice.hide()
+            self.window.notice.unsay("hotkey")
         log.info("settings applied: %s", ", ".join(sorted(values)))
         return None
 
@@ -4054,7 +4097,8 @@ class App(QObject):
                                  "code_folders": list(self.settings.code_folders),
                                  "extra_files": list(self.settings.extra_files),
                                  "exclusions": list(self.settings.exclusions),
-                                 "missed": [path for path in self.missed.values() if self._ai_scope(path)]})
+                                 "missed": [path for path in self.missed.values() if self._ai_scope(path)],
+                                 "named": self._named() if self._held() else None})
 
     def _stats_ready(self, data: dict) -> None:
         self._stats_busy = False
@@ -4218,13 +4262,13 @@ class App(QObject):
         self._change_scope(code_folders=list(folders))
 
     def _save_editor(self, editor: str) -> None:
-        self._apply_now(code_editor=editor or "")
-        self.window.code_editor = self.settings.code_editor
+        if self._change_settings(code_editor=editor or ""):
+            self.window.code_editor = self.settings.code_editor
 
     def _toggle_watch(self, enabled: bool) -> None:
-        self._apply_now(watch=enabled)
-        self.watch.set_enabled(enabled)
-        self._tell_parts()
+        if self._change_settings(watch=enabled):
+            self.watch.set_enabled(enabled)
+            self._tell_parts()
 
     def _watch_state(self, text: str) -> None:
         self.folders.show_watch_state(text)

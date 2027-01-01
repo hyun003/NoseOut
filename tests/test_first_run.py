@@ -696,12 +696,10 @@ def test_a_button_does_what_it_said_when_it_was_pressed(lines, monkeypatch):
     QApplication.processEvents()
     assert set(press(window.jobs.button, lambda: window.jobs.show_doing(start.Doing("읽지 못한 파일이 1개 있습니다", "status")))) == {"pause"}
     # 알림과 빈자리의 단추
-    window.notice.setText("알림")
-    window.notice.offer("hotkey")
-    window.notice.show()
+    window.notice.say("hotkey", "알림", "hotkey")
     window.notice.pressed.connect(got.append)
     QApplication.processEvents()
-    assert set(press(window.notice.button, lambda: window.notice.offer("folders"))) == {"hotkey"}
+    assert set(press(window.notice.rows["hotkey"][2], lambda: window.notice.say("hotkey", "알림", "folders"))) == {"hotkey"}
 
 
 def test_pausing_what_has_just_ended_does_not_hold_the_next_job(home):
@@ -726,7 +724,7 @@ def test_the_query_gets_the_keys_when_a_line_goes_away(lines):
 def scans(one):
     """이름을 모을 범위로 넘긴 것들."""
     seen = []
-    one.name_scan_with.connect(lambda folders, exclusions, code, names, options: seen.append((list(folders), list(code), list(names))))
+    one.name_scan_with.connect(lambda folders, exclusions, code, names, options: seen.append((list(folders), list(code), list(names), options["held"])))
     return seen
 
 
@@ -750,7 +748,7 @@ def test_removing_a_folder_can_be_undone_without_reading_again(home):
     section.list.setCurrentRow(0)
     section.remove_button.click()
     assert one.settings.folders == [str(home.places["사진"])] and section.undo.isVisible() and section.undo.text.text() == "문서 폴더를 뺐습니다."
-    assert seen[-1][0] == [str(home.places["사진"]), docs]          # 찾을 때는 빠지지만 이름은 아직 지우지 않는다
+    assert (seen[-1][0], seen[-1][3]) == ([str(home.places["사진"])], [docs])          # 범위에서는 빠지지만 이름은 아직 지우지 않는다
     assert wait_for(lambda: docs not in one.name_search.roots)
     section.undo.button.click()
     assert one.settings.folders == [docs, str(home.places["사진"])] and not section.undo.isVisible()
@@ -761,7 +759,7 @@ def test_removing_a_folder_can_be_undone_without_reading_again(home):
     section.list.setCurrentRow(0)
     section.remove_button.click()
     one.preferences.close_button.click()
-    assert seen[-1][0] == [str(home.places["사진"])] and not section.undo.isVisible()
+    assert (seen[-1][0], seen[-1][3]) == ([str(home.places["사진"])], []) and not section.undo.isVisible()
 
 
 @pytest.mark.parametrize("part, field", [("coding", "code_folders"), ("naming", "name_folders"), ("excluded", "exclusions"), ("picked", "extra_files")])
@@ -780,9 +778,12 @@ def test_other_lists_are_undone_the_same_way(home, part, field):
     for _ in range(2):
         section.list.setCurrentRow(0)
         section.remove_button.click()
-    assert getattr(one.settings, field) == values[2:] and section.undo.isVisible() and "등 2개를 뺐습니다" in section.undo.text.text()
-    section.undo.button.click()
-    assert getattr(one.settings, field) == section.paths() == values
+    assert getattr(one.settings, field) == values[2:] and section.undo.isVisible()
+    for back in (values[1:], values):                             # 마지막에 뺀 것부터 하나씩
+        assert section.undo.text.text().startswith(Path(back[0]).name)
+        section.undo.button.click()
+        assert getattr(one.settings, field) == section.paths() == back
+    assert not section.undo.isVisible()
     assert app.Settings.read(home.settings) == one.settings
     section.list.setCurrentRow(1)
     QTest.keyClick(section.list, Qt.Key.Key_Delete)                # 키보드로도
@@ -806,14 +807,13 @@ def test_quitting_with_a_removed_folder_does_not_start_to_read_names_again(home)
 
 
 @pytest.mark.parametrize("gone, what, text", [(["D:\\내 사진"], "폴더", "내 사진 폴더를 뺐습니다."), (["C:\\"], "폴더", "C 드라이브를 뺐습니다."),
-                                              (["D:\\a.txt"], "파일", "a.txt 파일을 뺐습니다."), (["D:\\가", "D:\\나"], "폴더", "나 폴더 등 2개를 뺐습니다.")])
+                                              (["D:\\a.txt"], "파일", "a.txt 파일을 뺐습니다.")])
 def test_what_was_removed_is_named(qt, gone, what, text):  # noqa: F811
     section = app.PathSection("목록", "", "없음", None, app.button("빼기"), ["D:\\남는 것", *gone], what)
-    for _ in gone:
-        section.list.setCurrentRow(1)
-        section.take()
-    assert section.paths() == ["D:\\남는 것"] and section.undo.text.text() == text
     section.changed.connect(section.show_paths)          # 앱처럼: 저장하고 목록을 다시 보인다
+    section.list.setCurrentRow(1)
+    section.take()
+    assert section.paths() == ["D:\\남는 것"] and section.undo.text.text() == text
     section.undo.button.click()
     assert section.paths() == ["D:\\남는 것", *gone]
 

@@ -108,11 +108,7 @@ def test_lock_that_ends_right_after_the_last_failed_read(lost, monkeypatch, chan
 
     monkeypatch.setattr(prefs, "read_settings", read)
     act(lost, change)
-    assert failed
-    if change in ("watch", "editor"):               # 두 번 바꿨다: 둘째 때는 이미 읽힌다
-        check_merged(lost, change)
-    else:
-        assert lost.settings_path.read_bytes() == lost.disk
+    assert failed and lost.settings_path.read_bytes() == lost.disk
     settle(lost)
     assert lost.names() == REGISTERED and not copies(lost)
     if change == "save":
@@ -209,20 +205,21 @@ def test_a_choice_brings_the_settings_back(lost):
     assert (dialog.values()["result_view"], dialog.values()["transcribe"]) == ("grid", False)      # 되살린 값이 보인다
 
 
-@pytest.mark.parametrize("stored, chosen", [(True, [False]), (False, [False, True])])
+@pytest.mark.parametrize("stored", [True, False])
 @pytest.mark.parametrize("then", ["add-folder", "theme", "rescan"])
-def test_automatic_updates_switched_while_locked(lost, stored, chosen, then):
+def test_automatic_updates_switched_while_locked(lost, stored, then):
+    """잠긴 동안 바꾼 것은 저장하지 못했으므로 화면과 실제 동작이 함께 돌아가고, 까닭은 그 자리에 나온다. 나중에 저장돼 있던 것을 덮어쓰지 않는다."""
     lost.unlock()
     lost.saved.watch = stored
     lost.saved.save(lost.settings_path)
+    folders = lost.app.folders
     with locked(lost.settings_path):
-        for on in chosen:
-            lost.app.folders.watch_box.setChecked(on)
-        assert lost.app.settings.watch == chosen[-1] and lost.app.settings_lost
-        assert "다음에 설정을 저장할 때" in lost.app.window.notice.text()
+        folders.watch_box.setChecked(False)
+        assert folders.watch_box.isChecked() and lost.app.settings.watch and lost.app.watch.enabled and lost.app.settings_lost
+        assert "저장하지 못했습니다" in folders.watch_row.problem.text() and not folders.watch_row.problem.isHidden()
     act(lost, then)
-    assert lost.app.folders.watch_box.isChecked() == lost.app.settings.watch == lost.app.watch.enabled == chosen[-1]
-    assert app.Settings.read(lost.settings_path).watch == chosen[-1]
+    assert folders.watch_box.isChecked() == lost.app.settings.watch == lost.app.watch.enabled == stored
+    assert app.Settings.read(lost.settings_path).watch == stored
 
 
 @pytest.mark.parametrize("shown", ["small", "large", "hidden"])

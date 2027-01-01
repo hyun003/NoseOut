@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import math
+from dataclasses import dataclass
 from typing import Callable, Iterable
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QAccessible, QAccessibleEvent, QColor, QFontMetrics, QPainter, QPen
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QAccessible, QAccessibleEvent, QColor, QFontMetrics, QPainter, QPen, QTextLayout, QTextOption
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLayout, QLayoutItem, QListWidget, QPushButton, QScrollArea, QSizePolicy,
-                               QVBoxLayout, QWidget)
+                               QTextEdit, QVBoxLayout, QWidget)
 
 from . import look
 
@@ -215,10 +217,112 @@ def line() -> QFrame:
     return out
 
 
-def words(text: str = "", sub: bool = False, name: str = "") -> QLabel:
+class Words(QLabel):
+    """여러 줄로 접히는 글. 낱말 사이에서 접고, 한 줄보다 긴 낱말(공백 없는 폴더 이름, 경로)은 가운데에서 접는다. QLabel은 그런 낱말에 맞춰 스스로
+    넓어져 창에 가로 스크롤을 만든다."""
+
+    LEAST = 120
+
+    def __init__(self, text: str = ""):
+        super().__init__(text)
+        self.setTextFormat(Qt.TextFormat.PlainText)       # 이름에 든 < > 를 서식으로 읽지 않는다
+        self.setWordWrap(True)
+
+    def _room(self, width: int) -> int:
+        edges = self.contentsMargins()
+        return max(1, width - edges.left() - edges.right() - 2 * self.margin())
+
+    def _lines(self, width: int, mode: QTextOption.WrapMode) -> tuple[list[QTextLayout], float, float]:
+        """(문단들, 가장 긴 줄의 폭, 높이)."""
+        option = QTextOption(Qt.AlignmentFlag.AlignLeft)
+        option.setWrapMode(mode)
+        out, widest, y = [], 0.0, 0.0
+        for paragraph in self.text().split("\n"):
+            layout = QTextLayout(paragraph, self.font())
+            layout.setTextOption(option)
+            layout.beginLayout()
+            while (one := layout.createLine()).isValid():
+                one.setLineWidth(width)
+                one.setPosition(QPointF(0, y))
+                y += one.height()
+                widest = max(widest, one.naturalTextWidth())
+            layout.endLayout()
+            out.append(layout)
+        return out, widest, y
+
+    def _too_long(self, width: int) -> bool:
+        """낱말 사이에서만 접으면 `width`를 넘는가."""
+        return bool(self.text()) and self.wordWrap() and self._lines(self._room(width), QTextOption.WrapMode.WordWrap)[1] > self._room(width) + 0.5
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        hint = super().minimumSizeHint()
+        return QSize(min(hint.width(), look.px(self.LEAST)), hint.height()) if self.wordWrap() else hint
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        hint = super().sizeHint()
+        return QSize(hint.width(), self.heightForWidth(hint.width())) if self._too_long(hint.width()) else hint
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        if not self._too_long(width):
+            return super().heightForWidth(width)
+        edges = self.contentsMargins()
+        tall = self._lines(self._room(width), QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)[2]
+        return math.ceil(tall) + edges.top() + edges.bottom() + 2 * self.margin()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        if not self._too_long(self.width()):
+            super().paintEvent(event)
+            return
+        room, painter = self.contentsRect().adjusted(self.margin(), self.margin(), -self.margin(), -self.margin()), QPainter(self)
+        layouts, _, tall = self._lines(room.width(), QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        top = room.y() + (max(0.0, (room.height() - tall) / 2) if self.alignment() & Qt.AlignmentFlag.AlignVCenter else 0.0)
+        for layout in layouts:
+            layout.draw(painter, QPointF(room.x(), top))
+
+
+class Copyable(QTextEdit):
+    """마우스로 골라 복사하는 글. 여러 줄로 접히고(긴 경로는 가운데에서도) 글만큼 높아진다. 접힌 자리에 다른 글자가 들어가지 않아 복사한 경로를 그대로
+    쓸 수 있다."""
+
+    def __init__(self, name: str = ""):
+        super().__init__()
+        self.setReadOnly(True)
+        self.setAcceptRichText(False)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.document().setDocumentMargin(0)
+        self.document().documentLayout().documentSizeChanged.connect(self._fit)
+        if name:
+            self.setAccessibleName(name)
+        self._fit()
+
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        if text != self.toPlainText():           # 고른 자리를 까닭 없이 잃지 않게
+            self.setPlainText(text)
+
+    def _fit(self, *_args) -> None:
+        self.setFixedHeight(max(math.ceil(self.document().size().height()), QFontMetrics(self.font()).height()))
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(look.px(Words.LEAST), self.minimumHeight())
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(look.px(240), self.minimumHeight())
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        event.ignore()                           # 창이 스크롤한다
+
+
+def words(text: str = "", sub: bool = False, name: str = "") -> Words:
     """여러 줄로 접히는 글."""
-    out = QLabel(text)
-    out.setWordWrap(True)
+    out = Words(text)
     if sub:
         out.setObjectName("sub")
     if name:
@@ -267,13 +371,22 @@ class Fold(QWidget):
         self.button.setChecked(True)
 
 
+@dataclass(frozen=True, eq=False)
+class Undo:
+    """되돌릴 수 있는 일 하나."""
+    text: str                                # 무엇을 했는가
+    act: Callable[[], bool]                  # 되돌린다. 못 했으면 False
+    after: QWidget | None = None             # 모두 되돌린 뒤 키보드의 자리가 갈 곳
+    what: object = None                      # 부른 쪽이 알아보는 표
+
+
 class UndoLine(QWidget):
-    """방금 뺀 것을 그 자리에서 되돌린다. 되돌릴 수 있는 것은 마지막으로 뺀 것 하나이고, 설정 창을 닫으면 없어진다."""
+    """방금 한 일을 그 자리에서 되돌린다. 한 일을 쌓아 두고 마지막 것부터 하나씩 되돌리며, 글에는 지금 누르면 돌아올 것이 나온다. 되돌리지 못하면(저장
+    실패) 그대로 남아 다시 누를 수 있다. 설정 창을 닫으면 모두 없어진다."""
 
     def __init__(self):
         super().__init__()
-        self._undo: Callable[[], None] | None = None
-        self._after: QWidget | None = None
+        self.done: list[Undo] = []
         self.text = words()
         self.button = QPushButton("되돌리기")
         self.button.setAutoDefault(False)
@@ -281,35 +394,46 @@ class UndoLine(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.text, 1)
         layout.addWidget(self.button)
-        self.button.clicked.connect(self._clicked)
+        on_press(self.button, lambda: self.done[-1] if self.done else None, self._undo)
         self.hide()
 
-    def offer(self, text: str, undo: Callable[[], None], after: QWidget | None = None) -> None:
-        """`after`: 되돌리고 나서 키보드의 자리가 갈 곳."""
-        self._undo, self._after = undo, after
-        self.text.setText(text)
-        self.button.setAccessibleName(f"되돌리기: {text}")
-        self.button.show()
-        self.show()
+    def offer(self, text: str, act: Callable[[], bool], after: QWidget | None = None, what: object = None) -> None:
+        self.done.append(Undo(text, act, after, what))
+        self._show()
 
     def tell(self, text: str) -> None:
-        """되돌릴 것 없이 알리기만 한다."""
-        self._undo = None
-        self.text.setText(text)
-        self.button.hide()
-        self.show()
+        """알리기만 한다. 되돌릴 것이 남아 있으면 그대로 둔다."""
+        self._show(text)
+
+    def keep(self, wanted: Callable[[Undo], bool]) -> None:
+        """더는 되돌릴 것이 아닌 일(다시 넣은 폴더)을 뺀다."""
+        left = [one for one in self.done if wanted(one)]
+        if left != self.done:
+            self.done = left
+            self._show()
 
     def drop(self) -> None:
-        self._undo = None
-        self.hide()
+        self.done = []
+        self._show()
 
-    def _clicked(self) -> None:
-        undo, after = self._undo, self._after
-        self.drop()
-        if after is not None:
-            after.setFocus()
-        if undo is not None:
-            undo()
+    def _show(self, said: str = "") -> None:
+        last = self.done[-1] if self.done else None
+        text = last.text if last else ""
+        if len(self.done) > 1:
+            text += f" 되돌리기를 누를 때마다 마지막 것부터 하나씩 돌아옵니다({len(self.done):,}번)."
+        self.text.setText("\n".join(part for part in (said, text) if part))
+        self.button.setAccessibleName(f"되돌리기: {last.text}" if last else "")
+        self.button.setVisible(last is not None)
+        self.setVisible(bool(said or last))
+
+    def _undo(self, one: Undo | None) -> None:
+        if one is None or not self.done or self.done[-1] is not one:
+            return                               # 누르는 사이에 다른 것으로 바뀌었다
+        if one.act() is False:
+            return
+        self.keep(lambda other: other is not one)
+        if not self.done and one.after is not None:
+            one.after.setFocus()
 
 
 class GoLine(QWidget):
@@ -321,7 +445,6 @@ class GoLine(QWidget):
     def __init__(self, *buttons: QPushButton):
         super().__init__()
         self.text = words()
-        self.text.setTextFormat(Qt.TextFormat.PlainText)
         layout = self.row = QVBoxLayout(self)
         layout.setContentsMargins(look.PAD, 5, look.PAD - 4, 5)
         layout.addLayout(Flow(self.text, *buttons, lead=230))

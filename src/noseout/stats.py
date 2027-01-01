@@ -76,18 +76,27 @@ def _size(path: Path) -> int:
     return total
 
 
-def _names(path: Path) -> dict:
+def _names(path: Path, scope: tuple[list[str], list[str]] | None = None) -> dict:
+    """`scope`: (폴더, 제외). 뺐지만 아직 되돌릴 수 있는 곳의 이름이 목록에 남아 있을 때만 준다: 그 이름은 세지 않는다."""
     if not path.exists():
         return {"exists": False}
     if not _wal_ready(path):
         return {"exists": True, "busy": True}
     with closing(_connect(path)) as db:
         try:
-            files, folders = db.execute("SELECT COALESCE(SUM(is_dir = 0), 0), COALESCE(SUM(is_dir = 1), 0) "
-                                        "FROM entries").fetchone()
             checked = db.execute("SELECT MAX(checked_at) FROM roots").fetchone()[0]
-            trouble = db.execute("SELECT COUNT(*) FROM trouble").fetchone()[0]
-            kinds = dict(db.execute("SELECT kind, MAX(mtime) FROM entries WHERE is_dir = 0 AND mtime IS NOT NULL GROUP BY kind"))
+            where, params = "", []
+            if scope is None:
+                files, folders = db.execute("SELECT COALESCE(SUM(is_dir = 0), 0), COALESCE(SUM(is_dir = 1), 0) "
+                                            "FROM entries").fetchone()
+                trouble = db.execute("SELECT COUNT(*) FROM trouble").fetchone()[0]
+            else:
+                from . import names
+
+                files, folders, trouble = names.count_inside(db, *scope)
+                clauses, params = names.inside(*scope)
+                where = f" AND {' AND '.join(clauses)}"
+            kinds = dict(db.execute(f"SELECT kind, MAX(mtime) FROM entries e WHERE is_dir = 0 AND mtime IS NOT NULL{where} GROUP BY kind", params))
         except sqlite3.OperationalError as error:
             if "no such table" in str(error):      # 등록 스레드가 막 만드는 중
                 return {"exists": False}
@@ -187,13 +196,13 @@ def _missed(index: Path, paths: list[str]) -> dict:
 
 
 def collect(base: Path, folders: list[str], code_folders: list[str], extra_files: list[str],
-            exclusions: list[str], failures: bool = True, missed: list[str] | None = None) -> dict:
+            exclusions: list[str], failures: bool = True, missed: list[str] | None = None, named: list[str] | None = None) -> dict:
     """설정 폴더(base)의 index.sqlite·code.sqlite·names.sqlite를 읽기만 해서 센다. 읽지 못한 색인은 그 칸에 'error'.
-    `missed`: 부품을 받은 뒤 이어서 분석하는 파일들. 어디까지 됐는지 센다."""
+    `missed`: 부품을 받은 뒤 이어서 분석하는 파일들. 어디까지 됐는지 센다. `named`: 이름 목록에 지금 범위 밖의 것이 남아 있을 때의 이름 범위."""
     started = time.perf_counter()
     base = Path(base)
     out: dict = {}
-    for key, work in (("names", lambda: _names(base / "names.sqlite")),
+    for key, work in (("names", lambda: _names(base / "names.sqlite", None if named is None else (list(named), list(exclusions)))),
                       ("ai", lambda: _ai(base / "index.sqlite", list(folders), list(exclusions), list(extra_files),
                                          failures)),
                       ("code", lambda: _ai(base / "code.sqlite", list(code_folders), list(exclusions), [], False)),
