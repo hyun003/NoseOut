@@ -59,7 +59,7 @@ _TICK = 0.2      # 중지와 진행을 확인하는 간격
 DEMUXERS = {"mp3": "mp3", "aac": "aac", "flac": "flac", "ogg": "ogg", "oga": "ogg", "opus": "ogg", "amr": "amr",
             "mpg": "mpeg", "mpeg": "mpeg"}
 
-NEEDED = "audio and video need it"      # 도구가 없어 읽지 못한 까닭에 든다
+NEEDED = "audio and video need it"      # 도구가 없어 읽지 못한 까닭에 든다: 생기면 그 파일들을 다시 읽는다(Indexer._tools_came)
 
 
 @dataclass
@@ -99,6 +99,11 @@ def _takes_open_files(tool: str) -> bool:
         if b"fd" in done.stdout.split():
             _recent_tools.add(tool)
     return tool in _recent_tools
+
+
+def ready() -> bool:
+    """영상과 녹음을 색인할 도구가 있는가."""
+    return all(path and _takes_open_files(path) for path in map(find, ("ffmpeg", "ffprobe")))
 
 
 def _own_job() -> _ServerJob | None:

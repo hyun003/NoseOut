@@ -4,12 +4,13 @@ import os
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
 import requests
 
-from noseout import indexer, media, reading, services
+from noseout import indexer, media, reading, retries, services
 from noseout.extractors import name_of
 from noseout.indexer import DOC_STEP, ENGINE_DOUBT, EngineUnstable, Indexer
 from noseout.store import IndexStore
@@ -84,7 +85,7 @@ def test_file_that_kills_the_engine_fails_alone(tmp_path):
     report, found = index(tmp_path, root, lab)
     assert found == {"a.txt": "failed", "b.txt": "done", "c.txt": "done"}
     assert failed_reason(report, "a.txt") == "failed: the engine stopped while reading this file, twice"
-    assert len(lab.engines) == 4                      # 처음에 두 번, 다른 파일을 읽은 뒤 맨 끝에서 한 번 더 끊긴다
+    assert len(lab.engines) == 3                      # 제 차례에 한 번, 다른 파일을 읽은 뒤 맨 끝에서 한 번 더 끊긴다
     assert not list(tmp_path.glob("noseout-check-*"))
 
 
@@ -126,7 +127,7 @@ def test_many_bad_files_do_not_keep_the_others_from_being_read(tmp_path):
     bad = {f"bad{n}.txt": "KILL " + LONG * 5 for n in range(ENGINE_DOUBT + 2)}
     root = folder_with(tmp_path, {"a.txt": "short but real words here", **bad, "z.txt": LONG * 9})
     launches = []
-    for _ in range(6):
+    for _ in range(7):
         lab = Lab(lambda part, content: "KILL" in content)
         found = run_out(tmp_path, root, lab)
         launches.append(len(lab.engines))
@@ -176,7 +177,7 @@ def test_engine_that_only_handles_ordinary_input(tmp_path):
         with pytest.raises(EngineUnstable):
             Indexer(store, lab).sync([root])
         assert set(states(store).values()) == {"pending"}
-    assert len(lab.engines) == 1 + 2 * ENGINE_DOUBT
+    assert len(lab.engines) == ENGINE_DOUBT
     assert set(index(tmp_path, root, Lab())[1].values()) == {"done"}
 
 
@@ -214,8 +215,7 @@ def test_quitting_does_not_launch_the_engine_again(tmp_path):
     lab = Lab()
     lab.kills = lambda part, content: stop.append(True) or True
     with IndexStore(tmp_path / "index.sqlite") as store:
-        with pytest.raises(requests.ConnectionError):
-            Indexer(store, lab).sync([root], should_stop=lambda: bool(stop))
+        assert Indexer(store, lab).sync([root], should_stop=lambda: bool(stop)).stopped
         assert set(states(store).values()) == {"pending"} and len(lab.engines) == 1
 
 
@@ -290,7 +290,7 @@ def test_lone_culprit_does_not_come_back_every_time(tmp_path, monkeypatch):
 @pytest.mark.parametrize("outages", [1, 2, 3, 5])
 @pytest.mark.parametrize("bad", [(0, 1, 2), (3, 4, 5), (0, 1, 2, 3, 4)])
 def test_good_files_get_their_turn_while_others_keep_killing_the_engine(tmp_path, monkeypatch, outages, bad):
-    """모든 파일에서 엔진이 끊기다가 일부만 정상으로 돌아온다. 먼저 읽히는 쪽이 계속 끊어도, 색인을 되풀이하면 정상인 파일까지 차례가 온다.
+    """모든 파일에서 엔진이 끊기다가 일부만 정상으로 돌아온다. 먼저 읽히는 쪽이 계속 끊어도, 두 번째 색인까지는 정상인 파일의 차례가 온다.
     장애가 세 번 이상이면 정상인 파일도 세 번 끊긴 뒤라 하루를 쉬고 나서 읽는다."""
     root = folder_with(tmp_path, {f"{n}.txt": ("KILL " if n in bad else "GOOD ") + LONG for n in range(6)})
     for _ in range(outages):
@@ -299,12 +299,13 @@ def test_good_files_get_their_turn_while_others_keep_killing_the_engine(tmp_path
         real = indexer.time.time
         monkeypatch.setattr(indexer.time, "time", lambda: real() + indexer.DOUBT_REST)
     launches = []
-    for _ in range(4):                                # 색인기와 색인 파일을 매번 새로 연다(앱을 다시 켠 것과 같다)
+    for run in range(6):                              # 색인기와 색인 파일을 매번 새로 연다(앱을 다시 켠 것과 같다)
         lab = Lab(lambda part, content: "KILL" in content)
         found = run_out(tmp_path, root, lab)
         launches.append(len(lab.engines))
+        assert not run or {found[f"{n}.txt"] for n in range(6) if n not in bad} == {"done"}
     assert found == {f"{n}.txt": "failed" if n in bad else "done" for n in range(6)}
-    assert launches[-1] == 0 and sum(launches) <= 3 * len(bad) + len(launches)
+    assert launches[-1] == 0 and max(launches) <= ENGINE_DOUBT + 1 and sum(launches) <= 4 * len(bad) + len(launches)
 
 
 def test_file_blamed_early_is_read_once_more_when_the_engine_works(tmp_path):
@@ -317,7 +318,7 @@ def test_file_blamed_early_is_read_once_more_when_the_engine_works(tmp_path):
 
 @pytest.mark.parametrize("lost", [1, 2, 3])
 def test_brief_losses_while_reading_a_good_file(tmp_path, lost):
-    """정상 파일을 읽을 때 몇 번 끊겼지만 엔진은 곧 돌아온다. 두 번까지는 그 색인에서, 그보다 많으면 다음 색인에서 읽어 낸다."""
+    """정상 파일을 읽을 때 몇 번 끊겼지만 엔진은 곧 돌아온다. 한 번은 그 색인에서, 그보다 많으면 그 뒤 색인에서 읽어 낸다."""
     root = folder_with(tmp_path, {"a.txt": LONG, "b.txt": "OTHER words here " * 60})
     left = [lost]
 
@@ -327,8 +328,8 @@ def test_brief_losses_while_reading_a_good_file(tmp_path, lost):
         left[0] -= 1
         return True
 
-    assert index(tmp_path, root, Lab(kills))[1] == {"a.txt": "done" if lost < 3 else "failed", "b.txt": "done"}
-    assert index(tmp_path, root, Lab(kills))[1] == {"a.txt": "done", "b.txt": "done"}
+    for run in (1, 2, 3):
+        assert index(tmp_path, root, Lab(kills))[1] == {"a.txt": "done" if run >= lost else "failed", "b.txt": "done"}
 
 
 def test_culprit_that_was_read_before_keeps_its_old_content(tmp_path):
@@ -435,15 +436,33 @@ def die_while_reading(tmp_path, root, name):
     assert subprocess.run([sys.executable, "-c", textwrap.dedent(code)], timeout=60).returncode == 9
 
 
-def test_file_that_ended_the_app_is_skipped_next_time(tmp_path):
+def test_file_that_keeps_ending_the_app_is_read_once_a_month(tmp_path, monkeypatch):
+    """읽을 때마다 앱이 죽는 파일: 다음 색인은 나머지를 다 읽은 뒤 맨 끝에 한 번 더 읽는다. 또 죽으면 한 달을 쉰다."""
     root = folder_with(tmp_path, {"a.txt": "short", "b.txt": LONG * 5, "c.txt": LONG * 9})
-    die_while_reading(tmp_path, root, "a.txt")
     note = reading.location(tmp_path / "index.sqlite")
+    die_while_reading(tmp_path, root, "a.txt")
     assert note.exists()
+    die_while_reading(tmp_path, root, "a.txt")
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        assert states(store) == {"a.txt": "pending", "b.txt": "done", "c.txt": "done"}
     lab = Lab(lambda part, content: pytest.fail("다시 읽으면 안 된다") if "short" in content else False)
     report, found = index(tmp_path, root, lab)
     assert found == {"a.txt": "failed", "b.txt": "done", "c.txt": "done"} and not note.exists()
     assert failed_reason(report, "a.txt") == "failed: the app closed while reading this file"
+    real = time.time
+    for days, state in ((29, "failed"), (31, "done")):
+        monkeypatch.setattr(time, "time", lambda: real() + days * 24 * 3600)
+        assert index(tmp_path, root, Lab())[1]["a.txt"] == state
+
+
+def test_file_read_when_the_app_was_closed_by_force_is_read_next_time(tmp_path):
+    """멀쩡한 파일을 읽던 순간에 앱이 꺼졌을 뿐이다: 다음 색인이 나머지를 읽은 뒤에 읽는다."""
+    root, order = folder_with(tmp_path, {"a.txt": "short", "b.txt": LONG * 5}), []
+    die_while_reading(tmp_path, root, "a.txt")
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, FakeEmbedder()).sync([root], progress=lambda d, t, path, r: order.append(Path(path).name))
+        assert order == ["b.txt", "a.txt"] and set(states(store).values()) == {"done"}
+        assert store.db.execute("SELECT info FROM files WHERE path LIKE '%a.txt'").fetchone()[0] == '{"chunks": "1", "chars": "5"}'
 
 
 def test_file_that_ended_the_app_is_read_again_after_it_changes(tmp_path):
@@ -453,21 +472,18 @@ def test_file_that_ended_the_app_is_read_again_after_it_changes(tmp_path):
     assert index(tmp_path, root, Lab())[1] == {"a.txt": "done", "b.txt": "done"}
 
 
-def test_power_cut_gives_the_file_one_more_try_at_the_end(tmp_path, monkeypatch):
-    root = folder_with(tmp_path, {"a.txt": "short", "b.txt": LONG * 5})
-    die_while_reading(tmp_path, root, "a.txt")
-    note = reading.location(tmp_path / "index.sqlite")
-    left = note.read_text(encoding="utf-8")
-    monkeypatch.setattr(reading, "_started_at", lambda: 1e6)               # 그 뒤 Windows가 다시 켜졌다
-    order = []
+def test_index_of_a_version_that_gave_up_on_such_files(tmp_path):
+    """이전 버전은 앱이 죽은 파일을 영영 실패로 두거나(실패) 정전이면 한 번 미뤘다(suspect). 둘 다 지금 규칙으로 잇는다."""
+    root = folder_with(tmp_path, {"a.txt": "short", "b.txt": "brief"})
     with IndexStore(tmp_path / "index.sqlite") as store:
-        stop = lambda: len(order) == 1                                     # noqa: E731
-        Indexer(store, FakeEmbedder()).sync([root], should_stop=stop,
-                                            progress=lambda d, t, path, r: order.append(Path(path).name))
-        assert order == ["b.txt"] and states(store) == {"a.txt": "pending", "b.txt": "done"}
-        note.write_text(left, encoding="utf-8")                            # 다시 읽다가 또 죽었다
         Indexer(store, FakeEmbedder()).sync([root])
-        assert states(store)["a.txt"] == "failed"
+        for name, state, detail, info in (("a.txt", "failed", retries.APP_CLOSED, None), ("b.txt", "pending", None, {"tries": 1, "suspect": "app"})):
+            file = store.file_at(str(root / name))[1][0]
+            store.clear_content(file)
+            store.finish(file, state, detail, info)
+        store.commit()
+        Indexer(store, FakeEmbedder()).sync([root])
+        assert set(states(store).values()) == {"done"}
 
 
 def test_note_is_gone_after_reading_and_when_quitting(tmp_path):
@@ -481,7 +497,7 @@ def test_note_is_gone_after_reading_and_when_quitting(tmp_path):
     note.hold()                                       # 정상 종료를 시작했다: 여기서 끊겨도 파일 탓이 아니다
     assert not file.exists()
     note.unfinished()                                 # 끝내 돌아오지 않았다
-    assert reading.take(tmp_path / "index.sqlite") == {"path": "x", "size": 1, "mtime": 2.0, "restarted": False}
+    assert reading.take(tmp_path / "index.sqlite") == {"path": "x", "size": 1, "mtime": 2.0}
     note.end()
     file.write_text('{"path": "x", "si', encoding="utf-8")                 # 반쯤 적힌 쪽지
     assert reading.take(tmp_path / "index.sqlite") is None and not file.exists()
