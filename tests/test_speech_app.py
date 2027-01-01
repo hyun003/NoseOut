@@ -84,6 +84,7 @@ class Home:
 
 @pytest.fixture
 def home(lab, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(app, "usable_ffmpeg", lambda: True)          # 없으면 부품을 묻는 줄이 먼저 나와 받아쓰기의 안내를 가린다
     made = Home(QApplication.instance() or QApplication([]), lab, tmp_path, monkeypatch)
     yield made
     if made.voices.hold:
@@ -308,7 +309,7 @@ def test_a_broken_engine_is_reported_once(home):
     application = home.start()
     assert wait_for(lambda: application.speech_job["state"] == "failed")
     launched = len(home.voices.launched)
-    assert application.window.jobs.text.text() == "말한 내용을 받아쓰지 못했습니다" and application.window.jobs.button.text() == "까닭 보기"
+    assert wait_for(lambda: application.window.jobs.text.text() == "말한 내용을 받아쓰지 못했습니다") and application.window.jobs.button.text() == "까닭 보기"
     assert wait_for(lambda: "받아쓰기 엔진이 멈췄습니다" in _stats(application))
     assert not wait_for(lambda: len(home.voices.launched) > launched, 0.5)
     home.voices.dead = False
@@ -342,7 +343,7 @@ def test_an_unusable_ffmpeg_is_not_the_fault_of_the_recordings(home, monkeypatch
     monkeypatch.setattr(media, "probe", lambda *a: (_ for _ in ()).throw(ExtractError(f"ffprobe {parts.NO_TOOL}")))
     application = home.start()
     assert wait_for(lambda: application.speech_job["state"] == "failed")
-    assert application.window.jobs.text.text() == "말한 내용을 받아쓰지 못했습니다" and wait_for(lambda: "다시 받아야 합니다" in _stats(application)) and not home.ask("SELECT * FROM transcripts")
+    assert wait_for(lambda: application.window.jobs.text.text() == "말한 내용을 받아쓰지 못했습니다") and wait_for(lambda: "다시 받아야 합니다" in _stats(application)) and not home.ask("SELECT * FROM transcripts")
     monkeypatch.setattr(media, "probe", real)
     application._part_ready("media")
     assert wait_for(lambda: home.done() == [(1,)])
