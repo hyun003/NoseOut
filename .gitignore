@@ -12,6 +12,7 @@ test_data/
 *.sqlite-shm
 test_data_holdout/
 test_data_korean/
+test_data_when/
 
 # 개인용 빌드와 공개 준비 산출물
 build/
