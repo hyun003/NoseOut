@@ -139,6 +139,25 @@ def test_source_snapshot_leaves_out_internal_documents():
     assert [p.name for p in public_docs if link.search(p.read_text(encoding="utf-8"))] == []
 
 
+def test_source_snapshot_can_be_made_from_what_is_committed():
+    """시험이 지어낸 경로 하나 때문에 배포할 때가 되어서야 소스 묶음을 못 만드는 일이 없게 한다. 진짜 이름이 든 경로는 여기서 걸린다."""
+    import subprocess
+
+    export = load("export_source")
+    drive = "C:"                                          # 이어 적으면 이 파일이 걸린다
+    assert export.looks_private(rf"열지 못함: {drive}\Users\kim2\a.txt".encode()) and export.looks_private(b"ghp_" + b"a" * 36)
+    assert not export.looks_private("C:\\Users\\홍길동\\a.txt C:/Users/me/a.txt".encode())
+    try:
+        names = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode("utf-8").split("\0")
+    except (OSError, subprocess.CalledProcessError):      # Git 기록 없이 소스만 받은 폴더
+        names = [path.relative_to(ROOT).as_posix() for root in export.ALLOWED_ROOTS for path in (ROOT / root).rglob("*")
+                 if path.suffix in (".py", ".md", ".iss", ".json", ".txt")]
+    files = [name for name in names if name and name not in export.INTERNAL_FILES
+             and (name.split("/")[0] in export.ALLOWED_ROOTS or name in export.ALLOWED_FILES) and (ROOT / name).is_file()]
+    assert len(files) > 100
+    assert [name for name in files if export.looks_private((ROOT / name).read_bytes())] == []
+
+
 def test_source_archive_has_every_listed_source_and_ours(tmp_path, monkeypatch):
     """나눠 줄 때 함께 둘 대응 소스 ZIP. 목록의 소스는 크기와 해시가 맞는 것만 담는다."""
     import hashlib

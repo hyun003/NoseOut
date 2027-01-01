@@ -29,8 +29,14 @@ EXCLUDED_TTS = {f"tests/fixtures/{name}.wav" for name in
 BLOCKED_SUFFIXES = {".exe", ".dll", ".gguf", ".sqlite", ".log", ".zip", ".pyc"}
 CREDENTIAL = re.compile(rb"(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{35,}|"
                         rb"sk-[A-Za-z0-9_-]{25,}|AKIA[A-Z0-9]{16})")
-PERSONAL_PATH = re.compile(rb"(?i)[A-Z]:[\\/]+Users[\\/]+(?!Public|Default|me[\\/]|"
-                           rb"test[\\/]|fixture[\\/])[^\\/\s\"<>]+")
+# 시험이 지어낸 사용자 이름
+MADE_UP = ("me", "test", "fixture", "a", "hong", "홍길동", "사용자", "사용자 이름")
+PERSONAL_PATH = re.compile((r"(?i)[A-Z]:[\\/]+Users[\\/]+(?!Public|Default|(?:" + "|".join(MADE_UP)
+                            + r")(?:[\\/'\"]|$))[^\\/\s\"<>]+").encode())
+
+
+def looks_private(data: bytes) -> bool:
+    return b"\0" not in data and bool(CREDENTIAL.search(data) or PERSONAL_PATH.search(data))
 
 
 def main() -> int:
@@ -71,7 +77,7 @@ def main() -> int:
             raise SystemExit(f"공개 대상에 부적합한 파일을 발견했습니다: {name}")
         if rel.suffix.lower() == ".wav" and name != "tests/reference/speech.wav":
             raise SystemExit(f"출처를 확인하지 않은 음성 파일입니다: {name}")
-        if b"\0" not in data and (CREDENTIAL.search(data) or PERSONAL_PATH.search(data)):
+        if looks_private(data):
             raise SystemExit(f"개인 경로나 비밀정보 후보입니다. 확인하세요: {name}")
         included[name] = data
     required = {"LICENSE", "licenses/DigUp-MIT.txt", "THIRD_PARTY_NOTICES.md", "README.md"}
