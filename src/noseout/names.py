@@ -862,7 +862,8 @@ class NameIndex:
         self._commit(force=True)
 
     def _root_usable(self, root: str, report: ScanReport) -> bool:
-        problem = "missing" if places.key(root) in self._away else rules.name_root_problem(root)
+        away = places.key(root) in self._away
+        problem = "missing" if away else rules.name_root_problem(root)
         if problem is None and self._other_disk(root):
             problem = OTHER_DISK
             if root not in report.swapped:
@@ -871,7 +872,8 @@ class NameIndex:
             self._reached(root)
             self._lost.discard(os.path.normcase(root))
             return True
-        self._lost.add(os.path.normcase(root))
+        if not away:                       # 주소가 안 풀리는 드라이브는 적어 둔 곳이 열려도 돌아온 것이 아니다. _away가 따로 센다
+            self._lost.add(os.path.normcase(root))
         # 고른 폴더가 사라졌거나(외장 드라이브 등) 열리지 않는다: 지우지 않고 결과에 "접근 불가"로 표시한다
         self._set_root(root, "unavailable", problem)
         if root not in report.unavailable:

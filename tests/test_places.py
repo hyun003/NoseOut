@@ -162,6 +162,24 @@ def test_unplugged_drive_keeps_contents_and_names(drive):
     assert traces(drive.data, [word for words in drive.rare.values() for word in words]) == {}
 
 
+def test_looking_again_at_an_unresolved_drive_does_not_walk_every_time(drive):
+    """주소는 풀리지 않는데 적어 둔 곳은 열린다. 달라진 것이 없으면 모든 폴더를 10분마다 다시 걷지 않는다."""
+    service, done = services.NameService(drive.data / "names.sqlite"), []
+    service.finished.connect(done.append)
+    scope = ([drive.chosen, drive.local], [], [], [], {"method": "walk"})
+    service.scan_with(*scope)
+    drive.disconnect()
+    service.scan_with(*scope)
+    assert done[-1]["unavailable"] == [str(drive.servers[0] / "docs")] and os.path.isdir(done[-1]["unavailable"][0])
+    for _ in range(2):
+        service._look_again()
+    assert len(done) == 2 and service.index.unsure
+    drive.connect()
+    service._look_again()
+    assert len(done) == 3 and done[-1]["unavailable"] == [] and not service.index.unsure
+    service.shutdown()
+
+
 def test_excluding_while_unplugged_erases_by_the_remembered_place(drive):
     drive.service().run([drive.chosen])
     drive.names()
