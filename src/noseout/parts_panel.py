@@ -46,6 +46,12 @@ def usable_ffmpeg() -> bool:
     return bool(media.find("ffmpeg") and media.find("ffprobe"))
 
 
+def chosen_ffmpeg() -> str:
+    """환경 변수로 정한 FFmpeg를 쓰고 있으면 그 변수의 이름. 받은 것이 있어도 그것을 먼저 쓴다(media.find)."""
+    own = media.chosen()
+    return own[0] if own and any((own[1] / f"{tool}.exe").exists() for tool in ("ffmpeg", "ffprobe")) else ""
+
+
 class Receiver(QObject):
     """받기와 확인을 하는 스레드의 일꾼. cancel과 close는 화면 스레드에서 바로 부른다."""
 
@@ -383,13 +389,18 @@ class PartsPanel(QScrollArea):
             return
         chosen = [parts.PARTS[name] for name in BUNDLES[key].parts]
         states = [parts.state(part, self.root) for part in chosen]
+        own = chosen_ffmpeg() if key == "media" else ""
         if all(state == parts.READY for state in states):
-            if key == "media" or usable_ffmpeg():
+            if own:
+                card.show_state("받음", f"환경 변수 {own}으로 정한 FFmpeg를 먼저 쓰고 있습니다. 받은 것을 쓰려면 그 환경 변수를 지우고 "
+                                "NoseOut을 다시 켜세요.")
+            elif key == "media" or usable_ffmpeg():
                 card.show_state("사용 중", self.after.get(key, ""))
             else:
                 card.show_state("받음", "'영상·녹음 분석'도 받아야 시작합니다.")
         elif key == "media" and usable_ffmpeg():
-            card.show_state("사용 중", note or "이 PC에 따로 있는 FFmpeg를 쓰고 있습니다. 받으면 받은 것을 씁니다.", "받기")
+            card.show_state("사용 중", note or (f"환경 변수 {own}으로 정한 FFmpeg를 쓰고 있습니다. 받아도 그것을 먼저 씁니다." if own else
+                                            "이 PC에 따로 있는 FFmpeg를 쓰고 있습니다. 받으면 받은 것을 씁니다."), "받기")
         elif (received := sum(parts.part_received(p, self.root) for p, s in zip(chosen, states) if s != parts.READY)):
             share = int(100 * received / sum(p.size for p, s in zip(chosen, states) if s != parts.READY))
             card.show_state(f"받다가 멈춤 {share}%", note, "이어서 받기", cancel=True, percent=share)

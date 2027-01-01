@@ -61,10 +61,15 @@ class Piece:
     end: float
 
 
-def find(tool: str) -> str | None:
+def chosen() -> tuple[str, Path] | None:
+    """사용자가 환경 변수로 정한 FFmpeg 폴더 (변수 이름, 폴더). 다른 것보다 먼저 쓴다."""
     # 옛 이름 DIGUPWIN_FFMPEG도 받는다(2026-10-15 NoseOut 이름 통일 전 설정 호환)
-    chosen = os.environ.get("NOSEOUT_FFMPEG") or os.environ.get("DIGUPWIN_FFMPEG")
-    folders = [Path(chosen)] if chosen else []
+    return next(((name, Path(os.environ[name])) for name in ("NOSEOUT_FFMPEG", "DIGUPWIN_FFMPEG") if os.environ.get(name)), None)
+
+
+def find(tool: str) -> str | None:
+    own = chosen()
+    folders = [own[1]] if own else []
     received = parts.PARTS["ffmpeg"].home(ROOT) / "bin"
     folders += [received, *sorted(f for f in (ROOT / "vendor" / "ffmpeg").glob("*/bin") if f != received)]
     for folder in folders:

@@ -166,6 +166,21 @@ def test_ffmpeg_from_elsewhere_counts_as_in_use(panel, shop, monkeypatch):
     assert wait_for(lambda: panel.arrived == ["speech"])
 
 
+@pytest.mark.parametrize("name", ["NOSEOUT_FFMPEG", "DIGUPWIN_FFMPEG"])
+def test_ffmpeg_chosen_by_the_user_stays_in_use(panel, shop, tmp_path, monkeypatch, name):
+    """환경 변수로 정한 것은 받은 것보다 먼저 쓴다. 안내도 그렇게 한다."""
+    for tool in ("ffmpeg", "ffprobe"):
+        (tmp_path / f"{tool}.exe").write_bytes(b"x")
+    monkeypatch.setenv(name, str(tmp_path))
+    panel.refresh()
+    assert words(panel, "media") == ("사용 중", f"환경 변수 {name}으로 정한 FFmpeg를 쓰고 있습니다. 받아도 그것을 먼저 씁니다.", ["받기"])
+    panel.start("media")
+    assert wait_for(lambda: panel.arrived == ["media"])
+    assert media.find("ffmpeg") == media.ready("ffmpeg") == str(tmp_path / "ffmpeg.exe")
+    assert words(panel, "media") == ("받음", f"환경 변수 {name}으로 정한 FFmpeg를 먼저 쓰고 있습니다. 받은 것을 쓰려면 그 환경 변수를 "
+                                     "지우고 NoseOut을 다시 켜세요.", [])
+
+
 def test_licenses_open_from_what_was_received_or_the_web_page(panel, shop):
     opened = []
     panel.open_page, panel.open_file, panel.open_folder = opened.append, opened.append, opened.append
