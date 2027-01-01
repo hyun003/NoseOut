@@ -443,17 +443,17 @@ class Indexer:
 
     def _ready(self, file_id: int, path: str, kind: str, again: bool) -> bool:
         """파일을 열기 바로 앞의 확인. 지금 고른 범위 밖이면 False, 없어졌거나 링크·정션으로 바뀌었으면 OSError. 색인이 아는 파일과 달라졌으면
-        새로 적고 처음부터 읽는다. `again`: 엔진이 끊겨 다시 읽는 중이다."""
+        새로 적고 처음부터 읽는다. `again`(엔진이 끊겨 다시 읽는 중)이면 적지도 읽지도 않고 다음 색인에 맡긴다."""
         chosen = self._scope()
         if chosen and not chosen.allows(path):
             return False
-        if again:
-            return True
         if not scope.readable_file(path):
             raise OSError("파일이 없거나 링크·정션으로 바뀌었습니다")
         now = os.stat(path, follow_symlinks=False)
         known = self.store.db.execute("SELECT size, mtime, inode FROM files WHERE id = ?", (file_id,)).fetchone()
         if known != (now.st_size, now.st_mtime, signed64(now.st_ino)):
+            if again:
+                raise OSError("읽는 사이 파일이 바뀌었습니다")
             self.store.upsert_file(path, kind, now.st_size, now.st_mtime, now.st_ino, now.st_dev)
             self.store.commit()
         return True

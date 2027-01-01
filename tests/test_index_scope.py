@@ -10,7 +10,7 @@ from noseout import engine, extractors, indexer, media, ocr, services
 from noseout.indexer import Indexer
 from noseout.store import IndexStore
 from test_code_search import git
-from test_engine_loss import Lab, LabEngine, index
+from test_engine_loss import LONG, Lab, LabEngine, index
 from test_index_isolation import states
 from test_review_fixes import FakeEmbedder, wrap, write_text_pdf
 
@@ -131,6 +131,78 @@ def test_samples_are_as_large_as_anything_the_app_sends(tmp_path):
     most = max(indexer.PHOTO_BUDGET, indexer.SCREENSHOT_BUDGET, indexer.PAGE_BUDGET, indexer.FRAME_BUDGET)
     assert sent["image"] == (most, most)
     assert sent["audio"] == engine.AUDIO_SECONDS >= media.AUDIO_WINDOW
+
+
+# 엔진이 끊긴 사이 파일이 달라졌을 때
+
+
+def replace(path: Path, kind: str, change: str) -> None:
+    if change == "deleted":
+        path.unlink()
+    elif change == "changed":
+        write(path, kind, (640, 360))
+        os.utime(path, (1.6e9, 1.6e9))
+    else:                                            # 폴더가 다른 곳을 가리키는 정션으로 바뀐다
+        write(path.parents[2] / "elsewhere" / path.name, kind, (640, 360))
+        path.parent.rename(path.parents[2] / "moved")
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(path.parent), str(path.parents[2] / "elsewhere")], capture_output=True)
+        assert made.returncode == 0
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("change", ["deleted", "changed", "junction"])
+def test_file_that_changed_while_the_engine_restarts_waits_for_the_next_run(tmp_path, touched, kind, change):
+    """읽던 파일에서 엔진이 끊기고 새로 뜨는 사이 그 파일이 달라진다: 옛 파일의 기록에 적지 않고, 다음 색인이 지금 모습대로 맞춘다."""
+    root, code = chosen_folder(tmp_path, kind), kind == "code"
+    bad = write(root / "sub" / f"BAD{KINDS[kind]}", kind)
+    lab, seen = engine_lab(touched), []
+
+    def launch():
+        if lab.engines and not seen:
+            lab.kills = lambda part, content: False                     # 엔진은 곧바로 멀쩡해졌다
+            replace(bad, kind, change)
+            seen.append(len(touched))
+        return lab()
+
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        report = Indexer(store, launch, code=code).sync([root])
+        assert len(seen) == 1 and len(touched) == seen[0]              # 그 뒤로 열지도 보내지도 않았다
+        assert report.results[str(bad)].startswith("retry later") and states(store) == {bad.name: "pending"}
+        assert store.db.execute("SELECT count(*) FROM segments WHERE kind != 'name'").fetchone()[0] == 0
+        Indexer(store, Lab(), code=code).sync([root])
+        if change != "changed":
+            assert states(store) == {}
+            return
+        assert states(store) == {bad.name: "done"}
+        now = bad.stat()
+        assert store.db.execute("SELECT size, mtime FROM files").fetchone() == (now.st_size, now.st_mtime)
+        if kind == "image":
+            assert info(store)["width"] == "640"
+
+
+def test_long_file_that_changed_during_a_later_step_is_read_from_the_start(tmp_path, touched):
+    def parts(word: str) -> str:
+        return "\n\n".join(f"{word} part {n}. {LONG * 4}" for n in range(indexer.DOC_STEP + 20))
+
+    root = chosen_folder(tmp_path, "text")
+    file = root / "long.txt"
+    file.write_text(parts("old"), encoding="utf-8")
+    lab = Lab()
+    lab.kills = lambda part, content: f"old part {indexer.DOC_STEP + 5}." in content and len(lab.engines) == 1
+
+    def launch():
+        if lab.engines:
+            file.write_text(parts("new"), encoding="utf-8")
+            os.utime(file, (1.6e9, 1.6e9))
+        return lab()
+
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, launch).sync([root])
+        assert states(store) == {"long.txt": "partial"}
+        Indexer(store, Lab()).sync([root])
+        assert states(store) == {"long.txt": "done"}
+        words = {text.split()[0] for (text,) in store.db.execute("SELECT excerpt FROM segments WHERE kind = 'chunk'") if " part " in text[:20]}
+        assert words == {"new"}
 
 
 # 색인하는 사이 범위를 바꿨을 때
