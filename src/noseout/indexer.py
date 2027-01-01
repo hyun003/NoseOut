@@ -239,11 +239,19 @@ class Chosen:
         return {os.path.normcase(os.path.abspath(f)) for f in self.files}
 
     @cached_property
-    def _roots(self) -> list[Path]:
-        return [Path(folder).resolve() for folder in self.folders]     # 색인에 든 경로는 고른 폴더를 resolve한 것이다
+    def _bounds(self) -> tuple:
+        def keys(folders) -> tuple[set[str], tuple[str, ...]]:
+            whole = {os.path.normcase(os.path.abspath(folder)).rstrip("\\/") for folder in folders}
+            return whole, tuple(key + os.sep for key in whole)
+
+        return keys(Path(folder).resolve() for folder in self.folders), keys(self.exclusions)     # 색인에 든 경로는 고른 폴더를 resolve한 것이다
 
     def allows(self, path: str) -> bool:
-        return os.path.normcase(path) in self._picked or scope.allows(path, self._roots, self.exclusions)
+        """`path`: 색인에 든 절대 경로. scope.allows와 같은 판정인데, 남은 파일을 셀 때 수십만 번 부르므로 폴더는 한 번만 정리해 둔다."""
+        if os.path.normcase(path) in self._picked:
+            return True
+        path, ((folders, inside), (excluded, outside)) = os.path.normcase(os.path.abspath(path)), self._bounds
+        return (path in folders or path.startswith(inside)) and not (path in excluded or path.startswith(outside))
 
 
 class Indexer:
@@ -443,8 +451,7 @@ class Indexer:
     def left(self) -> list[retries.Left]:
         """지금 고른 범위에서 다 읽지 못하고 남은 파일. 이번에 살핀 폴더가 아니어도 센다."""
         chosen = self._scope()
-        return [retries.Left(row[1], place.until) for place, row in retries.waiting(self.store, asked=True)
-                if not chosen or chosen.allows(row[1])]
+        return retries.left(self.store, chosen.allows if chosen else lambda path: True)
 
     def _read_files(self, files: list[tuple], results: dict[str, str], progress: Callable[[int, int, str, str], None] | None,
                     should_stop: Callable[[], bool] | None, checkpoint: Callable[[], None] | None, to_end: bool = False) -> bool:
@@ -896,15 +903,15 @@ class Indexer:
 
 def read_last(job: retries.Job, progress: Callable[[int, int, str, str], None] | None = None, should_stop: Callable[[], bool] | None = None,
               checkpoint: Callable[[], None] | None = None, finish_long: bool = True) -> None:
-    """작업의 맨 끝 차례. 읽다가 끊긴 파일을 작업이 맞춘 모든 폴더와 색인에서 모아 한 번에 읽는다: 또 끊기더라도 나머지는 이미 읽었고, 엔진을 띄울 수
-    있는 만큼만 읽어도 어느 폴더의 파일이든 차례가 온다. 여기서 멈추는 것은 오류가 아니다: 남은 파일과 다시 읽는 때를 결과에 적는다."""
+    """작업의 맨 끝 차례. 읽다가 끊긴 파일을 작업이 맞춘 모든 폴더와 색인에서 모아 한 번에 읽는다(순서: Job.in_turn): 또 끊기더라도 나머지는 이미 읽었고,
+    엔진을 띄울 수 있는 만큼만 읽어도 어느 폴더의 파일이든 차례가 온다. 여기서 멈추는 것은 오류가 아니다: 남은 파일과 다시 읽는 때를 결과에 적는다."""
     groups: dict[int, tuple[Indexer, set[str], SyncReport]] = {}
     for indexer, seen, report in job.parts:          # 한 색인을 여러 번 맞췄으면(폴더와 하나씩 고른 파일) 합친다
         groups[id(indexer)] = (indexer, seen | groups.get(id(indexer), (None, set()))[1], report)
     stopped = any(report.stopped for _, _, report in job.parts)
-    files = [] if stopped else sorted((*place.order, file[1], key, file) for key, (indexer, seen, _) in groups.items()
-                                      for place, file in indexer.waiting(seen) if place.turn == retries.LAST)
-    for done, (*_, key, file) in enumerate(files, 1):
+    files = [] if stopped else [(place, (file[1], key, file)) for key, (indexer, seen, _) in groups.items()
+                                for place, file in indexer.waiting(seen) if place.turn == retries.LAST]
+    for done, (_, key, file) in enumerate(job.in_turn(files), 1):
         indexer, _, report = groups[key]
         try:
             stopped = indexer.read_file(file, done, len(files), report.results, progress, should_stop, checkpoint, finish_long, last=True)
