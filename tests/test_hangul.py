@@ -627,7 +627,7 @@ def test_reading_stops_when_asked(tmp_path, make):
         hangul.read(str(make(tmp_path / "a", ["문단"] * 9000)), lambda: True)
 
 
-# 한 일의 양: 예산이 세지 않는 자리가 없는지 본다
+# 한 일의 양
 
 
 def section(path: Path, body: str) -> Path:
@@ -685,7 +685,7 @@ def test_names_repeated_by_merged_cells_are_work(tmp_path, monkeypatch, make):
     assert made[-1].left > -30_000 and note == hangul.CUT and cut.startswith("이름" * 30 + "\t")
 
 
-def test_long_addresses_do_not_come_with_every_name(tmp_path, monkeypatch):
+def test_names_come_as_they_are_written(tmp_path, monkeypatch):
     real, given = hangul._HwpxSection._start, []
     monkeypatch.setattr(hangul._HwpxSection, "_start",
                         lambda self, name, attributes: given.append(len(name) + sum(map(len, attributes))) or real(self, name, attributes))
@@ -746,7 +746,7 @@ def test_a_list_of_too_many_parts_is_refused_before_it_is_read(tmp_path, monkeyp
     assert str(error.value) == hangul.TOO_BIG and source.taken < 1000
 
 
-def test_stopping_is_heard_while_unpacking_gives_nothing(tmp_path):
+def test_stopping_is_heard_inside_the_zip_reader(tmp_path):
     xml = '<s xmlns="u"><p><t>글</t></p></s>'.encode()
     with zipfile.ZipFile(tmp_path / "a", "w") as archive:
         archive.writestr("Contents/section0.xml", b"\0\0\0\xff\xff" * (1 << 21) + deflate(xml))
@@ -780,7 +780,7 @@ def test_sectors_all_over_the_file_are_more_work(tmp_path, monkeypatch):
 
 
 def short_chains(path: Path, count: int, together: int) -> Path:
-    """구역의 작은 섹터 사슬을 `together`개씩 하나로 이은 HWP. 읽는 것보다 사슬이 훨씬 길다."""
+    """작은 구역들이 사슬을 `together`개씩 함께 쓰는 HWP."""
     size, first = 63, 4                            # 구역 하나와 그 앞의 FileHeader가 쓰는 작은 섹터의 수
     data = compound({"FileHeader": hwp_header(0), "BodyText": {f"Section{i}": b"\xff" * size * 64 for i in range(count)}})
     for at in range(0, count, together):
@@ -791,7 +791,7 @@ def short_chains(path: Path, count: int, together: int) -> Path:
 def test_following_short_chains_is_work(tmp_path, monkeypatch):
     path = short_chains(tmp_path / "a.hwp", 60, 60)
     monkeypatch.setattr(hangul, "MAX_WORK", 8000)
-    assert steps(lambda: read_or_reason(path)) < 250_000          # 모두 따라가면 50만이 넘는다
+    assert steps(lambda: read_or_reason(path)) < 250_000          # 세지 않으면 70만쯤
 
 
 def test_the_same_tracked_range_again_and_again(tmp_path):
@@ -837,7 +837,8 @@ SHAPES = {
 
 @pytest.mark.parametrize("shape", SHAPES)
 def test_twice_the_input_is_twice_the_work(tmp_path, monkeypatch, shape):
-    """입력이 두 배면 도는 줄과 쓴 예산도 두 배쯤이고, 예산을 쓰지 않고 도는 자리가 없다."""
+    """입력이 두 배면 도는 줄과 쓴 예산도 두 배쯤이고, 도는 줄은 쓴 예산에 비례한다. 라이브러리 안에서 하는 일은 여기서 보이지 않는다:
+    그것은 위의 시험들이 저마다 센다."""
     made = []
     monkeypatch.setattr(hangul, "Budget", lambda *args: made.append(extractors.Budget(*args)) or made[-1])
     work, spent = [], []
