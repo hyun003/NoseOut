@@ -63,6 +63,8 @@ COMPONENTS: dict[str, tuple[str, str]] = {
     "pdf.ocr": ("winocr1", _SCANNED_PDF),
     "doc.vectors": (f"chunk{extractors.CHUNK_SIZE}/{extractors.CHUNK_OVERLAP}", "kind = 'doc'"),
     "doc.html": ("htmlparser1", f"kind = 'doc' AND {_HTML}"),
+    # </head>가 없는 HTML의 본문 읽기. 전에는 글 전체가 빠져 "no text"였으므로 그것만 다시 읽는다(나머지의 추출은 그대로다)
+    "doc.html.head": ("optional1", f"kind = 'doc' AND {_HTML} AND state = 'skipped' AND detail = 'no text'"),
     "audio.vectors": (f"audio{media.AUDIO_WINDOW:g}/{media.AUDIO_HOP:g}s", "kind = 'audio'"),
     "video.vectors": (f"frame{FRAME_BUDGET}/{media.FRAME_INTERVAL:g}s audio{media.AUDIO_WINDOW:g}/{media.AUDIO_HOP:g}s",
                       "kind = 'video'"),

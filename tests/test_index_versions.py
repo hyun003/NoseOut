@@ -5,6 +5,7 @@
 실제 .index/는 쓰지 않는다.
 """
 
+import json
 import shutil
 from collections import Counter
 from pathlib import Path
@@ -20,6 +21,9 @@ from noseout.searcher import Searcher
 from noseout.store import DIM, IndexStore
 from test_review_fixes import LONG, FakeEmbedder, write_text_pdf
 from make_test_data import wrap  # noqa: E402  (test_review_fixes가 scripts/를 sys.path에 넣는다)
+
+
+ADDED = ["doc.html.head"]          # 형식 2에서 새로 생긴 구성요소: 옛 형식의 표에는 없다
 
 
 class CountingEmbedder(FakeEmbedder):
@@ -112,7 +116,7 @@ def test_current_index_reopens_without_any_work(folder, tmp_path):
 
 
 def test_stage4_index_is_accepted_without_reading_anything(folder, tmp_path):
-    """4단계 형식(지금 .index/의 색인과 같은 형식): 문서·이미지·음성·영상 조건이 모두 같다."""
+    """4단계 형식: 문서·이미지·음성·영상 조건이 모두 같다. 뒤에 생긴 구성요소에 해당하는 파일이 없으면 다시 읽지 않는다."""
     with build(folder, tmp_path / "i.sqlite") as store:
         store.db.execute("DELETE FROM meta WHERE key IN ('index_format', 'engine', 'components')")
         store.db.execute("UPDATE meta SET value = ? WHERE key = 'vector_source'", (LEGACY_STAGE4,))
@@ -121,7 +125,7 @@ def test_stage4_index_is_accepted_without_reading_anything(folder, tmp_path):
         embedder = CountingEmbedder()
         indexer = Indexer(store, embedder)
         assert indexer.versions.migrated_from == "stage4"
-        assert (indexer.versions.changed_components, indexer.versions.requeued) == ([], 0)
+        assert (indexer.versions.changed_components, indexer.versions.requeued) == (ADDED, 0)
         assert indexer.sync([folder]).results == {} and not embedder.calls
         assert vectors_by_file(store) == before
         assert store.meta("index_format") == INDEX_FORMAT
@@ -137,7 +141,7 @@ def test_stage2_3_index_rereads_only_what_changed(folder, tmp_path):
         indexer = Indexer(store, embedder)
         assert indexer.versions.migrated_from == "stage2-3"
         assert sorted(indexer.versions.changed_components) == [
-            "audio.vectors", "doc.html", "pdf.ocr", "screenshot.ocr", "video.vectors"]
+            "audio.vectors", "doc.html", *ADDED, "pdf.ocr", "screenshot.ocr", "video.vectors"]
         pending = sorted(Path(p).name for (p,) in store.db.execute("SELECT path FROM files WHERE state = 'pending'"))
         assert pending == ["Screenshot 2026-10-01 093000.png", "kickoff_meeting.html", "엘리베이터_점검_안내.pdf"]
         # 다시 읽기 전에도 이전 구간은 그대로 있어 검색된다
@@ -153,6 +157,33 @@ def test_stage2_3_index_rereads_only_what_changed(folder, tmp_path):
         after = vectors_by_file(store)
         assert all(after[name] == old_vectors[name] for name in untouched)   # 나머지 벡터는 그대로
         assert Searcher(store).search("CARD_DECLINED_51", None)              # 이제 OCR 키워드가 있다
+
+
+def old_components(store: IndexStore, *without: str) -> None:
+    """이 구성요소가 생기기 전에 만든 색인으로 되돌린다."""
+    kept = {name: version for name, version in current_components().items() if name not in without}
+    store.db.execute("UPDATE meta SET value = ? WHERE key = 'components'", (json.dumps(kept),))
+    store.db.commit()
+
+
+def test_only_html_without_text_is_read_again_for_the_open_head(folder, tmp_path, monkeypatch):
+    """전에는 </head>가 없는 HTML이 "no text"로 남았다. 그것만 다시 읽고 잘 읽힌 HTML과 다른 문서는 그대로 둔다."""
+    (folder / "open.html").write_text("<head><title>탭</title><p>감자조림 레시피</p>", encoding="utf-8")
+    (folder / "empty.txt").write_text(" ", encoding="utf-8")
+    with IndexStore(tmp_path / "i.sqlite") as store:
+        with monkeypatch.context() as old:
+            read = extractors.read_text
+            old.setattr(extractors, "read_text", lambda path: "" if path.endswith("open.html") else read(path))
+            Indexer(store, FakeEmbedder()).sync([folder])
+        old_components(store, "doc.html.head")
+        before = vectors_by_file(store)
+        indexer = Indexer(store, CountingEmbedder())
+        assert (indexer.versions.changed_components, indexer.versions.requeued) == (["doc.html.head"], 1)
+        assert [Path(p).name for p in indexer.sync([folder]).results] == ["open.html"]
+        after = vectors_by_file(store)
+        assert {name: after[name] for name in before} == before
+        assert [hit.path for hit in Searcher(store).search("감자조림", None)] == [str(folder / "open.html")]
+        assert Indexer(store, CountingEmbedder()).versions.requeued == 0       # 한 번만
 
 
 def test_stage2_index_with_zero_file_ids_rereads_everything(folder, tmp_path):
@@ -242,8 +273,9 @@ def test_legacy_table_matches_the_old_code():
     assert LEGACY_STAGE2_3 == ("embeddinggemma-2@bfcd298 q8_0 llama.cpp-b11461 photo140 shot280 page280 "
                                "chunk1800/200")
     assert LEGACY_STAGE4 == LEGACY_STAGE2_3 + " frame70/3s audio30/25s"
-    # 4단계와 현재의 문서·이미지·음성·영상 조건이 같다는 표의 주장
-    assert indexer_module.LEGACY_COMPONENTS[LEGACY_STAGE4] == current_components()
+    # 4단계와 현재의 문서·이미지·음성·영상 조건이 같다는 표의 주장 (4단계 뒤에 생긴 구성요소만 표에 없다)
+    now = {name: version for name, version in current_components().items() if name not in ADDED}
+    assert indexer_module.LEGACY_COMPONENTS[LEGACY_STAGE4] == now
 
 
 def test_cli_explains_an_incompatible_index(folder, tmp_path):

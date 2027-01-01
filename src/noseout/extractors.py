@@ -113,36 +113,65 @@ def _decode(raw: bytes, cut: bool = False) -> str:
 
 class _HTMLText(HTMLParser):
     """본문 글자만 모은다. script·style·head 안은 건너뛴다. 앞에서부터 한 번 훑으므로 닫는 태그가 없는 큰 파일도
-    선형 시간이다 (전에 쓰던 정규식 `<script>.*?</script>`는 닫는 태그가 없으면 이차 시간이 걸렸다)."""
+    선형 시간이다 (전에 쓰던 정규식 `<script>.*?</script>`는 닫는 태그가 없으면 이차 시간이 걸렸다).
+    </head>는 생략할 수 있다(HTML 표준): 브라우저처럼 head에 올 수 없는 태그나 글자가 나오면 거기부터 본문이다."""
 
-    SKIP = {"script", "style", "head"}
+    SKIP = {"script", "style"}
+    IN_HEAD = {"title", "noscript", "template", *SKIP}                   # head 안에서 내용을 갖는 것. 그 내용은 보이지 않는다
+    HEAD = {"html", "head", "base", "link", "meta", *IN_HEAD}
     BREAK = {"p", "div", "li", "br", "tr", "h1", "h2", "h3", "h4", "h5", "h6"}
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
-        self.skipping = 0
+        self.head = False
+        self.hidden: str | None = None         # 내용을 버리는 태그 안
 
     def handle_starttag(self, tag, attrs):
-        if tag in self.SKIP:
-            self.skipping += 1
+        if self.head and (tag == "body" or tag not in self.HEAD and not self.hidden):
+            self.head, self.hidden = False, None
+        if tag == "head":
+            self.head = True
+        elif tag in (self.IN_HEAD if self.head else self.SKIP):
+            self.hidden = self.hidden or tag
         elif tag in self.BREAK:
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
-        if tag in self.SKIP:
-            self.skipping = max(0, self.skipping - 1)
+        if tag == self.hidden:
+            self.hidden = None
+        elif tag == "head":
+            self.head, self.hidden = False, None
         elif tag in self.BREAK:
             self.parts.append("\n")
 
     def handle_data(self, data):
-        if not self.skipping:
+        if self.hidden:
+            return
+        if self.head and data.strip():
+            self.head = False
+        if not self.head:
             self.parts.append(data)
+
+
+_RAW_TAG = re.compile(r"<(/?)(script|style)\b[^<>]*>", re.IGNORECASE)
+
+
+def _open_raw_tags(source: str) -> str:
+    """`<script/>`는 브라우저에서 닫힌 태그가 아니다: 닫는 태그가 바로 이어지면 사이의 코드가 글로 나오지 않게 여는 태그로 바꾼다.
+    닫는 태그가 없으면 그대로 둔다(뒤의 본문을 모두 버리지 않는다)."""
+    tags = list(_RAW_TAG.finditer(source))
+    out, at = [], 0
+    for tag, after in zip(tags, tags[1:]):
+        if not tag[1] and tag[0].endswith("/>") and after[1] and after[2].lower() == tag[2].lower():
+            out += [source[at:tag.end() - 2], ">"]
+            at = tag.end()
+    return "".join(out) + source[at:] if out else source
 
 
 def _html_text(source: str) -> str:
     parser = _HTMLText()
-    parser.feed(source)
+    parser.feed(_open_raw_tags(source))
     parser.close()
     return " ".join(parser.parts)
 

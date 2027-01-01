@@ -132,6 +132,33 @@ def test_html_and_docx(test_data):
     assert "Web hosting (12 months)\t$480.00" in invoice   # 표도 읽는다
 
 
+@pytest.mark.parametrize("source", [
+    "<!DOCTYPE html><html><head><meta charset=utf-8><title>탭 제목</title><body><p>보이는 본문</p></body></html>",
+    "<!DOCTYPE html><meta charset=utf-8><style>p { color: 코드 }</style><p>보이는 본문",
+    "<head><title>탭 제목</title><link rel=stylesheet href=a.css><h1>보이는 본문</h1>",
+    "<html><head><title>탭 제목</title>보이는 본문</html>",
+    "<HTML><HEAD><TITLE>탭 제목</TITLE><STYLE>p { color: 코드 }</STYLE><BODY>보이는 본문",
+    "<head><script>if (a < b) document.write('<p>코드</p>')</script><p>보이는 본문</p><script>코드</script>",
+    "<head><noscript><p>코드</p></noscript><template><p>코드</p></template><p>보이는 본문</p>",
+    "<head><title>탭 제목</title></head><head><body>보이는 본문<style>코드</style>",
+    "<head><script src=a.js /></script><body>보이는 본문<script/>코드</script>",
+    "<head><script>코드</script></script><body>보이는 본문</style>",
+], ids=["no-end-head", "no-head", "flow-tag", "bare-text", "upper-case", "script", "noscript-template", "two-heads",
+        "self-closed-script", "stray-end-tags"])
+def test_html_body_is_found_without_the_optional_tags(tmp_path, source):
+    """</head>·<body>는 생략할 수 있다. 브라우저에 보이는 글만 나오고 탭 제목, script·style 안은 나오지 않는다."""
+    path = tmp_path / "a.html"
+    path.write_text(source, encoding="utf-8")
+    assert extractors.read_text(str(path)).split() == ["보이는", "본문"]
+
+
+def test_html_with_a_closed_head_reads_as_before(tmp_path):
+    path = tmp_path / "a.html"
+    path.write_text("<html><head><title>제목</title><style>코드</style></head><body><h1>하나</h1><p>둘 <b>셋</b></p>"
+                    "<script>코드</script><ul><li>넷</ul></body></html>", encoding="utf-8")
+    assert extractors.read_text(str(path)).split() == ["하나", "둘", "셋", "넷"]
+
+
 def test_pdf_text_pages(test_data, tmp_path):
     pages, total, title = extractors.pdf_pages(str(test_data / "documents" / "lease_agreement.pdf"), tmp_path)
     assert total == 3 and title == "Residential Lease - 48 Maple Street"
