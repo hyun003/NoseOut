@@ -358,9 +358,9 @@ def search_files(job: tuple[dict, str]) -> list[dict]:
             pages = [Image.open(folder / f"{i}.png").convert("RGB") for i in order]
             pages[0].save(folder / f"{name}.pdf", save_all=True, append_images=pages[1:], quality=92)
             add(folder / f"{name}.pdf", "pdf", {"pages": len(pages)}, *(("page_image", n + 1, None) for n in range(len(pages))))
-            (folder / "list.txt").write_text("".join(f"file '{i}.png'\nduration 8\n" for i in order) + f"file '{order[-1]}.png'\n", encoding="utf-8")
-            subprocess.run([media.find("ffmpeg"), "-v", "error", "-y", "-f", "concat", "-i", str(folder / "list.txt"), "-t", str(8 * len(order)), "-r", "10",
-                            "-g", "25", "-threads", "2", "-c:v", "mpeg4", "-q:v", "4", "-pix_fmt", "yuv420p", str(folder / f"{name}.mp4")], check=True)
+            shots = [part for i in order for part in ("-loop", "1", "-framerate", "10", "-t", "8", "-i", str(folder / f"{i}.png"))]
+            subprocess.run([media.find("ffmpeg"), "-v", "error", "-y", *shots, "-filter_complex", f"concat=n={len(order)}", "-g", "25", "-threads", "2",
+                            "-c:v", "mpeg4", "-q:v", "4", "-pix_fmt", "yuv420p", str(folder / f"{name}.mp4")], check=True)
             add(folder / f"{name}.mp4", "video", {"duration": 8.0 * len(order)}, ("frame", 0.0, 8.0 * len(order)))
             for i in order[1:]:
                 add(folder / f"{i}.png", "image", {}, ("image", None, None))
@@ -368,12 +368,11 @@ def search_files(job: tuple[dict, str]) -> list[dict]:
             for own in (0, 1):
                 for change in ("그대로", "재생기", "작고 어둡고 압축"):
                     capture = CHANGES[change](pair["images"][own], random.Random(f"{pair['name']}-files-{change}-{own}"))
-                    finder = captures.Finder(store, capture, lambda: "", lambda: vector)
-                    for _ in finder.find():
-                        pass
-                    hits = finder.ordered()
-                    for kind in ("pdf", "video", "image"):
-                        found = [hit for hit in hits if hit.kind == kind]
+                    for kind in ("pdf", "video", "image"):       # 따로 찾는다: 사진을 찾으면 틀도 다른 영상은 훑지 않는다
+                        finder = captures.Finder(store, capture, lambda: "", lambda: vector, kinds={kind})
+                        for _ in finder.find():
+                            pass
+                        found = finder.ordered()
                         row = dict(pair=pair["name"], kind=pair["kind"], pale=pair["pale"], files=name, own=own, change=change, source=kind)
                         if own not in order:                     # 색이 다른 것만 있다: '비슷한'이거나 나오지 않아야 한다
                             row["right"] = not any(hit.sure for hit in found)
