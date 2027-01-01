@@ -47,6 +47,7 @@ MAX_DOCX_XML_BYTES = 128 * 1024 * 1024
 # docx 표의 크기 제한. 열은 Word의 한도인 63개, 표에서 읽는 글은 MAX_TEXT_BYTES와 같은 수까지다(색인하는 양인 900만 자를 덮는다).
 MAX_TABLE_COLUMNS = 63
 MAX_TABLE_CHARS = 32 * 1024 * 1024
+MAX_REPEATED_CELL = 20    # 가로로 합친 칸은 이보다 길면 열마다 되풀이하지 않는다
 
 
 class ExtractError(Exception):
@@ -104,6 +105,73 @@ def chunks(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP, limi
             nxt += 1
         start = nxt if nxt < end else end
     return out
+
+
+def table_lines(rows: list[list[str | None]]) -> list[str]:
+    """표의 줄마다 한 줄. 빈 칸이 있는 표는 칸 사이에 |를 넣어, 글만 보고도 값이 어느 열인지 알게 한다: 탭은 chunks에서 이어진 공백
+    하나가 되어 빈 칸이 사라진다. 빈 칸이 없는 표는 탭으로만 잇는다.
+
+        항목 | 전월 | 금월
+        교통비 | | 삼만원
+
+    칸은 글, ""(빈 칸), None(왼쪽 칸과 합친 칸), " "(윗줄의 긴 글과 합친 칸)이다. 글이 없는 줄은 빼고, 줄 끝의 이어진 빈 칸은 하나만
+    적는다. 가로로 합친 칸은 |를 넣는 표에서만, 짧은 것만 열마다 되풀이한다: 머리줄과 값은 짧고, 서식의 제목과 주소는 길다."""
+    rows = _columns([row for row in rows if any(map(_filled, row))])
+    if not any("" in row for row in rows):
+        return [_tidy("\t".join(filter(_filled, row))) for row in rows]
+    out = []
+    for row in rows:
+        end = len(row)
+        while row[end - 1] is not None and not _filled(row[end - 1]):
+            end -= 1
+        while end == len(row) and len(row) > 1 and row[-1] is None:       # 끝까지 합친 칸은 한 번만
+            row = row[:-1]
+            end -= 1
+        cells: list[str] = []
+        for cell in row[:end]:
+            if cell is None and cells and len(cells[-1]) <= MAX_REPEATED_CELL:
+                cell = cells[-1]
+            cells.append(cell if _filled(cell) else "")
+        out.append(_tidy("|".join(f" {cell} " if cell else " " for cell in cells) + ("|" if "" in row[end:] else "")))
+    return out
+
+
+def _filled(cell: str | None) -> bool:
+    return bool(cell) and not cell.isspace()
+
+
+def _columns(rows: list[list[str | None]]) -> list[list[str | None]]:
+    """나눌 까닭이 없는 이웃한 열을 하나로 합친다: 글이 없는 열, 다른 줄의 칸 너비 때문에만 갈라진 열. 어느 줄에서든 둘 다 글이 있거나,
+    줄에 따라 글이 왼쪽에도 오른쪽에도 있으면 다른 열이다. 이렇게 해야 모양을 내려고 나눈 칸이 빈 칸으로 보이지 않는다."""
+    width = max(map(len, rows), default=0)
+    texts: list[set[int]] = [set() for _ in range(width)]         # 열 → 글이 있는 줄, 빈 칸이 있는 줄
+    blanks: list[set[int]] = [set() for _ in range(width)]
+    for number, row in enumerate(rows):
+        for i, cell in enumerate(row):
+            if cell:
+                texts[i].add(number)
+            elif cell == "":
+                blanks[i].add(number)
+    starts: list[int] = []
+    text: set[int] = set()
+    blank: set[int] = set()
+    for i in range(width):
+        if not starts or not text.isdisjoint(texts[i]) or not text.isdisjoint(blanks[i]) and not blank.isdisjoint(texts[i]):
+            starts.append(i)
+            text, blank = texts[i], blanks[i]
+        else:
+            text |= texts[i]
+            blank = (blank | blanks[i]) - text
+    out = []
+    for row in rows:
+        parts = [row[start:stop] for start, stop in zip(starts, [*starts[1:], width]) if start < len(row)]
+        out.append([next(filter(_filled, part), "" if "" in part and part[0] is not None else part[0]) for part in parts])
+    return out
+
+
+def _tidy(line: str) -> str:
+    """칸 안에 줄이 여럿이면 표의 한 줄도 여러 줄이 된다: 줄마다 앞뒤 공백을 떼고 글이 없는 줄은 뺀다."""
+    return "\n".join(part for part in map(str.strip, line.split("\n")) if part.strip("| "))
 
 
 def read_text(source: str | BinaryIO) -> str:

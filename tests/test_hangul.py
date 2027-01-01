@@ -58,6 +58,54 @@ def test_long_cells_keep_their_lines_and_are_not_repeated(tmp_path):
     assert both(tmp_path, [[Table([[Cell([long, "끝"], rows=2), "1"], ["2"]])]]) == f"{long}\n끝\t1\n2"
 
 
+def seen(text: str) -> str:
+    """색인과 미리보기에 들어가는 글."""
+    return "\n".join(extractors.chunks(text))
+
+
+def test_empty_cells_show_which_column_a_value_is_in(tmp_path):
+    def table(*rows):
+        return seen(both(tmp_path, [[Table([["항목", "지난달 쓴 돈", "이번 달 쓴 돈"], *rows])]]))
+
+    assert table(["교통비", "", "삼만원"]) == "항목 | 지난달 쓴 돈 | 이번 달 쓴 돈\n교통비 | | 삼만원"
+    assert table(["교통비", "삼만원", ""]) == "항목 | 지난달 쓴 돈 | 이번 달 쓴 돈\n교통비 | 삼만원 |"
+    assert table(["교통비", "만원", "삼만원"]) == "항목 지난달 쓴 돈 이번 달 쓴 돈\n교통비 만원 삼만원"          # 빈 칸이 없으면 전과 같다
+    assert seen(both(tmp_path, [[Table([["연필", "", "구천원"], ["공책", "이천원", ""]])]])) == "연필 | | 구천원\n공책 | 이천원 |"
+
+
+def test_merged_cells_keep_the_columns_in_line(tmp_path):
+    rows = [[Cell("항목", rows=2), Cell("금액", columns=2), Cell("비고", rows=2)], ["지난달", "이번 달"], ["교통비", "", "삼만원", ""],
+            [Cell("식비", rows=2), "만원", "", "점심"], ["", "이만원", "저녁"], ["합계", Cell("육만원", columns=2), ""],
+            [Cell("위와 같이 신청하며 아래의 내용에 모두 동의합니다.", columns=4)]]
+    assert seen(both(tmp_path, [[Table(rows)]])) == (
+        "항목 | 금액 | 금액 | 비고\n항목 | 지난달 | 이번 달 | 비고\n교통비 | | 삼만원 |\n식비 | 만원 | | 점심\n식비 | | 이만원 | 저녁\n"
+        "합계 | 육만원 | 육만원 |\n위와 같이 신청하며 아래의 내용에 모두 동의합니다.")
+    # 위의 긴 글이 걸친 줄에서도 열이 맞는다
+    long = "가" * (hangul.LABEL + 1)
+    assert both(tmp_path, [[Table([[Cell(long, rows=2), "", "1"], ["2", ""]])]]) == f"{long} | | 1\n| 2 |"
+
+
+def test_empty_cells_for_looks_do_not_litter_the_text(tmp_path):
+    """모양을 내려고 비운 칸과 아직 쓰지 않은 서식에서는 |가 늘어서지 않는다."""
+    assert both(tmp_path, [[Table([["붙임 1", "", "행사 개요"]])], [Table([["", ""], ["", ""]])], "끝"]) == "붙임 1\t행사 개요\n\n끝"
+    assert both(tmp_path, [[Table([["성명", "", "연락처", ""], [Cell("주소", columns=2), Cell("", columns=2)], ["", "", "", ""]])]]) == \
+        "성명 | 연락처\n주소 |"
+    days = [["일", "월", "화", "수", "목", "금", "토"], ["", "", "", "1", "2", "3", "4"], ["5", "", "", "", "", "", ""]]
+    assert both(tmp_path, [[Table(days)]]) == "일 | 월 | 화 | 수 | 목 | 금 | 토\n| | | 1 | 2 | 3 | 4\n5 |"
+    grid = [["구분", *map(str, range(1, 25))], *[[f"{i}호기", *[""] * 24] for i in range(1, 9)]]
+    assert both(tmp_path, [[Table(grid)]]).split("\n")[1:] == [f"{i}호기 |" for i in range(1, 9)]
+
+
+def test_rows_of_a_table_inside_a_cell_stay_apart(tmp_path):
+    inner = Table([["갑부서", "자두"], ["을부서", "포도"]])
+    assert seen(both(tmp_path, [[Table([["기타", [[inner]], "마침"]])]])) == "기타\n갑부서 자두\n을부서 포도\n마침"
+    assert seen(both(tmp_path, [[Table([["부서", "과일", "값"], ["기타", ["앞", ["상자", Part("box", [[inner]])], "뒤"], ""]])]])) == \
+        "부서 | 과일 | 값\n기타 |\n앞\n상자\n갑부서 자두\n을부서 포도\n뒤"
+    blanks = Table([["갑부서", "", "3"], ["을부서", "4", ""]])
+    assert seen(both(tmp_path, [[Table([[Cell([[blanks]], rows=2), "왼쪽 표"], ["둘째 줄"]])]])) == \
+        "갑부서 | | 3\n을부서 | 4 |\n왼쪽 표\n둘째 줄"
+
+
 def test_tables_and_boxes_inside_each_other(tmp_path):
     inner = Table([["안쪽 이름", "안쪽 값"]])
     assert both(tmp_path, [["상자 앞 문장", Part("box", ["상자 글", [inner]])], [Table([["바깥", [[inner]]]])]]) == \
@@ -82,6 +130,21 @@ def test_only_what_people_wrote_about_a_picture(tmp_path):
                            [Picture("This is Picture.\nOriginal Picture Name: a.png")]]) == "회사 조직도\n글\n매출 그래프\n"
 
 
+@pytest.mark.parametrize("text", ["한강대교입니다.", "This is Seoul.", "우리 그림입니다.", "교량명: 성수대교", "사진 찍은 날짜: 준공식 날", "프로그램 이름: 봄맞이 음악회",
+                                  "원본 그림의 크기: 벽 하나", "행사 사진 : 시청 앞"])
+def test_lines_people_wrote_are_kept_between_the_ones_hangul_writes(tmp_path, text):
+    assert both(tmp_path, [[Picture(text)]]) == text
+    made = "그림입니다.\r\n원본 그림의 이름: C:\\Users\\hong\\회의: 1.png\r\n"
+    assert both(tmp_path, [[Picture(f"{made}{text}\r\n사진 찍은 날짜: 2026년 08월 06일 오후 2:58")]]) == text
+
+
+@pytest.mark.parametrize("text", ["그림입니다.", "묶음 개체입니다.", "개체 연결선 입니다.", "This is Picture.", "OLE 개체입니다.\n개체 형식은 Bitmap Image입니다.",
+                                  "그림입니다.\n원본 그림의 크기: 가로 40pixel, 세로 30pixel\n사진 찍은 날짜: 2019년 12월 30일, 오후 5:12\n카메라 모델 : SM-G950N\n"
+                                  "프로그램 이름 : Adobe Photoshop 27.9 (Macintosh)\nF-스톱 : 1.7\n노출 시간 : 1/66초\n35mm 초점 거리 : 26\nEXIF 버전 : 0220"])
+def test_lines_hangul_writes_by_itself_are_left_out(tmp_path, text):
+    assert both(tmp_path, [["앞", Picture(text), "뒤"]]) == "앞뒤"
+
+
 @pytest.mark.parametrize("script, text", [("이익 = {매출 - 비용} over 인원", "이익 = 매출 - 비용 인원"), ("E=mc^2", "E=mc^2"),
                                           ("int _{0} ^{1} {x dx}", ""), ("x" * 100, "")])
 def test_only_equations_that_read_as_text(tmp_path, script, text):
@@ -95,7 +158,7 @@ def test_repeated_headers_come_once(tmp_path):
 
 @pytest.mark.parametrize("name, expected", [
     ("header_footer", "Header\nheader2\n\n풋터"), ("dutmal", "메인(서버)\nmmm(ssss)\nmain(sub)"),
-    ("memo", "\n메모 앞 글. 메모가 달린 글 메모 뒤 글."), ("nested_sublist", "\n칸 앞 안쪽 칸 안쪽 캡션 칸 뒤\n표 다음 문단"), ("hidden_comment", "")])
+    ("memo", "\n메모 앞 글. 메모가 달린 글 메모 뒤 글."), ("nested_sublist", "\n칸 앞\n안쪽 칸\n안쪽 캡션\n칸 뒤\n표 다음 문단"), ("hidden_comment", "")])
 def test_real_files_in_both_formats(name, expected):
     for suffix in ("hwp", "hwpx"):
         assert hangul.read(str(FIXTURES / f"{name}.{suffix}")) == (expected, None)
@@ -120,6 +183,8 @@ def test_blocked_hwp_is_not_opened(tmp_path, flags, reason):
         hangul.read(str(write_hwp(tmp_path / "a.hwp", ["본문"], flags=flags)))
     text, note = hangul.read(str(write_hwp(tmp_path / "a.hwp", ["본문"], flags=flags, preview="<이름><값>\r\n머리 글\r\n")))
     assert (text, note) == ("이름\t값\n머리 글", hangul.PREVIEW[reason])
+    path = write_hwp(tmp_path / "a.hwp", ["본문"], flags=flags, preview="<항목><전월><금월>\r\n<교통비><><삼만원>\r\n<끝>")
+    assert hangul.read(str(path))[0] == "항목 | 전월 | 금월\n교통비 | | 삼만원\n끝"
 
 
 def test_locked_hwpx_is_not_opened(tmp_path):
@@ -275,6 +340,17 @@ def test_merged_cells_cannot_multiply_the_text(tmp_path, monkeypatch):
     assert len(text) < 500_000 and peak < 30 << 20
 
 
+def test_empty_cells_cannot_multiply_the_text(tmp_path):
+    """글 한 칸마다 줄과 열이 하나씩 느는 표, 모두 비운 표."""
+    cells = "".join(f'<tc><cellAddr rowAddr="{i}" colAddr="{i}"/><cellSpan rowSpan="9" colSpan="99999"/><subList><p><t>가</t></p></subList></tc>'
+                    for i in range(20_000))
+    text, _, peak = measured(write_hwpx(tmp_path / "a.hwpx", xml=f'<s xmlns="u"><p><tbl>{cells}</tbl></p></s>'))
+    assert text.count("가") >= 20_000 and len(text) < 500_000 and peak < 60 << 20
+    cells = "".join(f'<tc><cellAddr rowAddr="{i >> 6}" colAddr="{i & 63}"/></tc>' for i in range(60_000))
+    text, _, peak = measured(write_hwpx(tmp_path / "a.hwpx", xml=f'<s xmlns="u"><p><t>앞</t><tbl>{cells}</tbl></p></s>'))
+    assert text == "앞" and peak < 60 << 20
+
+
 def test_document_type_and_outside_things_are_refused(tmp_path):
     """DOCTYPE이 있어야 외부 개체와 불어나는 개체를 쓸 수 있다. 있으면 읽지 않는다."""
     (tmp_path / "비밀.txt").write_text("옆 파일의 글", encoding="utf-8")
@@ -322,7 +398,7 @@ def test_an_index_made_before_reads_only_the_new_documents(tmp_path, monkeypatch
 
         read = []
         real = hangul.read
-        monkeypatch.setattr(hangul, "read", lambda file, stop: read.append(Path(extractors.name_of(file)).name) or real(file, stop))
+        monkeypatch.setattr(hangul, "read", lambda file, stop: read.append(Path(file.name).name) or real(file, stop))
         indexer = Indexer(store, FakeEmbedder())
         assert indexer.versions.changed_components == []
         report = indexer.sync([root], should_stop=lambda: len(read) >= 2)
@@ -368,9 +444,9 @@ def test_reasons_are_kept_and_shown(window, tmp_path):  # noqa: F811
     view.index = tmp_path / "index.sqlite"
     show(window, [hits["배포용.hwp"], hits["보통.hwp"]])
     window.move_selection(1)
-    assert view.path.toPlainText().endswith(f"배포용.hwp\n{note}") and view.text.toPlainText() == "얼룩말 공고문"
+    assert view.place.text() == note and view.text.toPlainText() == "얼룩말 공고문"
     window.move_selection(1)
-    assert view.path.toPlainText().endswith("보통.hwp")
+    assert view.path.toPlainText().endswith("보통.hwp") and view.place.isHidden()
     for name, reason in (("암호.hwp", hangul.LOCKED), ("깨짐.hwp", hangul.UNKNOWN), ("빈 문서.hwp", "글이 없습니다"), ("배포용.hwp", note)):
         show(window, [found_name(str(root / name), "doc", size=2048)])
         window.move_selection(1)

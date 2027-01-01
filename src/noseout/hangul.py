@@ -18,11 +18,12 @@ import struct
 import zipfile
 import zlib
 from array import array
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
+from itertools import groupby
 from typing import BinaryIO, Callable
 from xml.parsers import expat
 
-from .extractors import MAX_DOCX_XML_BYTES, MAX_TABLE_CHARS, ExtractError, LeftOut, Stopped, opened
+from .extractors import MAX_DOCX_XML_BYTES, MAX_TABLE_CHARS, ExtractError, LeftOut, Stopped, opened, table_lines
 
 NOTICE = "본 제품은 한글과컴퓨터의 ᄒᆞᆫ글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다."
 
@@ -31,6 +32,7 @@ MAX_CHARS = MAX_TABLE_CHARS             # 꺼내는 글
 MAX_ITEMS = 4_000_000                   # 레코드, 컨트롤 글자, XML 태그의 수. 글 백만 자에 백만 개쯤 나온다
 MAX_DEPTH = 32                          # 표와 글상자가 겹친 깊이
 MAX_XML_DEPTH = 1000
+MAX_GRID = 1 << 18                      # 표 하나의 줄 × 열. 넘으면 빈 칸을 적지 않는다
 LABEL = 60                              # 이보다 짧은 칸은 항목 이름으로 본다: 한 줄로 쓰고, 세로로 합쳤으면 줄마다 되풀이한다
 BLOCK = 1 << 16
 
@@ -78,7 +80,7 @@ class _Full(Exception):
 class _Frame:
     """문단들이 담기는 곳 하나: 본문, 표의 칸, 글상자, 캡션, 각주, 머리말. object는 표나 그림 자체이고 그 안에 칸과 글상자가 온다."""
 
-    __slots__ = ("kind", "lines", "text", "wrote", "after", "inline", "cells", "at", "top", "bottom")
+    __slots__ = ("kind", "lines", "text", "wrote", "after", "inline", "cells", "at", "tabled", "top", "bottom")
 
     def __init__(self, kind: str, inline: bool = True):
         self.kind = kind
@@ -87,8 +89,9 @@ class _Frame:
         self.wrote = False                        # 지금 문단에 글자가 있는가
         self.after: list[str] = []                # 지금 문단 뒤에 놓을 것
         self.inline = inline                      # 글자처럼 취급하는 개체
-        self.cells: list[tuple[int, int, int, str]] = []     # 표의 칸: 줄, 열, 합친 줄 수, 글
-        self.at = (0, 0, 1)                       # 칸의 줄, 열, 합친 줄 수
+        self.cells: list[tuple[int, int, int, int, str]] = []     # 표의 칸: 줄, 열, 합친 줄 수, 합친 열 수, 글
+        self.at = (0, 0, 1, 1)                    # 칸의 줄, 열, 합친 줄 수, 합친 열 수
+        self.tabled = False                       # 안에 여러 줄인 표가 들었다
         self.top = True                           # 캡션이 위에 있는가
         self.bottom: list[str] = []
 
@@ -98,7 +101,7 @@ class _Page:
     - 글자처럼 취급하는 표와 그림은 그 자리에, 떠 있는 것은 문단 앞(앞에 글자가 없을 때)이나 뒤에 놓는다. 문장을 가르지 않는다.
     - 각주는 그 문단(표 안이면 표) 바로 뒤, 머리말은 그 문단 앞, 꼬리말과 미주는 구역 끝에 놓는다. 구역마다 되풀이되는 머리말과
       꼬리말은 한 번만 넣는다.
-    - 표는 줄마다 한 줄이고 칸은 탭으로 가른다."""
+    - 표는 줄마다 한 줄이다(extractors.table_lines). 칸 안에 든 여러 줄짜리 표는 그 줄들을 따로 둔다."""
 
     def __init__(self):
         self.size = 0
@@ -184,13 +187,17 @@ class _Page:
                 if line and "\n" not in line:
                     parent.text.append(f" {line} ")      # 수식처럼 문장 안에 놓인 짧은 것
                 else:
-                    self._place(parent, "\n".join(lines), frame.inline)
+                    block = "\n".join(lines)
+                    self._place(parent, block, frame.inline)
+                    parent.tabled = parent.tabled or frame.tabled or bool(frame.cells) and ("\n" in block or "|" in block)
             return
         text = "\n".join(line for line in frame.lines if line.strip())
-        if not text:
-            return
         if frame.kind == "cell":
-            parent.cells.append((*frame.at, text))
+            if text or self.size <= MAX_CHARS:
+                self.size += 16          # 빈 칸만 많은 표도 센다
+                parent.cells.append((*frame.at, f"\n{text}\n" if frame.tabled else text))
+        elif not text:
+            return
         elif frame.kind == "caption":
             (parent.lines if frame.top else parent.bottom).append(text)
         elif frame.kind == "note":
@@ -203,6 +210,7 @@ class _Page:
                 (self.heads if frame.kind == "head" else self.tail).append(text)
         else:
             self._place(parent, text, True)
+            parent.tabled = parent.tabled or frame.tabled
 
     @staticmethod
     def _place(parent: _Frame, block: str, inline: bool) -> None:
@@ -213,22 +221,41 @@ class _Page:
         else:
             parent.after.append(block)
 
-    def _rows(self, cells: list[tuple[int, int, int, str]]) -> list[str]:
-        """줄마다 칸을 왼쪽부터 잇는다. 세로로 합친 항목 이름은 걸친 줄마다 되풀이해 값과 떨어지지 않게 한다. 가로로 합친 칸은 한 번만 쓴다."""
-        numbers = sorted({cell[0] for cell in cells})
-        rows: dict[int, list[tuple[int, str]]] = {number: [] for number in numbers}
-        place = {number: i for i, number in enumerate(numbers)}
-        for row, column, span, text in cells:
-            if len(text) <= LABEL:
-                text = text.replace("\n", " ")
-                below = place[row] + 1
-                # 합친 칸을 부풀린 표가 메모리를 다 쓰지 않게 되풀이한 것도 센다
-                while below < len(numbers) and numbers[below] < row + span and self.size <= MAX_CHARS:
-                    self.size += len(text) + 16
-                    rows[numbers[below]].append((column, text))
-                    below += 1
-            rows[row].append((column, text))
-        return ["\t".join(text for _, text in sorted(row, key=lambda cell: cell[0])) for row in rows.values()]
+    def _rows(self, cells: list[tuple[int, int, int, int, str]]) -> list[str]:
+        """칸을 줄과 열의 자리에 놓는다. 세로로 합친 항목 이름은 걸친 줄마다 되풀이해 값과 떨어지지 않게 한다."""
+        numbers = sorted({cell[0] for cell in cells if cell[4]})          # 글이 있는 줄
+        rows: list[list[tuple[int, int, str]]] = [[] for _ in numbers]
+        for row, column, down, across, text in cells:
+            at = bisect_left(numbers, row)
+            if at < len(numbers) and numbers[at] == row:
+                if _is_label(text):
+                    text = text.replace("\n", " ")
+                rows[at].append((column, across, text))
+                at += 1
+            # 합친 칸을 부풀린 표가 메모리를 다 쓰지 않게 되풀이한 것도 센다
+            while _is_label(text) and at < len(numbers) and numbers[at] < row + down and self.size <= MAX_CHARS:
+                self.size += len(text) + 16
+                rows[at].append((column, across, text))
+                at += 1
+        columns = sorted({cell[1] for cell in cells})
+        area = len(rows) * len(columns)
+        if area > MAX_GRID or self.size + area > MAX_CHARS:
+            return table_lines([[text for _, _, text in sorted(row, key=lambda cell: cell[0]) if text] for row in rows])
+        self.size += area
+        place = {column: i for i, column in enumerate(columns)}
+        grid = []
+        for row in rows:
+            line: list[str | None] = [" "] * len(columns)
+            for column, same in groupby(sorted(row, key=lambda cell: cell[0]), lambda cell: cell[0]):
+                found = list(same)               # 망가진 표에서는 한 자리에 여러 칸이 온다
+                at, across, text = place[column], found[0][1], "\t".join(text for _, _, text in found if text)
+                line[at] = text
+                for i in range(at + 1, bisect_left(columns, column + across)):
+                    if self.size <= MAX_CHARS:
+                        self.size += 16
+                        line[i] = None if text else ""
+            grid.append(line)
+        return table_lines(grid)
 
     def end_section(self) -> None:
         self.hidden, self.gone, self.fields = 0, False, []
@@ -243,17 +270,27 @@ class _Page:
         return "\n".join(self.stack[0].lines)
 
 
-_MADE = re.compile(r"\s*(\S{1,6}( \S{1,4})?입니다|This is [\w ]{1,20})\.?\s*")
-_MADE_LINE = re.compile(r"[^:：]{1,30}[:：].*")
+def _is_label(text: str) -> bool:
+    """항목 이름처럼 짧은 칸. 여러 줄짜리 표가 든 칸은 아니다(_Page.close가 앞뒤에 줄바꿈을 붙인다)."""
+    return len(text) <= LABEL and not text.startswith("\n")
+
+
+# 한글이 개체 설명문에 저절로 넣는 줄. 한글로 저장한 문서 900개의 설명문에서 본 것만 적었다. 모르는 줄은 사람이 쓴 것으로 본다
+_MADE = re.compile(
+    r"(그림|수식|사각형|묶음 개체|선|타원|호|곡선|다각형|개체 연결선|글맵시|동영상|OLE 개체) ?입니다\."
+    r"|This is Picture\."
+    r"|개체 형식은 .+(Image|문서)입니다\."
+    r"|원본 그림의 이름: .*|원본 그림의 크기: 가로 \d+pixel, 세로 \d+pixel"
+    r"|Original Picture Name: .*|Original Picture Size: \d+ \(W\) by \d+ \(H\) pixels"
+    r"|사진 찍은 날짜:( \d+년 \d+월 \d+일,? 오[전후] \d+:\d+)?"
+    r"|(카메라 제조 업체|카메라 모델|프로그램 이름|Software|F-스톱|노출 시간|IOS 감도|ISO 감도|색 대표|노출 모드|프로그램 노출|측광 모드|플래시 모드"
+    r"|35mm 초점 거리|EXIF 버전|대비|채도|선명도|화이트 밸런스) : .*")
 
 
 def _described(text: str) -> str:
-    """개체 설명문에서 사람이 쓴 것만. 한글이 저절로 넣는 "그림입니다.", "원본 그림의 이름: …", "사진 찍은 날짜: …"는 뺀다: 문서마다 똑같고,
-    원본의 이름에는 만든 사람의 폴더가 들어 있기도 하다."""
-    lines = text.replace("\r", "\n").split("\n")
-    if lines and _MADE.fullmatch(lines[0]):
-        lines = [line for line in lines[1:] if not _MADE_LINE.fullmatch(line.strip())]
-    return "\n".join(line.strip() for line in lines if line.strip())
+    """개체 설명문에서 사람이 쓴 줄만. 한글이 저절로 넣는 줄은 문서마다 똑같고, 원본의 이름에는 만든 사람의 폴더가 들어 있기도 하다."""
+    lines = map(str.strip, text.replace("\r", "\n").split("\n"))
+    return "\n".join(line for line in lines if line and not _MADE.fullmatch(line))
 
 
 _HANGUL = re.compile(r"[가-힣]")
@@ -432,8 +469,10 @@ def _preview(data: bytes, blocked: str) -> tuple[str, str | None]:
     text = data[:len(data) // 2 * 2].decode("utf-16-le", "replace").strip("\0\ufeff \r\n")
     if "\ufffd" in text or not any(ch.isalnum() for ch in text):
         raise LeftOut(blocked)
+    lines = []
     # 표의 줄은 <칸><칸>으로 적혀 있다
-    lines = [line[1:-1].replace("><", "\t") if line.startswith("<") and line.endswith(">") else line for line in text.splitlines()]
+    for table, group in groupby(text.splitlines(), lambda line: line.startswith("<") and line.endswith(">")):
+        lines += table_lines([line[1:-1].split("><") for line in group]) if table else group
     return "\n".join(lines), PREVIEW[blocked]
 
 
@@ -628,8 +667,8 @@ class _HwpSection:
                 frame.top = len(data) < 12 or data[8] & 3 in (0, 2)
         elif owner.id == b"tbl ":
             if (frame := self._enter(entry, "cell")) and len(data) >= 16:
-                column, row, _, span = struct.unpack_from("<4H", data, 8)
-                frame.at = (row, column, span)
+                column, row, across, down = struct.unpack_from("<4H", data, 8)
+                frame.at = (row, column, down, across)
         else:
             self._enter(entry, "box")
 
@@ -782,9 +821,9 @@ class _HwpxSection:
             if name == "pos" and frame.kind == "object":
                 frame.inline = attributes.get("treatAsChar") == "1"
             elif name == "cellAddr":
-                frame.at = (_number(attributes.get("rowAddr")), _number(attributes.get("colAddr")), frame.at[2])
+                frame.at = (_number(attributes.get("rowAddr")), _number(attributes.get("colAddr")), *frame.at[2:])
             elif name == "cellSpan":
-                frame.at = (*frame.at[:2], _number(attributes.get("rowSpan"), 1))
+                frame.at = (*frame.at[:2], _number(attributes.get("rowSpan"), 1), _number(attributes.get("colSpan"), 1))
 
     def _said(self, text: str) -> None:
         if self.said is not None:

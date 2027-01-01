@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from hangul_files import write_hwp, write_hwpx
 from noseout import media, ocr
 from noseout.indexer import Indexer
 from noseout.reading import ReadingNote
@@ -19,7 +20,8 @@ from test_code_search import git
 from test_review_fixes import FakeEmbedder, wrap, write_text_pdf
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows 경로와 정션을 쓴다")
-KINDS = {"text": ".txt", "docx": ".docx", "pdf": ".pdf", "image": ".png", "screenshot": ".png", "recording": ".wav", "video": ".mp4", "code": ".py"}
+KINDS = {"text": ".txt", "docx": ".docx", "hwp": ".hwp", "hwpx": ".hwpx", "pdf": ".pdf", "image": ".png",
+         "screenshot": ".png", "recording": ".wav", "video": ".mp4", "code": ".py"}
 TOOL = """
 import sys
 args = sys.argv[1:]
@@ -51,6 +53,8 @@ def write(path: Path, kind: str, word: str) -> None:
         document = docx.Document()
         document.add_paragraph(words)
         document.save(path)
+    elif kind in ("hwp", "hwpx"):
+        (write_hwp if kind == "hwp" else write_hwpx)(path, [words])
     elif kind == "code":
         path.write_text(f"def {word}():\n    return '{word} total'\n" * (8 if word == "ORANGE" else 12), encoding="utf-8")
     else:
