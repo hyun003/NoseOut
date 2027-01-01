@@ -254,6 +254,19 @@ def test_endless_nesting_stops_at_a_depth(tmp_path, make):
     assert hangul.read(str(write_hwpx(tmp_path / "b", xml='<s xmlns="u"><p><t>앞</t></p>' + "<a>" * 200_000)))[1] == hangul.CUT
 
 
+def test_deep_records_do_not_slow_each_other(tmp_path):
+    """가장 깊은 겹(1023)에 레코드가 몰려도 하나마다 겹을 거슬러 훑지 않는다."""
+    nest = b"".join(record(66, i) + record(71, i, b" osg") + record(76, i) + record(72, i) for i in range(1023))
+
+    def spent(count: int) -> float:
+        path = write_hwp(tmp_path / f"{count}.hwp", raw=nest + (record(72, 1023) + record(76, 1023)) * count)
+        start = time.process_time()
+        hangul.read(str(path))
+        return time.process_time() - start
+
+    assert spent(100_000) < 3     # 훑으면 7초쯤, 지금은 0.3초쯤
+
+
 def test_merged_cells_cannot_multiply_the_text(tmp_path, monkeypatch):
     monkeypatch.setattr(hangul, "MAX_CHARS", 200_000)
     rows = "".join(f'<tc><cellAddr rowAddr="{i}" colAddr="0"/><cellSpan rowSpan="99999"/><subList><p><t>{"가" * 50}</t></p></subList></tc>'

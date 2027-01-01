@@ -454,7 +454,7 @@ DELETED = 0x11        # 영역 태그의 종류: 변경 추적에서 지운 곳.
 class _Level:
     """레코드의 겹 하나: 문단, 컨트롤, 문단 리스트."""
 
-    __slots__ = ("level", "kind", "id", "began", "units", "at", "gone", "opened")
+    __slots__ = ("level", "kind", "id", "began", "units", "at", "gone", "opened", "owner")
 
     def __init__(self, level: int, kind: int, name: bytes = b""):
         self.level = level
@@ -465,6 +465,7 @@ class _Level:
         self.at = 0
         self.gone: list[tuple[int, int]] = []     # 변경 추적에서 지운 자리
         self.opened = 0
+        self.owner: _Level | None = None          # 저를 담은 가장 가까운 컨트롤(컨트롤이면 자기). 겹을 거슬러 찾으면 깊은 파일에서 느리다
 
 
 class _HwpSection:
@@ -523,6 +524,7 @@ class _HwpSection:
             self.page.close()
 
     def _enter(self, entry: _Level, kind: str | None = None, inline: bool = True) -> _Frame | None:
+        entry.owner = entry if entry.kind == CTRL else self.levels[-1].owner if self.levels else None
         self.levels.append(entry)
         if kind is None:
             return None
@@ -585,10 +587,8 @@ class _HwpSection:
         elif tag == LIST:
             self._list(level, data)
         elif tag in (SHAPE, TABLE):
-            for entry in reversed(levels):
-                if entry.kind == CTRL:
-                    entry.began = True
-                    break
+            if top and top.owner:
+                top.owner.began = True
         elif tag == EQUATION:
             if top:
                 top.began = True
@@ -617,7 +617,7 @@ class _HwpSection:
                 self.page.write(f"{main}({over})" if over.strip() else main)
 
     def _list(self, level: int, data: bytes) -> None:
-        owner = next((entry for entry in reversed(self.levels) if entry.kind == CTRL), None)
+        owner = self.levels[-1].owner if self.levels else None
         entry = _Level(level, LIST)
         if owner is None:
             self._enter(entry, "hidden")
