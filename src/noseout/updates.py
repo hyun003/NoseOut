@@ -28,9 +28,10 @@ from typing import Callable
 from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxyFactory, QNetworkReply, QNetworkRequest, QSslSocket
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QPushButton
 
-from . import fetch, look, runtime_setup, stats
+from . import fetch, runtime_setup
+from .controls import GoLine
 
 log = logging.getLogger("noseout")
 
@@ -416,31 +417,23 @@ class Updates(QObject):
 # 화면
 
 
-class UpdateLine(QWidget):
+class UpdateLine(GoLine):
     """검색 창 아래의 한 줄: 알려도 되는지 묻거나, 새 버전을 알린다. 검색 칸의 포커스를 가져가지 않는다."""
 
     left = Signal()                          # 줄에 있던 포커스를 검색 칸으로 돌려준다
 
     def __init__(self, button: type[QPushButton]):
         """button: 검색 창의 글자 단추(app.FootButton)."""
-        super().__init__()
+        buttons = [button("", word) for word in ("켜기", "괜찮습니다", "받으러 가기", "이 버전은 건너뛰기")]
+        super().__init__(*buttons)
         self.updates: Updates | None = None
         self._allowed = True
         self.setObjectName("update")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.text = QLabel()
-        self.text.setWordWrap(True)
-        self.text.setTextFormat(Qt.TextFormat.PlainText)
-        self.yes, self.no = button("", "켜기"), button("", "괜찮습니다")
-        self.go, self.skip = button("", "받으러 가기"), button("", "이 버전은 건너뛰기")
-        self.buttons = (self.yes, self.no, self.go, self.skip)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(look.PAD, 5, look.PAD - 4, 5)
-        row.setSpacing(8)
-        row.addWidget(self.text, 1)
-        for one in self.buttons:
+        self.buttons = tuple(buttons)
+        self.yes, self.no, self.go, self.skip = buttons
+        for one in buttons:
             one.setAutoDefault(True)         # Space뿐 아니라 Enter로도 누른다
-            row.addWidget(one, 0, Qt.AlignmentFlag.AlignTop)
         self.yes.clicked.connect(lambda: self._answer(lambda: self.updates.turn(True)))
         self.no.clicked.connect(lambda: self._answer(lambda: self.updates.turn(False)))
         self.skip.clicked.connect(lambda: self._answer(self.updates.skip))
@@ -487,69 +480,3 @@ class UpdateLine(QWidget):
     def _go(self) -> None:
         if problem := self.updates.open_page():
             self.text.setText(problem)
-
-
-class CheckRow(QWidget):
-    """설정 > 일반의 '새 버전'. 체크는 다른 일반 설정처럼 적용할 때 저장하고, [지금 확인]은 누르는 즉시 한다."""
-
-    def __init__(self):
-        super().__init__()
-        self.updates: Updates | None = None
-        self._state = "ask"
-        self.box = QCheckBox("새 버전이 나오면 알리기")
-        self.button = QPushButton("지금 확인")
-        self.note = QLabel()
-        self.note.setWordWrap(True)
-        self.result = QLabel()
-        self.result.setWordWrap(True)
-        self.result.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
-        self.result.linkActivated.connect(lambda _: self._go())
-        self.result.hide()
-        top = QHBoxLayout()
-        top.addWidget(self.box)
-        top.addStretch(1)
-        top.addWidget(self.button)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addLayout(top)
-        layout.addWidget(self.result)
-        layout.addWidget(self.note)
-        self.button.clicked.connect(lambda: self.updates and self.updates.check_now())
-
-    def attach(self, updates: Updates) -> None:
-        self.updates = updates
-        updates.changed.connect(self.refresh)
-        self.load(updates.state())
-
-    def load(self, state: str) -> None:
-        """적용된 상태로 되돌린다(설정 창을 열 때, 취소, 적용한 뒤)."""
-        self._state = state
-        self.box.setChecked(state == "on")
-        if self.updates is not None and not self.updates.checking():
-            self.updates.result, self.updates.found = "", False
-        self.refresh()
-
-    def _go(self) -> None:
-        if problem := self.updates.open_page():
-            self.result.setText(problem)
-
-    def value(self) -> str:
-        """체크하지 않았으면 '아직 묻지 않음'을 '끔'으로 바꾸지 않는다."""
-        return "on" if self.box.isChecked() else "off" if self._state == "on" else self._state
-
-    def refresh(self) -> None:
-        if self.updates is None:
-            return
-        state = self.updates.state()
-        if state != self._state:             # 설정 창을 열어 둔 사이 검색 창의 줄에서 정했다: 여기서 고치던 중이 아니면 따라간다
-            untouched = self.box.isChecked() == (self._state == "on")
-            self._state = state
-            if untouched:
-                self.box.setChecked(state == "on")
-        self.button.setEnabled(not self.updates.checking())
-        link = f" <a href='page' style='color: {look.current().ink}'>받으러 가기</a>" if self.updates.found else ""
-        self.result.setText(self.updates.result + link)
-        self.result.setFocusPolicy(Qt.FocusPolicy.StrongFocus if link else Qt.FocusPolicy.NoFocus)
-        self.result.setVisible(bool(self.updates.result))
-        self.note.setText("하루 한 번 GitHub에서 최신 버전 번호만 확인합니다. 저절로 받거나 설치하지 않습니다.\n"
-                          f"마지막으로 확인한 때: {stats.time_text(self.updates.settings().update_checked)}")
