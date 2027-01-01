@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QStyledItemDelegate
 
 from . import look
@@ -134,6 +134,14 @@ def bring_in(text: str, marks: list[tuple[int, int]], metrics: QFontMetrics, wid
     return "…" + text[cut:], [(at - cut + 1, length) for at, length in marks]
 
 
+def badge_font(text: str, width: int) -> QFont:
+    """작은 그림의 칸에 쓰는 글자(DOCX, HWPX). 칸은 그림에 맞춘 크기라, 글자가 커져 넘치면 들어갈 만큼만 줄인다."""
+    font = look.font(look.SMALL)
+    while font.pixelSize() > 8 and QFontMetrics(font).horizontalAdvance(text) > width:
+        font.setPixelSize(font.pixelSize() - 1)
+    return font
+
+
 def _marked_line(painter: QPainter, rect: QRect, row: Row, color: str, colors: look.Look, chosen: bool) -> None:
     found_ground, found_ink = colors.found, colors.found_ink
     if chosen and found_ground == colors.chosen:       # 고대비: 고른 줄의 배경과 같은 색이라 뒤집는다
@@ -184,8 +192,9 @@ class _Delegate(QStyledItemDelegate):
         painter.setPen(QColor(colors.chosen_line if chosen else colors.line))
         look.frame(painter, rect)
         painter.setPen(QColor(colors.chosen_ink if chosen else colors.sub))
-        painter.setFont(look.font(look.SMALL))
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, row.badge)
+        font = badge_font(row.badge, rect.width() - 6)
+        painter.setFont(font)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, QFontMetrics(font).elidedText(row.badge, Qt.TextElideMode.ElideRight, rect.width() - 6))
 
 
 class _ListDelegate(_Delegate):

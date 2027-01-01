@@ -16,10 +16,11 @@ import time
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPixmap, QPolygon, QTextCursor, QTextOption
-from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea,
+from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QScrollArea,
                                QSizePolicy, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from . import look, rules, stats
+from .controls import Button, Words
 from .loading import Answer, FrameReader, Job, Loader
 from .results import clock, find_words, held_enter, paint_strip, spans
 from .searcher import Moment, look_at, shown_at
@@ -295,9 +296,8 @@ class MediaView(QWidget):
         inside.addWidget(self.bar)
         self.sentences = SentenceList()
         self.sentences.chosen.connect(self.go)
-        self.note = QLabel()
+        self.note = Words()
         self.note.setObjectName("sub")
-        self.note.setWordWrap(True)
         self.note.setContentsMargins(look.PAD, 0, look.PAD, look.GAP)
         self.layout_.addWidget(self.screen, 1)
         self.layout_.addWidget(below)
@@ -605,10 +605,9 @@ class Preview(QWidget):
         self.words: list[str] = []
         self.number = 0               # 마지막으로 고른 결과의 번호: 늦게 온 답은 버린다
         self._playable = None         # 확인이 끝나면 재생기를 열 결과
-        self.message = QLabel()
-        self.message.setWordWrap(True)
+        self.message = Words()
         self.message.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        self.open_button = QPushButton("기본 프로그램으로 열기")
+        self.open_button = Button("기본 프로그램으로 열기")
         self.open_button.setObjectName("plain")
         self.open_button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.open_button.clicked.connect(self.open_requested)
@@ -636,9 +635,8 @@ class Preview(QWidget):
         for page in (self.says, self.area, self.text, self.code, self.media):
             self.stack.addWidget(page)
         self.path = PathLine()
-        self.place = QLabel()             # 파일의 어디인지와, 일부만 읽었으면 그 까닭. 경로에 붙이면 긴 경로에서 가려진다
+        self.place = Words()              # 파일의 어디인지와, 일부만 읽었으면 그 까닭. 경로에 붙이면 긴 경로에서 가려진다
         self.place.setObjectName("sub")
-        self.place.setWordWrap(True)
         self.place.setContentsMargins(look.PAD, 0, look.PAD, 9)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(1, 0, 0, 0)

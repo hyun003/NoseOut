@@ -33,7 +33,7 @@ def contrast(one: str, other: str) -> float:
 WRITTEN = [("ink", "ground"), ("sub", "ground"), ("ink", "hover"), ("sub", "hover"), ("ink", "press"), ("chosen_ink", "chosen"),
            ("chosen_ink", "chosen_hover"), ("found_ink", "found")]
 SEEN = [("edge", "ground"), ("ink", "ground"), ("edge", "hover"), ("off", "ground"), ("found", "strip"), ("found", "chosen_strip"),
-        ("chosen_line", "chosen")]
+        ("chosen_line", "chosen"), ("grip", "ground")]
 
 
 @pytest.mark.parametrize("colors", [look.LIGHT, look.DARK], ids=["light", "dark"])

@@ -14,10 +14,10 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QGuiApplication
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QProgressBar, QVBoxLayout, QWidget
 
 from . import look, media, opener, parts
-from .controls import Flow, heading, line, on_press, words
+from .controls import Button, Copyable, Flow, Words, heading, line, on_press, words
 from .fetch import fetch
 
 log = logging.getLogger("noseout")
@@ -148,8 +148,7 @@ class Card(QWidget):
         head = QHBoxLayout()
         head.addWidget(title)
         head.addWidget(self.state, 1)
-        use = QLabel(bundle.use)
-        use.setWordWrap(True)
+        use = Words(bundle.use)
         sizes = QLabel(f"받는 크기 {megabytes(sum(p.size for p in chosen))} · 설치 뒤 {megabytes(sum(p.unpacked for p in chosen))}")
         sizes.setObjectName("sub")
         sizes.setWordWrap(True)
@@ -164,15 +163,11 @@ class Card(QWidget):
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setAccessibleName(f"{bundle.title} 진행")
-        self.note = QLabel()
-        self.note.setWordWrap(True)
-        self.note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.get_button = QPushButton("받기")
-        self.cancel_button = QPushButton("취소")
-        self.read_button = QPushButton()               # 받은 뒤의 일에 할 것이 있을 때 (NEXT)
+        self.note = Copyable(f"{bundle.title} 안내")
+        self.get_button = Button("받기")
+        self.cancel_button = Button("취소")
+        self.read_button = Button()                    # 받은 뒤의 일에 할 것이 있을 때 (NEXT)
         self.read_button.hide()
-        for button in (self.get_button, self.cancel_button, self.read_button):
-            button.setAutoDefault(False)
         buttons = Flow(self.get_button, self.cancel_button, self.read_button)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, look.GAP, 0, look.PAD)

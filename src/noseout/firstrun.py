@@ -19,7 +19,7 @@ from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from . import crawler, look, media, pace, scope, start
-from .controls import Check, Flow, Page, fit_to_screen, heading, line, scrolling, words
+from .controls import Button, Check, Flow, Page, fit_to_screen, heading, line, scrolling, tab_order, words
 from .when_line import OneLine
 
 log = logging.getLogger("noseout")
@@ -238,8 +238,7 @@ class SetupDialog(QDialog):
         for label, path in candidates:
             if self._row(path) is None:
                 self._add(label, path)
-        self.add_button = QPushButton("다른 폴더 고르기")
-        self.add_button.setAutoDefault(False)
+        self.add_button = Button("다른 폴더 고르기")
         self.problem = words()
         self.problem.hide()
         other = QHBoxLayout()
@@ -257,10 +256,9 @@ class SetupDialog(QDialog):
         layout.addLayout(drive_row)
         layout.addStretch(1)
         self.total = words()
-        self.later_button, self.ok_button = QPushButton("나중에"), QPushButton("시작")
+        self.later_button, self.ok_button = Button("나중에"), QPushButton("시작")
         self.ok_button.setObjectName("main")
         self.ok_button.setDefault(True)
-        self.later_button.setAutoDefault(False)
         foot = QHBoxLayout()
         foot.setContentsMargins(look.PAD + 4, look.GAP, look.PAD + 4, look.PAD)
         foot.setSpacing(8)
@@ -281,6 +279,7 @@ class SetupDialog(QDialog):
         self.add_button.clicked.connect(lambda: self.add_folder())
         self.drive_box.toggled.connect(self._tell)
         self.finished.connect(lambda _: self.counting.close(0))
+        tab_order(self)
         self._tell()
 
     def _add(self, label: str, path: str) -> FolderRow:
@@ -310,6 +309,7 @@ class SetupDialog(QDialog):
         if problem:
             return False
         row = self._row(path) or self._add(os.path.basename(path) or path, path)
+        tab_order(self)                      # 새 줄은 만든 차례로는 [시작]보다 뒤다
         row.box.setChecked(True)
         row.box.setFocus()
         return True
@@ -387,6 +387,8 @@ class SetupDialog(QDialog):
         self.setStyleSheet(look.form_sheet(look.current()))
         for row in self.rows:
             row.told.setMinimumWidth(QFontMetrics(look.font()).horizontalAdvance("파일 00,000개 · 약 00분"))
+        if self.isVisible():
+            fit_to_screen(self, (420, 360))          # 글자가 커지면 가장 작은 크기도 커진다
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
@@ -394,5 +396,4 @@ class SetupDialog(QDialog):
             for row in self.rows:            # 닫을 때 세기를 그만두었고, 그사이 파일이 늘거나 줄었을 수 있다
                 self._toggled(row, row.box.isChecked())
         self.restyle()
-        fit_to_screen(self, (420, 360))
         QTimer.singleShot(0, lambda: self.rows and self.rows[0].box.setFocus())

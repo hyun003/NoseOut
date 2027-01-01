@@ -28,15 +28,15 @@ from PySide6.QtCore import QEvent, QLockFile, QObject, QRect, QSize, Qt, QThread
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QIcon, QImage, QKeySequence, QPainter,
                            QPixmap, QShortcut)
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QKeySequenceEdit, QLabel,
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget,
                                QStyledItemDelegate, QSystemTrayIcon, QVBoxLayout, QWidget, QToolButton)
 
 from . import captures, code as code_files
 from . import (firstrun, hangul, hotkey, look, narrowing, opener, pace, parts, paths, prefs, rules, runtime_setup, scope, speech, start,
                stats, updates, when_line, when_what)
-from .controls import (Flow, Fold, Link, Page, PathList, Pick, Row as SettingRow, Switch, UndoLine, button, buttons, fit_to_screen, heading, line,
-                       on_press, scrolling, words)
+from .controls import (Button, Copyable, Flow, Fold, Keys, Link, Page, PathList, Pick, Row as SettingRow, Switch, UndoLine, Words, button, buttons,
+                       fit_to_screen, heading, line, on_press, scrolling, tab_order, words)
 from .loading import TOO_LONG, Job, Loader
 from .parts_panel import BUNDLES, PartsPanel, usable_ffmpeg
 from .preview import Preview, duration_of, start_thread
@@ -66,7 +66,7 @@ SETTLE_SECONDS = 0.5      # 창을 띄우거나 놓은 뒤 Windows가 자리를 
 HOLD_MS = 150             # 새 결과를 기다리며 이전 결과를 그대로 두는 시간
 STATS_MS = 3000           # 읽는 중에 설정의 '상태'를 다시 세는 간격
 POLL_MS = 1000            # USN 변경 기록을 읽는 간격 (이름 목록, ntfs.py)
-NAME_METHODS = {"auto": "자동", "ntfs": "빠르게 (관리자 권한을 물음)", "walk": "폴더를 하나씩 걷기"}
+NAME_METHODS = {"auto": "자동", "ntfs": "빠르게 (관리자 권한을 물음)", "walk": "폴더를 하나씩 훑기"}
 
 
 # 설정
@@ -479,7 +479,7 @@ def app_icon() -> QIcon:
 # 검색 창
 
 
-class StatusLine(QLabel):
+class StatusLine(Words):
     """안내 문구. 결과 수처럼 오른쪽 위나 묶음 제목에 이미 보이는 말은 화면에 두지 않는다(quiet). 어디에 보일지는 창이 정한다
     (SearchWindow._place_status)."""
 
@@ -499,7 +499,7 @@ class StatusLine(QLabel):
         self.setText(text, loud=False)
 
 
-class FootButton(QPushButton):
+class FootButton(Button):
     """아래 줄의 글자 단추: 단축키는 진하게, 하는 일은 보조 글자로."""
 
     def __init__(self, key: str, text: str):
@@ -724,7 +724,7 @@ class QueryBox(QLineEdit):
         self.picture.emit(source)
 
 
-class CaptureChip(QPushButton):
+class CaptureChip(Button):
     """검색 칸 앞의 캡처: 작은 그림과 ×. 누르면 지운다."""
 
     def __init__(self):
@@ -821,7 +821,7 @@ class Notice(QWidget):
         row, line_, go = self.rows[kind]
         line_.setText(text)
         self._where[kind] = where
-        go.setText(start.GO.get(where, ""))
+        go.say(start.GO.get(where, ""))
         go.setVisible(bool(where))
         row.show()
         self.show()
@@ -968,7 +968,6 @@ class SearchWindow(QWidget):
         # 안내 문구: 목록이 비었으면 그 자리에, 아니면 목록 아래에 (_place_status)
         self.status = StatusLine()
         self.status.setObjectName("status")
-        self.status.setWordWrap(True)
         self.status.setContentsMargins(look.PAD, 6, look.PAD, 6)
         self.status.said.connect(self._place_status)
         self.status.quiet("검색 엔진을 준비하는 중…")
@@ -2120,14 +2119,14 @@ class FoldersDialog(QWidget):
 
         installed = opener.installed_editors()
         found = [editor for editor in opener.EDITORS if editor.id in installed]
-        self.editor_box = Pick("코드를 열 편집기", [("자동", ""), *((editor.name, editor.id) for editor in found), ("메모장", "notepad")])
+        self.editor_box = Pick("코드를 열 편집기", [("자동", ""), *((editor.name, editor.id) for editor in found), ("메모장 (줄 위치로 열지 못함)", "notepad")])
         self.editor_box.setCurrentIndex(max(0, self.editor_box.findData(code_editor)))
         self.editor_note = words(f"찾은 줄에서 여는 편집기: {', '.join(e.name for e in found)}" if found else
                                  f"찾은 줄에서 여는 편집기({opener.SUPPORTED})가 없어 메모장으로 처음부터 엽니다.", sub=True)
         self.method_box = Pick("파일 이름을 모으는 방법", [(label, key) for key, label in NAME_METHODS.items()])
         self.method_box.setCurrentIndex(max(0, self.method_box.findData(name_method)))
         self.walk_check_button = button("빠진 이름 찾기")
-        self.walk_check_button.setToolTip("폴더를 하나씩 걸어 다시 맞춥니다. 오래 걸릴 수 있습니다.")
+        self.walk_check_button.setToolTip("폴더를 하나씩 훑어 다시 맞춥니다. 오래 걸릴 수 있습니다.")
         self.method_state = words(sub=True)
 
         layout = QVBoxLayout(self)
@@ -2344,19 +2343,20 @@ class FoldersDialog(QWidget):
         lines = []
         for root, info in sorted(state.get("roots", {}).items()):
             if info["method"] == "usn":
-                by = {"mft": "드라이브의 파일 목록(관리자 권한)", "walk": "폴더 걷기"}.get(info["registered_by"], "전에 모은 것")
-                text = f"{root} 변경 기록으로 갱신, 처음에는 {by}"
+                by = {"mft": ", 처음에는 드라이브의 파일 목록에서 한 번에 모음(관리자 권한)",
+                      "walk": ", 처음에는 폴더를 하나씩 훑어 모음"}.get(info["registered_by"], "")
+                text = f"{root} 바뀐 것만 다시 확인{by}"
             else:
-                text = f"{root} 폴더 걷기" + (f" ({info['detail']})" if info["detail"] else "")
+                text = f"{root} 폴더를 하나씩 훑어 확인" + (f" ({info['detail']})" if info["detail"] else "")
                 info = dict(info, detail="")
             if info.get("detail"):
                 text += f", {info['detail']}"
             if info.get("unresolved"):
                 # 범위 안의 열 수 없는 폴더에서 온 변경만 (범위 밖 기록은 세어 두기만 하고 여기 보이지 않는다)
-                text += f", 열 수 없는 폴더의 변경 {info['unresolved']}건은 확인하지 못함"
+                text += f", 열 수 없는 폴더에서 바뀐 {info['unresolved']:,}건은 확인하지 못함"
             lines.append(text)
         if method == "ntfs":
-            lines.append("관리자 권한은 '다시 모으기'를 누를 때만 묻습니다.")
+            lines.append("관리자 권한은 이 방법을 고를 때와 '다시 모으기'를 누를 때, 필요하면 묻습니다.")
         self.method_state.setText("\n".join(lines))
         self.method_state.setVisible(bool(lines))
 
@@ -2671,6 +2671,7 @@ class SettingsDialog(QDialog):
 
     TABS = {"folders": "폴더", "media": "영상·녹음", "general": "일반", "status": "상태"}
     PLACES = {"scope": "folders", "code": "folders", "parts": "media", "hotkey": "general", "display": "general"}       # 다른 곳에서 부르는 이름
+    LEAST = 480, 380             # 가장 작은 크기 (글자 크기를 적용하기 전의 px)
     closed = Signal()
 
     def __init__(self, folders: FoldersDialog, current, apply, startup: prefs.Startup, parent=None):
@@ -2734,6 +2735,7 @@ class SettingsDialog(QDialog):
                              ("update_check", self.update_row.box.toggled)):
             signal.connect(lambda *_args, name=name: self._edited(name))
         self.close_button.clicked.connect(self.close)
+        tab_order(self)
         self.nav.currentRowChanged.connect(self._tab_changed)
         self.nav.setCurrentRow(0)
         self.restyle()
@@ -2755,10 +2757,7 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        self.hotkey_edit = QKeySequenceEdit()
-        self.hotkey_edit.setMaximumSequenceLength(1)
-        self.hotkey_edit.setAccessibleName("검색 창을 여는 단축키")
-        self.hotkey_edit.setFixedWidth(look.px(170))
+        self.hotkey_edit = Keys("검색 창을 여는 단축키")
         self.hotkey_default = button("처음 값으로", "단축키를 처음 값으로")
         self.hotkey_row = SettingRow("검색 창을 여는 단축키", self.hotkey_edit, self.hotkey_default, note="칸을 누르고 쓰고 싶은 키를 함께 누르세요.")
         self.hotkey_note = self.hotkey_row.problem
@@ -2782,7 +2781,9 @@ class SettingsDialog(QDialog):
         self.general_fold = Fold()
         self.general_fold.inside.addWidget(SettingRow("검색 창의 크기와 자리", self.reset_window_button))
         self.general_fold.inside.addWidget(line())
-        self.general_fold.inside.addWidget(SettingRow("위의 설정", self.defaults_button, note="폴더와 읽은 내용은 그대로 둡니다."))
+        self.general_fold.inside.addWidget(SettingRow("위의 설정과 받아쓰기", self.defaults_button, note=(
+            "단축키부터 새 버전 알리기까지와 '영상·녹음'의 받아쓰기를 처음 값으로 바꿉니다. 받아쓰기는 켜지고 새 버전 알리기는 꺼집니다. "
+            "폴더, 저절로 읽기, 읽은 내용, 창의 크기와 자리는 그대로 둡니다.")))
         self.general_fold.inside.addWidget(self.general_undo)
         layout.addSpacing(look.GAP)
         layout.addWidget(self.general_fold)
@@ -2823,8 +2824,8 @@ class SettingsDialog(QDialog):
         grid.setColumnStretch(1, 1)
         for at, (key, label) in enumerate((("ai", "내용"), ("names", "파일 이름"), ("speech", "말한 내용"), ("code", "코드"), ("updated", "읽은 때"),
                                            ("storage", "쓰는 공간"))):
-            value = words("세는 중입니다…", name=label)
-            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            value = Copyable(label)
+            value.setText("세는 중입니다…")
             self.stats_labels[key] = value
             name = words(label)
             name.setWordWrap(False)
@@ -2834,8 +2835,7 @@ class SettingsDialog(QDialog):
         layout.addWidget(line())
         layout.addWidget(heading("읽지 못한 파일"))
         self.failures = PathList("읽지 못한 파일", "없습니다")
-        self.failure_reason = words()
-        self.failure_reason.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.failure_reason = Copyable("읽지 못한 까닭")
         self.parts_button = button("영상·녹음 부품 받기")      # 없어서 읽지 못한 파일이 있을 때만 보인다
         self.parts_button.hide()
         layout.addWidget(self.failures)
@@ -2878,10 +2878,12 @@ class SettingsDialog(QDialog):
             box.fit()
         for one in self.findChildren(QWidget):
             one.updateGeometry()
+        if self.isVisible():
+            fit_to_screen(self, self.LEAST)          # 글자가 커지면 가장 작은 크기도 커진다
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        fit_to_screen(self, (480, 380))
+        fit_to_screen(self, self.LEAST)
 
     def hideEvent(self, event) -> None:  # noqa: N802
         super().hideEvent(event)
@@ -2970,7 +2972,7 @@ class SettingsDialog(QDialog):
 
     def _show_speech_state(self) -> None:
         missing = self.speech_missing()
-        self.speech_note.setText(f"아직 없는 것이 있어 받아쓰지 않습니다: {', '.join(missing)}. 아래에서 받을 수 있습니다." if missing else
+        self.speech_row.say(f"아직 없는 것이 있어 받아쓰지 않습니다: {', '.join(missing)}. 아래에서 받을 수 있습니다." if missing else
                                  "이 PC 안에서 천천히 받아씁니다. 틀린 곳이 있을 수 있습니다. 꺼도 이미 받아쓴 문장은 찾을 수 있습니다.")
 
     def _show_startup_state(self, settings: Settings) -> None:

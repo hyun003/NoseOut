@@ -50,17 +50,18 @@ class Look:
     press: str            # 누르는 동안의 바탕
     off: str              # 쓸 수 없는 것의 글자와 테두리
     chosen_hover: str     # 마우스를 올린 주된 단추의 바탕
+    grip: str             # 스크롤 손잡이
     strip_edge: str = ""  # 시간 막대의 테두리: 막대와 바탕이 가까운 화면에서만
 
 
 LIGHT = Look(ground="#F8F9FA", ink="#222831", sub="#5A626D", line="#D6DADE", edge="#5A626D", strip="#393E46",
              found="#FFCE45", found_ink="#222831",
              chosen="#393E46", chosen_ink="#F8F9FA", chosen_strip="#222831", chosen_line="#8C95A1",
-             hover="#ECEEF1", press="#D6DADE", off="#838C98", chosen_hover="#222831")
+             hover="#ECEEF1", press="#D6DADE", off="#838C98", chosen_hover="#222831", grip="#838C98")
 DARK = Look(ground="#222831", ink="#E6E8EA", sub="#AEB5BF", line="#3A414B", edge="#AEB5BF", strip="#4A515C",
             found="#FFD369", found_ink="#222831",
             chosen="#4A515C", chosen_ink="#FFFFFF", chosen_strip="#222831", chosen_line="#AEB5BF",
-            hover="#2C333D", press="#3A414B", off="#7E8793", chosen_hover="#5A626D", strip_edge="#7E8793")
+            hover="#2C333D", press="#3A414B", off="#7E8793", chosen_hover="#5A626D", grip="#7E8793", strip_edge="#7E8793")
 
 
 def system(palette: QPalette) -> Look:
@@ -71,7 +72,7 @@ def system(palette: QPalette) -> Look:
     off = palette.color(QPalette.ColorGroup.Disabled, role.WindowText).name()
     return Look(ground=ground, ink=ink, sub=ink, line=ink, edge=ink, strip=ground, found=chosen, found_ink=chosen_ink,
                 chosen=chosen, chosen_ink=chosen_ink, chosen_strip=chosen_ink, chosen_line=chosen_ink, hover=ground, press=ground,
-                off=off, chosen_hover=chosen, strip_edge=ink)
+                off=off, chosen_hover=chosen, grip=ink, strip_edge=ink)
 
 
 def high_contrast() -> bool:
@@ -225,15 +226,16 @@ def form_sheet(look: Look) -> str:
 #form QLineEdit {{ border: 1px solid {look.edge}; padding: 4px 6px; selection-background-color: {look.chosen};
     selection-color: {look.chosen_ink}; }}
 #form QLineEdit:focus {{ border: 2px solid {look.ink}; padding: 3px 5px; }}
-#form QListWidget {{ border: 1px solid {look.line}; outline: 0; }}
-#form QListWidget:focus, #form QPlainTextEdit:focus {{ border: 1px solid {look.ink}; }}
+#form QListWidget {{ border: 1px solid {look.edge}; outline: 0; }}
 #form QListWidget::item {{ padding: 2px 6px; }}
 #form QListWidget::item:hover {{ background: {look.hover}; color: {look.ink}; }}
 #form QListWidget::item:selected {{ background: {look.chosen}; color: {look.chosen_ink}; }}
-#form QListWidget#nav {{ border: 0; }}
+#form QListWidget#nav {{ border: 2px solid {look.ground}; }}
 #form QListWidget#nav::item {{ padding: 8px {PAD}px; }}
-#form QPlainTextEdit {{ border: 1px solid {look.line}; selection-background-color: {look.chosen};
+#form QPlainTextEdit {{ border: 1px solid {look.edge}; selection-background-color: {look.chosen};
     selection-color: {look.chosen_ink}; font-size: {px(SMALL)}px; }}
+#form QListWidget:focus, #form QListWidget#nav:focus, #form QPlainTextEdit:focus {{ border: 2px solid {look.ink}; }}
+#form QTextEdit {{ border: 0; selection-background-color: {look.chosen}; selection-color: {look.chosen_ink}; }}
 #form QComboBox QAbstractItemView {{ border: 1px solid {look.edge}; selection-background-color: {look.chosen};
     selection-color: {look.chosen_ink}; outline: 0; }}
 #form QComboBox QAbstractItemView::item {{ padding: 4px 6px; }}
@@ -248,7 +250,7 @@ def _scroll_bars(root: str, look: Look) -> str:
 {root} QScrollBar {{ background: {look.ground}; border: 0; }}
 {root} QScrollBar:vertical {{ width: 10px; }}
 {root} QScrollBar:horizontal {{ height: 10px; }}
-{root} QScrollBar::handle {{ background: {look.line}; min-height: 28px; min-width: 28px; }}
+{root} QScrollBar::handle {{ background: {look.grip}; min-height: 28px; min-width: 28px; }}
 {root} QScrollBar::handle:hover {{ background: {look.sub}; }}
 {root} QScrollBar::add-line, {root} QScrollBar::sub-line {{ width: 0; height: 0; }}
 {root} QScrollBar::add-page, {root} QScrollBar::sub-page {{ background: transparent; }}

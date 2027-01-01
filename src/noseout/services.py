@@ -94,7 +94,7 @@ def folder_message(problem: str) -> str:
     if "system folder" in problem:
         return "Windows·프로그램·앱 데이터 폴더는 고를 수 없습니다."
     if "link or junction" in problem:
-        return "바로 가기(링크·정션) 폴더는 고를 수 없습니다. 실제 폴더를 골라 주세요."
+        return "다른 폴더로 이어 주기만 하는 연결 폴더는 고를 수 없습니다. 실제 폴더를 골라 주세요."
     if "not a folder" in problem:
         return "폴더가 없거나 열 수 없습니다."
     return "이 폴더는 고를 수 없습니다."
@@ -102,7 +102,7 @@ def folder_message(problem: str) -> str:
 
 def name_folder_message(problem: str) -> str:
     if "link or junction" in problem:
-        return "바로 가기(링크·정션) 폴더는 고를 수 없습니다. 실제 폴더나 드라이브를 골라 주세요."
+        return "다른 폴더로 이어 주기만 하는 연결 폴더는 고를 수 없습니다. 실제 폴더나 드라이브를 골라 주세요."
     if "system folder" in problem:
         return "Windows·프로그램·앱 데이터 폴더는 이름으로만 찾는 곳으로도 고를 수 없습니다."
     return "폴더가 없거나 열 수 없습니다."
@@ -120,13 +120,13 @@ FILE_PROBLEMS = {
     "missing": "파일이 없습니다(옮겨졌거나 지워짐).",
     "name": "파일이나 폴더 이름에 깨진 글자가 있어 읽을 수 없습니다. 파일 탐색기에서 이름을 바꾼 뒤 다시 해 보세요.",
     "long": "경로가 260자를 넘어 읽을 수 없습니다. 상위 폴더 이름을 줄이거나 짧은 곳으로 옮기세요.",
-    "link": "링크·정션을 거친 파일은 읽지 않습니다.",
+    "link": "다른 곳으로 이어 주는 연결을 거친 파일은 읽지 않습니다.",
     "folder": "폴더는 통째로 고를 수 없습니다. 설정의 '폴더'에서 추가하세요.",
     "hidden": "숨김 파일은 읽지 않습니다.", "secret": "키·비밀번호 파일은 읽지 않습니다.",
     "unsupported": "이 종류는 내용을 읽지 못합니다(문서·PDF·그림·음성·영상만).",
     "system": "Windows·프로그램·앱 데이터 폴더의 파일은 읽지 않습니다.",
     "developer": "개발·숨김 폴더(node_modules, .venv 등) 안의 파일은 읽지 않습니다.",
-    "cloud": "클라우드에만 있는 파일(OneDrive 온디맨드)은 내려받지 않으므로 읽지 않습니다.",
+    "cloud": "인터넷(OneDrive 등)에만 있는 파일은 저절로 내려받지 않으므로 읽지 않습니다. 이 PC에 내려받은 뒤 다시 해 보세요.",
 }
 
 

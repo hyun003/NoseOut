@@ -167,7 +167,7 @@ def test_folder_checks_use_the_crawler_rules(tmp_path):
     assert services.check_folder(str(tmp_path)) is None
     link = tmp_path / "link"
     if subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(tmp_path)], capture_output=True).returncode == 0:
-        assert "링크" in services.check_folder(str(link))
+        assert "연결 폴더" in services.check_folder(str(link))
 
 
 def test_friendly_messages_hide_internals():

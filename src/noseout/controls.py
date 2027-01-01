@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from typing import Callable, Iterable
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QAccessible, QAccessibleEvent, QColor, QFontMetrics, QPainter, QPen, QTextLayout, QTextOption
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLayout, QLayoutItem, QListWidget, QPushButton, QScrollArea, QSizePolicy,
+from PySide6.QtGui import QAccessible, QAccessibleEvent, QColor, QFontMetrics, QKeySequence, QPainter, QPen, QTextLayout, QTextOption
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QKeySequenceEdit, QLabel, QLayout, QLayoutItem, QListWidget, QPushButton, QScrollArea, QSizePolicy,
                                QTextEdit, QVBoxLayout, QWidget)
 
 from . import look
@@ -189,24 +189,55 @@ class Switch(Check):
         self._focus(painter, ink)
 
 
-class Link(QPushButton):
-    """글자뿐인 단추. 밑줄로 누를 수 있다는 것을 알린다."""
+class Button(QPushButton):
+    """단추. Space처럼 Enter로도 누른다: 초점이 있는 단추만 눌리고, 다른 칸에서 누른 Enter로는 눌리지 않는다."""
 
-    def __init__(self, text: str, name: str = ""):
+    def __init__(self, text: str = "", name: str = ""):
         super().__init__(text)
-        self.setObjectName("link")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAutoDefault(False)           # 창의 기본 단추가 되면 다른 칸에서 누른 Enter로도 눌린다
         if name:
             self.setAccessibleName(name)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
-        """링크처럼 Enter로도 누른다."""
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if not event.isAutoRepeat():
                 self.click()
         else:
             super().keyPressEvent(event)
+
+
+class Link(Button):
+    """글자뿐인 단추. 밑줄로 누를 수 있다는 것을 알린다."""
+
+    def __init__(self, text: str, name: str = ""):
+        super().__init__(text, name)
+        self.setObjectName("link")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+
+def tab_order(root: QWidget) -> list[QWidget]:
+    """Tab으로 보이는 차례(위에서 아래, 왼쪽에서 오른쪽)대로 옮겨 가게 한다. 그냥 두면 만든 차례라, 나중에 위에 끼워 넣은 것이 맨 끝에 온다."""
+    found: list[QWidget] = []
+
+    def visit(widget: QWidget) -> None:
+        if widget.focusPolicy() & Qt.FocusPolicy.TabFocus:
+            found.append(widget)
+        if isinstance(widget, QScrollArea):
+            visit(widget.widget())
+        elif widget.layout() is not None:
+            inside(widget.layout())
+
+    def inside(layout: QLayout) -> None:
+        for at in range(layout.count()):
+            item = layout.itemAt(at)
+            if item.widget() is not None:
+                visit(item.widget())
+            elif item.layout() is not None:
+                inside(item.layout())
+    visit(root)
+    for before, after in zip(found, found[1:]):
+        QWidget.setTabOrder(before, after)
+    return found
 
 
 def line() -> QFrame:
@@ -233,7 +264,8 @@ class Words(QLabel):
         return max(1, width - edges.left() - edges.right() - 2 * self.margin())
 
     def _lines(self, width: int, mode: QTextOption.WrapMode) -> tuple[list[QTextLayout], float, float]:
-        """(문단들, 가장 긴 줄의 폭, 높이)."""
+        """(문단들, 가장 긴 줄의 폭, 높이). 접힌 줄 끝의 빈칸은 폭에 넣지 않는다."""
+        metrics = QFontMetrics(self.font())
         option = QTextOption(Qt.AlignmentFlag.AlignLeft)
         option.setWrapMode(mode)
         out, widest, y = [], 0.0, 0.0
@@ -245,13 +277,14 @@ class Words(QLabel):
                 one.setLineWidth(width)
                 one.setPosition(QPointF(0, y))
                 y += one.height()
-                widest = max(widest, one.naturalTextWidth())
+                if one.naturalTextWidth() > width:
+                    widest = max(widest, metrics.horizontalAdvance(paragraph[one.textStart():one.textStart() + one.textLength()].rstrip()))
             layout.endLayout()
             out.append(layout)
         return out, widest, y
 
     def _too_long(self, width: int) -> bool:
-        """낱말 사이에서만 접으면 `width`를 넘는가."""
+        """낱말 사이에서만 접으면 `width`를 넘는 줄이 있는가."""
         return bool(self.text()) and self.wordWrap() and self._lines(self._room(width), QTextOption.WrapMode.WordWrap)[1] > self._room(width) + 0.5
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
@@ -344,10 +377,9 @@ class Fold(QWidget):
     def __init__(self, title: str = "고급"):
         super().__init__()
         self._title = title
-        self.button = QPushButton()
+        self.button = Button()
         self.button.setObjectName("fold")
         self.button.setCheckable(True)
-        self.button.setAutoDefault(False)
         self.button.toggled.connect(self._toggled)
         self.body = QWidget()
         self.inside = QVBoxLayout(self.body)
@@ -388,8 +420,7 @@ class UndoLine(QWidget):
         super().__init__()
         self.done: list[Undo] = []
         self.text = words()
-        self.button = QPushButton("되돌리기")
-        self.button.setAutoDefault(False)
+        self.button = Button("되돌리기")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.text, 1)
@@ -465,6 +496,23 @@ class GoLine(QWidget):
         return done
 
 
+class Keys(QKeySequenceEdit):
+    """단축키 칸. 지금 단축키가 다 보이는 폭이고, 단축키나 글자 크기가 바뀌면 따라 바뀐다."""
+
+    def __init__(self, name: str):
+        super().__init__()
+        self.setMaximumSequenceLength(1)
+        self.setAccessibleName(name)
+        self.keySequenceChanged.connect(lambda _: self.updateGeometry())
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        text = self.keySequence().toString(QKeySequence.SequenceFormat.NativeText)
+        return QSize(max(look.px(170), QFontMetrics(look.font()).horizontalAdvance(text) + 32), super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(look.px(100), super().minimumSizeHint().height())
+
+
 class Pick(QComboBox):
     """고르기 칸. 스타일시트를 걸면 화살표가 사라져 직접 그린다. 움직임과 읽히는 말은 Qt의 고르기 칸 그대로다."""
 
@@ -533,7 +581,7 @@ class PathList(QListWidget):
 
     def fit(self, *_args) -> None:
         row = max(self.sizeHintForRow(0), QFontMetrics(look.font()).height() + 8)
-        self.setFixedHeight(row * min(max(self.count(), 1), self.MOST) + 2)
+        self.setFixedHeight(row * min(max(self.count(), 1), self.MOST) + 4)       # 초점이 오면 테두리가 2px가 된다
         self.setAccessibleDescription("" if self.count() else self.nothing)
         self.viewport().update()
 
@@ -672,9 +720,5 @@ def buttons(*items: QWidget) -> Flow:
     return Flow(*items)
 
 
-def button(text: str, name: str = "") -> QPushButton:
-    out = QPushButton(text)
-    out.setAutoDefault(False)
-    if name:
-        out.setAccessibleName(name)
-    return out
+def button(text: str, name: str = "") -> Button:
+    return Button(text, name)
