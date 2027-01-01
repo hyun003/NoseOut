@@ -129,22 +129,34 @@ def _cpu_seconds(process) -> float | None:
     return (times[2].value + times[3].value) / 1e7
 
 
+def _pc_seconds() -> tuple[float, float] | None:
+    """켜진 뒤로 PC의 모든 CPU가 (논 시간, 모두 합친 시간). 알 수 없으면 None."""
+    if os.name != "nt":
+        return None
+    idle, kernel, user = (ctypes.c_uint64() for _ in range(3))       # kernel에는 논 시간이 들어 있다
+    if not ctypes.windll.kernel32.GetSystemTimes(*map(ctypes.byref, (idle, kernel, user))):
+        return None
+    return idle.value / 1e7, (kernel.value + user.value) / 1e7
+
+
 class _Patience:
     """엔진이 느린 것인지 멈춘 것인지. over()를 1초쯤마다 부른다. CPU를 쓰지 않은 채 `idle`초가 지났거나, 쓰고 있어도 `limit`초가 지났으면 참.
-    절전에서 깨어나면 시계가 몇 시간을 건너뛰므로 한 번에 2초까지만 센다."""
+    PC의 CPU가 거의 다 차 있으면 엔진이 차례를 얻지 못하는 것일 수 있어 쓰지 않은 시간으로 세지 않는다(다른 작업으로 CPU가 꽉 찬 PC에서 엔진이
+    2분 넘게 거의 돌지 못하는 것을 보았다). 절전에서 깨어나면 시계가 몇 시간을 건너뛰므로 한 번에 2초까지만 센다."""
 
     def __init__(self, process, limit: float, idle: float):
         self.process, self.limit, self.idle = process, limit, idle
         self.waited = self.still = 0.0
-        self._at, self._cpu = time.monotonic(), _cpu_seconds(process)
+        self._at, self._cpu, self._pc = time.monotonic(), _cpu_seconds(process), _pc_seconds()
 
     def over(self) -> bool:
-        now, cpu = time.monotonic(), _cpu_seconds(self.process)
+        now, cpu, pc = time.monotonic(), _cpu_seconds(self.process), _pc_seconds()
         passed = min(now - self._at, 2.0)
         busy = cpu is not None and self._cpu is not None and cpu - self._cpu > 0.05 * passed
         self.waited += passed
-        self.still = 0.0 if busy else self.still + passed
-        self._at, self._cpu = now, cpu
+        full = pc is not None and self._pc is not None and pc[0] - self._pc[0] < 0.1 * (pc[1] - self._pc[1])
+        self.still = 0.0 if busy else self.still if full else self.still + passed
+        self._at, self._cpu, self._pc = now, cpu, pc
         return self.still > self.idle or self.waited > self.limit
 
 

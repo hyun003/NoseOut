@@ -37,9 +37,10 @@ server.serve_forever()
 
 
 @pytest.fixture
-def slow_engine():
+def slow_engine(monkeypatch):
     """요청마다 정한 시간이 걸리는 서버 프로세스. 그동안 CPU를 쓰거나(works) 가만히 있는다(sleeps)."""
     made = []
+    monkeypatch.setattr(engine, "_pc_seconds", lambda: None, raising=False)       # 시험하는 PC가 얼마나 바쁜지에 흔들리지 않게
 
     def start(how: str, seconds: float) -> engine.Embedder:
         python = getattr(sys, "_base_executable", sys.executable)      # 가상 환경의 python.exe는 진짜 python을 띄우고 기다리기만 한다
@@ -126,6 +127,7 @@ def test_waking_from_sleep_is_not_a_stuck_engine(monkeypatch):
     clock = [0.0]
     monkeypatch.setattr(engine.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(engine, "_cpu_seconds", lambda process: 0.0)
+    monkeypatch.setattr(engine, "_pc_seconds", lambda: None)
     patience = engine._Patience(None, limit=100, idle=50)
     clock[0] = 8 * 3600.0                            # 절전 동안 시계가 건너뛰었다
     assert not patience.over()
@@ -133,6 +135,35 @@ def test_waking_from_sleep_is_not_a_stuck_engine(monkeypatch):
         clock[0] += 1.0
         found = patience.over()
     assert found
+
+
+def test_engine_that_gets_no_turn_on_a_busy_pc_is_not_stuck(monkeypatch):
+    """다른 작업이 CPU를 다 쓰는 동안 엔진은 CPU를 쓰지 못한다. 멈춘 것으로 세지 않되, 끝없이 기다리지도 않는다."""
+    clock, spare = [0.0], [0.0]
+    monkeypatch.setattr(engine.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(engine, "_cpu_seconds", lambda process: 0.0)
+    monkeypatch.setattr(engine, "_pc_seconds", lambda: (spare[0], 16 * clock[0]))
+
+    def wait(seconds, free):
+        for _ in range(seconds):
+            clock[0] += 1.0
+            spare[0] += free * 16
+            if patience.over():
+                return True
+        return False
+
+    patience = engine._Patience(None, limit=1000, idle=50)
+    assert not wait(200, free=0.02) and wait(60, free=0.5)           # 꽉 찬 동안은 세지 않고, CPU가 남는데도 쉬면 멈춘 것이다
+    patience = engine._Patience(None, limit=1000, idle=50)
+    assert not wait(900, free=0.02) and wait(200, free=0.02)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows에 묻는다")
+def test_windows_tells_how_busy_the_pc_is():
+    started, before = time.monotonic(), engine._pc_seconds()
+    time.sleep(0.5)
+    idle, total = (now - then for now, then in zip(engine._pc_seconds(), before))
+    assert 0 <= idle <= total and total == pytest.approx((time.monotonic() - started) * os.cpu_count(), rel=0.3)
 
 
 @pytest.mark.parametrize("answer", [[{"index": 0}], {"error": "busy"}, [], [{"index": 0, "embedding": []}]])
