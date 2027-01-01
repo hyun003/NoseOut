@@ -25,8 +25,8 @@ from itertools import groupby
 from typing import BinaryIO, Callable
 from xml.parsers import expat
 
-from .extractors import (BLOCK, MAX_DOCX_XML_BYTES, MAX_TABLE_CHARS, Budget, ExtractError, Full, LeftOut, Stopped, opened, table_lines,
-                         tidy_lines)
+from .extractors import (BLOCK, MAX_DOCX_XML_BYTES, MAX_TABLE_CHARS, Budget, ExtractError, Full, LeftOut, Metered, Stopped, opened, read_xml,
+                         table_lines, tidy_lines)
 
 log = logging.getLogger(__name__)
 
@@ -840,7 +840,8 @@ def _strings(text: str, names: str) -> str:
 
 
 def _hwpx(file: BinaryIO, cancelled: Callable[[], bool]) -> tuple[str, str | None]:
-    with zipfile.ZipFile(file) as archive:
+    budget = Budget(MAX_WORK, cancelled)
+    with zipfile.ZipFile(Metered(file, budget)) as archive:
         names = archive.namelist()
         sections, complete = _numbered(names, r"Contents/section(\d{1,5})\.xml")
         if not sections:
@@ -854,7 +855,6 @@ def _hwpx(file: BinaryIO, cancelled: Callable[[], bool]) -> tuple[str, str | Non
                 return _preview(preview.decode("utf-8").encode("utf-16-le"), LOCKED)
             except UnicodeDecodeError:
                 raise LeftOut(LOCKED) from None
-        budget = Budget(MAX_WORK, cancelled)
         page, note, left = _Page(budget), None if complete else DAMAGED, [MAX_BODY_BYTES]
         try:
             for name in sections:
@@ -882,7 +882,7 @@ _SAID = {"t", "script", "shapeComment", "mainText", "subText", "text"}
 
 
 class _HwpxSection:
-    """구역의 XML을 흘려 읽는다. 나무를 만들지 않으므로 큰 문서도 메모리를 쓰지 않는다."""
+    """구역의 XML을 흘려 읽는다(extractors.read_xml)."""
 
     def __init__(self, page: _Page):
         self.page = page
@@ -894,31 +894,15 @@ class _HwpxSection:
         self.gone: set[str] = set()              # 변경 추적에서 지운 곳. 여러 문단에 걸치기도 한다
 
     def read(self, archive: zipfile.ZipFile, name: str, left: list[int]) -> bool:
-        parser = expat.ParserCreate(namespace_separator=" ")
-        parser.buffer_text = True
-        parser.StartElementHandler = self._start
-        parser.EndElementHandler = self._end
-        parser.CharacterDataHandler = self._said
-        parser.StartDoctypeDeclHandler = self._doctype
         try:
             with archive.open(name) as part:
-                while data := part.read(BLOCK):
-                    left[0] -= len(data)
-                    if left[0] < 0:
-                        raise Full
-                    self.spend(1 + (len(data) >> 8))
-                    parser.Parse(data)
-                parser.Parse(b"", True)
+                read_xml(part, self.page.budget, left, self._start, self._end, self._said)
         except (expat.ExpatError, zipfile.BadZipFile, zlib.error, EOFError, LookupError, ValueError):   # 뒤의 둘은 모르는 인코딩
             return False
         return True
 
-    @staticmethod
-    def _doctype(*_args) -> None:
-        raise ExtractError("정상적인 한글 문서에 없는 내용(DOCTYPE)이 들어 있어 읽지 않았습니다.")
-
     def _start(self, name: str, attributes: dict[str, str]) -> None:
-        name = name.rpartition(" ")[2]
+        name = name.rpartition(":")[2]           # 접두어는 문서마다 다를 수 있다
         self.names.append(name)
         self.spend()
         if len(self.names) > MAX_XML_DEPTH:
