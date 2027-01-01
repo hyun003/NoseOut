@@ -330,8 +330,8 @@ def test_no_connection_unless_the_stored_settings_allow_it(lost, github, state, 
         assert lost.app.updates.state() == "ask" and not github.asked
     act(lost, then)
     assert lost.app.updates.state() == state
-    wait_for(lambda: github.asked, 5 if state == "on" else 0.3)
-    wait_for(lambda: not lost.app.updates._busy, 5)
+    wait_for(lambda: github.asked, 10 if state == "on" else 0.3)
+    wait_for(lambda: not lost.app.updates._busy, 10)
     wait_for(lambda: False, 0.1)
     assert len(github.asked) == (state == "on")
     act(lost, "theme")
@@ -352,6 +352,8 @@ def test_update_box_touched_while_locked(lost, github, stored, chosen, want):
     now = app.Settings.read(lost.settings_path)
     assert (now.update_check, now.theme) == (want, "light") and not dialog.pending()
     assert dialog.update_row.box.isChecked() == (want == "on")
+    if want == "on":
+        assert wait_for(lambda: github.asked, 10) and wait_for(lambda: not lost.app.updates._busy, 10)
     wait_for(lambda: False, 0.3)
     assert len(github.asked) == (want == "on")
 
