@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import time
@@ -161,7 +162,8 @@ class SearchService(QObject):
     refreshed = Signal(str)              # 색인 중 새로 읽은 뒤의 상태 문구 (검색을 다시 보내지 않는다)
     results = Signal(int, str, list)     # 요청 번호, 검색어, Hit 목록
     early = Signal(int, str, list)       # 꺼 둔 엔진을 켜는 동안: 쓴 글자가 그대로 든 것만. 뜻까지 찾은 답은 results로 이어서 간다
-    failed = Signal(int, str)            # 요청 번호(-1 = 시작 실패), 안내
+    failed = Signal(int, str)            # 요청 번호(-1 = 켜지 못했거나 켜지 못해 다시 해 보는 중), 안내
+    awake = Signal()                     # 꺼 둔 엔진이 켜졌는데 기다리던 검색이 없다: 켜지 못했다고 알린 검색이 화면에 있으면 다시 찾게 한다
     _woke = Signal(object)               # 옆 스레드에서 다시 켜는 일이 끝났다: 켜지 못했으면 그 오류
 
     def __init__(self, db: Path, config: engine.ServerConfig | None = None, roots: list[str] | None = None,
@@ -176,17 +178,18 @@ class SearchService(QObject):
         self.allowed_code: set[int] | None = None
         self.incompatible: dict[str, str] = {}   # "main"/"code" → 사용자 안내 (엔진이 다른 색인은 검색에 쓰지 않는다)
         self.config = config             # 없으면 글만 쓰는 엔진 (engine.launch)
-        self.latest = 0                  # 화면이 마지막으로 보낸 요청 번호 (오래된 요청은 건너뜀)
+        self.latest = 0                  # 화면의 마지막 요청 번호. 이보다 앞선 검색은 버린다: 엔진을 다시 띄우지도, 실패로 알리지도 않는다
+        self.busy: Callable[[], bool] = lambda: False      # 지금은 끄면 안 되는가 (앱이 정한다: 분석, 받아쓰기, 캡처로 찾기)
         self.embedder: engine.Embedder | None = None
         self._launches = 0               # 마지막으로 검색에 성공한 뒤 엔진을 띄운 횟수
         self._engine_down = False        # 띄웠던 엔진이 끊겼다: 다음 검색 때 다시 띄운다
         self.resting = False             # 쓰지 않아 일부러 껐다 (다시 켜는 중에도 참이다). 이 스레드에서만 바꾼다
-        self.used_at = time.monotonic()  # 마지막으로 찾았거나, 찾으려고 창을 열었거나, 시킨 분석이 끝난 때
+        self.used_at = time.monotonic()  # 마지막으로 사용자가 찾았거나, 찾으려고 창을 열었거나, 시킨 분석이 끝난 때
         self._waking = False
         self._waiting: tuple | None = None       # 켜지면 답할 마지막 검색 (search의 인자)
         self._no_wake: tuple[float, str] | None = None     # 다시 켜지 못한 때와 그 안내
         self._launcher: ThreadPoolExecutor | None = None
-        self._vectors: dict[str, object] = {}    # 최근 검색어의 벡터: 색인이 바뀌어 같은 말로 다시 찾을 때 엔진을 쓰지 않는다
+        self._vectors: dict[str, object] = {}    # 최근에 쓴 검색어의 벡터(오래 쓰지 않은 것이 앞): 같은 말로 다시 찾을 때 엔진을 쓰지 않는다
         self._woke.connect(self._awake)
         self.store: IndexStore | None = None
         self.searcher: Searcher | None = None
@@ -242,11 +245,18 @@ class SearchService(QObject):
     @Slot()
     def rest(self) -> None:
         """앱이 이따금 부른다. 한동안 쓰지 않은 엔진을 꺼서 메모리와 그래픽 메모리를 돌려준다. 색인 연결과 검색기는 그대로 둔다.
-        이 스레드의 차례로 오므로, 먼저 온 검색은 끝난 뒤이고 나중에 온 검색은 꺼진 것을 안다: 끈 엔진에 보내는 일이 없다."""
+        이 스레드의 차례로 오므로, 먼저 온 검색은 끝난 뒤이고 나중에 온 검색은 꺼진 것을 안다: 끈 엔진에 보내는 일이 없다. 차례를 기다리는 사이
+        분석을 시작했을 수 있어 끄기 직전에 다시 묻는다(busy)."""
         if self.resting or self.embedder is None or self._engine_down or self._stop.is_set() \
-                or time.monotonic() - self.used_at < REST_SECONDS:
+                or time.monotonic() - self.used_at < REST_SECONDS or self.busy():
             return
+        process = getattr(self.embedder, "process", None)
+        gone = getattr(self.embedder, "closed", False) or process is not None and process.poll() is not None
         self.embedder.close()
+        if gone:                         # 스스로 죽은 것은 쉬는 것이 아니다: 되풀이해서 죽는지 계속 센다
+            self._engine_down = True
+            log.warning("the search engine was found dead")
+            return
         self.resting, self._launches, self._no_wake = True, 0, None       # 일부러 끈 것은 실패로 세지 않는다
         log.info("search engine closed: not used for a while")
 
@@ -278,46 +288,52 @@ class SearchService(QObject):
         waiting, self._waiting = self._waiting, None
         if self._stop.is_set() or self.embedder is None:
             return
+        wanted = waiting is not None and waiting[0] >= self.latest      # 그 사이 말을 지우거나 바꿨으면 버린다
         if error is None:
-            told = self._launches > 1 or self._no_wake is not None
             self.resting, self._no_wake = False, None
-            if waiting is not None:
-                self.search(*waiting)
-            if told:
-                self.ready.emit(self._status())      # 켜지 못했다는 안내를 거두고, 창에 있는 말로 다시 찾게 한다
+            if wanted:
+                self.search(*waiting)        # 이 답이 켜지 못했다는 안내도 거둔다
+            else:
+                self.awake.emit()
             return
         log.error("the search engine did not start again", exc_info=error)
         self._launches, self._no_wake = 0, (time.monotonic(), friendly(error))     # 잠시 뒤의 찾기부터 다시 켜 본다
-        self.failed.emit(waiting[0] if waiting is not None and waiting[0] >= self.latest else -1, self._no_wake[1])
+        if wanted:                           # 버린 검색의 실패는 알리지 않는다: 다음 찾기가 제 답으로 알린다
+            self.failed.emit(waiting[0], self._why_not())
 
-    def _asleep(self, *asked: str) -> bool:
-        """엔진이 꺼져 있고, 이 말들의 벡터를 아직 모른다."""
-        return self.resting and any(prompt not in self._vectors for prompt in asked)
+    def _asleep(self, asked: bool, *words: str) -> bool:
+        """이 말들의 벡터를 아직 모르는데 엔진이 꺼져 있다. 끊긴 엔진은 사용자가 시킨 검색만 다시 띄운다."""
+        return (self.resting or self._engine_down and not asked) and any(prompt not in self._vectors for prompt in words)
 
     def _why_not(self) -> str:
-        """조금 전에 켜지 못했으면 그 안내."""
-        return self._no_wake[1] if self._no_wake and time.monotonic() - self._no_wake[0] < WAKE_AGAIN else ""
+        """조금 전에 켜지 못했으면 그 안내. 언제부터 다시 해 보는지도 알린다."""
+        left = self._no_wake[0] + WAKE_AGAIN - time.monotonic() if self._no_wake else 0
+        if left <= 0:
+            return ""
+        return f"{self._no_wake[1]} {'1분' if left > WAKE_AGAIN - 5 else f'{math.ceil(left)}초'} 뒤부터 다시 찾거나 창을 열면 켜 봅니다."
 
-    def _meanwhile(self, find: Callable[[], list], request: int, text: str, *rest) -> None:
-        """엔진이 꺼져 있다. 켜기 시작하고, 그동안 `find`(뜻 없이 글자로만 찾기)의 결과를 보낸다."""
-        self._waiting = (request, text, *rest)
-        self._wake()
+    def _meanwhile(self, asked: bool, find: Callable[[], list], request: int, text: str, *rest) -> None:
+        """엔진이 꺼져 있다. 켜기 시작하고, 그동안 `find`(뜻 없이 글자로만 찾기)의 결과를 보낸다. 색인이 바뀌어 저절로 다시 찾는 것은
+        엔진을 깨우지 않는다: 그래픽 메모리가 모자란 동안 파일이 바뀔 때마다 띄워 보게 된다."""
+        if asked:
+            self._wake()
+        if self._waking:
+            self._waiting = (request, text, *rest)
         try:
             self.early.emit(request, text, find())
         except Exception:  # noqa: BLE001
             log.exception("search without the engine failed")       # 켜진 뒤의 검색이 오류를 알린다
-        if not self._waking:
-            self._waiting = None
-            if problem := self._why_not():
-                self.failed.emit(request, problem)
+        if not self._waking and not self._stop.is_set():
+            why = self._no_wake[1] if self._no_wake else "검색 엔진이 쉬고 있어 쓴 글자로만 찾았습니다."
+            self.failed.emit(request, self._why_not() or f"{why} 다시 찾거나 창을 열면 켜 봅니다.")
 
     def _embed(self, request: int, prompt: str):
         """검색어 벡터. 엔진이 끊겼으면 다시 띄워 한 번만 더 해 본다. 그 사이 더 최근 검색이 왔거나 앱이 끝나면 None."""
         if prompt in self._vectors:
+            self._vectors[prompt] = self._vectors.pop(prompt)        # 자주 쓰는 말을 먼저 버리지 않는다
             return self._vectors[prompt]
-        self.used_at = time.monotonic()
         for last_try in (False, True):
-            if self._engine_down and not self._launch():
+            if request < self.latest or self._engine_down and not self._launch():
                 return None
             if request < self.latest:
                 return None
@@ -417,7 +433,7 @@ class SearchService(QObject):
                 self._open()
         except Exception as error:  # noqa: BLE001
             log.exception("search index reload failed")
-            self.failed.emit(-1, friendly(error))
+            self.failed.emit(self.latest, friendly(error))           # 지금 화면의 결과가 옛 색인의 것이다
 
     @Slot()
     def refresh(self) -> None:
@@ -440,15 +456,19 @@ class SearchService(QObject):
         except Exception:  # noqa: BLE001
             log.exception("search index refresh failed")
 
-    @Slot(int, str, object, object)
-    def search(self, request: int, text: str, kinds: set[str] | None = None, reading: when_what.Reading | None = None) -> None:
+    @Slot(int, str, object, object, bool)
+    def search(self, request: int, text: str, kinds: set[str] | None = None, reading: when_what.Reading | None = None,
+               asked: bool = True) -> None:
         """`reading`: 검색어에서 알아들은 날짜와 종류. 남은 말로 그 범위 안에서 찾은 것(Hit.listed)을 앞에 더한다. 쓴 말 그대로 찾은 것은 늘
-        전과 같다: 한 파일이 두 번 들 수 있고, 무엇을 어디에 보일지는 화면이 정한다(app.arranged)."""
+        전과 같다: 한 파일이 두 번 들 수 있고, 무엇을 어디에 보일지는 화면이 정한다(app.arranged).
+        `asked`: 사용자가 찾았다. 아니면 색인이 바뀌어 창에 있는 말로 저절로 다시 찾는 것이다: 엔진을 쓴 것으로 세지도, 켜지도 않는다."""
         if request < self.latest or self.embedder is None or self._stop.is_set():
             return
+        if asked:
+            self.used_at = time.monotonic()          # 벡터를 이미 알아 엔진을 쓰지 않았어도: 다음에는 새 말을 찾을 것이다
         code = code_files.query_text(text)
         if code is not None:
-            self._search_code(request, text, code)
+            self._search_code(request, text, code, asked)
             return
         if self.searcher is None and "main" in self.incompatible:
             self.failed.emit(request, self.incompatible["main"])
@@ -461,8 +481,8 @@ class SearchService(QObject):
             return self.searcher.search(text, vector, kinds=kinds, limit=30, allowed_files=self.allowed_files)
 
         narrowed = reading is not None and bool(reading.rest)
-        if self._asleep(prompts.query(text), *([prompts.query(reading.rest)] if narrowed else [])):
-            self._meanwhile(lambda: (self._within(reading, None, kinds) if narrowed else []) + find(None), request, text, kinds, reading)
+        if self._asleep(asked, prompts.query(text), *([prompts.query(reading.rest)] if narrowed else [])):
+            self._meanwhile(asked, lambda: (self._within(reading, None, kinds) if narrowed else []) + find(None), request, text, kinds, reading)
             return
         try:
             vector = self._embed(request, prompts.query(text))
@@ -491,7 +511,7 @@ class SearchService(QObject):
             hit.listed = True
         return hits
 
-    def _search_code(self, request: int, text: str, query: str) -> None:
+    def _search_code(self, request: int, text: str, query: str, asked: bool) -> None:
         """코드 검색: 코드 색인만, 원본처럼 코드용 검색 프롬프트로 (종류 필터는 쓰지 않는다)."""
         if query and self.code_searcher is None and "code" in self.incompatible:
             self.failed.emit(request, self.incompatible["code"])
@@ -503,8 +523,8 @@ class SearchService(QObject):
         def find(vector) -> list:
             return self.code_searcher.search(query, vector, limit=30, allowed_files=self.allowed_code)
 
-        if self._asleep(prompts.code_query(query)):
-            self._meanwhile(lambda: find(None), request, text)
+        if self._asleep(asked, prompts.code_query(query)):
+            self._meanwhile(asked, lambda: find(None), request, text)
             return
         try:
             vector = self._embed(request, prompts.code_query(query))
@@ -1038,6 +1058,7 @@ class IndexService(QObject):
         self.exclusions: list[str] = []
         self._abort = threading.Event()     # 앱을 끄는 중: 지금 파일도 끝내지 않고 더 보내지 않는다
         self._job = retries.Job()           # 지금 작업. 엔진을 띄운 횟수와 끊긴 파일을 색인기 여럿이 함께 센다
+        self._engine_used = False          # 이번 자동 반영이 엔진을 썼는가
         self.note = ReadingNote()           # 지금 읽는 파일 (앱이 읽다가 죽으면 다음 색인이 그 파일을 맨 끝으로 미룬다)
         # 받아쓰기는 색인의 중지와 따로 멈춘다: 다른 작업에 자리를 내주는 것과 그만두는 것이 다르다
         self._speech_stop = threading.Event()
@@ -1127,6 +1148,7 @@ class IndexService(QObject):
 
     def _engine(self):
         """색인 엔진은 필요할 때만 띄운다. 자동 갱신 뒤 남겨 둔 엔진이 있으면 다시 쓴다(새로 띄우면 약 2초)."""
+        self._engine_used = True
         if self._embedder is None:
             self.status.emit("색인 엔진을 시작하는 중…")
             self._embedder = self._job.launch(self._factory)
@@ -1153,7 +1175,8 @@ class IndexService(QObject):
     def _summary(auto: bool = False) -> dict:
         return {"added": 0, "changed": 0, "removed": 0, "unchanged": 0, "done": 0, "failed": 0, "skipped": 0,
                 "stopped": False, "errors": [], "results": {}, "auto": auto, "unavailable": [],
-                "left": [], "engine_trouble": False}      # 마쳤는데도 다 읽지 못한 파일(retries.Left), 엔진이 되풀이해서 멈췄는가
+                "left": [], "engine_trouble": False,      # 마쳤는데도 다 읽지 못한 파일(retries.Left), 엔진이 되풀이해서 멈췄는가
+                "engine": False}                          # 자동 반영이 색인 엔진을 썼는가 (watcher가 얼마나 더 켜 둘지 정한다)
 
     def _options(self) -> dict:
         return {"progress": lambda *a: self.progress.emit(*a), "should_stop": self._stop.is_set, "checkpoint": self._checkpoint}
@@ -1298,18 +1321,19 @@ class IndexService(QObject):
         self.running = True
         self._roots = list(roots)
         summary = self._summary(auto=True)
+        self._engine_used = False
         try:
             # 일반 색인과 코드 색인 각각: 아직 만든 적이 없는 색인은 자동 갱신이 만들지 않는다(처음 색인은 사용자가)
             with self._work(summary) as indexer:
                 for db, folders, code in ((self.db, list(roots), False), (self.code_db, list(self.code_roots), True)):
                     if (folders or (not code and self.extra_files)) and db.exists():
                         self._changes(indexer(code), folders, targets, rescans, summary)
-            self.finished.emit(summary)
+            self.finished.emit(summary | {"engine": self._engine_used})
         except Exception as error:  # noqa: BLE001
             self._close_engine()      # 끊긴 엔진은 다시 쓰지 않는다
             if self._stopped_by_engine(error):
                 summary["stopped"] = True
-                self.finished.emit(summary)
+                self.finished.emit(summary | {"engine": self._engine_used})
             else:
                 log.exception("automatic indexing failed")
                 self.failed.emit(friendly(error))

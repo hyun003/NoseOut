@@ -876,7 +876,8 @@ class SearchWindow(QWidget):
 
     query = Signal(int, str)          # 검색 서비스로 (AI 내용 검색)
     capture_query = Signal(int, object)      # 캡처로 찾기: 붙여 넣은 그림(QImage)이나 그림 파일의 경로
-    superseded = Signal(int)          # 이 번호보다 앞선 요청은 화면에 쓰지 않는다: 오래 걸리는 캡처 찾기를 그만두게 한다
+    superseded = Signal(int)          # 이 번호보다 앞선 요청은 화면에 쓰지 않는다: 오래 걸리는 캡처 찾기와 엔진을 기다리는 검색을 그만두게 한다
+    searched = Signal()               # 사용자가 내용 검색 없이 찾았다(날짜와 종류뿐): 곧 또 찾을 것이다
     name_query = Signal(int, str)     # 이름 검색 서비스로 (엔진과 무관하게 늘 보낸다)
     analyze = Signal(str)             # 이름 결과의 '내용 분석' (그 파일만)
     open_folders = Signal()
@@ -907,6 +908,7 @@ class SearchWindow(QWidget):
         self.nav: list = []              # ↑↓로 움직이는 줄: 결과 줄과 '더 보기' 줄
         self.text = ""                   # 결과를 받는 말: 보낸 검색의 말. 검색 칸은 그 뒤에 바뀌었을 수 있다
         self._asked: str | None = ""     # 마지막으로 찾은 말 (None: 그대로여도 다시 찾는다)
+        self.by_user = True              # 마지막으로 보낸 검색을 사용자가 시켰는가 (_send)
         self._typing = ""                # 입력이 멎기를 기다리는 말
         self._read_as: when_what.Reading | None = None      # 보낸 검색의 말에서 알아들은 날짜와 종류
         # 무엇으로 찾은 결과인가: (캡처, 말, 알아들은 것). 결과와 함께 받아 두고, 그릴 때 줄마다(INDEX 번호) 적는다
@@ -1229,7 +1231,10 @@ class SearchWindow(QWidget):
             event.acceptProposedAction()
             self.set_capture(source)
 
-    def _send(self) -> None:
+    def _send(self, asked: bool = True) -> None:
+        """`asked`: 사용자가 찾았다. 아니면 색인이나 범위가 바뀌어 창에 있는 말로 저절로 다시 찾는 것이다(SearchService.search). 사용자가 찾은 것의
+        답을 아직 기다리고 있었으면 이것이 그 답이 된다."""
+        self.by_user = asked or self.debounce.isActive() or self.by_user and self.content_state == "waiting"
         text = self.box.query()
         self._next_request()
         self.debounce.stop()
@@ -1258,6 +1263,8 @@ class SearchWindow(QWidget):
         self.name_query.emit(self.request, text)
         if self.when.reading is not None and not self.when.reading.rest:
             self.content_state, self.waking = "done", False      # 날짜와 종류뿐이다: 내용으로 찾을 말이 없어 엔진을 기다리지 않는다
+            if self.by_user:
+                self.searched.emit()
             if not self.hits:
                 self.status.setText("찾는 중…")
             return
@@ -1281,20 +1288,26 @@ class SearchWindow(QWidget):
             self.status.setText("찾는 중…")
 
     def engine_is_ready(self, message: str) -> None:
-        self.engine_ready = True
-        self.engine_problem, self.waking, self.content_error = None, False, ""
-        if self.capture is not None:       # 캡처 찾기는 이 엔진을 기다리지 않는다
+        """처음 켜졌거나 색인이 바뀌었다: 창에 있는 말로 다시 찾는다."""
+        self.engine_ready, self.engine_problem = True, None
+        if self.capture is not None:       # 캡처 찾기는 이 엔진을 기다리지 않는다. 캡처의 안내와 오류도 그대로다
             return
+        self.waking, self.content_error = False, ""
         self.status.setText(message)
         if self.box.query():
-            self._send()
+            self._send(asked=False)
+
+    def engine_is_awake(self) -> None:
+        """꺼 둔 엔진이 켜졌다. 켜지 못했다는 안내로 끝난 검색이 화면에 있으면 다시 찾는다. 답을 이미 보이고 있으면 아무 일도 없다."""
+        if self.capture is None and self.box.query() and self.content_state == "error":
+            self._send(asked=False)
 
     def show_results(self, request: int, text: str, hits: list) -> None:
         """내용(AI) 결과. 순서·위치(쪽·시점·줄)는 받은 그대로 보인다."""
         if request < self.request:          # 더 최근 검색이 있다
             return
         self._hold.stop()
-        self.shown_request, self.waking = request, False
+        self.shown_request, self.waking, self.content_error = request, False, ""
         self.content_hits, self._content_for = list(hits), (None, text, self._read_as)
         self.content_state = "done" if text else "idle"
         self.text = text
@@ -1673,7 +1686,7 @@ class SearchWindow(QWidget):
         if filled:
             self._asked = None
             if not self.debounce.isActive():         # 입력하는 중이면 곧 새로 찾는다
-                self._send()
+                self._send(asked=False)
         elif not self._hold.isActive():
             self._render()
 
@@ -1737,10 +1750,13 @@ class SearchWindow(QWidget):
             view.viewport().update()        # 같은 Row를 다시 넣은 것이라 목록은 바뀐 줄 모른다
 
     def show_error(self, request: int, message: str) -> None:
-        """내용 검색의 문제(엔진 시작 실패 -1, 버전이 다른 색인 등). 이름 결과는 그대로 둔다."""
+        """내용 검색의 문제(엔진 시작 실패 -1, 버전이 다른 색인 등). 이름 결과는 그대로 둔다. 지금 화면의 검색에 대한 것만 보인다: 켜 둔 적이 있는
+        엔진을 다시 켜다 난 일(-1)은, 그것을 기다리는 검색이 화면에 있을 때만이다."""
         if request == -1 and not self.engine_ready:
             self.engine_problem = message
         if self.capture is not None:
+            return
+        if request == -1 and self.engine_ready and not (self.box.query() and (self.waking or self.content_state == "waiting")):
             return
         self.waking = self.waking and request == -1      # -1: 켜지 못해 다시 해 보는 중이다
         if request == -1 or request >= self.request:
@@ -2885,8 +2901,8 @@ class App(QObject):
     """트레이, 단축키, 두 서비스 스레드를 묶는다. 종료할 때 진행 중인 색인과 엔진을 정리한다."""
 
     run_index = Signal(list)
-    search_reload = Signal()
-    search_request = Signal(int, str, object, object)
+    search_reload = Signal()                     # 색인이 바뀌었다
+    search_request = Signal(int, str, object, object, bool)
     search_scope = Signal(list, list)
     capture_request = Signal(int, object, object)
     run_changes = Signal(list, list, list)
@@ -2995,6 +3011,9 @@ class App(QObject):
         self.search_rest.connect(self.search.rest)
         self.search_wake.connect(self.search.wake)
         self.window.opened.connect(self.search_wake)
+        self.window.searched.connect(self._searched)
+        self.search.busy = lambda: self.quitting or self.index_active or self.speech_active or self.captures.busy
+        self.search.awake.connect(self.window.engine_is_awake)
         self._rest_timer = QTimer(self)
         self._rest_timer.setInterval(REST_CHECK_MS)
         self._rest_timer.timeout.connect(self._rest_engine)
@@ -3024,6 +3043,9 @@ class App(QObject):
         self.captures.picture.connect(self.window.show_capture)
         self.captures.found.connect(self.window.show_capture_results)
         self.captures.failed.connect(self.window.show_capture_error)
+        # 바로 부른다: 찾기가 끝났다고(busy) 한 뒤에 알면 그 틈에 검색 엔진을 끌 수 있다
+        self.captures.found.connect(self._capture_ended, Qt.ConnectionType.DirectConnection)
+        self.captures.failed.connect(self._capture_ended, Qt.ConnectionType.DirectConnection)
         self.search_scope.connect(self.captures.set_scope)
         self.search_extra.connect(self.captures.set_extra)
 
@@ -3298,20 +3320,28 @@ class App(QObject):
 
     def _query(self, request: int, text: str) -> None:
         self.search.latest = request            # 서비스가 큐에 쌓인 오래된 요청을 건너뛰게
-        self.search_request.emit(request, text, self.window.kind_filter.currentData(), self.window.when.reading)
+        self.search_request.emit(request, text, self.window.kind_filter.currentData(), self.window.when.reading, self.window.by_user)
 
     def _rest_engine(self) -> None:
-        """분석하거나 받아쓰는 동안은 끄지 않는다. 자동 반영은 도는 동안만 미루고 10분을 다시 세지 않는다: 가끔 바뀌는 파일 하나 때문에 메모리를
-        영영 돌려주지 못하면 안 된다. 얼마나 쓰지 않았는지는 검색 스레드가 본다(SearchService.rest)."""
-        if not (self.quitting or self.index_active or self.speech_active):
+        """분석하거나 받아쓰거나 캡처로 찾는 동안은 끄지 않는다. 자동 반영은 도는 동안만 미루고 10분을 다시 세지 않는다: 가끔 바뀌는 파일 하나
+        때문에 메모리를 영영 돌려주지 못하면 안 된다. 얼마나 쓰지 않았는지는 검색 스레드가 보고, 그때 다시 묻는다(SearchService.rest)."""
+        if not self.search.busy():
             self.search_rest.emit()
 
-    def _capture_query(self, request: int, source) -> None:
+    def _searched(self) -> None:
         self.search.used_at = time.monotonic()
+
+    def _capture_ended(self, _request: int, _answer, _note: str = "", done: bool = True) -> None:
+        """오래 걸린 캡처 찾기가 끝나자마자 끄지 않는다. 캡처를 찾는 스레드에서 불린다."""
+        if done:
+            self._searched()
+
+    def _capture_query(self, request: int, source) -> None:
+        self._searched()
         self.capture_request.emit(request, source, self.window.kind_filter.currentData())
 
     def _superseded(self, request: int) -> None:
-        self.captures.latest = request
+        self.captures.latest = self.search.latest = request
 
     def _named(self) -> list[str]:
         """이름 목록의 범위: 검색 폴더, 코드 폴더(코드 프로젝트의 안전한 이름), 이름 검색 범위(드라이브 전체 등)."""
@@ -3402,7 +3432,7 @@ class App(QObject):
             return
         self._extra_changed()
         self.window.invalidate_results()
-        self.window._send()
+        self.window._send(asked=False)
 
     def _extra_changed(self) -> None:
         self.indexing.yield_transcripts()
@@ -3773,7 +3803,7 @@ class App(QObject):
         self._scan_names()
         self.watch.set_scope(self._watched(), self.settings.exclusions, self.settings.name_folders)
         self.refresh_stats()
-        self.window._send()
+        self.window._send(asked=False)
 
     def _watched(self) -> list[str]:
         """감시할 폴더: 검색 폴더와 코드 폴더 (같은 폴더는 한 번)."""

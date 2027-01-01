@@ -421,7 +421,7 @@ class WatchService(QObject):
         self.idle.setSingleShot(True)
         self.idle.setInterval(int(ENGINE_IDLE * 1000))
         self.idle.timeout.connect(self._rest_engine)
-        self._rested_at: float | None = None      # 색인 엔진을 놓은 때. 그 뒤로 읽은 파일이 아직 없다
+        self._rested_at: float | None = None      # 색인 엔진을 놓은 때. 그 뒤로 아직 쓰지 않았다
 
     # 범위
 
@@ -747,7 +747,7 @@ class WatchService(QObject):
         auto = summary.get("auto", False)
         if auto:
             self.running_job = False
-            self._keep_engine(bool(summary.get("results")))
+            self._keep_engine(summary.get("engine", False))
         if summary.get("stopped"):
             self.held = True
         done = time.perf_counter()
@@ -762,12 +762,12 @@ class WatchService(QObject):
                 self.batcher.succeeded(path)
         self._update_state()
 
-    def _keep_engine(self, read: bool) -> None:
-        """자동 갱신이 끝났다. `read`: 읽은 파일이 있다(놓은 엔진을 다시 띄웠다). 놓고 나서 얼마 안 되어 다시 띄웠으면 이번에는 더 오래 둔다:
-        몇 분마다 바뀌는 파일 하나가 엔진을 계속 껐다 켜게 하지 않는다."""
+    def _keep_engine(self, used: bool) -> None:
+        """자동 갱신이 끝났다. `used`: 색인 엔진을 썼다. 놓고 나서 얼마 안 되어 다시 띄웠으면 이번에는 더 오래 둔다: 몇 분마다 바뀌는 파일 하나가
+        엔진을 계속 껐다 켜게 하지 않는다. 쓰지 않았으면(손상된 사진, 글자 없는 파일, 지워진 파일) 꺼진 것은 꺼진 그대로, 켜진 것은 세던 대로 둔다."""
+        if not used:
+            return
         if self._rested_at is not None:
-            if not read:
-                return                       # 꺼진 그대로다
             soon = self.clock() - self._rested_at < ENGINE_IDLE_MOST
             self.idle.setInterval(int(min(self.idle.interval() * 2, ENGINE_IDLE_MOST * 1000) if soon else ENGINE_IDLE * 1000))
             self._rested_at = None
