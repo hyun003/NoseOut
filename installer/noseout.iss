@@ -104,7 +104,7 @@ PreparingDesc=설치할 준비를 하고 있습니다.
 WizardInstalling=설치 중
 InstallingLabel=끝날 때까지 기다려 주세요.
 StatusExtractFiles=파일을 푸는 중...
-StatusCreateIcons=바로 가기를 만드는 중...
+StatusCreateIcons=새 파일을 제자리에 넣는 중...
 StatusRollback=바꾼 것을 되돌리는 중...
 SetupAborted=설치를 마치지 못했습니다.%n%n바꾼 것은 되돌렸습니다.
 FinishedHeadingLabel=설치를 마쳤습니다
@@ -158,12 +158,13 @@ const
   MarkText = '{#AppName} setup is working in this folder and removes it when it is done.'#13#10;
 
 #ifdef Testing
+  #define WaitSeconds 3
   CloseSeconds = 4;
-  RetrySeconds = 3;
 #else
+  #define WaitSeconds 15
   CloseSeconds = 20;
-  RetrySeconds = 15;       // 다른 프로그램이 잠깐 붙든 파일을 기다리는 시간
 #endif
+  RetrySeconds = {#WaitSeconds};       // 다른 프로그램이 잠깐 붙든 파일을 기다리는 시간
 
   // InstallRuntime의 결과
   rtDone = 0;
@@ -179,6 +180,9 @@ var
   Updating: Boolean;          // 이미 설치된 것을 덮어 설치하는가
   HadStartMenu, HadDesktop: Boolean;
   AppDirExisted, Started, Swapped, Done: Boolean;
+  Holding: THandle;           // 앱을 켜지 못하게 혼자 열어 둔 실행 파일(HoldApp). 없으면 0
+  Waiting: Boolean;           // 기다리는 까닭을 보이는 중인가(Wait)
+  StatusBefore: String;       // 그 전에 보이던 글
   Gathered: Boolean;          // 제자리에 둘 수 없어 '이전 파일'에 모은 것이 있는가
   Judged: TStringList;        // 내용을 확인한 실행 중인 파일과 그 결과(IsOurProgram)
   DesktopCheck: TNewCheckBox;
@@ -224,6 +228,12 @@ function SendMessageTimeout(Wnd: HWND; Msg: UINT; W: WPARAM; L: LPARAM; Flags, T
 external 'SendMessageTimeoutW@user32.dll stdcall';
 function CreateFile(Name: String; Access, Share: DWORD; Security: INT_PTR; Creation, Flags: DWORD; Template: THandle): THandle;
 external 'CreateFileW@kernel32.dll stdcall';
+function PeekMessage(Msg: INT_PTR; Wnd: HWND; First, Last, Remove: UINT): BOOL;
+external 'PeekMessageW@user32.dll stdcall';
+function TranslateMessage(Msg: INT_PTR): BOOL;
+external 'TranslateMessage@user32.dll stdcall';
+function DispatchMessage(Msg: INT_PTR): LRESULT;
+external 'DispatchMessageW@user32.dll stdcall';
 function GetFileAttributes(Name: String): DWORD;
 external 'GetFileAttributesW@kernel32.dll stdcall';
 function SetFileAttributes(Name: String; Attributes: DWORD): BOOL;
@@ -373,6 +383,75 @@ begin
   SuppressibleTaskDialogMsgBox(Title, Text, mbError, MB_OK, ['확인'], 0, IDOK);
 end;
 
+// ---------------------------------------------------------------- 기다리기
+
+// 창이 멈추지 않게 창으로 온 메시지를 처리하며 쉰다.
+procedure Breathe(const Milliseconds: Integer);
+var
+  Msg: INT_PTR;
+  I: Integer;
+begin
+  Msg := LocalAlloc($40, 64);
+  for I := 0 to Milliseconds div 50 do begin
+    while PeekMessage(Msg, 0, 0, 0, 1) do begin
+      TranslateMessage(Msg);
+      DispatchMessage(Msg);
+    end;
+    if I > 0 then
+      Sleep(50);
+  end;
+  LocalFree(Msg);
+end;
+
+// 지금 보이는 진행 화면에 무엇을 기다리는지 적는다.
+procedure ShowStatus(const Text, FileName: String; const Endless: Boolean);
+var
+  Gauge: TNewProgressBar;
+  Line: TNewStaticText;
+begin
+  if IsUninstaller then begin
+    Gauge := UninstallProgressForm.ProgressBar;
+    Line := UninstallProgressForm.StatusLabel;
+  end else if WizardForm.CurPageID = WaitPage.ID then begin
+    Gauge := WaitPage.ProgressBar;            // 늘 움직이는 막대다
+    Line := WaitPage.Msg1Label;
+    WaitPage.Msg2Label.Caption := FileName;
+  end else begin
+    Gauge := WizardForm.ProgressGauge;
+    Line := WizardForm.StatusLabel;
+    WizardForm.FilenameLabel.Caption := FileName;
+    WizardForm.FilenameLabel.Visible := Endless;
+  end;
+  StatusBefore := Line.Caption;
+  Line.Caption := Text;
+  if Endless then
+    Gauge.Style := npbstMarquee
+  else if IsUninstaller or (WizardForm.CurPageID <> WaitPage.ID) then
+    Gauge.Style := npbstNormal;
+end;
+
+// 다른 프로그램이 붙들고 있는 파일을 다시 해 보기 전에 쉰다. 백신은 대개 1초 안에 놓으므로 그보다 길어질 때만 까닭을 보인다.
+procedure Wait(const Tries: Integer; const FileName: String);
+begin
+  if (Tries = 4) and not Waiting then begin
+    Log('다른 프로그램이 쓰고 있어 기다림: ' + FileName);
+    try
+      ShowStatus('다른 프로그램이 쓰고 있는 파일을 기다리는 중... (한 파일에 {#WaitSeconds}초까지)', FileName, True);
+      Waiting := True;
+    except
+      // 화면이 아직 없거나 이미 닫혔다
+    end;
+  end;
+  Breathe(250);
+end;
+
+procedure WaitOver;
+begin
+  if Waiting then
+    ShowStatus(StatusBefore, '', False);
+  Waiting := False;
+end;
+
 // ---------------------------------------------------------------- 설치한 파일의 목록
 
 // 파일을 마지막으로 고친 시각. 글자로 바꿔 같은지만 비교한다.
@@ -418,11 +497,14 @@ begin
   // 백신 등이 잠깐 붙들고 있으면 기다린다. 목록이 없는 것으로 잘못 보면 안 된다.
   Tries := 1;
   while not LoadStringsFromFile(FileName, Lines) do begin
-    if not FileExists(FileName) or (Tries > RetrySeconds * 4) then
+    if not FileExists(FileName) or (Tries > RetrySeconds * 4) then begin
+      WaitOver;
       Exit;
+    end;
+    Wait(Tries, FileName);
     Tries := Tries + 1;
-    Sleep(250);
   end;
+  WaitOver;
   if GetArrayLength(Lines) < 2 then
     Exit;
   for I := 1 to GetArrayLength(Lines) - 1 do
@@ -464,27 +546,31 @@ end;
 function IsIntact(const FileName, Sum: String; var Unread: Boolean): Boolean;
 var
   Size: Int64;
-  Rest: String;
+  Digest: String;
   Tries: Integer;
 begin
   Result := False;
   Unread := False;
   if not FileSize64(FileName, Size) or (Pos(IntToStr(Size) + '|', Sum) <> 1) then
     Exit;
-  Rest := Copy(Sum, Length(IntToStr(Size)) + 2, Length(Sum));
-  Result := Copy(Rest, 65, Length(Rest)) = '|' + Stamp(FileName);
+  Digest := Copy(Sum, Length(IntToStr(Size)) + 2, Length(Sum));
+  Result := Copy(Digest, 65, Length(Digest)) = '|' + Stamp(FileName);
   if Result then
     Exit;
+  Breathe(0);
   for Tries := 1 to RetrySeconds * 4 do begin
+    Unread := False;
     try
-      Result := GetSHA256OfFile(FileName) = Copy(Rest, 1, 64);
-      Exit;
+      Result := GetSHA256OfFile(FileName) = Copy(Digest, 1, 64);
     except
+      Unread := True;
       Log('읽지 못함: ' + GetExceptionMessage);
     end;
-    Sleep(250);
+    if not Unread then           // Pascal Script에서는 try 안의 Break가 듣지 않는다
+      Break;
+    Wait(Tries, FileName);
   end;
-  Unread := True;
+  WaitOver;
 end;
 
 // 한 번에 옮기는 단위. models와 vendor에는 나중에 받은 부품이 함께 있으므로 그 아래에서 나눈다.
@@ -519,6 +605,21 @@ begin
   end;
 end;
 
+// 앱의 실행 파일을 맨 앞이나 맨 뒤로 보낸다. 꺼낼 때는 먼저, 넣을 때는 나중에 옮겨야 반쯤 바뀐 폴더에서 앱이 켜지지 않는다.
+procedure PutAppExe(const Units: TStringList; const First: Boolean);
+var
+  I: Integer;
+begin
+  I := Units.IndexOf('{#AppExe}');
+  if I < 0 then
+    Exit;
+  Units.Delete(I);
+  if First then
+    Units.Insert(0, '{#AppExe}')
+  else
+    Units.Add('{#AppExe}');
+end;
+
 // 폴더를 훑어 같은 단위로 나눈다.
 procedure ScanUnits(const Units: TStringList; const Folder: String);
 var
@@ -547,6 +648,35 @@ begin
     end;
 end;
 
+procedure LetGo;
+begin
+  if Holding <> 0 then
+    CloseHandle(Holding);
+  Holding := 0;
+end;
+
+// 실행 파일을 혼자 열어 둔다. 그동안 그 파일로 앱을 켤 수 없다(Windows가 다른 프로그램이 쓰고 있다고 알린다). 이름을 바꿔 옮기는 것은 된다.
+// 이미 켜진 앱이 있어도 열리므로, 켜졌는지는 연 뒤에 확인한다(CloseAndHold).
+procedure Hold(const FileName: String);
+var
+  Handle: THandle;
+  Error, I: Integer;
+begin
+  LetGo;
+  for I := 1 to RetrySeconds * 4 do begin
+    Handle := CreateFile(FileName, $80000000, 4, 0, 3, 0, 0);     // 읽기, 지우기와 이름 바꾸기만 공유, OPEN_EXISTING
+    Error := DLLGetLastError;
+    if Handle <> THandle(-1) then
+      Holding := Handle;
+    if (Handle <> THandle(-1)) or (Error <> ERROR_SHARING_VIOLATION) then
+      Break;
+    Wait(I, FileName);
+  end;
+  WaitOver;
+  if (Holding = 0) and FileExists(FileName) then
+    Log('실행 파일을 잡아 두지 못함: ' + FileName);
+end;
+
 function Move(const Source, Target: String): Boolean;
 var
   I: Integer;
@@ -558,8 +688,9 @@ begin
     Result := RenameFile(Source, Target);
     if Result then
       Break;
-    Sleep(250);
+    Wait(I, Source);
   end;
+  WaitOver;
   if not Result then
     Log('옮기지 못함: ' + Source + ' -> ' + Target);
 #ifdef Testing
@@ -715,20 +846,23 @@ end;
 // 방금 닫은 앱의 DLL은 백신이나 Windows가 잠깐 더 붙들고 있을 수 있어 조금 기다리며 다시 지운다.
 function DeleteFiles(const Root: String; const Paths: TStringList): Boolean;
 var
+  Left: String;
   I, Tries: Integer;
 begin
   for Tries := 1 to RetrySeconds * 4 do begin
     Result := True;
     for I := 0 to Paths.Count - 1 do
       if not DeleteOne(Root, Paths[I]) then begin
+        Left := Root + '\' + Paths[I];
         if Result then
-          Log('아직 지우지 못함: ' + Root + '\' + Paths[I]);
+          Log('아직 지우지 못함: ' + Left);
         Result := False;
       end;
     if Result then
       Break;
-    Sleep(250);
+    Wait(Tries, Left);
   end;
+  WaitOver;
   for I := 0 to Paths.Count - 1 do
     RemoveEmptyParents(Root, Paths[I]);
 end;
@@ -776,8 +910,9 @@ begin
     Result := not DirExists(Folder);
     if Result then
       Break;
-    Sleep(250);
+    Wait(Tries, Folder);
   end;
+  WaitOver;
 end;
 
 const
@@ -870,8 +1005,9 @@ begin
     end;
     if Result then
       Break;
-    Sleep(250);
+    Wait(Tries, Source);
   end;
+  WaitOver;
   if Result then
     Log('사용자 파일을 남김: ' + Target)
   else
@@ -979,6 +1115,8 @@ begin
         AddUnits(OldUnits, Paths);
       ReadList(Staging('new\{#ListFile}'), Paths, Sums, Version);
       AddUnits(NewUnits, Paths);
+      PutAppExe(NewUnits, True);
+      PutAppExe(Saved, False);
       for I := 0 to NewUnits.Count - 1 do begin
         Name := NewUnits[I];
         // 제자리에 있는 것이 새 버전인가: 새 버전 자리에는 없고, 옛 버전의 것은 이미 옮겼거나 원래 없었다.
@@ -989,6 +1127,7 @@ begin
       for I := 0 to Saved.Count - 1 do
         Result := Move(Staging('old\' + Saved[I]), AppDir + '\' + Saved[I]) and Result;
     end;
+    LetGo;
     Swapped := False;
     // 새 버전의 폴더에 그 사이 사용자가 넣은 파일이 있으면 제자리에 돌려놓는다. Paths는 새 버전의 목록이다.
     if Result and DirExists(Staging('old')) and (Paths.Count > 0) then
@@ -1352,9 +1491,7 @@ begin
     FindRunning(Apps, Parts);
     if (Apps.Count = 0) and (Parts.Count = 0) then
       Break;
-    if WaitPage <> nil then
-      WaitPage.Animate;
-    Sleep(200);
+    Breathe(200);
   end;
   Result := (Apps.Count = 0) and (Parts.Count = 0);
 end;
@@ -1415,6 +1552,57 @@ begin
       FindRunning(Apps, Parts);
     end;
     Result := True;
+  finally
+    Apps.Free;
+    Parts.Free;
+  end;
+end;
+
+// 이 폴더의 앱 파일로 실행 중인 것이 있는가
+function AppIsRunning: Boolean;
+var
+  Ids, Paths: TStringList;
+  I: Integer;
+begin
+  Result := False;
+  Ids := TStringList.Create;
+  Paths := TStringList.Create;
+  try
+    ListProcesses(Ids, Paths);
+    for I := 0 to Paths.Count - 1 do
+      if CompareText(PathInside(AppDir, Paths[I]), '{#AppExe}') = 0 then
+        Result := True;
+  finally
+    Ids.Free;
+    Paths.Free;
+  end;
+end;
+
+// 앱을 닫고, LetGo를 부를 때까지 다시 켜지 못하게 한다. 파일을 바꾸거나 지우는 동안, 특히 잠긴 파일을 기다리는 몇 초 사이에 켜면 앱은 켜진 채
+// 파일만 바뀌기 때문이다.
+function CloseAndHold(const Reason: String; const Silent: Boolean): Boolean;
+var
+  Apps, Parts: TStringList;
+  Started: Boolean;
+begin
+  Apps := TStringList.Create;
+  Parts := TStringList.Create;
+  try
+    repeat
+      Result := EnsureClosed(Reason, Silent);
+      if not Result then
+        Exit;
+      Hold(AppDir + '\{#AppExe}');
+      Started := AppIsRunning;
+      if Started then begin
+        // 잡기 바로 전에 켠 앱이면 다시 닫는다. 그 이름으로 도는 사용자의 프로그램이면 그대로 둔다(IsOurProgram).
+        LetGo;
+        FindRunning(Apps, Parts);
+        Started := (Apps.Count > 0) or (Parts.Count > 0);
+        if not Started then
+          Hold(AppDir + '\{#AppExe}');
+      end;
+    until not Started;
   finally
     Apps.Free;
     Parts.Free;
@@ -1902,6 +2090,8 @@ const
   CloseReason = '설치하려면 {#AppName}을 닫아야 합니다. 설정과 색인은 그대로 남습니다.';
 
 function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Cleaned: Boolean;
 begin
   // 화면 없이 설치할 때는 건너뛴 화면에서도 불린다. 실제로 거치는 화면에서 한 번만 확인한다.
   Result := (Updating and (CurPageID <> wpReady)) or (not Updating and (CurPageID <> wpSelectDir));
@@ -1919,9 +2109,17 @@ begin
     Exit;
   WaitPage.SetText('{#AppName}이 닫히기를 기다리고 있습니다.', '');
   // 끊긴 설치를 되돌리면 파일이 바뀌므로 그때는 앱부터 닫는다.
-  if HasMark(AppDir) and not EnsureClosed(CloseReason, WizardSilent) then
+  if HasMark(AppDir) and not CloseAndHold(CloseReason, WizardSilent) then
     Exit;
-  if not CleanInterrupted then begin
+  WaitPage.SetText('지난번에 끝내지 못한 설치를 정리하고 있습니다.', '');
+  WaitPage.Show;
+  try
+    Cleaned := CleanInterrupted;
+  finally
+    WaitPage.Hide;
+    LetGo;
+  end;
+  if not Cleaned then begin
     Tell('지난번 설치를 정리하지 못했습니다', '설치 폴더의 파일을 쓰고 있는 프로그램을 닫거나 Windows를 다시 시작한 뒤 다시 실행하세요.'#13#10#13#10 + AppDir);
     Exit;
   end;
@@ -1982,28 +2180,29 @@ begin
       CloseHandle(Handle);
     if (Handle <> THandle(-1)) or (Error <> ERROR_SHARING_VIOLATION) then
       Break;
-    if I = 1 then
-      Log('제거 프로그램을 쓰고 있는 프로그램이 있어 기다림');
-    Sleep(250);
+    Wait(I, ExpandConstant('{uninstallexe}'));
   end;
+  WaitOver;
 end;
 
 procedure SwapIn;
 var
-  NewPaths, NewSums, OldPaths, OldSums, Units: TStringList;
-  NewCount: Integer;
+  NewPaths, NewSums, OldPaths, OldSums, NewUnits, Units: TStringList;
   Version: String;
   Size: Int64;
   I: Integer;
 begin
+  // 여기부터는 그만둘 수 없다. 기다리는 동안 창은 움직이지만 [취소]는 눌리지 않는다.
+  WizardForm.CancelButton.Enabled := False;
   // 푸는 동안 앱을 켰을 수 있다.
-  if not EnsureClosed('설치를 마치려면 {#AppName}을 닫아야 합니다. 설정과 색인은 그대로 남습니다.', WizardSilent) then
+  if not CloseAndHold('설치를 마치려면 {#AppName}을 닫아야 합니다. 설정과 색인(미리 읽어 둔 검색 자료)은 그대로 남습니다.', WizardSilent) then
     Abort;
   WaitForUninstaller;
   NewPaths := TStringList.Create;
   NewSums := TStringList.Create;
   OldPaths := TStringList.Create;
   OldSums := TStringList.Create;
+  NewUnits := TStringList.Create;
   Units := TStringList.Create;
   try
     if not ReadList(Staging('new\{#ListFile}'), NewPaths, NewSums, Version) then
@@ -2011,13 +2210,15 @@ begin
     for I := 0 to NewPaths.Count - 1 do
       if not FileSize64(Staging('new\' + NewPaths[I]), Size) or (Pos(IntToStr(Size) + '|', NewSums[I]) <> 1) then
         SwapFailed('방금 푼 파일이 없어졌거나 바뀌었습니다. 백신 프로그램이 막았는지 확인하세요.'#13#10#13#10 + NewPaths[I]);
+    AddUnits(NewUnits, NewPaths);
     AddUnits(Units, NewPaths);
-    NewCount := Units.Count;
     if ReadList(AppDir + '\{#ListFile}', OldPaths, OldSums, Version) then
       AddUnits(Units, OldPaths)
     else
       AddUnknown(Units);
+    PutAppExe(Units, False);
     // 목록은 맨 나중에 바꾼다. .setup\new에 목록이 남아 있으면 바꾸던 중에 끊긴 것이다.
+    NewUnits.Add('{#ListFile}');
     Units.Add('{#ListFile}');
     ForceDirectories(Staging('old'));
     for I := 0 to Units.Count - 1 do begin
@@ -2025,15 +2226,20 @@ begin
         SwapFailed('다른 프로그램이 쓰고 있는 파일이 있습니다. 그 프로그램을 닫거나 Windows를 다시 시작한 뒤 다시 실행하세요.'#13#10#13#10 +
           AppDir + '\' + Units[I] + ProgramsIn(AppDir + '\' + Units[I]));
       TestPoint('lifted ' + Units[I]);
-      if ((I < NewCount) or (I = Units.Count - 1)) and not Move(Staging('new\' + Units[I]), AppDir + '\' + Units[I]) then
+      // 새 실행 파일도 목록까지 다 바꿀 때까지 켜지 못하게 한다.
+      if CompareText(Units[I], '{#AppExe}') = 0 then
+        Hold(Staging('new\{#AppExe}'));
+      if (NewUnits.IndexOf(Units[I]) >= 0) and not Move(Staging('new\' + Units[I]), AppDir + '\' + Units[I]) then
         SwapFailed('파일을 옮기지 못했습니다. 백신 프로그램이 막았는지 확인하세요.'#13#10#13#10 + AppDir + '\' + Units[I]);
     end;
+    LetGo;
     Swapped := True;
   finally
     NewPaths.Free;
     NewSums.Free;
     OldPaths.Free;
     OldSums.Free;
+    NewUnits.Free;
     Units.Free;
   end;
 end;
@@ -2084,11 +2290,16 @@ end;
 procedure DeinitializeSetup;
 var
   Link: String;
+  Closed: Boolean;
 begin
   if not Started or Done then
     Exit;
-  // 취소했거나 실패했다. Inno가 되돌린 뒤에 불린다.
-  if not RollBack then
+  // 취소했거나 실패했다. Inno가 되돌린 뒤에 불린다. 새 버전을 다 넣은 뒤였으면 그 사이 앱을 켰을 수 있다.
+  if Swapped then
+    Closed := CloseAndHold('설치를 마치지 못해 전에 쓰던 버전으로 되돌립니다. 그러려면 {#AppName}을 닫아야 합니다.', WizardSilent)
+  else
+    Closed := True;
+  if not Closed or not RollBack then
     Tell('바꾼 것을 다 되돌리지 못했습니다', '설치 폴더의 파일을 쓰고 있는 프로그램이 있습니다. Windows를 다시 시작한 뒤 이 설치 파일을 다시 실행하면 이어서 정리합니다.');
   if Updating then begin
     // 되돌리면서 Inno가 지운 바로 가기를 다시 만든다.
@@ -2257,28 +2468,48 @@ begin
     '필요 없으면 실제 폴더를 열어 확인한 뒤 직접 지우세요.'#13#10#13#10'연결: ' + DataDir + #13#10'실제 폴더: ' + Target);
 end;
 
+const
+  RemoveReason = '제거하려면 {#AppName}을 닫아야 합니다.';
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Paths, Sums: TStringList;
+  Paths, Sums, Exe, ExeSum: TStringList;
   Version, Left: String;
   Clean: Boolean;
   I: Integer;
 begin
   if CurUninstallStep = usAppMutexCheck then begin
-    if not EnsureClosed('제거하려면 {#AppName}을 닫아야 합니다.', UninstallSilent) then
+    if not EnsureClosed(RemoveReason, UninstallSilent) then
       Abort;
     AskAboutData;
+    // 묻는 동안 앱을 켰을 수 있다.
+    if not CloseAndHold(RemoveReason, UninstallSilent) then
+      Abort;
   end else if CurUninstallStep = usUninstall then begin
     RemoveStartup;
     // 끊긴 설치가 남긴 것도 함께 지운다. 바꾸던 중이었다면 먼저 되돌려야 사용자 파일을 가려낼 수 있다.
     Updating := True;
     Clean := CleanInterrupted and not HasMark(AppDir);
+    if Holding = 0 then
+      Hold(AppDir + '\{#AppExe}');     // 되돌리면서 놓았다
     CleanUninstaller;
     Clean := RemoveDownloads and Clean;
     Paths := TStringList.Create;
     Sums := TStringList.Create;
     try
       if ReadList(AppDir + '\{#ListFile}', Paths, Sums, Version) then begin
+        // 실행 파일부터 지워 그 뒤로는 켤 수 없게 한다.
+        LetGo;
+        Exe := TStringList.Create;
+        ExeSum := TStringList.Create;
+        I := Paths.IndexOf('{#AppExe}');
+        if I >= 0 then begin
+          Exe.Add(Paths[I]);
+          ExeSum.Add(Sums[I]);
+          Clean := DeleteIntact(AppDir, Exe, ExeSum) and Clean;     // 표: 설치한 앱 파일
+        end;
+        Exe.Free;
+        ExeSum.Free;
         Clean := DeleteOnly(AppDir, '{#RuntimeFolder}', RuntimeCopies) and Clean;     // 표: 런타임 사본
         Clean := DeleteIntact(AppDir, Paths, Sums) and Clean;     // 표: 설치한 앱 파일
       end else begin
@@ -2307,8 +2538,9 @@ begin
     for I := 1 to 60 do begin
       if not FileExists(ExpandConstant('{uninstallexe}')) or DeleteFile(ExpandConstant('{uninstallexe}')) then     // 표: 제거 프로그램 자신
         Break;
-      Sleep(250);
+      Wait(I, ExpandConstant('{uninstallexe}'));
     end;
+    WaitOver;
     RemoveEmpty(AppDir + '\uninstall');
     RemoveEmpty(AppDir);
   end;

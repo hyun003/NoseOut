@@ -20,6 +20,7 @@ import time
 import pytest
 
 from noseout import parts, runtime_setup, workdir
+from setup_windows import BOX, NO, REMOVING, WIZARD, WM_NULL, Window, end_windows, wait_window
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = (ROOT / "installer" / "noseout.iss").read_text(encoding="utf-8")
@@ -340,7 +341,7 @@ class Kit:
 
     def pack(self, bundle: Path, lines: list[str], name: str, **defines) -> Path:
         return self.build.compile_installer(self.iscc, bundle, lines, self.folder, name, self.icon, "none",
-                                            AppExe=f"{APP}.exe", Testing=1, PartsSource=self.parts, **defines)
+                                            AppExe=f"{APP}.exe", PartsSource=self.parts, **{"Testing": 1} | defines)
 
     def copy_program(self, target: Path, mine: bool = False) -> None:
         """실행할 수 있는 파일을 놓는다. mine이면 내용이 달라 우리가 설치하거나 받은 것이 아니다."""
@@ -358,6 +359,23 @@ class Kit:
     def install(self, setup: Path, *args: str, folder: Path | None = None) -> None:
         code = self.run(setup, *args, folder=folder)
         assert code == 0, self.log.read_text(encoding="utf-8", errors="replace")[-6000:]
+
+    def start_setup(self, folder: Path, *args: str) -> subprocess.Popen:
+        """새 버전의 설치 창을 띄우고 바로 돌아온다."""
+        return subprocess.Popen([str(self.setup_new), "/NORESTART", f"/DIR={folder}", *args])
+
+    def start_wizard(self, setup: Path, *args: str) -> Window:
+        """설치 창을 사람이 쓰는 그대로 띄운다. 관리자 계정에서 돌 때 먼저 나오는 안내는 지나간다."""
+        import ctypes
+
+        subprocess.Popen([str(setup), "/NORESTART", *args])
+        if ctypes.windll.shell32.IsUserAnAdmin():
+            wait_window(f"{APP} 설치", BOX).choose(NO)
+        return wait_window(f"{APP} ", WIZARD)
+
+    def start_uninstall(self, folder: Path, *args: str) -> subprocess.Popen:
+        (self.folder / "uninstall.log").unlink(missing_ok=True)
+        return subprocess.Popen([str(folder / "uninstall/unins000.exe"), "/NORESTART", f"/LOG={self.folder / 'uninstall.log'}", *args])
 
     def uninstall(self, folder: Path, *args: str) -> int:
         """제거 프로그램은 자기 복사본을 띄우고 먼저 끝나므로, 그 복사본이 기록을 닫을 때까지 기다린다."""
@@ -382,6 +400,7 @@ class Kit:
 
 
 def clean() -> None:
+    end_windows(f"{APP} ")
     for name in (f"{APP}.exe",):
         subprocess.run(["taskkill", "/F", "/IM", name], capture_output=True)
     for path in (DATA, DEFAULT):
@@ -833,6 +852,82 @@ def test_files_held_for_a_moment_are_removed_too(kit, place):
     assert kit.uninstall(place) == 0
     thread.join()
     assert not place.exists()
+
+
+@installs
+@pytest.mark.parametrize("released", [True, False])
+def test_app_cannot_be_started_while_its_files_are_being_replaced(kit, place, running, released):
+    """잠긴 파일을 기다리는 몇 초 사이에 앱을 켜면, 앱은 켜진 채 파일만 새 버전으로(또는 도로 옛 버전으로) 바뀐다. 그동안은 켤 수 없어야 한다."""
+    kit.install(kit.setup_old, folder=place)
+    held = open(place / "_internal/app.dll", "rb")
+    started = []
+
+    def try_to_start():
+        until((place / ".setup/old").exists, 60)
+        end = time.monotonic() + 2
+        while time.monotonic() < end:
+            try:
+                started.append(running(place / f"{APP}.exe"))
+                break
+            except OSError:
+                time.sleep(0.05)
+        if released:
+            held.close()
+
+    thread = threading.Thread(target=try_to_start)
+    thread.start()
+    code = kit.run(kit.setup_new)
+    thread.join()
+    held.close()
+    assert started == [] and (code == 0) == released
+    kit.is_exactly(place, kit.new if released else kit.old)
+    assert running(place / f"{APP}.exe").poll() is None      # 끝나면 바로 켤 수 있다
+
+
+@installs
+def test_app_cannot_be_started_while_it_is_being_removed(kit, place, running):
+    kit.install(kit.setup_new, folder=place)
+    held = open(place / "LICENSE", "rb")                     # 목록에서 실행 파일보다 먼저 나온다
+    started = []
+
+    def try_to_start():
+        until(lambda: not (place / "models/a.gguf").exists(), 60)
+        try:
+            started.append(running(place / f"{APP}.exe"))
+        except OSError:
+            pass
+        held.close()
+
+    thread = threading.Thread(target=try_to_start)
+    thread.start()
+    assert kit.uninstall(place) == 0
+    thread.join()
+    assert started == [] and not place.exists()
+
+
+@installs
+def test_window_moves_and_says_why_while_a_file_is_held(kit, place):
+    """잠긴 파일을 기다리는 동안 창이 "응답 없음"이 되지 않고, 무엇을 기다리는지 적힌다."""
+    kit.install(kit.setup_old, folder=place)
+    for make, kind in ((kit.start_setup, WIZARD), (kit.start_uninstall, REMOVING)):
+        with open(place / "_internal/app.dll", "rb"):
+            process = make(place, "/SILENT", "/SUPPRESSMSGBOXES")
+            window = wait_window(f"{APP} ", kind)
+            stuck, said = 0, ""
+            while window.open and "기다리는 중" not in said:
+                stuck += window.ask(WM_NULL, 0.7) is None and window.open
+                said = window.words()
+            assert "다른 프로그램이 쓰고 있는 파일을 기다리는 중" in said and stuck == 0
+            if kind == WIZARD:
+                assert until(lambda: str(place / "_internal") in window.words(), 2) and not window.part("취소").enabled
+            for _ in range(5):
+                assert window.ask(WM_NULL, 0.7) is not None
+        process.wait(120)
+        if kind == WIZARD:
+            kit.is_exactly(place, kit.new)
+    log = kit.folder / "uninstall.log"
+    assert until(lambda: "Log closed." in log.read_text(encoding="utf-8", errors="replace"), 60)
+    assert registry(UNINSTALL_KEY, "DisplayName") is None and (not place.exists() or everything(place) == {})
 
 
 @installs
