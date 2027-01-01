@@ -929,11 +929,11 @@ def test_reasons_are_kept_and_shown(window, tmp_path):  # noqa: F811
     window.move_selection(1)
     assert view.path.toPlainText().endswith("보통.hwp") and view.place.isHidden()
     for name, reason in (("암호.hwp", hangul.LOCKED), ("깨짐.hwp", hangul.UNKNOWN), ("빈 문서.hwp", "글이 없습니다"), ("배포용.hwp", note)):
-        show(window, [found_name(str(root / name), "doc", size=2048)], name.split(".")[0] + " 얼룩말")
+        show(window, [found_name(str(root / name), "doc", size=2048)], name)
         window.move_selection(1)
         assert wait_for(lambda: reason in view.message.text())
         assert "파일 이름이 일치합니다." in view.message.text()
-    show(window, [found_name(str(root / "보통.hwp"), "doc", size=2048)])
+    show(window, [found_name(str(root / "보통.hwp"), "doc", size=2048)], "보통")
     window.move_selection(1)
     assert not wait_for(lambda: "읽" in view.message.text(), 0.5)
 
