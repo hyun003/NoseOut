@@ -41,90 +41,6 @@ def test_read_text_encodings(tmp_path):
     assert extractors.read_text(str(tmp_path / "c.txt")) == "UTF-16 메모"
 
 
-def merged_tables(path, columns=6, rows=5, width=3):
-    """가로·세로·둘 다 합친 칸, 빈 칸, 앞뒤가 빈 줄, 칸 안의 여러 문단과 표가 섞인 문서."""
-    import docx
-    from docx.oxml import OxmlElement
-    from docx.oxml.ns import qn
-
-    document = docx.Document()
-    document.add_paragraph("표 앞의 글")
-    for shape in range(4):
-        table = document.add_table(rows, columns)
-        for r in range(rows):
-            for c in range(columns):
-                table.cell(r, c).text = "" if (r + c + shape) % 5 == 0 else f"표{shape} {r}줄 {c}칸"
-        if shape & 1:
-            table.cell(0, 0).merge(table.cell(0, width)).add_paragraph("가로로 합침")
-        if shape & 2:
-            table.cell(1, 1).merge(table.cell(rows - 1, 2)).add_paragraph("둘 다 합침")
-            table.cell(1, 4).merge(table.cell(3, 4))
-    table = document.add_table(3, 3)
-    for r in range(3):
-        for c in range(3):
-            table.cell(r, c).text = f"{r}{c}"
-    row = table.rows[1]._tr
-    row.remove(row.tc_lst[0])                 # 둘째 열에서 시작하는 줄
-    before = OxmlElement("w:gridBefore")
-    before.set(qn("w:val"), "1")
-    row.get_or_add_trPr().append(before)
-    table.cell(1, 1).merge(table.cell(2, 1))
-    table.cell(0, 0).add_table(1, 1).cell(0, 0).text = "안의 표"
-    document.save(path)
-    return document
-
-
-@pytest.mark.parametrize("columns, width", [(6, 3), (63, 62)])
-def test_tables_read_the_same_text_as_before(tmp_path, columns, width):
-    """제한 안의 표는 전에 읽던 글과 글자 하나까지 같다: 색인을 다시 만들지 않아도 되고 검색 순위도 그대로다."""
-    path = tmp_path / "표.docx"
-    document = merged_tables(path, columns, width=width)
-    before = [p.text for p in document.paragraphs]
-    before += ["\t".join(cell.text for cell in row.cells) for table in document.tables for row in table.rows]
-    assert extractors.read_text(str(path)) == "\n".join(before)
-
-
-def test_table_size_is_limited(tmp_path, monkeypatch):
-    path = tmp_path / "표.docx"
-    merged_tables(path)
-    whole = extractors.read_text(str(path))
-    assert whole.count("표1 0줄 0칸") + whole.count("가로로 합침") >= 4
-    monkeypatch.setattr(extractors, "MAX_TABLE_COLUMNS", 2)
-    assert extractors.read_text(str(path)).count("가로로 합침") < whole.count("가로로 합침")
-    monkeypatch.undo()
-    monkeypatch.setattr(extractors, "MAX_TABLE_CHARS", 300)
-    cut = extractors.read_text(str(path))
-    assert whole.startswith(cut) and len(cut) <= 300 + len("표 앞의 글\n") + 1
-
-
-def test_table_text_over_the_limit_is_never_built(tmp_path, monkeypatch):
-    """제한을 넘는 글은 만들었다가 자르지 않고 처음부터 만들지 않는다. 잘린 글은 다 읽은 글의 앞부분이다."""
-    import tracemalloc
-
-    import docx
-
-    path, columns, size = tmp_path / "표.docx", 20, 300_000
-    document = docx.Document()
-    table = document.add_table(2, columns)
-    table.cell(0, 0).merge(table.cell(0, columns - 1)).text = "가" * size
-    table.cell(1, 0).text = "끝"
-    document.save(path)
-    whole = extractors.read_text(str(path))
-    assert whole.count("가") == columns * size and "끝" in whole
-    for limit in (size + 1, 3 * size, columns * (size + 1) - 2, columns * (size + 1) - 1, columns * (size + 1) + 1):
-        monkeypatch.setattr(extractors, "MAX_TABLE_CHARS", limit)
-        cut = extractors.read_text(str(path))
-        assert whole.startswith(cut) and min(limit, len(whole)) - len(cut) in (0, 1)      # 줄바꿈 한 자리까지만 다르다
-    monkeypatch.setattr(extractors, "MAX_TABLE_CHARS", 2 * size)
-    tracemalloc.start()
-    try:
-        extractors.read_text(str(path))
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert peak < 2 * columns * size          # 다 만들면 글자마다 2바이트에 이어 붙인 사본까지 든다
-
-
 def test_html_and_docx(test_data):
     page = extractors.read_text(str(test_data / "documents" / "kickoff_meeting.html"))
     assert "Project Aurora kickoff meeting" in page and "offline mode" in page
@@ -235,7 +151,7 @@ def test_bad_pdf(tmp_path):
 def test_image_info(test_data):
     rotated = extractors.image_info(str(test_data / "pictures" / "IMG_0042.jpg"))
     assert (rotated.width, rotated.height) == (600, 800)          # 저장은 800×600, EXIF 회전 적용
-    assert rotated.taken == "2026:05:17 14:03:00"
+    assert rotated.taken is None                                  # 고친 때(0x0132)만 적힌 사진: 촬영한 때가 아니다
     heic = extractors.image_info(str(test_data / "pictures" / "sunset_beach.heic"))
     assert (heic.width, heic.height) == (1200, 800)
     with pytest.raises(extractors.ExtractError, match="small image"):

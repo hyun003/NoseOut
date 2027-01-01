@@ -67,6 +67,8 @@ COMPONENTS: dict[str, tuple[str, str]] = {
     "doc.html": ("htmlparser1", f"kind = 'doc' AND {_HTML}"),
     # </head>가 없는 HTML의 본문 읽기. 전에는 글 전체가 빠져 "no text"였으므로 그것만 다시 읽는다(나머지의 추출은 그대로다)
     "doc.html.head": ("optional1", f"kind = 'doc' AND {_HTML} AND state = 'skipped' AND detail = 'no text'"),
+    # 넣은 글(변경 추적), 콘텐츠 컨트롤과 글상자 안의 글, 각주, 머리말·꼬리말, 칸 안의 표, 표의 빈 칸. 색인만 보고는 그런 것이 있는 문서를 가려낼 수 없다
+    "doc.docx": ("whole2", "kind = 'doc' AND lower(path) LIKE '%.docx'"),
     "audio.vectors": (f"audio{media.AUDIO_WINDOW:g}/{media.AUDIO_HOP:g}s", "kind = 'audio'"),
     "video.vectors": (f"frame{FRAME_BUDGET}/{media.FRAME_INTERVAL:g}s audio{media.AUDIO_WINDOW:g}/{media.AUDIO_HOP:g}s",
                       "kind = 'video'"),
@@ -406,8 +408,34 @@ class Indexer:
                           or finish_long and self._read_files(self._long(seen), *options, to_end=True))
         if self._shared is None:
             read_last(self.job, progress, should_stop, checkpoint, finish_long)
+        self._check_photo_dates(seen, checkpoint)
         report.seconds = time.perf_counter() - started
         return report
+
+    def _check_photo_dates(self, seen: set[str], checkpoint: Callable[[], None] | None) -> None:
+        """전에는 촬영한 때를 모르면 고친 때를 "taken"에 적었다. 둘을 색인만으로는 가릴 수 없어, 그런 사진은 파일의 머리만 다시 읽고 촬영한 때를
+        "shot"에 옮겨 적는다. 그림은 다시 분석하지 않는다(엔진을 부르지 않는다). 지금 읽지 못하는 사진은 그대로 두고 다음 색인 때 본다."""
+        old = [row for row in self.store.db.execute(
+            """SELECT id, path FROM files WHERE kind IN ('image', 'screenshot') AND state = 'done' AND info LIKE '%"taken"%'""")
+            if os.path.normcase(row[1]) in seen]
+        for at in range(0, len(old), 50):
+            if checkpoint:
+                checkpoint()
+            found = []
+            for file_id, path in old[at:at + 50]:
+                if self._should_stop():
+                    break
+                try:
+                    with self._find(file_id, path).open() as file:
+                        found.append((file_id, extractors.shot_at(file)))
+                except Exception as error:  # noqa: BLE001 - 날짜 하나 때문에 색인이 끝나지 못하면 안 된다
+                    log.info("photo date not checked: %s", type(error).__name__)
+            for file_id, shot in found:
+                info = {key: value for key, value in self.store.info(file_id).items() if key != "taken"} | ({"shot": shot} if shot else {})
+                self.store.db.execute("UPDATE files SET info = ? WHERE id = ?", (json.dumps(info, ensure_ascii=False), file_id))
+            self.store.commit()
+            if self._should_stop():
+                return
 
     def finish_long_files(self, scope: set[str] | None = None,
                           progress: Callable[[int, int, str, str], None] | None = None,
@@ -700,7 +728,7 @@ class Indexer:
         self.store.add_segment(file_id, "image", "image", vector=vector)
         details = {"width": str(info.width), "height": str(info.height)}
         if info.taken:
-            details["taken"] = info.taken
+            details["shot"] = info.taken
         if kind == "screenshot":
             # 화면 속 글자는 키워드 검색용(에러 코드, 이름을 그대로 찾게). 뜻은 그림 벡터만 (원본과 같음)
             text = ocr.text_of_image(screen)
@@ -770,6 +798,8 @@ class Indexer:
         with source.open() as file:
             if rules.extension(source.path) in rules.HANGUL_EXTENSIONS:
                 text, note = hangul.read(file, self._should_stop)
+            elif rules.extension(source.path) == "docx":
+                text, note = extractors.docx_text(file, self._should_stop)
             else:
                 text = extractors.read_text(file)
         pieces = extractors.chunks(text)

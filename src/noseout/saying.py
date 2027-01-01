@@ -35,10 +35,17 @@ _ABOUT = re.compile("짜리|어치|정도|가량|경|동안|이상|이하|미만
 # 한 글자 단위로 시작하는 다른 단위: "3시"와 "3시간", "3분"과 "3분의 1". 여기 없는 것은 붙여 쓴 말로 보고 아래에 둔다
 _OTHER_UNIT = re.compile(r"시간|시즌|차원|차선(?![거발정출])|개월|개년|개국|주년|분기(?!다)|분의\d|달러|인치|인분|단계|단지|세대|세기|세트|호선|등급|위안|군데")
 _TIME = re.compile(r"(\d{1,2}):(\d{2})")
-_PARTICLE = ("에게서|에게|에서|한테|으로|까지|부터|처럼|보다|만큼|이라도|라도|이나|이랑|랑|하고|마다|밖에|조차|마저|씩|쯤|뿐|"
-             "은|는|이|가|을|를|에|의|도|와|과|로|만|나")
-_PARTICLES = re.compile(rf"(?:{_PARTICLE})|(?:에서|에게|에|한테|으로|로|까지|부터|처럼|만)(?:는|은|도|만|의)")
-_ENDING = re.compile(rf"{_PARTICLES.pattern}|(?:이다|입니|이에요|이예요|이요|예요|에요|이었|였|이야|야|이고|이지|이죠|이라|이니|이면|이네|인데|인가|일까).*")
+# 낱말에 붙는 말. 문서의 단어 찾기(searcher.Searcher)도 이 목록을 쓴다
+PARTICLES = tuple(("에게서 에게 에서 한테 으로 까지 부터 처럼 보다 만큼 이라도 라도 이나 이랑 랑 하고 마다 밖에 조차 마저 씩 쯤 뿐 "
+                   "은 는 이 가 을 를 에 의 도 와 과 로 만 나").split())
+DOUBLED = tuple(head + tail for heads, tails in (
+    ("에서 에게 에 한테 으로 로 까지 부터 처럼 만", "는 은 도 만 의"), ("와 과 이랑 랑 하고 보다 에게서", "는 은 도 의"), ("만 까지 부터", "이 가 을 를"))
+    for head in heads.split() for tail in tails.split() if head != tail)
+# '-이다'의 꼴. 뒤에 무엇이 더 붙어도 되는 것("입니다", "였습니다")과, 더 붙으면 다른 낱말이 될 수 있는 것("이야기", "이면지")
+OPEN_COPULA = tuple("입니 이었 였 이라 이고 이지 이죠 이네 인데 인가 일까".split())
+COPULA = tuple("이다 이에요 이예요 이요 예요 에요 이야 야 이니 이니까 이면 이며".split())
+_PARTICLES = re.compile("|".join((*DOUBLED, *PARTICLES)))
+_ENDING = re.compile(rf"{_PARTICLES.pattern}|(?:{'|'.join((*OPEN_COPULA, *COPULA))}).*")
 
 
 @dataclass(frozen=True)
@@ -50,10 +57,17 @@ class Word:
     open: bool = False
     counts: bool = True
     article: bool = False
+    bare: str = ""          # "고양이"의 "고양": 조사를 뗀 것이 맞는지 알 수 없다. 홀로 쓰였거나 조사만 붙었을 때만 말한 것으로 본다
 
 
-def query_words(text: str, stopwords: set[str], strip_particle, prefix_last: bool = False) -> list[Word]:
-    """검색어의 단어. 숫자나 영문 한 글자도 뺀 것 없이 센다. `prefix_last`: 마지막 단어는 아직 입력하는 중일 수 있다."""
+def _forms(word: Word) -> tuple[str, ...]:
+    return (*word.forms, word.bare) if word.bare else word.forms
+
+
+def query_words(text: str, stopwords: set[str], strip_particle, noun_endings: frozenset[str] = frozenset(),
+                prefix_last: bool = False) -> list[Word]:
+    """검색어의 단어. 숫자나 영문 한 글자도 뺀 것 없이 센다. `noun_endings`: 조사가 아니라 낱말의 끝 글자일 수도 있는 조사.
+    `prefix_last`: 마지막 단어는 아직 입력하는 중일 수 있다."""
     text = _SPLIT.sub("", search_text.normalized(text))
     korean, out, before, pieces = search_text.inflects(text), [], "", list(_WORD.finditer(text))
     for found in pieces:
@@ -66,10 +80,13 @@ def query_words(text: str, stopwords: set[str], strip_particle, prefix_last: boo
         if short and not (len(before) == 1 or before.isdigit() or not search_text.inflects(short)):
             short = ""
         before = word
+        # 숫자와 단위("3시에"), 영문("API가") 뒤의 것은 조사가 맞다
+        doubted = len(word) - len(stem) == 1 and word[-1] in noun_endings and search_text.inflects(stem[-1]) and not _COUNTED.search(stem)
+        bare = stem if doubted else ""
         time = _TIME.fullmatch(stem)
         spoken = f"{int(time[1])}시{int(time[2])}분" if time and int(time[2]) else ""        # "3:30"은 "3시 30분"이라고도 쓴다
-        entry = Word(tuple(dict.fromkeys(form for form in (stem, short, spoken) if form)), counts=stem not in stopwords or name,
-                     article=word == "a" and not name)
+        entry = Word(tuple(dict.fromkeys(form for form in (word if bare else stem, short, spoken) if form)), counts=stem not in stopwords or name,
+                     article=word == "a" and not name, bare=bare)
         if not entry.counts or entry not in out:
             out.append(entry)
     needed = [word.forms[0] for word in out if word.counts]
@@ -88,12 +105,15 @@ def said(text: str, words: list[Word], whole: bool = False) -> set[int]:
     """문장이 말한 검색어 단어의 번호. 세지 않는 단어는 넣지 않는다. `whole`: 붙여 쓴 것은 빼고 통째로 말한 것만."""
     line, starts = _joined(text)
     spots = []                    # (시작, 끝, 단어 번호)
+    bare = set()                  # 그 가운데 조사를 뗀 꼴로 찾은 것
     for number, word in enumerate(words):
-        for form in word.forms:
+        for form in _forms(word):
             at = line.find(form)
             while at >= 0:
                 if _whole(line, starts, at, at + len(form)):
                     spots.append((at, at + len(form), number))
+                    if form == word.bare:
+                        bare.add(spots[-1])
                 at = line.find(form, at + 1)
     if not spots:
         return set()
@@ -113,7 +133,7 @@ def said(text: str, words: list[Word], whole: bool = False) -> set[int]:
             begun.append(spot)
     done: list[tuple[int, int, int]] = []
     for spot in reversed(begun):
-        if _ends(line, starts, spot[0], spot[1], words[spot[2]].open and not whole) or any(follows(spot, other) for other in done):
+        if _ends(line, starts, spot[0], spot[1], words[spot[2]].open and not whole, spot in bare) or any(follows(spot, other) for other in done):
             done.append(spot)
     # 이어진 단어의 뒤가 틀렸으면 앞도 거기서 끝난 것이 아니고, 앞이 틀렸으면 뒤도 시작이 없다
     kept: list[tuple[int, int, int]] = []
@@ -149,7 +169,7 @@ def _whole(line: str, starts: list[int], begin: int, end: int) -> bool:
 _POINTING = frozenset("이 그 저 것 a the in on at to of".split())
 
 
-def _ends(line: str, starts: list[int], begin: int, end: int, open_: bool) -> bool:
+def _ends(line: str, starts: list[int], begin: int, end: int, open_: bool, bare: bool = False) -> bool:
     if end == len(line) or end in starts or line[end] == "|":
         return True
     number = _NUMBER.search(line, begin, end)
@@ -162,7 +182,7 @@ def _ends(line: str, starts: list[int], begin: int, end: int, open_: bool) -> bo
         return False
     after = bisect_right(starts, end)
     piece = end - max(begin, starts[after - 1])          # 마지막으로 띄어 쓴 조각의 길이
-    if piece >= 2 and not counted or counted and open_:
+    if (piece >= 2 and not counted or counted and open_) and not bare:
         return True
     stop = starts[after] if after < len(starts) else len(line)
     if counted and (about := _ABOUT.match(line, end, stop)):
@@ -235,11 +255,11 @@ class Lines:
         said = np.zeros(0, np.int64)         # 앞선 단어를 확실히 말한 자리의 끝
         for number, word in enumerate(words):
             if word.counts or word.article:
-                lasts = _units("".join(form[-1] for other in words[:number] for form in other.forms))
-                firsts = _units("".join(form[0] for other in words[number + 1:] for form in other.forms))
+                lasts = _units("".join(form[-1] for other in words[:number] for form in _forms(other)))
+                firsts = _units("".join(form[0] for other in words[number + 1:] for form in _forms(other)))
                 ends = [said]
-                for form in word.forms:
-                    at, certain = self._spots(form, word.open and not whole, lasts, firsts, said)
+                for form in _forms(word):
+                    at, certain = self._spots(form, word.open and not whole, lasts, firsts, said, form == word.bare)
                     rows = np.searchsorted(self.stops, at)
                     maybe[number, rows] = True
                     sure[number, rows[certain]] = True
@@ -247,7 +267,8 @@ class Lines:
                 said = np.concatenate(ends)
         return maybe, sure
 
-    def _spots(self, form: str, open_: bool, lasts: np.ndarray, firsts: np.ndarray, said: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _spots(self, form: str, open_: bool, lasts: np.ndarray, firsts: np.ndarray, said: np.ndarray,
+               bare: bool = False) -> tuple[np.ndarray, np.ndarray]:
         """이 꼴을 말했을 수 있는 자리들과 그 가운데 확실한 것. `lasts`, `firsts`: 앞선 단어들의 끝 글자와 뒤에 올 단어들의 첫 글자."""
         kinds, wanted = _kinds(), _units(form)
         at = np.flatnonzero(self.units == wanted[0])
@@ -281,6 +302,6 @@ class Lines:
             ends |= (kinds[after] == _KOREAN) | open_
         elif counted:
             ends |= open_ & ~np.isin(after, _UNIT_SECONDS)
-        else:
+        elif not bare:
             ends |= len(wanted) - last >= 2
         return at, certain & ends

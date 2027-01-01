@@ -12,7 +12,7 @@ import requests
 
 from noseout import media, prompts, rules, saying, speech, transcripts
 from noseout.engine import InputRejected
-from noseout.searcher import STOPWORDS, Moment, Searcher, Spoken, strip_particle
+from noseout.searcher import NOUN_ENDINGS, STOPWORDS, Moment, Searcher, Spoken, strip_particle
 from noseout.store import DIM
 from noseout.transcripts import EngineTrouble, Transcriber
 from ranking_data import QUERIES, build, near, vector
@@ -745,14 +745,15 @@ def test_looking_at_all_sentences_at_once_agrees_with_reading_each():
     """문장이 많으면 단어가 나온 자리를 한꺼번에 찾아 읽을 문장을 줄인다(saying.Lines). 하나씩 읽었을 때와 답이 같아야 한다."""
     chance = random.Random(7)
     pieces = ["회의", "자료", "앞", "한", "이", "를", "만", "에서", "층", "차", "원", "시", "분", "간", "100", "10", "1", "0", "2.1", "3:30", "1,000", "만",
-              "천", "api", "API", "a", "A", "b", "plan", "s", "é", "ก", "बि", "😀", "𠀀", "_", "입니다", "짜리"]
+              "천", "api", "API", "a", "A", "b", "plan", "s", "é", "ก", "बि", "😀", "𠀀", "_", "입니다", "짜리", "고양", "고양이", "포도", "포도가", "은", "였던", "이요"]
     gaps = ["", "", " ", " ", "  ", "-", ",", ", ", ". ", ".", ":", "\n"]
     bodies = ["".join(chance.choice(pieces) + chance.choice(gaps) for _ in range(chance.randint(0, 7))) for _ in range(500)] + ["", " ", "끝"]
     lines = saying.Lines([bodies[:200], [], bodies[200:]])
-    kinds = {"확실": 0, "읽어 봄": 0, "아님": 0}
+    kinds, bare = {"확실": 0, "읽어 봄": 0, "아님": 0}, 0
     for _ in range(120):
         query = "".join(chance.choice(pieces) + chance.choice(["", " ", " "]) for _ in range(chance.randint(1, 4)))
-        words = [replace(word, open=chance.random() < .3) for word in saying.query_words(query, STOPWORDS, strip_particle)]
+        words = [replace(word, open=chance.random() < .3) for word in saying.query_words(query, STOPWORDS, strip_particle, NOUN_ENDINGS)]
+        bare += sum(bool(word.bare) for word in words)
         whole = chance.random() < .3
         maybe, sure = lines.look(words, whole)
         for row, body in enumerate(bodies):
@@ -761,7 +762,7 @@ def test_looking_at_all_sentences_at_once_agrees_with_reading_each():
                 if word.counts or word.article:
                     assert maybe[number, row] >= (number in told) >= sure[number, row], (query, body, word)
                     kinds["확실" if sure[number, row] else "읽어 봄" if maybe[number, row] else "아님"] += 1
-    assert kinds["확실"] > kinds["읽어 봄"] > 0
+    assert kinds["확실"] > kinds["읽어 봄"] > 0 and bare > 10        # "고양이"처럼 조사로 보이는 글자로 끝난 단어도 있었다
 
 
 def test_only_doubtful_sentences_are_read(talks, monkeypatch):

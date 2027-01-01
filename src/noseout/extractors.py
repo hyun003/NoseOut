@@ -20,7 +20,7 @@ from xml.parsers import expat
 
 from PIL import Image, ImageOps
 
-from . import rules, search_text
+from . import rules, search_text, when_what
 
 try:
     import pillow_heif
@@ -49,7 +49,7 @@ MAX_TEXT_BYTES = 32 * 1024 * 1024
 # - 글(XML): 색인하는 양(900만 자)을 서식이 아주 잘게 나뉜 문서로 만들어도 99MB였고 읽을 때 메모리를 1.2GB 썼다(2026-12-31 측정).
 MAX_DOCX_BYTES = 512 * 1024 * 1024
 MAX_DOCX_XML_BYTES = 128 * 1024 * 1024
-# docx 표의 크기 제한. 열은 Word의 한도인 63개, 표에서 읽는 글은 MAX_TEXT_BYTES와 같은 수까지다(색인하는 양인 900만 자를 덮는다).
+# docx와 한글 문서의 크기 제한. 열은 Word의 한도인 63개, 표에서 읽는 글은 MAX_TEXT_BYTES와 같은 수까지다(색인하는 양인 900만 자를 덮는다).
 MAX_TABLE_COLUMNS = 63
 MAX_TABLE_CHARS = 32 * 1024 * 1024
 BLOCK = 1 << 16           # 긴 글은 이만큼씩 나눠 다룬다
@@ -347,7 +347,7 @@ def read_text(source: str | BinaryIO) -> str:
     ext = rules.extension(name_of(source))
     with opened(source) as file:
         if ext == "docx":
-            return _docx_text(file)
+            return docx_text(file)[0]
         raw = file.read(MAX_TEXT_BYTES)
     text = _decode(raw, cut=len(raw) == MAX_TEXT_BYTES)
     if ext in ("html", "htm"):
@@ -473,7 +473,8 @@ def _check_docx_size(file: BinaryIO) -> None:
             raise ExtractError(f"{what} is too big when unpacked ({size >> 20} MB, limit {limit >> 20} MB)")
 
 
-def _docx_text(file: BinaryIO) -> str:
+def docx_text(file: BinaryIO, cancelled: Callable[[], bool] = lambda: False) -> tuple[str, str | None]:
+    """DOCX의 (글, 다 읽지 못한 까닭)."""
     import docx  # python-docx
 
     try:
@@ -483,43 +484,9 @@ def _docx_text(file: BinaryIO) -> str:
         raise
     except Exception as error:  # 암호가 걸렸거나 깨진 파일
         raise ExtractError(f"unreadable docx: {error}") from None
-    parts = [p.text for p in document.paragraphs]
-    left = MAX_TABLE_CHARS
-    for table in document.tables:
-        for line in _table_lines(table, lambda: left):
-            parts.append(line)
-            left -= len(line) + 1
-            if left <= 0:
-                return "\n".join(parts)
-    return "\n".join(parts)
+    from . import docx_text as word
 
-
-def _table_lines(table, left: Callable[[], int]) -> Iterator[str]:
-    """표의 줄마다 칸의 글을 탭으로 잇는다. 줄 하나는 `left()`글자까지만 만든다(넘는 글은 만들지 않는다). 크기 제한 안에서는 python-docx의 `"\\t".join(cell.text for cell in row.cells)`과 같다: 가로로 합친
-    칸은 열 수만큼, 세로로 합친 칸은 줄마다 되풀이한다."""
-    from docx.table import _Cell
-
-    above: dict[int, tuple[str, int]] = {}        # 윗줄에서 칸이 시작하는 열 → (글, 합친 열 수)
-    for row in table._tbl.tr_lst:
-        room = left()
-        now: dict[int, tuple[str, int]] = {}
-        cells, size, column = [], 0, row.grid_before
-        for tc in row.tc_lst:
-            if tc.vMerge == "continue":
-                if column not in above:
-                    raise ValueError(f"no `tc` element at grid_offset={column}")
-                text, span = above[column]
-            else:
-                text, span = _Cell(tc, table).text, min(tc.grid_span, MAX_TABLE_COLUMNS)
-            now.setdefault(column, (text, span))
-            column += tc.grid_span
-            for _ in range(span):
-                if size >= room:
-                    break
-                cells.append(text[:room - size])
-                size += len(cells[-1]) + 1
-        above = now
-        yield "\t".join(cells)[:room]
+    return word.read(document, cancelled)
 
 
 # PDF
@@ -697,16 +664,28 @@ class ImageInfo:
     taken: str | None
 
 
+def _shot_at(image: Image.Image) -> str | None:
+    """촬영한 때: 원본을 찍은 때, 없으면 디지털로 만든 때. 고친 때(0x0132)는 촬영한 때가 아니다."""
+    camera = image.getexif().get_ifd(0x8769)
+    return next((text for tag in (0x9003, 0x9004)
+                 if when_what.taken_at(text := str(camera.get(tag) or "").strip("\0 ")) is not None), None)
+
+
+def shot_at(source: str | BinaryIO) -> str | None:
+    """촬영한 때만. 그림은 풀지 않는다."""
+    with opened(source) as file, Image.open(file) as image:
+        return _shot_at(image)
+
+
 def image_info(source: str | BinaryIO) -> ImageInfo:
     """보이는 방향(EXIF 회전 적용) 크기와 촬영 시각. 너무 작은 그림(아이콘)은 ExtractError."""
     try:
         with opened(source) as file, Image.open(file) as image:
-            exif = image.getexif()
-            taken = exif.get_ifd(0x8769).get(0x9003) or exif.get(0x0132)
+            taken = _shot_at(image)
             oriented = ImageOps.exif_transpose(image)
             width, height = oriented.size
     except Exception as error:
         raise ExtractError(f"unreadable image: {error}") from None
     if max(width, height) < rules.MIN_IMAGE_SIDE:
         raise ExtractError(f"small image {width}x{height}")
-    return ImageInfo(width, height, str(taken) if taken else None)
+    return ImageInfo(width, height, taken)

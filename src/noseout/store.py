@@ -90,7 +90,7 @@ class IndexStore:
                 device INTEGER NOT NULL,
                 state TEXT NOT NULL DEFAULT 'pending',   -- pending | partial | done | skipped | failed
                 detail TEXT,
-                info TEXT,                                -- JSON: width, height, taken, pages, chunks
+                info TEXT,                                -- JSON: width, height, shot(촬영한 때), pages, chunks
                 indexed_at REAL
             );
             CREATE INDEX files_inode ON files(device, inode);

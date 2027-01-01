@@ -42,6 +42,7 @@ MAX_BATCH = 500               # 한 번에 넘기는 경로 수
 ENGINE_IDLE = 60.0            # 자동 갱신 뒤 색인 엔진을 이만큼 더 띄워 두어 다음 변경을 빨리 읽는다 (초)
 REOPEN_SECONDS = 2.0          # 열리지 않는 폴더를 다시 열어 보는 간격
 TICK_MS = 100
+WRITE_INTERVAL = 1.0          # 내용만 바뀐 파일을 이름 목록에 알리는 간격(초). 늘 쓰이는 기록 파일이 있어도 미뤄지지 않게 조용해지기를 기다리지 않는다
 NAME_QUIET = 0.15             # 이름 목록 갱신: 이름·존재만 보므로 파일이 다 써지기를 기다리지 않는다(초)
 # 이름만 검색하는 범위(드라이브 전체 등)의 전체 다시 걷기 최소 간격(초). 드라이브 루트 감시는 앱 데이터·캐시 쓰기까지 받아
 # 알림 버퍼가 넘치기 쉽고, 넘칠 때마다 드라이브 전체를 다시 걸으면 계속 디스크를 읽게 된다. 그 사이의 놓친 이름은 다음
@@ -368,6 +369,7 @@ class WatchService(QObject):
 
     dispatch = Signal(list, list)       # 바뀐 경로들, 전체를 다시 확인할 폴더들
     names_changed = Signal(list, list)  # 이름 목록용 (바뀐 경로들, 다시 걸을 폴더들): AI 갱신과 따로, 기다리지 않고
+    names_written = Signal(list)        # 이름 목록용: 내용만 바뀐 파일들. 크기와 고친 날만 다시 읽는다
     state_changed = Signal(str)         # 사용자용 한 줄 상태
     engine_idle = Signal()              # 자동 갱신 뒤 한동안 변경이 없음: 색인 엔진을 꺼도 된다
 
@@ -403,6 +405,8 @@ class WatchService(QObject):
         self.name_paths: dict[str, str] = {}
         self.name_rescans: dict[str, str] = {}
         self.name_last = 0.0
+        self.name_written: dict[str, str] = {}
+        self.name_written_at = 0.0
         self.events: queue.Queue = queue.Queue()
         self.watchers: dict[str, DirectoryWatcher] = {}
         self.errors: dict[str, str] = {}
@@ -632,6 +636,8 @@ class WatchService(QObject):
                     # 이름 목록: 추가·삭제·이름 변경만 (내용 수정은 이름이 그대로라 큰 폴더를 다시 읽지 않는다)
                     self.name_paths[os.path.normcase(path)] = path
                     self.name_last = at
+                elif kind == "modified" and not self._usn_covered(path):
+                    self.name_written[os.path.normcase(path)] = path
                 if not self.ai_allows(path):
                     continue
                 target = self._relevant(kind, path)
@@ -658,6 +664,7 @@ class WatchService(QObject):
                 self.errors.pop(key, None)
         self.batcher.collapse(self._root_of)
         self._flush_names()
+        self._flush_written()
         if self.indexes and not any(i.exists() for i in self.indexes) and len(self.batcher):
             # 아직 색인을 만든 적이 없다: 맞출 것이 없다 (처음 색인은 사용자가 '색인 시작'으로)
             self.batcher.clear()
@@ -708,6 +715,13 @@ class WatchService(QObject):
         self.name_rescans = held
         if targets or due:
             self.names_changed.emit(targets, list(due.values()))
+
+    def _flush_written(self) -> None:
+        now = self.clock()
+        if self.enabled and self.name_written and now - self.name_written_at >= WRITE_INTERVAL:
+            self.name_written_at = now
+            written, self.name_written = list(self.name_written.values()), {}
+            self.names_written.emit(written)
 
     def _name_root_of(self, path: str) -> str | None:
         owners = [r for r in self._resolved_roots + self._resolved_name_roots if scope.contains(r, path)]
