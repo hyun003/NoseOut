@@ -799,6 +799,25 @@ def test_locked_file_keeps_the_old_version(kit, place, locked):
 
 
 @installs
+def test_uninstaller_held_for_a_while_is_still_replaced(kit, place):
+    """방금 실행한 제거 프로그램은 끝난 뒤에도 Windows나 백신이 더 붙들고 있을 수 있다. Inno가 기다리는 4초보다 오래 붙들어도 업데이트된다."""
+    kit.install(kit.setup_old, folder=place)
+    held = open(place / "uninstall/unins000.exe", "rb")
+
+    def release():
+        until((place / ".setup/new/installed-files.txt").exists, 60)      # 마지막으로 푸는 파일. 곧 제거 프로그램을 바꾼다
+        time.sleep(8)
+        held.close()
+
+    thread = threading.Thread(target=release)
+    thread.start()
+    kit.install(kit.setup_new)
+    thread.join()
+    kit.is_exactly(place, kit.new)
+    assert registry(UNINSTALL_KEY, "DisplayVersion") == "0.2.0"
+
+
+@installs
 def test_files_held_for_a_moment_are_removed_too(kit, place):
     """방금 닫은 앱의 DLL은 백신이나 Windows가 잠깐 더 붙들고 있을 수 있다. 기다렸다가 지워야 폴더가 남지 않는다."""
     kit.install(kit.setup_new, folder=place)

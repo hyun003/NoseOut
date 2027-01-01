@@ -1968,6 +1968,26 @@ begin
   end;
 end;
 
+// Inno는 맨 끝에 제거 프로그램을 새것으로 바꾼다. 4초 안에 못 바꾸면 다시 할지 묻고, 화면 없이 설치할 때는 그만둔다. 방금 실행한 제거 프로그램은
+// 끝난 뒤에도 Windows가 더 붙들고 있을 수 있어(ARM64의 x64 변환 캐시, 백신) 아무도 쓰지 않을 때까지 15초까지 먼저 기다린다. 그 뒤는 Inno에 맡긴다.
+procedure WaitForUninstaller;
+var
+  Handle: THandle;
+  Error, I: Integer;
+begin
+  for I := 1 to 60 do begin
+    Handle := CreateFile(ExpandConstant('{uninstallexe}'), $40010000, 0, 0, 3, 0, 0);     // 쓰기와 지우기, 공유 없음, OPEN_EXISTING
+    Error := DLLGetLastError;
+    if Handle <> THandle(-1) then
+      CloseHandle(Handle);
+    if (Handle <> THandle(-1)) or (Error <> ERROR_SHARING_VIOLATION) then
+      Break;
+    if I = 1 then
+      Log('제거 프로그램을 쓰고 있는 프로그램이 있어 기다림');
+    Sleep(250);
+  end;
+end;
+
 procedure SwapIn;
 var
   NewPaths, NewSums, OldPaths, OldSums, Units: TStringList;
@@ -1979,6 +1999,7 @@ begin
   // 푸는 동안 앱을 켰을 수 있다.
   if not EnsureClosed('설치를 마치려면 {#AppName}을 닫아야 합니다. 설정과 색인은 그대로 남습니다.', WizardSilent) then
     Abort;
+  WaitForUninstaller;
   NewPaths := TStringList.Create;
   NewSums := TStringList.Create;
   OldPaths := TStringList.Create;
