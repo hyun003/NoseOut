@@ -896,6 +896,7 @@ class SearchWindow(QWidget):
         self._restored: set[str] = set() # 나중에 되살린 자리(restore_geometry). 사용자가 옮기기 전에는 저장값을 그대로 둔다
         self.code_editor = ""            # 코드 결과를 열 편집기 (설정)
         self.examples: list[str] = []    # 검색 칸이 비었을 때 보일 예시 (App이 정한다)
+        self.page = QWidget()            # 창에 보이는 모든 것. 아래에서 다 만든 뒤에 늘어놓는다
         self._least = 0                  # 아래에 줄이 있는 동안 보고 있던 결과를 지킬 목록의 높이 (_keep_chosen)
         self._using = False              # 빈 칸에서 시작한 이번 검색을 세었다
         self.index_info: dict = {}       # 색인·작업 상태 (결과 없음 안내, App._update_jobs)
@@ -1006,7 +1007,6 @@ class SearchWindow(QWidget):
                              self.menu_button, self.close_button)
 
         # 색은 page 안에만 건다: 설정 창은 이 창을 부모로 두지만 page 밖이라 바뀌지 않는다
-        self.page = QWidget()
         self.page.setObjectName("page")
         layout = QVBoxLayout(self.page)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -1578,6 +1578,8 @@ class SearchWindow(QWidget):
 
     def _make_room(self) -> None:
         """첫 결과 하나가 온전히 보이고 아래 줄의 글이 잘리지 않을 만큼의 높이를 지킨다. 창이 그보다 작으면 모자란 만큼 커진다."""
+        if self.page.layout() is None:       # 창을 만드는 중이다
+            return
         self.views.setMinimumHeight(max(self._least, self._first_height()))
         need = max(self.page.layout().totalMinimumHeightForWidth(self.page.width()), 0)
         if self.page.minimumHeight() != need:

@@ -660,7 +660,7 @@ class NameService(QObject):
         self.held: list[str] = []           # 뺐지만 아직 되돌릴 수 있는 범위: 지우지도 더 모으지도 않는다
         self._stop = threading.Event()      # 앱 종료
         self._cancel = threading.Event()    # 지금 전체 걷기만 중지 (다음 scan에서 처음부터 다시 맞춘다)
-        self._replaced = False              # 좁아진 범위로 곧 다시 맞춘다: 지금 걷기가 멈춘 것을 알리지 않는다
+        self._replaced = False              # 좁아진 범위로 곧 다시 맞춘다(replace): 그때까지 아무것도 모으지 않고, 걷기가 멈춘 것도 알리지 않는다
         self._control = threading.Condition()
         self._pause = False
         self.paused = False
@@ -685,12 +685,17 @@ class NameService(QObject):
         self.resume()
 
     def replace(self) -> None:
-        """화면에서 부른다: 걷는 곳이 범위에서 빠졌다. 지금 걷기를 멈추고, 이어서 오는 scan_with가 새 범위로 맞춘다. 잠시 멈춘 것은 멈춘 채로 둔다."""
+        """화면에서 부른다: 걷는 곳이 범위에서 빠졌다. 지금 걷기를 멈추고, 이어서 오는 scan_with가 새 범위로 맞춘다. 그때까지는 먼저 온 확인도 하지
+        않는다: 뺀 뒤에 생긴 이름이 옛 범위로 들어온다. 잠시 멈춘 것은 멈춘 채로 둔다."""
+        self._replaced = True
         if self.busy:
-            self._replaced = True
             self._cancel.set()
             with self._control:
                 self._control.notify_all()
+
+    def _over(self) -> bool:
+        """끄는 중이거나, 좁아진 범위로 곧 다시 맞춘다."""
+        return self._stop.is_set() or self._replaced
 
     def _should_stop(self) -> bool:
         """폴더 경계마다 불린다. 일시정지면 여기서 기다린다(걸은 자리를 잃지 않는다). 기다리는 동안 이름 검색은 다른
@@ -814,12 +819,12 @@ class NameService(QObject):
     @Slot()
     def _fill_dates(self) -> None:
         """날짜를 모르는 파일의 날짜를 채운다. 드라이브 전체면 오래 걸리므로 조금씩 나눠, 그 사이에 온 변경을 먼저 반영한다."""
-        if self._stop.is_set() or self.index is None or not self._undated:
+        if self._over() or self.index is None or not self._undated:
             return
         until = time.perf_counter() + 0.5
         self.index.on_commit = None         # 이름은 그대로라 화면을 거듭 그리지 않는다. 다 채운 뒤 한 번 알린다
         try:
-            while self._undated and time.perf_counter() < until and not self._stop.is_set():
+            while self._undated and time.perf_counter() < until and not self._over():
                 folders, self._undated = self._undated[:50], self._undated[50:]
                 self.index.fill_dates(folders)
         except Exception:  # noqa: BLE001
@@ -858,24 +863,26 @@ class NameService(QObject):
     def poll(self) -> None:
         """실행 중 반영(앱 타이머가 약 1초마다, 등록 중이 아닐 때). 변경 기록을 잃은 볼륨은 그 범위만 폴더 순회로 다시 등록한다
         (자동으로 UAC를 띄우지 않는다)."""
-        if self.method == "walk" or self.index is None or self.busy or self._stop.is_set():
+        if self.method == "walk" or self.index is None or self.busy or self._over():
             return
         engine = self._engine(self.index)
         report = names.ScanReport()
         try:
-            lost = engine.poll(report, should_stop=self._stop.is_set)
+            lost = engine.poll(report, should_stop=self._over)
         except Exception:  # noqa: BLE001
             log.exception("USN poll failed")
             return
-        if lost and not self._stop.is_set():
+        if lost and not self._over():
             self.scan_with(self.roots, self.exclusions, self.code_roots, self.name_roots, {"method": self.method, "held": self.held})
 
     @Slot(list, list)
     def apply(self, targets: list, rescans: list) -> None:
         """감시가 알려 준 변경만 맞춘다. 범위는 마지막 scan의 것."""
+        if self._over():
+            return
         if self.index is None:
             self._open().set_scope(self.roots, self.exclusions, self.code_roots, self.name_roots, self.held)
-        self._run(lambda index: index.apply(list(targets), list(rescans), should_stop=self._stop.is_set))
+        self._run(lambda index: index.apply(list(targets), list(rescans), should_stop=self._over))
 
     @Slot(list)
     def rewritten(self, paths: list) -> None:

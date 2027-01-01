@@ -240,6 +240,24 @@ def named(home):  # noqa: F811
     return one
 
 
+def test_a_check_that_was_already_on_its_way_does_not_add_to_a_removed_range(named):
+    """뺀 순간 이미 줄을 서 있던 확인(감시, 변경 기록, 날짜 채우기)이 옛 범위로 새 이름을 더하지 않는다."""
+    photos, new = named.photos, named.photos / "뺀 뒤에 생긴 것.txt"
+    gate, blocker = threading.Event(), threading.Event()
+    named.names.changed.connect(lambda: (blocker.set(), gate.wait(5)), Qt.ConnectionType.DirectConnection)
+    (photos / "사진 9.txt").write_text("글", encoding="utf-8")
+    named.name_apply.emit([str(photos / "사진 9.txt")], [])        # 이름 스레드가 이것을 하는 동안
+    assert blocker.wait(5)
+    new.write_text("글", encoding="utf-8")
+    named.name_apply.emit([str(new)], [])                         # 다음 확인이 줄을 섰고
+    remove(named.folders.naming, str(photos))                     # 그 뒤에 뺐다
+    seen = []
+    named.names.changed.connect(lambda: seen.append(str(new) in entries(named)), Qt.ConnectionType.DirectConnection)
+    gate.set()
+    assert quiet(named)
+    assert not any(seen) and str(new) not in entries(named) and str(photos / "사진 0.txt") in entries(named)
+
+
 @pytest.mark.parametrize("method", ["walk", "auto"])
 def test_a_removed_range_gets_no_new_names_and_is_not_counted(named, method):
     """뺀 뒤에 그 안에 생긴 파일은 모으지 않고, 현황의 수에서도 뺀다. 되돌리면 전에 모은 것이 그대로 나오고, 그 사이 생긴 것도 모은다."""

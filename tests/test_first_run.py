@@ -160,8 +160,10 @@ def test_the_number_only_grows_while_counting(home, monkeypatch):
     for i in range(70):
         (place / "라 사진" / f"가족 {i}.jpg").touch()
     fill(place, 150, "마")
-    ticks = itertools.count()
+    ticks, repos = itertools.count(), crawler._GitRules.repos
     monkeypatch.setattr(crawler, "clock", lambda: next(ticks) * 10.0)        # 볼 때마다 알린다
+    # 시험 폴더가 어느 저장소 안에 있으면 Git이 무시할 수 있는 파일뿐이라 끝까지 0개다. 그 저장소는 없는 것으로 한다
+    monkeypatch.setattr(crawler._GitRules, "repos", lambda self, folder: tuple(one for one in repos(self, folder) if Path(one).is_relative_to(place)))
     told = []
     found = firstrun.count(str(place), threading.Event(), lambda now: told.append(now.files))
     assert found.files == 220 and found.waiting == {"video": 90}
