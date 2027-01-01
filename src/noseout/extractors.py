@@ -13,7 +13,7 @@ from bisect import bisect_left
 from contextlib import contextmanager
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from itertools import islice
+from itertools import groupby, islice
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator
 from xml.parsers import expat
@@ -228,7 +228,7 @@ def table_lines(rows: list[list[str | None]], owe: Callable[[int], None] = lambd
     if any("" in row for row in rows):
         rows = _columns(rows, owe)              # 빈 칸이 없으면 합칠 열도 없다
     if not any("" in row for row in rows):
-        return [tidy_lines("\t".join(filter(_filled, row)), owe) for row in _counted(rows, owe)]
+        return [tidy_pieces([piece for cell in row if _filled(cell) for piece in ("\t", cell)], owe) for row in _counted(rows, owe)]
     out = []
     for row in _counted(rows, owe):
         end = len(row)
@@ -257,7 +257,7 @@ def table_lines(rows: list[list[str | None]], owe: Callable[[int], None] = lambd
                 said = said or bool(last)
         if said:
             lines.append("".join(line) + ("|" if "" in row[end:] else ""))
-        out.append(tidy_lines("\n".join(lines), owe))
+        out.append(tidy_pieces([piece for line in lines for piece in ("\n", line)], owe))
     return out
 
 
@@ -300,6 +300,23 @@ def _columns(rows: list[list[str | None]], owe: Callable[[int], None]) -> list[l
         parts = [row[start:stop] for start, stop in zip(starts[:bisect_left(starts, len(row))], stops)]
         out.append([next(filter(_filled, part), "" if "" in part and part[0] is not None else part[0]) for part in parts])
     return out
+
+
+class Tidied(str):
+    """앞뒤의 줄바꿈 말고는 이미 다듬은 줄들: 칸이나 글상자 안에 놓인 표의 글. 표시해 두지 않으면 바깥의 표와 글상자를 닫을 때마다 처음부터
+    다시 훑어, 겹친 만큼 느려진다."""
+
+    __slots__ = ()
+
+
+def tidy_pieces(pieces: list[str], owe: Callable[[int], None] = lambda amount: None) -> str:
+    """조각을 이어 다듬은 글. tidy_lines("".join(pieces))와 같고, 이미 다듬은 조각은 훑지 않고 그 자리에 둔다."""
+    if Tidied not in map(type, pieces):
+        return tidy_lines("".join(pieces), owe)
+    out = []
+    for done, some in groupby(pieces, lambda piece: type(piece) is Tidied):
+        out += [piece.strip("\n") for piece in some] if done else [tidy_lines("".join(some), owe)]
+    return "\n".join(filter(None, out))
 
 
 _LOOSE = re.compile(r"(?:\A|\n)\s|\s(?:\n|\Z)")      # 앞뒤에 공백이 있는 줄, 빈 줄

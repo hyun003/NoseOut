@@ -25,8 +25,8 @@ from itertools import groupby
 from typing import BinaryIO, Callable
 from xml.parsers import expat
 
-from .extractors import (BLOCK, MAX_DOCX_XML_BYTES, MAX_TABLE_CHARS, Budget, ExtractError, Full, LeftOut, Metered, Stopped, opened, read_xml,
-                         table_lines, tidy_lines)
+from .extractors import (BLOCK, MAX_DOCX_XML_BYTES, MAX_TABLE_CHARS, Budget, ExtractError, Full, LeftOut, Metered, Stopped, Tidied, opened,
+                         read_xml, table_lines, tidy_lines, tidy_pieces)
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +41,7 @@ SECTION = 50                            # 구역 하나를 여는 일. 빈 구�
 MAX_DEPTH = 32                          # 표와 글상자가 겹친 깊이
 MAX_XML_DEPTH = 1000
 MAX_GRID = 1 << 18                      # 표 하나의 줄 × 열. 넘으면 빈 칸을 적지 않고 그렇다고 알린다
+SPARE = 1 << 18                         # 예산을 다 쓴 뒤에도 마지막 표의 항목 이름은 줄마다 되풀이한다. 그 일의 한도
 LABEL = 60                              # 이보다 짧은 칸은 항목 이름으로 본다: 한 줄로 쓰고, 세로로 합쳤으면 줄마다 되풀이한다
 
 LOCKED = "암호가 걸린 한글 문서라 내용을 읽지 못했습니다. 파일 이름으로만 찾을 수 있습니다."
@@ -97,7 +98,7 @@ def read(source: str | BinaryIO, cancelled: Callable[[], bool] = lambda: False) 
 class _Frame:
     """문단들이 담기는 곳 하나: 본문, 표의 칸, 글상자, 캡션, 각주, 머리말. object는 표나 그림 자체이고 그 안에 칸과 글상자가 온다."""
 
-    __slots__ = ("kind", "lines", "text", "number", "wrote", "after", "inline", "cells", "at", "tabled", "top", "bottom")
+    __slots__ = ("kind", "lines", "text", "number", "wrote", "after", "inline", "cells", "at", "tabled", "rough", "top", "bottom")
 
     def __init__(self, kind: str, inline: bool = True):
         self.kind = kind
@@ -110,6 +111,7 @@ class _Frame:
         self.cells: list[tuple[int, int, int, int, str]] = []     # 표의 칸: 줄, 열, 합친 줄 수, 합친 열 수, 글
         self.at = (0, 0, 1, 1)                    # 칸의 줄, 열, 합친 줄 수, 합친 열 수
         self.tabled = False                       # 안에 여러 줄인 표가 들었다
+        self.rough = False                        # lines에 아직 다듬지 않은 글이 있다: 문단 밖에 적힌 것
         self.top = True                           # 캡션이 위에 있는가
         self.bottom: list[str] = []
 
@@ -152,13 +154,16 @@ class _Page:
             text = text[:max(0, room)]
         self.size += len(text)
         frame = self.stack[-1]
-        if frame.text is None:
-            frame.lines.append(text)
+        pieces = frame.text
+        if pieces is None:
+            pieces, frame.rough = frame.lines, True
         else:
-            frame.text.append(text)
             frame.wrote = frame.wrote or not text.isspace()
+        pieces.append(text)
         if full:
             raise Full
+        if not len(pieces) & 0xFF:          # 한 문단을 수백만 조각으로 나눈 글: 조각마다 글자 객체가 하나다
+            self.budget.spend(0x100)
         # 표와 글상자를 닫을 때마다 안의 글을 다시 짜므로 겹친 만큼 미리 센다. 그래서 예산을 다 쓴 뒤의 마무리도 길지 않다
         self.unpaid += len(text) * len(self.stack)
         if self.unpaid >= BLOCK:
@@ -188,8 +193,7 @@ class _Page:
         frame = self.stack[-1]
         if self.hidden or frame.text is None:
             return
-        line, frame.text = "".join(frame.text), None
-        line = tidy_lines(line, self.budget.owe)
+        line, frame.text = tidy_pieces(frame.text, self.budget.owe), None
         if len(self.stack) == 1:
             frame.lines += self.heads
             self.heads = []
@@ -256,7 +260,7 @@ class _Page:
                     parent.text.append(f" {line} ")      # 수식처럼 문장 안에 놓인 짧은 것
                 else:
                     block = "\n".join(lines)
-                    self._place(parent, block, frame.inline)
+                    self._place(parent, block, frame.inline, frame.rough)
                     parent.tabled = parent.tabled or frame.tabled or bool(frame.cells) and ("\n" in block or "|" in block)
             return
         text = "\n".join(line for line in frame.lines if line and not line.isspace())
@@ -264,11 +268,12 @@ class _Page:
             if text or self.size <= MAX_CHARS:
                 self.size += 16          # 빈 칸만 많은 표도 센다
                 self.budget.owe(1)
-                parent.cells.append((*frame.at, f"\n{text}\n" if frame.tabled else text))
+                parent.cells.append((*frame.at, _apart(text, frame.rough) if frame.tabled else text))
         elif not text:
             return
         elif frame.kind == "caption":
             (parent.lines if frame.top else parent.bottom).append(text)
+            parent.rough = parent.rough or frame.rough
         elif frame.kind == "note":
             self.notes.append(text)
         elif frame.kind == "end":
@@ -278,17 +283,16 @@ class _Page:
                 self.seen.add(text)
                 (self.heads if frame.kind == "head" else self.tail).append(text)
         else:
-            self._place(parent, text, True)
+            self._place(parent, text, True, frame.rough)
             parent.tabled = parent.tabled or frame.tabled
 
     @staticmethod
-    def _place(parent: _Frame, block: str, inline: bool) -> None:
-        if parent.text is None:
-            parent.lines.append(block)
-        elif inline or not parent.wrote:
-            parent.text.append(f"\n{block}\n")
+    def _place(parent: _Frame, block: str, inline: bool, rough: bool) -> None:
+        if parent.text is not None and (inline or not parent.wrote):
+            parent.text.append(_apart(block, rough))
         else:
-            parent.after.append(block)
+            (parent.lines if parent.text is None else parent.after).append(block)
+            parent.rough = parent.rough or rough
 
     def _rows(self, cells: list[tuple[int, int, int, int, str]]) -> list[str]:
         """칸을 줄과 열의 자리에 놓는다. 세로로 합친 항목 이름은 걸친 줄마다 되풀이해 값과 떨어지지 않게 한다."""
@@ -303,13 +307,13 @@ class _Page:
                     text = text.replace("\n", " ")
                 rows[at].append((column, across, text))
                 at += 1
-            # 합친 칸을 부풀린 표가 메모리를 다 쓰지 않게 되풀이한 것도 센다
+            # 합친 칸을 부풀린 표가 메모리를 다 쓰지 않게 되풀이한 것도 센다. 겹친 표 안이면 write처럼 겹친 만큼이다
             while _is_label(text) and at < len(numbers) and numbers[at] < row + down:
-                if self.size > MAX_CHARS:
+                if self.size > MAX_CHARS or self.budget.left < -SPARE:
                     self.cut = True
                     break
                 self.size += len(text) + 16
-                self.budget.owe(1)
+                self.budget.owe(1 + (len(text) * len(self.stack) >> 6))
                 rows[at].append((column, across, text))
                 at += 1
         columns = sorted({cell[1] for cell in cells})
@@ -327,7 +331,7 @@ class _Page:
             at, spans = 0, []                    # 여기까지 채웠다, 아직 끝나지 않은 합친 칸(끝, 나머지 자리에 둘 것)
             for column, same in groupby(sorted(row, key=lambda cell: cell[0]), lambda cell: cell[0]):
                 found = list(same)               # 망가진 표에서는 한 자리에 여러 칸이 온다
-                across, text = found[0][1], "\t".join(text for _, _, text in found if text)
+                across, text = found[0][1], found[0][2] if len(found) == 1 else "\t".join(text for _, _, text in found if text)
                 self._spread(line, spans, at, place[column])
                 at = place[column] + 1
                 line[at - 1] = text
@@ -335,7 +339,12 @@ class _Page:
                     spans.append((bisect_left(columns, column + across), None if text else ""))
             self._spread(line, spans, at, len(line))
             grid.append(line)
-        return table_lines(grid, self.budget.owe)
+        lines = table_lines(grid, self.budget.owe)
+        more = sum(map(len, lines)) - sum(len(text) for row in rows for _, _, text in row)       # |와, 열마다 되풀이한 글
+        if more > 0:
+            self.size += more
+            self.budget.owe(more * len(self.stack) >> 6)
+        return lines
 
     def _spread(self, line: list[str | None], spans: list[tuple[int, str | None]], at: int, stop: int) -> None:
         """`at`부터 `stop` 앞까지의 자리를 합친 칸으로 채운다. 망가진 표에서 서로 겹치면 뒤에 시작한 칸이 앞선다. 자리마다 한 번만 채운다."""
@@ -361,6 +370,11 @@ class _Page:
     def finish(self) -> str:
         self.end_section()
         return "\n".join(self.stack[0].lines)
+
+
+def _apart(text: str, rough: bool) -> str:
+    """제 줄에 따로 놓는 글: 표, 글상자, 안쪽 표의 줄. 안의 문단을 닫을 때 이미 다듬었으면 그렇다고 표시한다."""
+    return f"\n{text}\n" if rough else Tidied(f"\n{text}\n")
 
 
 def _is_label(text: str) -> bool:
