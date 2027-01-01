@@ -1281,7 +1281,7 @@ class SearchWindow(QWidget):
 
     def engine_is_ready(self, message: str) -> None:
         self.engine_ready = True
-        self.engine_problem = None
+        self.engine_problem, self.waking, self.content_error = None, False, ""
         if self.capture is not None:       # 캡처 찾기는 이 엔진을 기다리지 않는다
             return
         self.status.setText(message)
@@ -1388,6 +1388,8 @@ class SearchWindow(QWidget):
             self._say_capture()
         elif self.waking and self.content_state == "waiting":
             self.status.setText("뜻으로 찾기를 준비하는 중…" + (" 글자가 그대로 든 것을 먼저 보입니다." if self.hits else ""))
+        elif content and self.content_state == "error":      # 꺼 둔 엔진을 켜지 못했다: 쓴 글자로 찾은 것만 있다
+            self.status.setText(self.content_error or "내용 검색을 쓸 수 없습니다")
         elif content and code is not None:
             self.status.quiet(f"코드 결과 {len(content)}개")
         elif reading is not None and self.hits:

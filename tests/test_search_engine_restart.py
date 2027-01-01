@@ -44,6 +44,7 @@ class LabEngine:
         lab.on_launch()
         error = lab.launch.pop(0) if lab.launch else None
         if error:
+            self.closed = True           # 진짜 엔진도 켜지 못하면 스스로 정리하고 오류를 낸다
             raise error
 
     def embed_texts(self, texts):

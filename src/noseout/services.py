@@ -279,14 +279,16 @@ class SearchService(QObject):
         if self._stop.is_set() or self.embedder is None:
             return
         if error is None:
-            self.resting = False
+            told = self._launches > 1 or self._no_wake is not None
+            self.resting, self._no_wake = False, None
             if waiting is not None:
                 self.search(*waiting)
+            if told:
+                self.ready.emit(self._status())      # 켜지 못했다는 안내를 거두고, 창에 있는 말로 다시 찾게 한다
             return
         log.error("the search engine did not start again", exc_info=error)
         self._launches, self._no_wake = 0, (time.monotonic(), friendly(error))     # 잠시 뒤의 찾기부터 다시 켜 본다
-        if waiting is not None and waiting[0] >= self.latest:
-            self.failed.emit(waiting[0], self._no_wake[1])
+        self.failed.emit(waiting[0] if waiting is not None and waiting[0] >= self.latest else -1, self._no_wake[1])
 
     def _asleep(self, *asked: str) -> bool:
         """엔진이 꺼져 있고, 이 말들의 벡터를 아직 모른다."""

@@ -365,6 +365,31 @@ def test_getting_ready_is_not_said_after_it_is_ready(home, lab, clock):  # noqa:
         assert wait_for(lambda: it.window.content_state == "done")
 
 
+@pytest.mark.parametrize("fails", [1, 3])
+@pytest.mark.parametrize("asked", [True, False], ids=["searching", "only-opened"])
+def test_nothing_about_a_failed_start_stays_once_it_is_on(home, lab, clock, fails, asked):  # noqa: F811
+    """켜지 못했다는 안내는 켜지면 없어진다. 켜지지 않아 글자로만 답한 말은, 나중에 창을 다시 열어 켜졌을 때 뜻까지 이어서 찾는다."""
+    it = home()
+    clock(LATER)
+    assert wait_for(lambda: it.app.search.resting)
+    it.window.hide()
+    lab.launch = [EXITED] * fails
+    it.window.show()
+    if asked:
+        it.ask("harbour")
+    if fails == 3:
+        said = services.friendly(EXITED)
+        assert wait_for(lambda: said in it.window.status.text())           # 다시 해 보는 중이라고만 하고 끝나지 않는다
+        assert it.app.search.resting and bool(it.window.content_hits) == asked
+        it.window.hide()
+        clock(services.WAKE_AGAIN + 1)
+        it.window.show()
+    assert wait_for(lambda: not it.app.search.resting)
+    assert wait_for(lambda: "못" not in it.window.status.text() and it.window.content_state == ("done" if asked else "idle"))
+    assert not it.window.waking and not it.window.content_error and it.window.engine_problem is None
+    assert not asked or it.window.content_hits[0].z is not None
+
+
 def test_analysis_and_dictation_hold_it_on(home, lab, clock):  # noqa: F811
     it = home()
     for name in ("index_active", "speech_active"):
