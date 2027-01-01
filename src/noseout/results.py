@@ -42,13 +42,24 @@ def clock(seconds: float) -> str:
 
 def find_words(text: str, words: list[str]) -> list[tuple[int, int]]:
     """text에서 검색어 단어가 있는 자리 (시작, 길이), 겹치지 않게. 영문은 단어의 앞부분만 맞춘다("art"가 "start"에 걸리지 않게).
-    한글은 조사와 붙어 쓰므로 어디든 맞춘다."""
-    parts = [(r"(?<![^\W_])" if word.isascii() and word[0].isalnum() else "") + re.escape(word)
-             for word in sorted(set(words), key=len, reverse=True) if word]
+    한글은 조사와 붙어 쓰므로 어디든 맞춘다. "2.10"은 "2.101"의 앞부분이 아니고, 그 조각인 "10"은 다른 수("12.10")의 안에서 찾지 않는다."""
+    pieces = _pieces(words)
+
+    def pattern(word: str) -> str:
+        if word in pieces:
+            return rf"(?<!\d)(?<!\d[.,]){word}(?![.,]?\d)"
+        begin = r"(?<![^\W_])" if word.isascii() and word[0].isalnum() else ""
+        return begin + re.escape(word) + (r"(?=0*(?!\d))" if _NUMBER.fullmatch(word) else "")
+
+    parts = [pattern(word) for word in sorted(set(words), key=len, reverse=True) if word]
     return [(m.start(), m.end() - m.start()) for m in re.finditer("|".join(parts), text, re.IGNORECASE)] if parts else []
 
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)+")
+
+
+def _pieces(words: list[str]) -> set[str]:
+    return {piece for word in words if _NUMBER.fullmatch(word) for piece in re.split("[.,]", word)}
 
 
 def numbers(text: str) -> list[str]:
@@ -59,7 +70,14 @@ def numbers(text: str) -> list[str]:
 def whole_numbers(text: str, marks: list[tuple[int, int]], words: list[str]) -> list[tuple[int, int]]:
     """FTS가 표시한 자리에, 찾은 수의 나머지("218" 뒤의 ".7")까지 넣는다."""
     found = find_words(text, [word for word in words if _NUMBER.fullmatch(word)])
-    return sorted(found + [(at, size) for at, size in marks if not any(at < start + length and start < at + size for start, length in found)])
+    pieces = _pieces(words)
+
+    def other(at: int, end: int) -> bool:
+        """찾은 수의 조각이 다른 수 안에 있는 것이다."""
+        return text[at:end] in pieces and (re.search(r"\d[.,]$", text[max(0, at - 2):at]) or re.match(r"[.,]\d", text[end:end + 2])) is not None
+
+    return sorted(found + [(at, size) for at, size in marks
+                           if not other(at, at + size) and not any(at < start + length and start < at + size for start, length in found)])
 
 
 def marked(excerpt: str) -> tuple[str, list[tuple[int, int]]]:

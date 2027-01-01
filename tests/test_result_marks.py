@@ -37,6 +37,7 @@ def test_a_file_that_could_not_be_read_is_marked_as_a_name_match(qt, tmp_path): 
 @pytest.mark.parametrize("query, excerpt, marked", [
     ("합계 218.7", "«합계» «218».7 만원", ["합계", "218.7"]), ("6,252,000", "합계 «6»,«252»,«000»", ["6,252,000"]),
     ("218", "«218».7 만원", ["218"]), ("합계 218.7", "«합계» 218", ["합계"]), ("218.7", "a «218» b", ["218"]),
+    ("2.10", "«2».101 12.«10» 2.«10»", ["2.10"]), ("2.10", "«2».101 12.«10»", []), ("2.10", "«10»월 «2».«10»", ["10", "2.10"]),
 ])
 def test_a_decimal_is_marked_as_one_number(query, excerpt, marked):
     row = app.result_row(FakeHit(r"C:\d\a.txt", "doc", "chunk", 1.0, excerpt), False, app.search_words(query))
@@ -46,3 +47,6 @@ def test_a_decimal_is_marked_as_one_number(query, excerpt, marked):
 def test_a_decimal_is_marked_in_the_preview():
     text = "합계 218.7 (218.70)"
     assert [text[a:a + n] for a, n in find_words(text, app.search_words("합계 218.7"))] == ["합계", "218.7", "218.7"]
+    text = "2.101 12.10 1,210 2.10 2.100 10월 10.5"
+    assert [(a, text[a:a + n]) for a, n in find_words(text, app.search_words("2.10"))] == [(18, "2.10"), (23, "2.10"), (29, "10")]
+    assert find_words("12.10", app.search_words("10")) == [(3, 2)]          # "10"만 입력했으면 전처럼
