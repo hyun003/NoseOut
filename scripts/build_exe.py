@@ -8,6 +8,7 @@ PyInstaller는 .venv에 별도로 설치한다. --public-candidate는 HEIC 코�
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
 import hashlib
 import importlib.util
 import json
@@ -69,13 +70,25 @@ def version_resource(version: str) -> str:
             f"        VarFileInfo([VarStruct('Translation', [0x0412, 1200])])])\n")
 
 
+def files_in(folder: str | Path) -> Iterator[Path]:
+    """폴더 안의 모든 파일. 다른 곳을 가리키는 것(심볼릭 링크, junction)을 만나면 따라가지도 건너뛰지도 않고 이름을 알리고 멈춘다."""
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if entry.is_symlink() or entry.is_junction():
+                raise SystemExit(f"공개용 폴더 안에 다른 곳을 가리키는 연결이 있습니다. 새로 만든 폴더를 쓰세요: {entry.path}")
+            if entry.is_dir():
+                yield from files_in(entry.path)
+            else:
+                yield Path(entry.path)
+
+
 def file_list(bundle: Path, version: str = VERSION, name: str = "NoseOut") -> list[str]:
     """폴더에 든 파일의 목록. 첫 줄은 "이름|버전|나머지 줄의 SHA-256", 나머지는 "크기|SHA-256|경로"다.
 
-    설치 파일에 넣어도 되는 폴더인지 확인할 때와, 설치한 PC에서 우리 파일을 가려낼 때(installer/noseout.iss) 쓴다.
+    설치 파일에 무엇을 담을지(build_installer.py), 설치한 PC에서 무엇이 우리 파일인지(installer/noseout.iss)를 모두 이 목록으로 정한다.
     """
     lines = []
-    for path in sorted(p for p in bundle.rglob("*") if p.is_file()):
+    for path in sorted(files_in(bundle)):
         with open(path, "rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         relative = str(path.relative_to(bundle)).replace("/", "\\")

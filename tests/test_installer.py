@@ -137,11 +137,37 @@ def test_only_the_public_folder_as_it_was_made_goes_into_the_installer(tmp_path,
     """만든 뒤에 섞이거나 바뀐 파일이 있으면 어디에 있든 이름을 알리고 멈춘다."""
     build = load("build_installer")
     bundle = make_public(tmp_path / "NoseOut")
-    build.check_bundle(bundle)
+    assert build.check_bundle(bundle) == (tmp_path / "NoseOut.files.txt").read_text(encoding="utf-8").splitlines()
     (bundle / extra).parent.mkdir(parents=True, exist_ok=True)
     (bundle / extra).write_bytes(b"y")
     with pytest.raises(SystemExit, match=re.escape(extra.replace("/", "\\"))):
         build.check_bundle(bundle)
+
+
+def symlink(path: Path, target: Path) -> None:
+    try:
+        path.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError:
+        pytest.skip("이 계정은 심볼릭 링크를 만들 수 없다")
+
+
+@pytest.mark.parametrize("kind", ["폴더 링크", "파일 링크", "깨진 링크", "연결(junction)"])
+def test_links_in_the_public_folder_are_refused_by_name(tmp_path, kind):
+    """폴더를 훑는 코드마다 링크를 다르게 다룬다. 그래서 링크가 하나라도 있으면 종류와 상관없이 목록을 만들지 않는다."""
+    build = load("build_installer")
+    bundle = make_public(tmp_path / "NoseOut")
+    outside = tmp_path / "내 문서"
+    put(outside, "메모.txt")
+    place = bundle / "_internal" / "personal"
+    if kind == "연결(junction)":
+        if os.name != "nt":
+            pytest.skip("Windows에만 있다")
+        link(place, outside)
+    else:
+        symlink(place, {"폴더 링크": outside, "파일 링크": outside / "메모.txt", "깨진 링크": outside / "없음"}[kind])
+    for make in (build.check_bundle, load("build_exe").file_list):
+        with pytest.raises(SystemExit, match="personal"):
+            make(bundle)
 
 
 def test_folder_without_its_list_or_of_another_version_is_refused(tmp_path):
@@ -292,8 +318,16 @@ class Kit:
         return folder
 
     def compile(self, bundle: Path, name: str, version: str, **defines) -> Path:
-        return self.build.compile_installer(self.iscc, bundle, self.folder, name, self.icon, version, "none",
-                                            app=APP, AppExe=f"{APP}.exe", Testing=1, PartsSource=self.parts, **defines)
+        return self.pack(bundle, self.build.build_exe.file_list(bundle, version, APP), name, **defines)
+
+    def pack(self, bundle: Path, lines: list[str], name: str, **defines) -> Path:
+        return self.build.compile_installer(self.iscc, bundle, lines, self.folder, name, self.icon, "none",
+                                            AppExe=f"{APP}.exe", Testing=1, PartsSource=self.parts, **defines)
+
+    def copy_program(self, target: Path, mine: bool = False) -> None:
+        """실행할 수 있는 파일을 놓는다. mine이면 내용이 달라 우리가 설치하거나 받은 것이 아니다."""
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(self.exe.read_bytes() + (b"mine" if mine else b""))
 
     def run(self, setup: Path, *args: str, folder: Path | None = None) -> int:
         self.log = self.folder / "setup.log"
@@ -383,6 +417,26 @@ def test_install_then_remove_leaves_nothing_but_settings(kit, place):
     assert kit.uninstall(DEFAULT) == 0
     assert not DEFAULT.exists() and not shortcut("start").exists()
     assert sorted(tree(DATA)) == ["index.sqlite", "settings.json"]
+
+
+@installs
+def test_only_what_was_checked_goes_into_the_installer(kit, place, tmp_path):
+    """목록을 만든 뒤에 폴더에 무엇이 생겨도 담기지 않는다. 담을 파일의 내용이 바뀌었으면 만들지 않는다."""
+    bundle = tmp_path / "담을 폴더"
+    shutil.copytree(kit.new, bundle)
+    lines = kit.build.build_exe.file_list(bundle, "0.2.0", APP)
+    put(tmp_path / "내 문서", "메모.txt")
+    put(bundle, "_internal/나중에 생긴 것.txt")
+    link(bundle / "_internal/personal", tmp_path / "내 문서")
+    symlink(bundle / "licenses/personal", tmp_path / "내 문서")
+    kit.install(kit.pack(bundle, lines, "late"), folder=place)
+    kit.is_exactly(place, kit.new)
+    for folder in ("_internal/personal", "licenses/personal"):
+        os.rmdir(bundle / folder)
+    (bundle / "LICENSE").write_text("licence", encoding="utf-8")      # 크기는 같다
+    with pytest.raises(SystemExit):
+        kit.pack(bundle, lines, "changed")
+    assert not (kit.folder / "changed.exe").exists()
 
 
 @installs

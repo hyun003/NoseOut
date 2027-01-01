@@ -127,11 +127,14 @@ Name: "{app}\uninstall"; Flags: uninsneveruninstall
 Name: "{app}\.setup"; Attribs: hidden; Flags: uninsneveruninstall
 
 [Files]
+; 폴더를 훑어 담지 않는다. FilesSource에는 build_installer.py가 확인한 목록대로 파일마다 한 줄씩 경로와 SHA-256이 적혀 있다.
+; 그래서 목록에 없는 것은 담기지 않고, 담으면서 읽은 내용이 목록과 다르면 만들기를 멈춘다.
 ; 자리를 옮기는 파일이라 Inno의 제거 기록에 넣지 않는다. 제거는 installed-files.txt를 보고 [Code]에서 한다.
 ; touch는 모든 파일의 고친 시각을 목록 파일과 같게 맞춘다. 그래서 그대로인 파일을 해시를 계산하지 않고 알아본다(IsIntact).
 ; Check가 있는 항목은 Inno가 필요한 공간으로 세지 않는다. 그래서 "그래도 계속할까요?"라는 Inno의 창이 뜨지 않고 SpaceEnough만 확인한다.
-Source: "{#BundleDir}\*"; DestDir: "{app}\.setup\new"; Flags: recursesubdirs ignoreversion touch uninsneveruninstall; Check: Always
-Source: "{#ListSource}"; DestDir: "{app}\.setup\new"; DestName: "{#ListFile}"; Flags: ignoreversion touch uninsneveruninstall; Check: Always
+#define PackFlags "Flags: ignoreversion touch uninsneveruninstall; Check: Always"
+#include FilesSource
+Source: "{#ListSource}"; DestDir: "{app}\.setup\new"; DestName: "{#ListFile}"; {#PackFlags}
 
 [Icons]
 ; {code:NewVersionExe}가 새 버전을 제자리에 넣는다. 실패하면 Abort로 설치 전체를 되돌린다.
