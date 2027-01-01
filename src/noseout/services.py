@@ -859,16 +859,17 @@ class IndexService(QObject):
         self.exclusions, self.folders = list(exclusions), list(folders)
         self.code_roots, self.extra_files = list(code_roots), list(extra_files)
 
-    def _indexer(self, store: IndexStore, code: bool = False) -> Indexer:
-        def chosen() -> Chosen:
-            if code:
-                return Chosen(self.code_roots, self.exclusions)
-            if self.folders is None:
-                return Chosen(self._roots, self.exclusions, self.extra_files + self._paths)
-            return Chosen(self.folders, self.exclusions, self.extra_files)
+    def _chosen(self, code: bool) -> Chosen:
+        """지금 고른 범위."""
+        if code:
+            return Chosen(self.code_roots, self.exclusions)
+        if self.folders is None:
+            return Chosen(self._roots, self.exclusions, self.extra_files + self._paths)
+        return Chosen(self.folders, self.exclusions, self.extra_files)
 
+    def _indexer(self, store: IndexStore, code: bool = False) -> Indexer:
         return Indexer(store, self._engine, code=code, release=self._close_engine, note=self.note,
-                       cancelled=self._abort.is_set, chosen=chosen, job=self._job)
+                       cancelled=self._abort.is_set, chosen=lambda: self._chosen(code), job=self._job)
 
     def request_stop(self) -> None:
         """화면 스레드에서 부른다: 지금 파일이 끝나면 멈춘다. ffmpeg가 도는 중이면 바로 끊고 그 파일은 다음에 다시 읽는다."""
@@ -980,6 +981,10 @@ class IndexService(QObject):
             summary["left"] += report.left
             if indexer.code:
                 summary["code_done"] = summary.get("code_done", 0) + sum(r.startswith("done") for r in report.results.values())
+        for code, db in ((False, self.db), (True, self.code_db)):       # 이번 작업이 건드리지 않은 색인에 남은 파일도 센다: 색인 현황과 같은 수다
+            if not summary["stopped"] and db.exists() and not any(indexer.code == code for indexer, *_ in self._job.parts):
+                with IndexStore(db) as store:
+                    summary["left"] += retries.left(store, self._chosen(code).allows)
         summary["engine_trouble"] = self._job.gave_up
         for path, result in summary["results"].items():
             state, _, why = result.partition(":")

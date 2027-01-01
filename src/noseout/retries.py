@@ -180,6 +180,11 @@ def waiting(store: IndexStore, asked: bool) -> list[tuple[Place, tuple]]:
     return out
 
 
+def left(store: IndexStore, allows: Callable[[str], bool]) -> list[Left]:
+    """지금 고른 범위(`allows`)에서 다 읽지 못하고 남은 파일. 화면의 어디에 나오든 남은 파일의 수는 모두 여기서 나온다(작업의 결과, 색인 현황)."""
+    return [Left(file[1], place.until) for place, file in waiting(store, asked=True) if allows(file[1])]
+
+
 def now_at(store: IndexStore, file_id: int) -> Place | None:
     state, detail, at = store.db.execute("SELECT state, detail, indexed_at FROM files WHERE id = ?", (file_id,)).fetchone()
     return place(state, detail, store.info(file_id), at, True, time.time())

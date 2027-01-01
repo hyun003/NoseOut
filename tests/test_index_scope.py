@@ -1,13 +1,14 @@
 """색인은 지금 고른 범위의, 색인이 아는 그대로인 파일만 열고 엔진에 보낸다. 엔진이 끊겨 확인하거나 다시 읽을 때도 같다 (가짜 엔진)."""
 
+import itertools
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from noseout import engine, extractors, indexer, media, ocr, services
-from noseout.indexer import Indexer
+from noseout import engine, extractors, indexer, media, ocr, scope, services
+from noseout.indexer import Chosen, Indexer
 from noseout.store import IndexStore
 from test_code_search import git
 from test_engine_loss import LONG, Lab, LabEngine, index
@@ -266,3 +267,15 @@ def test_file_left_out_while_the_engine_restarts_is_not_read_again(tmp_path, tou
     assert done and len(seen) == 1 and len(touched) == seen[0]
     with IndexStore(tmp_path / "index.sqlite") as store:
         assert states(store) == {bad.name: "pending"}
+
+
+def test_chosen_scope_agrees_with_the_shared_rule():
+    """남은 파일을 셀 때 빠르게 판정하려고 폴더를 미리 정리해 둔다. 화면과 검색이 쓰는 scope.allows와 늘 같아야 한다."""
+    folders = ["C:\\", "C:\\Work", "c:\\work\\Sub\\", "C:\\문서"]
+    paths = ["C:\\a.txt", "C:\\Work", "C:\\Work\\a.txt", "C:\\WORK\\sub\\b.txt", "C:\\Works\\c.txt", "C:\\문서\\x\\d.txt", "C:\\문서2\\e.txt", "E:\\h.txt"]
+    for count in range(4):
+        for roots in itertools.combinations(folders, count):
+            for out in [[], *([one] for one in folders), folders[1:3]]:
+                chosen = Chosen(list(roots), out, ["e:\\H.txt"])
+                for path in paths:
+                    assert chosen.allows(path) == (path == "E:\\h.txt" or scope.allows(path, list(roots), out)), (roots, out, path)

@@ -228,11 +228,17 @@ class Chosen:
         return {os.path.normcase(os.path.abspath(f)) for f in self.files}
 
     @cached_property
-    def _roots(self) -> list[Path]:
-        return [Path(folder).resolve() for folder in self.folders]     # 색인에 든 경로는 고른 폴더를 resolve한 것이다
+    def _bounds(self) -> tuple:
+        def keys(folders) -> tuple[set[str], tuple[str, ...]]:
+            whole = {os.path.normcase(os.path.abspath(folder)).rstrip("\\/") for folder in folders}
+            return whole, tuple(key + os.sep for key in whole)
+
+        return keys(Path(folder).resolve() for folder in self.folders), keys(self.exclusions)     # 색인에 든 경로는 고른 폴더를 resolve한 것이다
 
     def allows(self, path: str) -> bool:
-        return os.path.normcase(path) in self._picked or scope.allows(path, self._roots, self.exclusions)
+        """`path`: 색인에 든 절대 경로. scope.allows와 같은 판정인데, 남은 파일을 셀 때 수십만 번 부르므로 폴더는 한 번만 정리해 둔다."""
+        path, ((folders, inside), (excluded, outside)) = os.path.normcase(path), self._bounds
+        return path in self._picked or (path in folders or path.startswith(inside)) and not (path in excluded or path.startswith(outside))
 
 
 class Indexer:
@@ -406,8 +412,7 @@ class Indexer:
     def left(self) -> list[retries.Left]:
         """지금 고른 범위에서 다 읽지 못하고 남은 파일. 이번에 살핀 폴더가 아니어도 센다."""
         chosen = self._scope()
-        return [retries.Left(row[1], place.until) for place, row in retries.waiting(self.store, asked=True)
-                if not chosen or chosen.allows(row[1])]
+        return retries.left(self.store, chosen.allows if chosen else lambda path: True)
 
     def _read_files(self, files: list[tuple], results: dict[str, str], progress: Callable[[int, int, str, str], None] | None,
                     should_stop: Callable[[], bool] | None, checkpoint: Callable[[], None] | None, to_end: bool = False) -> bool:
