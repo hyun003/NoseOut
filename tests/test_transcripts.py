@@ -474,11 +474,42 @@ SAYS = [        # (검색어, 검색어를 말한 문장, 말하지 않은 문�
     ("버전 2.1 배포", "버전 2.1을 배포", "버전 1.2 배포"),
     ("버전 12 배포", "버전 12 배포", "버전 1 2 배포"),
     ("3000원", "모두 3,000원입니다", "모두 13,000원입니다"),
+    # 숫자는 통째로 같아야 한다. 맞는 문장이 붙여 쓴 말이라 그 숫자가 단어로 따로 나오지 않아도 그렇다
+    ("요금 100 원", "요금100원", "요금 1000 원"),
+    ("요금 100 원", "요금100원이요", "요금 100만 원"),
+    ("요금 100", "요금100", "요금 100.5"),
+    ("출구 101", "출구101안내", "출구 1010"),
+    ("버전 2.1 배포", "버전2.1배포", "버전 2.10 배포"),
+    ("버전 2.1 배포", "버전2.1배포", "버전 2.1.3 배포"),
+    ("금액 1,000 원", "금액1,000원", "금액 1,000,000 원"),
+    ("1만 원", "1만원입니다", "1만 2천 원입니다"),
+    ("1만 2천 원", "1만2천원입니다", "2천 원입니다"),
+    ("3천 원", "3천원입니다", "3천만 원입니다"),
+    ("3만 원", "3만원이에요", "3만 5천 원이에요"),
+    ("피자 2", "피자 2조각", "피자 2조 원"),
+    ("GPT4 시험", "GPT4시험", "GPT45 시험"),
+    # 시각
+    ("회의 3:30", "회의 3:30에", "회의 3:35에"),
+    ("회의 3:30", "회의는 3시 30분", "회의는 13시 30분"),
+    ("점수 3:3", "점수는 3:3", "점수는 3:30"),
+    ("3 회의", "3 회의", "3:30 회의"),
+    # 단위가 붙은 수
+    ("3층 회의실", "3층회의실", "13층 회의실"),
+    ("100원 동전", "100원짜리 동전", "1100원 동전"),
+    ("2차 회의", "2차는 회의", "2차원 회의"),
+    ("2시 회의", "2시쯤 회의", "2시간 회의"),
+    ("5개 구매", "5개를 구매", "5개월 구매"),
+    ("3일 휴가", "3일간 휴가", "13일 휴가"),
     # 영어
     ("plan B review", "Plan B review is done", "planreview is done"),
     ("plan B review", "planB review is done", "Plan A review is done"),
     ("plan A review", "The plan A review", "The plan B review"),
     ("A 그룹 결과", "A그룹 결과는", "B그룹 결과는"),
+    ("A team", "the A team won", "the B team won"),
+    ("vitamin a", "Vitamin A is good", "Vitamin C is good"),
+    # 붙여 써서 영문이 단어로 따로 나오지 않아도, 말한 문장이 있으면 더 긴 단어의 앞부분으로 찾지 않는다
+    ("새 API 배포", "새API배포", "새 Apiary 배포"),
+    ("new API rollout", "the newAPIrollout", "new Apiary rollout"),
     ("water fall", "the waterfall is loud", "the water is loud"),
     ("waterfall", "the water fall is loud", "the watering is loud"),
     ("design review", "We designed it and are reviewing it", "the designer left"),
@@ -499,6 +530,33 @@ def test_which_sentences_say_the_words(talks, query, says, other):
     speak(store, a, (1.0, 2.0, other, None))
     speak(store, b, (1.0, 2.0, says, None))
     assert order(query, None) == "나"
+
+
+def test_an_article_counts_only_when_some_sentence_says_it(talks):
+    """"plan a review"의 "a"가 관사인지 이름인지는 알 수 없다: 그대로 말한 문장이 있으면 그것이 먼저, 없으면 빼고 찾는다."""
+    store, (a, b, _), order = talks
+    speak(store, a, (1.0, 2.0, "plan review", near(vector(5), 1, .95)))
+    assert order("plan a review", None) == "가"
+    speak(store, b, (1.0, 2.0, "plan A review", near(vector(5), 2, .1)))
+    assert order("plan a review", None) == order("plan a review", 5)[:2] == "나가"
+    found = {hit.path: hit.score for hit in Searcher(store).search("plan a review", None)}
+    assert len(found) == 2 and len(set(found.values())) == 2
+
+
+@pytest.mark.parametrize("query, longer", [("3층 화재", "3층건물 화재"), ("API 문서", "Apiary 문서"), ("속도 100", "속도 100km")])
+def test_a_word_nobody_says_is_found_as_the_start_of_a_longer_one(talks, query, longer):
+    store, (a, b, _), order = talks
+    speak(store, a, (1.0, 2.0, longer, None))
+    assert order(query, None) == "가"
+    speak(store, b, (1.0, 2.0, query, None))
+    assert order(query, None) == "나"
+
+
+@pytest.mark.parametrize("longer", ["요금 1000", "요금 100.5", "요금 100만"])
+def test_a_number_nobody_says_is_not_found_in_another_number(talks, longer):
+    store, (a, *_), order = talks
+    speak(store, a, (1.0, 2.0, longer, None))
+    assert order("요금 100", None) == ""
 
 
 def test_a_missing_letter_does_not_win_by_meaning(talks):

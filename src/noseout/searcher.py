@@ -234,13 +234,16 @@ class Spoken:
             z = (z - float(self.background @ vector) - mean) / deviation
             z[~self.voiced] = -np.inf
         close = z >= SPEECH_MOMENT_GATE
-        share = np.zeros(len(self))
-        needed = sum(word.counts for word in words)
+        share, worded = np.zeros(len(self)), np.zeros(len(self), bool)
         stems = [self._stemmed(word) for word in words]
-        for row in {*np.flatnonzero(close).tolist(), *self._holding(words, stems)} if words else ():
-            said = saying.said(self.body[row], words) | {number for number, rows in enumerate(stems) if row in rows}
-            share[row] = len(said) / needed
-        worded = share == 1
+        said = {row: saying.said(self.body[row], words) | {number for number, rows in enumerate(stems) if row in rows}
+                for row in ({*np.flatnonzero(close).tolist(), *self._holding(words, stems)} if words else ())}
+        needed = {number for number, word in enumerate(words) if word.counts}
+        whole = needed | {number for number, word in enumerate(words) if word.article}
+        if not any(whole <= found and allowed(int(self.file[row])) for row, found in said.items()):
+            whole = needed            # "a"까지 말한 문장이 없다: 관사로 본다
+        for row, found in said.items():
+            share[row], worded[row] = len(found & whole) / len(whole), needed <= found
         counts = (z >= SPEECH_GATE) | worded
         out: dict[int, _Heard] = {}
         scores = meaning_weight * np.maximum(z, 0) + words_weight * share ** 1.5
@@ -254,7 +257,7 @@ class Spoken:
             heard.rows.append((row, score))
             if counts[row] and score > heard.score:
                 heard.score, heard.best = score, row
-        for file in {int(file) for file in self.file[worded]} & out.keys():
+        for file in {int(file) for file in self.file[worded & (share == 1)]} & out.keys():
             out[file].said = True
         return out
 
@@ -276,14 +279,18 @@ class Spoken:
         return set(np.flatnonzero(np.isin(self.line, lines)).tolist())
 
     def words(self, text: str, prefix_last: bool) -> list[saying.Word]:
-        """_search의 pats와 같은 규칙: 받아쓴 문장 어디에도 없는 숫자·영문 단어는 더 긴 단어의 앞부분으로 찾는다."""
+        """_search의 pats와 같은 규칙: 받아쓴 문장 어디에도 없는 영문과 숫자는 더 긴 단어의 앞부분으로 찾는다."""
         words = saying.query_words(text, STOPWORDS, strip_particle)
 
-        def unheard(word: saying.Word) -> bool:
-            return word.counts and not self._stemmed(word) and not any(saying.said(self.body[row], [word]) for row in self._holding([word], [set()]))
+        def unheard(number: int, word: saying.Word) -> bool:
+            # 다른 단어와 함께 봐야 한다: 붙여 쓴 "새API배포"의 "API"는 "새" 뒤라는 것을 알아야 말한 것이다
+            return word.counts and not self._stemmed(word) and not any(
+                number in saying.said(self.body[row], words) for row in self._holding([word], [set()]))
 
-        return [replace(word, open=len(word.forms[0]) >= 2 and prefix_last and number == len(words) - 1
-                        or len(word.forms[0]) >= 3 and unheard(word)) for number, word in enumerate(words)]
+        return [replace(word, open=word.extends and len(word.forms[0]) >= 2 and (
+                        prefix_last and number == len(words) - 1
+                        or (len(word.forms[0]) >= 3 or search_text.inflects(word.forms[0][-1])) and unheard(number, word)))
+                for number, word in enumerate(words)]
 
     def text(self, row: int, query: str) -> str | None:
         """찾은 단어를 «»로 감싼 문장. 그 사이 지워졌거나 다른 문장이 되었으면 None (Searcher._still_there와 같은 이유)."""
