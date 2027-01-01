@@ -443,6 +443,24 @@ def content_note(info: dict) -> str:
     return f"분석을 마친 {searchable:,}개에서 찾았습니다."
 
 
+def left_note(summary: dict) -> str:
+    """색인을 마쳤는데도 다 읽지 못하고 남은 파일과, 언제 다시 읽는지(summary["left"]: retries.Left). 없으면 빈 글."""
+    left = summary.get("left") or []
+    resting = [file for file in left if file.until]
+    if not left:
+        return ""
+    text = f"다 읽지 못한 파일이 {len(left):,}개 있습니다."
+    if len(resting) < len(left):
+        text += " '색인 시작'을 누르면 다시 읽습니다."
+    if resting:
+        day = time.localtime(min(file.until for file in resting))
+        text += (f" 그중 {len(resting):,}개는" if len(resting) < len(left) else "") + (
+            f" 읽을 때마다 앱이 꺼진 파일이라 {day.tm_mon}월 {day.tm_mday}일이 지나야 다시 읽습니다.")
+    if summary.get("engine_trouble"):
+        text += " 분석 엔진이 되풀이해서 멈췄습니다. GPU 메모리나 엔진 파일을 확인하세요."
+    return text
+
+
 def thumb_key(hit, grid: bool = True) -> tuple[str, float] | None:
     """작은 그림의 열쇠 (경로, 초). 그림과 영상만 있다. 영상은 처음 나온 순간의 장면. 이름으로만 찾은 그림은 내용을 분석하지
     않은 파일일 수 있어, 사용자가 격자 보기를 골랐을 때만 연다."""
@@ -2058,26 +2076,38 @@ class FoldersDialog(QWidget):
         if summary.get("auto"):
             self._auto_finished(summary)
             return
-        head = "색인을 중지했습니다. 남은 파일은 다음 색인 때 이어집니다." if summary.get("stopped") else "색인을 마쳤습니다."
+        head = "색인을 마쳤습니다."
+        if summary.get("stopped"):
+            head = "색인을 중지했습니다. 남은 파일은 다음 색인 때 이어집니다."
+        elif left_note(summary):
+            head = f"색인을 마쳤지만 {left_note(summary)}"
         self.state.setText(f"{head}  새 파일 {summary['added']}, 바뀐 파일 {summary['changed']}, 지운 파일 "
                            f"{summary['removed']}, 그대로 {summary['unchanged']} · 읽음 {summary['done']}, 건너뜀 "
                            f"{summary['skipped']}, 실패 {summary['failed']}"
                            + (f" (코드 파일 {summary['code_done']})" if "code_done" in summary else ""))
+        self._log_problems(summary)
+
+    def _log_problems(self, summary: dict) -> None:
         for line in summary.get("errors", [])[:50]:
             self.log.appendPlainText(f"실패: {line}")
+        for file in (summary.get("left") or [])[:50]:
+            self.log.appendPlainText(f"다 읽지 못함: {Path(file.path).name}")
 
     def _auto_finished(self, summary: dict) -> None:
+        note = left_note(summary)
         if summary.get("stopped"):
             self.state.setText("자동 반영을 중지했습니다. '색인 시작'을 누르면 놓친 변경까지 확인합니다.")
         elif summary["added"] or summary["changed"] or summary["removed"] or summary["failed"]:
             self.state.setText(f"자동 반영 완료: 새 파일 {summary['added']}, 바뀐 파일 {summary['changed']}, 지운 파일 "
-                               f"{summary['removed']}" + (f" · 실패 {summary['failed']}" if summary["failed"] else ""))
+                               f"{summary['removed']}" + (f" · 실패 {summary['failed']}" if summary["failed"] else "")
+                               + (f" · {note}" if note else ""))
+        elif note:
+            self.state.setText(f"자동 반영을 마쳤지만 {note}")
         else:
             self.state.setText(self._before_auto)   # 바뀐 것이 없는 확인: 이전 안내를 그대로 둔다
         for root in summary.get("unavailable", []):
             self.log.appendPlainText(f"열 수 없는 폴더(색인은 그대로 둠): {root}")
-        for line in summary.get("errors", [])[:50]:
-            self.log.appendPlainText(f"실패: {line}")
+        self._log_problems(summary)
 
     def show_watch_state(self, text: str) -> None:
         self.watch_state.setText(text)
@@ -3227,7 +3257,7 @@ class App(QObject):
             name_text = f"완료 ({counted.get('files', 0) + counted.get('folders', 0):,}개)" if counted.get("exists")                 else ("완료" if names["state"] == "done" else "아직 없음")
         progress = f" {ai['done']:,}/{ai['total']:,}" if ai["planned"] and ai["total"] else ""
         ai_text = {"running": f"분석 중{progress}" if ai["planned"] else "분석 중 (목록 확인 중)",
-                   "paused": f"일시정지{progress}", "done": "완료", "stopped": "중지됨 (남은 파일은 다음에 이어서)",
+                   "paused": f"일시정지{progress}", "done": f"완료 (다 읽지 못한 파일 {ai['left']:,}개)" if ai.get("left") else "완료", "stopped": "중지됨 (남은 파일은 다음에 이어서)",
                    "failed": "실패 (설정 > 색인 현황·로그 확인)"}.get(ai["state"], "대기")
         counts = self.last_stats.get("ai", {})
         if not counts or counts.get("error") or counts.get("busy"):
@@ -3380,7 +3410,7 @@ class App(QObject):
 
     def _show_finished(self, summary: dict) -> None:
         self.index_active = False
-        self.ai_job = dict(self.ai_job, state="stopped" if summary.get("stopped") else "done")
+        self.ai_job = dict(self.ai_job, state="stopped" if summary.get("stopped") else "done", left=len(summary.get("left") or []))
         self._update_jobs()
         self.refresh_stats()
         self.folders.indexing_finished(summary)
@@ -3390,8 +3420,10 @@ class App(QObject):
             return   # 바뀐 것이 없는 확인: 검색 벡터를 다시 읽지 않는다
         self.search_reload.emit()
         if not self.quitting and not self.preferences.isVisible() and not summary.get("auto"):
-            self.tray.showMessage("색인을 마쳤습니다", f"읽음 {summary['done']}, 실패 {summary['failed']}",
-                                  app_icon(), 4000)
+            title = "색인을 중지했습니다" if summary.get("stopped") else \
+                "색인을 마쳤지만 다 읽지 못한 파일이 있습니다" if summary.get("left") else "색인을 마쳤습니다"
+            self.tray.showMessage(title, f"읽음 {summary['done']}, 실패 {summary['failed']}"
+                                  + (f", 다 읽지 못함 {len(summary['left'])}" if summary.get("left") else ""), app_icon(), 4000)
 
     def _index_paused(self, paused: bool) -> None:
         self.folders.indexing_paused(paused)

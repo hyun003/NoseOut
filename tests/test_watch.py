@@ -16,7 +16,7 @@ from pathlib import Path  # noqa: E402
 import pytest  # noqa: E402
 from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
 
-from noseout import app, crawler, services, watcher  # noqa: E402
+from noseout import app, crawler, retries, services, watcher  # noqa: E402
 from noseout.indexer import Indexer  # noqa: E402
 from noseout.store import IndexStore  # noqa: E402
 from test_review_fixes import FakeEmbedder  # noqa: E402
@@ -355,6 +355,16 @@ def test_no_index_means_no_automatic_jobs_and_noop_keeps_status(qt, tmp_path):
     dialog.indexing_started(auto=True)
     dialog.indexing_finished(services.IndexService._summary(auto=True))
     assert dialog.state.text() == "색인을 마쳤습니다." and dialog.start_button.isEnabled()
+    # 다 읽지 못한 파일이 있으면 마쳤다고만 하지 않고, 언제 다시 읽는지 알린다
+    left = {"left": [retries.Left("C:\\x\\a.txt", 0.0), retries.Left("C:\\x\\b.txt", time.mktime((2030, 3, 5, 9, 0, 0, 0, 0, -1)))]}
+    for auto in (False, True):
+        dialog.indexing_finished({**services.IndexService._summary(auto=auto), **left})
+        text = dialog.state.text()
+        assert ("색인을 마쳤지만" if not auto else "자동 반영을 마쳤지만") in text and "색인을 마쳤습니다" not in text
+        assert "다 읽지 못한 파일이 2개 있습니다. '색인 시작'을 누르면 다시 읽습니다. 그중 1개는" in text and "3월 5일" in text and "엔진" not in text
+    assert "다 읽지 못함: a.txt" in dialog.log.toPlainText()
+    dialog.indexing_finished({**services.IndexService._summary(), "left": left["left"][1:], "engine_trouble": True})
+    assert "'색인 시작'" not in dialog.state.text() and "분석 엔진이 되풀이해서 멈췄습니다" in dialog.state.text()
     # 부모 없는 대화상자가 Python 종료 단계까지 남으면 QApplication보다 늦게 정리되며 프로세스가 간헐적으로 죽는다
     # (0xC0000005/0xC0000409, docs/progress.md). 테스트 안에서 지운다.
     dialog.deleteLater()
