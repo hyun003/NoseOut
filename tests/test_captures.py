@@ -314,6 +314,19 @@ def test_the_board_in_the_right_color_comes_first_and_its_time_starts_where_the_
     assert all("비슷한" in app.captured_place(hit) for hit in hits)
 
 
+@pytest.mark.parametrize("order", ["빨강 문서 초록", "문서 빨강 초록", "빨강 초록 문서"])
+@pytest.mark.parametrize("sure", [True, False])
+def test_the_nearer_color_comes_first_whatever_lies_between(shelf, order, sure):
+    """QA에서 나온 것: 모양이 거의 같은 사진 둘 사이에 PDF가 끼면 색이 먼 사진이 먼저 나왔다."""
+    finder = captures.Finder(shelf.store, slide(1), lambda: "", lambda: None)
+    near = {"빨강": .9547, "문서": .9756, "초록": .9763}            # 회색 바탕의 12px 선 그래프를 초록 캡처로 찾을 때 잰 값
+    for place, name in enumerate(order.split()):
+        kind, segment, page = ("pdf", "page", 2.0) if name == "문서" else ("image", "image", None)
+        finder.hits.append(Hit(name, kind, .9823 - place / 20000, None, None, None, segment, 0, page, None, {}, sure=sure))
+        finder.near[name] = near[name]
+    assert [hit.path for hit in finder.ordered()] == ["초록", "문서", "빨강"]
+
+
 def test_a_heavily_covered_capture_still_picks_the_page_in_its_color():
     """많이 가려져 '비슷한'으로만 나와도, 모양이 같은 것 가운데 색이 맞는 쪽이 먼저다."""
     boards = [matching.Picture.of(board(color)) for color in (RED, GREEN)]
