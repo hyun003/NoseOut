@@ -402,7 +402,7 @@ def test_analyze_works_after_stop(named_app, tmp_path, test_data):
     told = application.window.status.text()
     gate.set()
     assert wait_for(lambda: states(base).get("during.md") == "done" and not application.index_active, 20)
-    assert "색인이 끝나면" in told
+    assert "지금 읽는 것이 끝나면" in told
     assert set(states(base).values()) != {"done"}              # 중지한 작업은 끝까지 가지 않았다
     second = chosen_file(tmp_path, "after.md")
     application.folders._stop_clicked()                        # 아무것도 돌지 않을 때 남은 중지

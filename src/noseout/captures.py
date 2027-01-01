@@ -54,6 +54,7 @@ KINDS = ("frame", "image", "page_image", "page")
 
 
 NO_FFMPEG = "FFmpeg가 없어 영상은 찾지 못했습니다."
+BUSY_FFMPEG = "다른 프로그램이 FFmpeg를 쓰고 있어 영상은 찾지 못했습니다. 잠시 뒤에 다시 해 보세요."
 MIN_SIDE = 32              # 이보다 작은 그림은 찾을 무늬가 없다
 
 
@@ -166,7 +167,7 @@ class Finder:
                 for file in self._pick([[row for row in worded if row[2] == "pdf"]], files, WORD_PDFS):
                     looked.add(file.id)
                     self._guarded(self._pdf, file)
-                yield "캡처의 그림을 분석하는 중", self.ordered()
+                yield "캡처의 그림을 살피는 중", self.ordered()
                 vector = self.embed()
                 near = self._by_vector(files, vector) if vector is not None else {kind: [] for kind in KINDS}
                 yield "사진을 확인하는 중", self.ordered()

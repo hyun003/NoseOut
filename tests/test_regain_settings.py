@@ -60,7 +60,7 @@ def act(lab, change):  # noqa: F811
     elif change in CHANGES:
         CHANGES[change][0](folders, lab)
     elif change == "theme":
-        lab.app.apply_preferences({**lab.app.preferences.values(), "theme": "light"})
+        lab.app.apply_preferences({"theme": "light"})
     elif change == "watch":
         folders.watch_box.setChecked(False)
         folders.watch_box.setChecked(True)
@@ -108,11 +108,7 @@ def test_lock_that_ends_right_after_the_last_failed_read(lost, monkeypatch, chan
 
     monkeypatch.setattr(prefs, "read_settings", read)
     act(lost, change)
-    assert failed
-    if change in ("watch", "editor"):               # 두 번 바꿨다: 둘째 때는 이미 읽힌다
-        check_merged(lost, change)
-    else:
-        assert lost.settings_path.read_bytes() == lost.disk
+    assert failed and lost.settings_path.read_bytes() == lost.disk
     settle(lost)
     assert lost.names() == REGISTERED and not copies(lost)
     if change == "save":
@@ -188,66 +184,42 @@ def test_damaged_file_is_replaced_after_exactly_its_content_is_kept(lost):
 # 사용자가 바꾼 것과 바꾸지 않은 것
 
 
-def test_input_that_is_not_applied_yet_survives(lost):
-    """설정 창에서 고르고 적용하기 전에 폴더를 추가한다: 손댄 입력은 남고, 손대지 않은 입력은 저장돼 있던 값이 된다."""
+def test_a_choice_that_could_not_be_saved_goes_back(lost):
+    """잠긴 동안 설정 창에서 고른 것은 저장할 수 없다: 칸을 되돌리고 그 자리에 까닭을 쓴다. 나중에 저절로 바뀌지 않는다."""
     dialog = lost.app.preferences
     dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("light"))
-    dialog.start_mode.setCurrentIndex(1)
-    dialog.start_mode.setCurrentIndex(0)
-    dialog.speech_box.setChecked(False)
-    dialog.speech_box.setChecked(True)              # 기본값으로 되돌렸어도 사용자가 고른 것이다(저장돼 있던 값은 끔)
+    assert dialog.values()["theme"] == "system" and "저장하지 못했습니다" in dialog.rows["theme"].problem.text()
     lost.unlock()
     act(lost, "add-folder")
-    values = dialog.values()
-    assert (values["theme"], values["transcribe"], values["result_view"]) == ("light", True, "grid")
-    assert dialog.pending() and dialog.apply_button.isEnabled()
-    assert app.Settings.read(lost.settings_path).theme == "dark"            # 아직 적용하지 않았다
-    dialog.apply_button.click()
-    now = app.Settings.read(lost.settings_path)
-    assert (now.theme, now.transcribe, now.result_view, now.start_in_tray) == ("light", True, "grid", False)
-    assert now.folders == [*lost.saved.folders, lost.dirs["fresh"]] and not dialog.pending()
+    assert dialog.values()["theme"] == lost.app.settings.theme == "dark"
+    assert app.Settings.read(lost.settings_path).theme == "dark"
 
 
-def test_apply_itself_brings_the_settings_back(lost):
+def test_a_choice_brings_the_settings_back(lost):
     dialog = lost.app.preferences
-    dialog.speech_box.setChecked(False)
-    dialog.speech_box.setChecked(True)
-    dialog.view_box.setCurrentIndex(dialog.view_box.findData("grid"))
-    dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("light"))
-    assert dialog.apply_button.isEnabled()
-    dialog.warn = lambda title, text: None
-    dialog.apply_button.click()                      # 아직 잠겨 있다: 입력은 그대로 남는다
-    assert dialog.values()["theme"] == "light" and dialog.pending()
     lost.unlock()
-    dialog.apply_button.click()
+    dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("light"))
     now = app.Settings.read(lost.settings_path)
-    assert (now.theme, now.result_view, now.transcribe, now.watch) == ("light", "grid", True, False)
-    assert now.folders == lost.saved.folders
+    assert (now.theme, now.result_view, now.transcribe, now.watch) == ("light", "grid", False, False)
+    assert now.folders == lost.saved.folders and dialog.rows["theme"].problem.isHidden()
+    assert (dialog.values()["result_view"], dialog.values()["transcribe"]) == ("grid", False)      # 되살린 값이 보인다
 
 
-def test_cancelled_input_does_not_come_back(lost):
-    dialog = lost.app.preferences
-    dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("light"))
-    dialog.cancel_button.click()
-    lost.unlock()
-    act(lost, "add-folder")
-    assert dialog.values()["theme"] == "dark" and not dialog.pending()
-
-
-@pytest.mark.parametrize("stored, chosen", [(True, [False]), (False, [False, True])])
+@pytest.mark.parametrize("stored", [True, False])
 @pytest.mark.parametrize("then", ["add-folder", "theme", "rescan"])
-def test_automatic_updates_switched_while_locked(lost, stored, chosen, then):
+def test_automatic_updates_switched_while_locked(lost, stored, then):
+    """잠긴 동안 바꾼 것은 저장하지 못했으므로 화면과 실제 동작이 함께 돌아가고, 까닭은 그 자리에 나온다. 나중에 저장돼 있던 것을 덮어쓰지 않는다."""
     lost.unlock()
     lost.saved.watch = stored
     lost.saved.save(lost.settings_path)
+    folders = lost.app.folders
     with locked(lost.settings_path):
-        for on in chosen:
-            lost.app.folders.watch_box.setChecked(on)
-        assert lost.app.settings.watch == chosen[-1] and lost.app.settings_lost
-        assert "다음에 설정을 저장할 때" in lost.app.window.notice.text()
+        folders.watch_box.setChecked(False)
+        assert folders.watch_box.isChecked() and lost.app.settings.watch and lost.app.watch.enabled and lost.app.settings_lost
+        assert "저장하지 못했습니다" in folders.watch_row.problem.text() and not folders.watch_row.problem.isHidden()
     act(lost, then)
-    assert lost.app.folders.watch_box.isChecked() == lost.app.settings.watch == lost.app.watch.enabled == chosen[-1]
-    assert app.Settings.read(lost.settings_path).watch == chosen[-1]
+    assert folders.watch_box.isChecked() == lost.app.settings.watch == lost.app.watch.enabled == stored
+    assert app.Settings.read(lost.settings_path).watch == stored
 
 
 @pytest.mark.parametrize("shown", ["small", "large", "hidden"])
@@ -307,6 +279,7 @@ def github(monkeypatch):
     shop.goods["/latest"] = b'{"tag_name": "v9.9.9", "draft": false, "prerelease": false}'
     monkeypatch.setattr(updates, "ADDRESS", shop.url + "/latest")
     monkeypatch.setattr(updates, "EVERY_MS", 10)
+    monkeypatch.setattr(app, "QUIET_SECONDS", 0.0)
     monkeypatch.setattr(updates.ask, "__defaults__", (lambda url: url.host() == "127.0.0.1",))
     yield shop
     shop.close()
@@ -340,33 +313,36 @@ def test_no_connection_unless_the_stored_settings_allow_it(lost, github, state, 
     assert {name: getattr(now, name) for name in stored} == stored and now.update_latest == ("v9.9.9" if state == "on" else "")
 
 
-@pytest.mark.parametrize("stored, chosen, want", [("off", [True, False], "off"), ("on", [True, False], "off"), ("ask", [True, False], "ask"),
-                                                  ("off", [True], "on")])
-def test_update_box_touched_while_locked(lost, github, stored, chosen, want):
-    """켰다가 다시 끈 것은 끈 것이다: 저장돼 있던 '켬'으로 접속하지도, '끔'을 지우고 다시 묻지도 않는다."""
-    dialog = lost.app.preferences
-    with store_again(lost, update_check=stored):
-        for on in chosen:
-            dialog.update_row.box.setChecked(on)
-        dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("light"))
-    assert dialog.apply_now()
+@pytest.mark.parametrize("stored", ["off", "on", "ask"])
+def test_update_switch_touched_while_locked(lost, github, stored):
+    """잠긴 동안 켠 것은 저장되지 않았으므로 제자리로 돌아가고 까닭을 보인다. 저장돼 있던 '끔'을 지우고 접속하거나 다시 묻지 않는다."""
+    dialog, row = lost.app.preferences, lost.app.preferences.update_row
+    with store_again(lost, update_check=stored, update_asks=updates.ASKS):
+        for _ in range(2):
+            row.box.setChecked(True)
+            assert not row.box.isChecked() and row.problem.isVisibleTo(row) and "저장하지 못했습니다" in row.problem.text()
+        wait_for(lambda: False, 0.1)
+        assert not github.asked
+    dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("light"))
     now = app.Settings.read(lost.settings_path)
-    assert (now.update_check, now.theme) == (want, "light") and not dialog.pending()
-    assert dialog.update_row.box.isChecked() == (want == "on")
-    if want == "on":
-        assert wait_for(lambda: github.asked, 10) and wait_for(lambda: not lost.app.updates._busy, 10)
-    wait_for(lambda: False, 0.3)
-    assert len(github.asked) == (want == "on")
+    assert (now.update_check, now.theme) == (stored, "light") and row.box.isChecked() == (stored == "on")
+    wait_for(lambda: github.asked, 10 if stored == "on" else 0.3)
+    wait_for(lambda: not lost.app.updates._busy, 10)
+    assert len(github.asked) == (stored == "on")
+    row.box.setChecked(stored != "on")
+    assert app.Settings.read(lost.settings_path).update_check == ("off" if stored == "on" else "on") and not row.problem.isVisibleTo(row)
+    assert wait_for(lambda: len(github.asked) == 1, 10) and wait_for(lambda: not lost.app.updates._busy, 10)
 
 
 def test_the_search_window_follows_the_stored_settings(lost, github):
-    """되살리는 바로 그때, 열려 있던 창에 저장돼 있던 대로 묻거나 알린다."""
+    """되살리면 열려 있던 창에 저장돼 있던 대로 알린다. 되살린 폴더를 맞추는 일이 같은 자리에 먼저 보이고, 끝나는 대로 나온다."""
     line = lost.app.window.update_line
     with store_again(lost, update_check="on", update_latest="v9.9.9", update_tried=time.time(), update_asks=0):
         wait_for(lambda: False, 0.1)
         assert line.isHidden()
     lost.app._regain_settings()
-    assert line.isVisible() and line.go.isVisible() and "9.9.9" in line.text.text()
+    assert lost.app.window.update_line.wants()
+    assert wait_for(line.isVisible, 10) and line.go.isVisible() and "9.9.9" in line.text.text()
     wait_for(lambda: False, 0.2)
     assert line.isVisible() and not github.asked
 
