@@ -19,11 +19,10 @@ import time
 
 import pytest
 
-from noseout import runtime_setup, workdir
+from noseout import parts, runtime_setup, workdir
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = (ROOT / "installer" / "noseout.iss").read_text(encoding="utf-8")
-PARTS = ROOT / "installer" / "downloaded-parts.txt"
 # 이름을 다르게 주면 여러 묶음으로 나눠 동시에 돌릴 수 있다(--basetemp도 다르게). Inno Setup을 푸는 일은 한 번에 하나만 되므로 몇 초씩 어긋나게 시작한다.
 APP = "NoseOutTest" + os.environ.get("NOSEOUT_INSTALLER_NAME", "")
 
@@ -103,25 +102,30 @@ def test_runtime_rule_is_the_same_as_the_app():
 
 
 def test_every_downloaded_part_is_on_the_removal_list():
-    """제거할 때는 downloaded-parts.txt에 적힌 그대로인 파일만 지운다. 받는 버전을 올리면 새 줄을 더하고, 옛 줄도 남겨 둔다."""
-    lines = [line.replace("\\", "/").split("|") for line in PARTS.read_text(encoding="ascii").splitlines()]
-    parts = {path: digest for size, digest, path in lines if int(size) and re.fullmatch("[0-9a-f]{64}", digest)}
-    assert len(parts) == len(lines)
-    ffmpeg = json.loads((ROOT / "licenses" / "ffmpeg-download.json").read_text(encoding="utf-8"))
-    speech = json.loads((ROOT / "licenses" / "transcribe-download.json").read_text(encoding="utf-8"))
-    engine = f"vendor/transcribe/{speech['engine']['folder']}"
-    known = {f"vendor/ffmpeg/{ffmpeg['archive_root']}/bin/{item['file']}": item["sha256"] for item in ffmpeg["binaries"]}
-    known |= {f"{engine}/{item['file']}": item["sha256"] for item in speech["engine"]["libraries"]}
-    known[f"models/{speech['model']['file']}"] = speech["model"]["sha256"]
-    assert {name: parts.get(name) for name in known} == known
-    assert {f"{engine}/{name}" for name in speech["engine"]["licenses"]} <= set(parts)
-    assert not [name for name in parts if ".." in name or not name.startswith(("vendor/ffmpeg/", "vendor/transcribe/", "models/koasr"))]
+    """제거할 때는 여기 적힌 그대로인 파일만 지운다. 앱이 받는 목록(assets/parts.json)에서 만들므로 둘이 어긋날 수 없다."""
+    lines = [line.replace("\\", "/").split("|") for line in load("build_installer").downloaded_parts()]
+    listed = {path: digest for size, digest, path in lines if int(size) and re.fullmatch("[0-9a-f]{64}", digest)}
+    assert len(listed) == len(lines)
+    for part in parts.PARTS.values():
+        assert {f"{part.folder}/{file.name}": file.sha256 for file in part.files}.items() <= listed.items()
+    old = "vendor/ffmpeg/ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-8.1"      # 예전의 받기 도구가 함께 풀어 둔 것도 지운다
+    assert {f"{old}/bin/ffplay.exe", f"{old}/doc/ffmpeg.html"} <= set(listed)
+    assert not [name for name in listed if ".." in name or not name.startswith(("vendor/ffmpeg/", "vendor/transcribe/", "models/koasr"))]
+
+
+def test_folders_for_unfinished_downloads_are_known_to_the_uninstaller():
+    """받다가 끊긴 폴더의 이름은 제거 프로그램이 지우는 이름의 틀과 맞아야 한다."""
+    kinds = re.search(r"ListFolders\(AppDir, '(\.ffmpeg-download-[^']+)'", SCRIPT)[1].split("|")
+    shapes = [re.escape(kind).replace("<h32>", "[0-9a-f]{32}") for kind in kinds]
+    for part in parts.PARTS.values():
+        name = part.stash(Path()).name
+        assert any(re.fullmatch(shape, name) for shape in shapes) and parts.TEMPORARY.fullmatch(name)
 
 
 def make_public(folder: Path) -> Path:
     """build_exe.py --public-candidate가 만든 것과 같은 모양: 폴더와, 그 옆의 목록."""
     for name in ("NoseOut.exe", "runtime-setup.json", "_internal/numpy.libs/x.dll", "licenses/a.txt",
-                 "models/embeddinggemma-2-Q8_0.gguf", "vendor/llama/llama-server.exe", "받아쓰기 다운로드.ps1"):
+                 "models/embeddinggemma-2-Q8_0.gguf", "vendor/llama/llama-server.exe", "런타임 준비.ps1"):
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_bytes(b"x")
     lines = load("build_exe").file_list(folder)
@@ -158,9 +162,9 @@ def test_folder_without_its_list_or_of_another_version_is_refused(tmp_path):
 
 def test_list_has_every_file_with_its_size_and_hash(tmp_path):
     bundle = make_public(tmp_path / "NoseOut")
-    (bundle / "받아쓰기 다운로드.ps1").write_bytes(b"12345")
+    (bundle / "런타임 준비.ps1").write_bytes(b"12345")
     lines = load("build_exe").file_list(bundle, "1.2.3")
-    assert f"5|{hashlib.sha256(b'12345').hexdigest()}|받아쓰기 다운로드.ps1" in lines
+    assert f"5|{hashlib.sha256(b'12345').hexdigest()}|런타임 준비.ps1" in lines
     assert f"1|{hashlib.sha256(b'x').hexdigest()}|vendor\\llama\\llama-server.exe" in lines
     body = "".join(line + "\n" for line in lines[1:])
     assert lines[0] == f"NoseOut|1.2.3|{hashlib.sha256(body.encode('utf-16-le')).hexdigest()}" and len(lines) == 8
@@ -176,7 +180,7 @@ DEFAULT = LOCAL / "Programs" / APP
 UNINSTALL_KEY = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP}_is1"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
-DOWNLOADED = [line.split("|")[-1].replace("\\", "/") for line in PARTS.read_text(encoding="ascii").splitlines()]
+DOWNLOADED = [line.split("|")[-1].replace("\\", "/") for line in load("build_installer").downloaded_parts()]
 ALIAS = f"_internal/numpy.libs/msvcp140-{'0a' * 16}.dll"
 KILLED = 99
 
@@ -271,10 +275,9 @@ class Kit:
         self.old = self.bundle("0.1.0", "_internal/only-in-old.dll", "licenses/old/notice.txt", "removed.txt", "models/old.gguf")
         self.new = self.bundle("0.2.0", "_internal/only-in-new.dll", "added.txt", "사용법.txt")
         # 받은 부품은 이름만 진짜이고 내용은 put이 적는 가짜다.
-        parts = folder / "parts.txt"
-        parts.write_text("".join(f"{len(name)}|{hashlib.sha256(name.encode()).hexdigest()}|{name}\n".replace("/", "\\")
-                                 for name in DOWNLOADED), encoding="ascii")
-        self.parts = parts
+        self.parts = folder / "parts.txt"
+        self.parts.write_text("".join(f"{len(name)}|{hashlib.sha256(name.encode()).hexdigest()}|{name}\n".replace("/", "\\")
+                                      for name in DOWNLOADED), encoding="ascii")
         # 받는 주소를 닿지 않는 곳으로 바꿔, 런타임이 있는 PC에서도 인터넷 없는 상황을 시험한다.
         nowhere = {"RuntimeUrl": "https://127.0.0.1:9/vc_redist.x64.exe"}
         self.setup_old = self.compile(self.old, "old", "0.1.0", **nowhere)

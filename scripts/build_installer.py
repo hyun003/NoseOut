@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -66,6 +67,15 @@ def check_bundle(bundle: Path) -> None:
                          + (", ".join(names) or f"버전이 다름({made[0]})"))
 
 
+def downloaded_parts() -> list[str]:
+    """앱이 받는 부품 가운데 제거할 때 지울 파일: "크기|SHA-256|경로". 앱과 같은 목록(assets/parts.json)에서 만든다.
+    removed_too는 이제 받지 않지만 예전 버전이 받아 두었을 수 있는 파일이다."""
+    listed = json.loads((ROOT / "src" / "noseout" / "assets" / "parts.json").read_text(encoding="utf-8"))
+    lines = [f"{file['bytes']}|{file['sha256']}|{part['folder']}/{file['file']}"
+             for part in listed.values() if isinstance(part, dict) for file in part["files"]] + listed["removed_too"]
+    return sorted((line.replace("/", "\\") for line in lines), key=lambda line: line.split("|")[2])
+
+
 def compile_installer(iscc: Path, bundle: Path, output: Path, name: str, icon: Path, version: str,
                       compression: str = "lzma2/max", app: str = "NoseOut", **defines: object) -> Path:
     """설치 파일을 만들어 그 경로를 돌려준다. app과 defines는 테스트가 실제 설치와 겹치지 않는 이름을 주려고 쓴다."""
@@ -73,12 +83,15 @@ def compile_installer(iscc: Path, bundle: Path, output: Path, name: str, icon: P
     lines = build_exe.file_list(bundle, version, app)
     listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
     total = sum(int(line.split("|")[0]) for line in lines[1:])
-    values = {"AppVersion": version, "AppName": app, "BundleDir": bundle, "ListSource": listing, "PayloadBytes": total,
+    removable = output / f"{name}.parts"
+    removable.write_text("\n".join(downloaded_parts()) + "\n", encoding="ascii")
+    values = {"AppVersion": version, "AppName": app, "BundleDir": bundle, "ListSource": listing, "PartsSource": removable, "PayloadBytes": total,
               "OutputDir": output, "OutputName": name, "IconFile": icon, "Compression": compression, **defines}
     try:
         subprocess.run([str(iscc), "/Qp", *(f"/D{key}={value}" for key, value in values.items()), str(SCRIPT)], check=True)
     finally:
         listing.unlink()
+        removable.unlink()
     return output / f"{name}.exe"
 
 
