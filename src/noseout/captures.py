@@ -370,9 +370,10 @@ class Finder:
         for at, gray, colors in media.scan(file.path, start, length, step, matching.SIDE, keys_only, self.should_stop):
             yield at, matching.Picture(gray, colors)
 
-    def _full(self, video: "_Video", frames: list[tuple[float, matching.Picture]]) -> None:
+    def _full(self, video: "_Video", frames: list[tuple[float, matching.Picture]]) -> list[matching.Place]:
         """자리를 모르는 채 하나씩 견준다. 맞은 자리는 이 영상의 다른 장면을 볼 때 쓴다: 한 영상에서 캡처가 놓이는 자리는 하나이고,
-        다른 슬라이드라도 틀이 같으면 그 자리가 나온다."""
+        다른 슬라이드라도 틀이 같으면 그 자리가 나온다. 여기서 찾은, 틀이라도 맞은 자리를 맞은 정도가 높은 것부터 준다."""
+        found = []
         for (at, _), (match, place) in zip(frames, self.pool.map(lambda frame: self.capture.compare(frame[1]), frames)):
             if self.should_stop():
                 raise Stopped
@@ -381,6 +382,9 @@ class Finder:
                 video.seen.append((at, match))
                 video.places = sorted([*video.places, (match.score, place)], key=lambda p: -p[0])[:PLACES]
                 video.best = max(video.best, match.score)
+                if match.score >= HINT:
+                    found.append((match.score, place))
+        return [place for _, place in sorted(found, key=lambda p: -p[0])]
 
     def _scan(self, file: _File, video: "_Video") -> bool:
         """영상 전체의 키프레임."""
@@ -421,10 +425,16 @@ class Finder:
         if video.best < SURE:      # 다른 슬라이드의 글자에 우연히 맞은 자리일 수 있다: 골라 둔 장면을 마저 본다
             seen = {at for at, _ in video.fitted}
             before = video.best
-            self._full(video, [(frame[0], picture(frame)) for frame in chosen if frame[0] not in seen])
+            others = self._full(video, [(frame[0], picture(frame)) for frame in chosen if frame[0] not in seen])
             if video.best > before and video.best < SURE:
                 self._keep(video, zip((frame[0] for frame in frames),
                                       self.pool.map(lambda frame: matching.compare(video.known(), picture(frame))[0], frames)))
+            # 지금까지의 자리가 모두 한 장면에서 나왔으면 조금씩 어긋나 있을 수 있다. 다른 장면에서 찾은 자리로 가장 맞은 곳만 다시 본다
+            if HINT <= video.best < SURE and others:
+                near = {at for at, match in video.seen if match.score >= video.best - TIE}
+                again = [frame for frame in frames if frame[0] in near]
+                self._keep(video, zip((frame[0] for frame in again),
+                                      self.pool.map(lambda frame: matching.compare(others[:PLACES], picture(frame))[0], again)))
         return True
 
     @staticmethod

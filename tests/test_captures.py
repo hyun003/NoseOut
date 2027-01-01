@@ -8,6 +8,7 @@ import random
 import subprocess
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -503,6 +504,30 @@ def test_only_near_videos_are_read_to_the_end_once_the_original_is_found(shelf, 
                         (keys_only and read.append(Path(path).name), shelf.scan(path, start, length, step, side, keys_only))[1])
     assert sorted(names(shelf.find(shown, seed=3).ordered())) == ["가까운 것.mp4", "기차.png"]
     assert set(read) == {"가까운 것.mp4"}
+
+
+def test_a_better_fit_found_in_another_scene_is_tried_on_the_best_one(shelf, monkeypatch):
+    """가까운 장면의 둘레에서 잡은 자리 셋이 모두 조금씩 어긋나 있으면, 다른 장면에서 찾은 자리가 그 장면에 더 잘 맞을 수 있다."""
+    path = str(shelf.folder / "강의.mp4")
+    times = [float(at) for at in range(0, 100, 10)]
+    monkeypatch.setattr(captures.Finder, "_frames", lambda self, file, start, length, step, keys:
+                        iter([(at, SimpleNamespace(at=at, gray=np.full((4, 4), at, np.uint8), colors=np.zeros((4, 4, 3), np.uint8))) for at in times]))
+    monkeypatch.setattr(matching, "Picture", lambda gray, colors: SimpleNamespace(at=float(gray[0, 0]), gray=gray, colors=colors))
+    monkeypatch.setattr(matching, "changed", lambda new, old: True)
+
+    def match(score: float) -> matching.Match:
+        return matching.Match(score, 10 ** 6)
+
+    near, other = SimpleNamespace(shape=(9, 9)), SimpleNamespace(shape=(9, 9))
+    fits = lambda place, at: {10.0: .79 if place is near else .82, 70.0: .6}.get(at, .1)      # noqa: E731
+    monkeypatch.setattr(matching, "compare", lambda places, picture: max(((match(fits(p, picture.at)), p) for p in places), key=lambda m: m[0].score))
+    finder = captures.Finder(shelf.store, slide(1), lambda: "", lambda: None)
+    finder.capture = SimpleNamespace(compare=lambda picture: (match(fits(other, picture.at)), other) if picture.at == 70 else (match(.1), None))
+    finder.pool = SimpleNamespace(map=map)
+    file = captures._File(1, path, "video", {"duration": 50.0})
+    video = captures._Video(file, 50.0, best=.79, places=[(.79, near), (.79, near), (.79, near)], seen=[(10.0, match(.79))])
+    assert finder._scan(file, video)
+    assert video.best >= captures.SURE and max(video.seen, key=lambda look: look[1].score)[0] == 10.0
 
 
 def test_words_in_the_capture_find_pages_without_the_image_engine(shelf):
