@@ -458,7 +458,7 @@ def _git(folder: str, args: tuple[str, ...], text: str = "", rules_file: str | N
         raise subprocess.CalledProcessError(reply.returncode, f"git {args[0]}")
     unread = [found[1] or found[2] for found in _UNREAD.finditer(reply.stderr.decode("utf-8", "replace"))]
     if unread:
-        log.warning("git %s could not read ignore rules in %s", args[0], folder)
+        log.warning("git %s could not read some ignore rules", args[0])
     return _Reply(reply.stdout.decode("utf-8", "replace").split("\0")[:-1],
                   tuple(os.path.normcase(file[:-len(".gitignore")]) if re.fullmatch(r"(?:[^/:][^:]*/)?\.gitignore", file) else ""
                         for file in unread), bool(reply.stderr.strip()))
