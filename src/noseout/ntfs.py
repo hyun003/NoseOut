@@ -428,11 +428,9 @@ class NtfsNames:
         return self.volumes[root]
 
     def groups(self, method: str) -> tuple[dict[str, list[str]], list[str]]:
-        from .names import outer_roots
-
         groups: dict[str, list[str]] = {}
         walk: list[str] = []
-        for root in outer_roots(self.index.roots):
+        for root in self.index.outer:
             volume, reason = (None, "폴더 순회 선택") if method == "walk" else self.volume_of(root)
             if volume is None:
                 walk.append(root)

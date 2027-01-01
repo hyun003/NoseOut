@@ -62,16 +62,20 @@ class IndexStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(self.path)
         self._transcripts = False
-        self.db.execute("PRAGMA foreign_keys = ON")
-        self.db.execute("PRAGMA journal_mode = WAL")
-        self.db.execute("PRAGMA secure_delete = ON")       # 지운 행의 자리를 0으로 덮는다 (erase.py)
         self.erased = False       # 지운 것이 아직 -wal에 남아 있을 수 있다
         self.bulk = False         # 한꺼번에 많이 지우는 중: 낱말은 뒤이은 erase.wipe가 지운다
         self._fine = [0.0, 0]     # 낱말까지 바로 지운 것을 세기 시작한 때와 그 수
-        if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
-            self._create()
+        self.db = sqlite3.connect(self.path)
+        try:
+            self.db.execute("PRAGMA foreign_keys = ON")
+            self.db.execute("PRAGMA journal_mode = WAL")
+            self.db.execute("PRAGMA secure_delete = ON")       # 지운 행의 자리를 0으로 덮는다 (erase.py)
+            if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                self._create()
+        except BaseException:
+            self.db.close()           # 열린 채 두면 깨진 색인을 지울 수 없다
+            raise
 
     def close(self) -> None:
         self.db.close()
@@ -195,6 +199,17 @@ class IndexStore:
         self._add_name_row(file_id, path)
         return file_id
 
+    def respell(self, file_id: int, path: str) -> None:
+        """이름의 대소문자만 바뀐 파일: 적힌 경로만 지금 표기로 고친다. 읽은 내용은 그대로 둔다."""
+        old, names = self.db.execute("SELECT path FROM files WHERE id = ?", (file_id,)).fetchone()[0], "file = ? AND kind = 'name'"
+        if old == path:
+            return
+        self._erasing()
+        self.db.execute("UPDATE files SET path = ? WHERE id = ?", (path, file_id))
+        self.db.execute(f"DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE {names})", (file_id,))
+        self.db.execute(f"DELETE FROM segments WHERE {names}", (file_id,))
+        self._add_name_row(file_id, path)
+
     def remove_file(self, file_id: int) -> None:
         self._delete_segments(file_id)
         self.db.execute("DELETE FROM files WHERE id = ?", (file_id,))
@@ -311,8 +326,12 @@ class IndexStore:
                                   JOIN transcripts t ON t.file = l.file WHERE l.file = ? ORDER BY l.id DESC LIMIT 1""",
                                (file_id,)).fetchone()
 
-    def remove_line(self, line: int) -> None:
-        self.db.execute("DELETE FROM lines WHERE id = ?", (line,))      # 다음 조각과 이어 붙여 다시 넣는다: 지우는 것이 아니다
+    def remove_line(self, line: int, lost: bool = False) -> None:
+        """다음 조각과 이어 붙여 다시 넣으려고 뺀다. `lost`: 이어 붙인 것에 그 글이 없다: 지우는 것이므로 흔적도 정리한다."""
+        if lost:
+            self._erasing()
+            self.db.execute("DELETE FROM meta WHERE key = ?", (erase.WIPED,))
+        self.db.execute("DELETE FROM lines WHERE id = ?", (line,))
 
     def lines(self, file_id: int) -> list[tuple[float, float, str]]:
         """지금 그 파일에서 말한 문장들 (시각 순)."""

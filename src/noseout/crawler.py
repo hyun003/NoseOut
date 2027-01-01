@@ -119,6 +119,8 @@ def crawl_files(paths: list[str | Path]) -> CrawlResult:
         path = Path(os.path.abspath(raw))
         problem = file_problem(path)
         if problem == "missing":
+            if not os.path.exists(path.anchor):          # 드라이브가 끊겼다: 파일이 없어진 것이 아니다
+                result.unreadable.add(str(path))
             continue
         if problem:
             result.skipped[str(path)] = problem
@@ -290,6 +292,11 @@ def crawl_targets(roots: list[str | Path], targets: list[str | Path],
         if stat.S_ISDIR(st.st_mode) and not rules.is_link(st):
             whole.append(target)
         _visit(target, st, root, place, result, exclusions, code=code)
+    for root in {owner for owner in resolved_roots if any(scope.contains(owner, path) for path in covered)}:
+        if root_problem(root):          # 살피는 사이 드라이브가 끊겼다: 없어 보인 것은 지워진 것이 아니다
+            lost = {path for path in covered if scope.contains(root, path)}
+            covered -= lost
+            result.unreadable |= lost
     if not code:
         _drop_datasets(result, {str(r) for r in resolved_roots}, whole, exclusions)
     _leave_out_ignored(result, code)

@@ -375,3 +375,18 @@ def test_pending_counts_do_not_need_the_new_tables(home):
     home.lab.record()
     assert transcripts.counts(home.lab.store) == {"done": 0, "waiting": 1, "failed": 0}
     assert stats.collect(home.base, [str(home.lab.folder)], [], [], [])["ai"]["speech"]["waiting"] == 1
+
+
+def test_speech_gives_way_to_cleaning_only_when_there_is_something_to_clean(home):
+    """정리할 때를 알리는 시계는 정리할 것이 없어도 울린다. 그때마다 물러나면 엔진을 다시 켠다."""
+    home.lab.record()
+    home.voices.hold = threading.Event()
+    application = home.start()
+    assert wait_for(lambda: application.speech_job["state"] == "running" and home.voices.asked)
+    again, (listen, embed) = [], application.indexing._speech_factory
+    application.indexing._speech_factory = (lambda: (again.append(1), listen())[1], embed)
+    application._erase_timer.start(0)
+    assert wait_for(lambda: not application._erase_timer.isActive())
+    home.voices.hold.set()
+    assert wait_for(lambda: home.done() == [(1,)] and not application.speech_active)
+    assert not again

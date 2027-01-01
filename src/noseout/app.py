@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
 from . import captures, code as code_files
-from . import (erase, hangul, hotkey, logs, look, narrowing, opener, parts, paths, prefs, rules, runtime_setup, scope, speech, stats,
+from . import (erase, hangul, hotkey, logs, look, narrowing, opener, parts, paths, places, prefs, rules, runtime_setup, scope, speech, stats,
                when_line, when_what)
 from .loading import TOO_LONG, Job, Loader
 from .parts_panel import PartsPanel, usable_ffmpeg
@@ -2034,6 +2034,7 @@ class FoldersDialog(QWidget):
         # 이름 검색 범위 (드라이브 전체 가능)
         self.name_list = QListWidget()
         self.name_list.addItems(name_folders or [])
+        self.locked = False             # 저장된 내용을 모두 지우는 중
         self.add_name_button = QPushButton("드라이브·폴더 추가…")
         self.remove_name_button = QPushButton("목록에서 빼기")
         self.name_pause_button = QPushButton("이름 등록 일시정지")
@@ -2279,7 +2280,11 @@ class FoldersDialog(QWidget):
             return False
         path = os.path.normpath(path)
         problem = check_folder(path)
-        inside = scope.excluded(path, self.folders() + self.code_folders() + self.name_folders())
+        chosen = self.folders() + self.code_folders() + self.name_folders()
+        inside = scope.excluded(path, chosen)
+        if not inside and not problem:          # 드라이브 문자로 고른 폴더를 \\\\서버\\공유로 들어가 골랐거나 그 반대일 수 있다
+            forms = places.Range(chosen).folder_forms
+            inside = any(scope.excluded(place, forms) for place in (path, places.look(path)) if place)
         if problem and scope.excluded(path, self.name_folders()):
             problem = check_name_folder(path)   # 드라이브 이름 범위 안의 사용자 폴더 등은 이름 검색에서 뺄 수 있다
         if problem or not inside:
@@ -2416,9 +2421,17 @@ class FoldersDialog(QWidget):
         self._notice, self._left, self._noticed = notice, left, notice(left)
         self.state.setText(self._noticed)
 
+    def lock(self, locked: bool) -> None:
+        """저장된 내용을 모두 지우는 동안에는 범위를 바꾸거나 색인을 시작할 수 없다."""
+        for widget in (self.start_button, self.add_button, self.remove_button, self.exclude_button, self.unexclude_button,
+                       self.add_code_button, self.remove_code_button, self.add_name_button, self.remove_name_button):
+            widget.setEnabled(not locked)
+        self.locked = locked
+
     def forget(self) -> None:
         """저장된 내용을 모두 지웠다: 지난 작업의 안내에는 파일과 폴더의 이름이 있다."""
         self._notice, self._left, self._noticed = None, [], ""
+        self.speech = "idle"           # 남겨 두면 다음에 "받아쓰기를 마쳤습니다"라고 한다
         self.log.clear()
         self.state.setText("대기 중")
         self.name_state.setText("이름 목록: 대기 중")
@@ -2495,7 +2508,7 @@ class FoldersDialog(QWidget):
     def _idle(self) -> None:
         for widget in (self.start_button, self.add_button, self.remove_button, self.exclude_button, self.unexclude_button,
                        self.add_code_button, self.remove_code_button):
-            widget.setEnabled(True)
+            widget.setEnabled(not self.locked)
         self.stop_button.setEnabled(False)
         self.pause_button.setText("일시정지")
         self.pause_button.setEnabled(False)
@@ -2850,6 +2863,14 @@ class SettingsDialog(QDialog):
         self.erase_note.setVisible(bool(text))
         self.erase_button.setEnabled(not busy)
 
+    def forget(self) -> None:
+        """저장된 내용을 모두 지우는 중: 지난 현황에는 파일의 이름이 있다."""
+        for label in self.stats_labels.values():
+            label.setText("지우는 중")
+        self._failure_rows = []
+        self.failures.clear()
+        self.failure_reason.setText("")
+
     def stats_pending(self) -> None:
         self.stats_state.setText("확인 중… (색인을 읽기만 합니다)")
 
@@ -2947,8 +2968,9 @@ class App(QObject):
 
     def __init__(self, qt_app: QApplication, base: Path, search_config=None, index_factory=None,
                  register_hotkey: bool = True, setup: bool = True, hotkey_backend=None, startup=None,
-                 name_backend: dict | None = None, speech_factory=None, capture_factory=None):
-        """hotkey_backend: (RegisterHotKey, UnregisterHotKey) 대체(테스트). startup: prefs.Startup(테스트는 MemoryRun)."""
+                 name_backend: dict | None = None, speech_factory=None, capture_factory=None, erasing: erase.Outcome | None = None):
+        """hotkey_backend: (RegisterHotKey, UnregisterHotKey) 대체(테스트). startup: prefs.Startup(테스트는 MemoryRun).
+        `erasing`: 지난번에 모두 지우다가 꺼졌고 아직 남은 것이 있다. 앱은 켜되, 다 지울 때까지 새로 저장하지 않는다."""
         super().__init__()
         self.qt = qt_app
         self.base = base
@@ -3135,6 +3157,9 @@ class App(QObject):
 
         # 지운 것의 흔적 정리와 모두 지우기 (erase.py)
         self.erasing: dict | None = None        # 모두 지우는 중: {"old": 옛 이름의 색인도}
+        self._still = erasing                   # 켤 때 아직 남아 있던 것
+        self._short: set[str] = set()           # 디스크가 모자라 흔적을 정리하지 못하고 있는 것: index | names
+        self.names.short.connect(self._names_short)
         self.erase_request.connect(self.indexing.erase)
         self.erase_all_request.connect(self.indexing.erase_everything)
         self.indexing.erased.connect(self._erased)
@@ -3144,7 +3169,7 @@ class App(QObject):
         self.let_go.connect(self.name_search.shutdown)
         self._erase_timer = QTimer(self)
         self._erase_timer.setSingleShot(True)
-        self._erase_timer.timeout.connect(self._erase_leftovers)
+        self._erase_timer.timeout.connect(self._tidy_now)
 
         # 폴더 감시 (6단계): 이벤트를 화면 스레드에서 모아, 색인 스레드가 쉬고 있을 때 같은 큐로 넘긴다.
         # 설정 폴더(색인·로그·임시 파일)의 변경은 듣지 않는다: 자기 쓰기로 감시가 다시 돌지 않게.
@@ -3293,6 +3318,9 @@ class App(QObject):
         self.window.notice.show()
 
     def start(self) -> None:
+        if self._still is not None:          # 스레드보다 먼저: 아직 지우지 못한 색인을 열지 않는다
+            self.settings = replace(self.settings, **{key: [] for key in erase.SCOPE})
+            self._seal({"old": bool((erase.asked(self.base) or {}).get("old")), "had_old": False})
         self.stats_thread.start()
         if self.settings.launch_at_login and self.startup.supported and self.startup.state() == "moved":
             # EXE 폴더를 옮긴 뒤 처음 실행: 이 앱이 만든 시작 항목만 지금 위치로 고친다
@@ -3310,9 +3338,12 @@ class App(QObject):
         self.search_thread.start()
         self.capture_thread.start()
         self.index_thread.start()
-        self.tidy_index.emit()   # 색인 작업보다 먼저 큐에 들어간다
-        self._narrow()
-        self.erase_request.emit(True)
+        if self._still is None:
+            self.tidy_index.emit()   # 색인 작업보다 먼저 큐에 들어간다
+            self._narrow()
+            self.erase_request.emit(True)
+        else:
+            self._all_erased(self._still)
         self.watch.start()
         self.watch.reconcile()   # 앱이 꺼져 있던 동안 놓친 변경 확인 (이미 색인한 폴더만)
         if len(self.watch.batcher):
@@ -3398,16 +3429,37 @@ class App(QObject):
         self.indexing.yield_transcripts()
         self.erase_request.emit(False)
 
+    def _tidy_now(self) -> None:
+        """정리할 때가 되었다. 받아쓰는 중이면 정말 정리할 것이 있을 때만 물러나게 한다."""
+        if self.quitting or self.erasing or self.index_active:
+            return
+        if self.speech_active:
+            self.indexing.look_for_leftovers()
+        else:
+            self.erase_request.emit(False)
+
     def _erased(self, report: dict) -> None:
         if self.quitting or self.erasing:
             return
         if report["removed"]:
-            self.search_refresh.emit()
             self.refresh_stats()
-        self.preferences.show_erasing("디스크에 빈 자리가 모자라 지운 내용의 흔적을 아직 정리하지 못했습니다. 자리가 생기면 이어서 합니다."
-                                      if report["problem"] == "space" else "")
+        if report["removed"] or report.get("moved"):      # moved: 드라이브 문자가 가리키는 곳을 새로 적었다
+            self.search_refresh.emit()
+        self._tell_short("index", report["problem"] == "space")
         if report["next"] is not None:
             self._erase_timer.start(int(min(max(report["next"], TIDY_MS / 1000), 24 * 3600) * 1000))
+
+    def _tell_short(self, what: str, short: bool) -> None:
+        """디스크가 모자라 흔적을 정리하지 못하고 있는가. 색인과 이름 목록 가운데 하나라도 그러면 알린다."""
+        before = bool(self._short)
+        (self._short.add if short else self._short.discard)(what)
+        if self.erasing or self.quitting or before == bool(self._short):
+            return                         # 달라진 것이 없으면 "모두 지웠습니다" 같은 안내를 덮어쓰지 않는다
+        self.preferences.show_erasing("디스크에 빈 자리가 모자라 지운 내용의 흔적을 아직 정리하지 못했습니다. 자리가 생기면 이어서 합니다."
+                                      if self._short else "")
+
+    def _names_short(self, short: bool) -> None:
+        self._tell_short("names", short)
 
     def _tidy_later(self) -> None:
         """작업이 끝났다. 바로 다음 작업이 올 수 있으므로 조금 쉬었다가 정리한다."""
@@ -3431,6 +3483,7 @@ class App(QObject):
             self.preferences.warn("지우지 못했습니다", f"설정 폴더에 쓸 수 없어 아무것도 지우지 않았습니다({error.strerror or '알 수 없는 오류'}).")
             return
         empty = replace(self.settings, **{key: [] for key in erase.SCOPE})
+        erase.workdir.writable(self.base / "settings.json")        # 앱이 만든 파일이다: 읽기 전용이면 푼다
         try:
             self._save_settings(empty)
         except OSError as error:
@@ -3439,14 +3492,19 @@ class App(QObject):
                 self.preferences.warn("지우지 못했습니다", f"설정 파일을 저장하지 못해 아무것도 지우지 않았습니다({error.strerror or '알 수 없는 오류'}).")
                 return
             # 지우는 중이라는 표시가 남았으므로 다음에 켤 때 어차피 지운다: 지우지 않았다고 말하지 않고 그대로 한다. 설정은 _all_erased가 다시 비운다
-        self.erasing = {"old": with_old, "had_old": old}
         self.settings = empty
+        self._seal({"old": with_old, "had_old": old})
+        self.erase_all_request.emit(self.base)
+
+    def _seal(self, asked: dict) -> None:
+        """다 지울 때까지 새로 저장하지 않는다: 하던 일을 모두 멈추고 색인을 놓는다."""
+        self.erasing = asked
         self.preferences.show_erasing("저장된 내용을 지우는 중입니다…", busy=True)
-        # 하던 일을 모두 멈춘다
         for timer in (self._erase_timer, self._refresh_timer, self._speech_refresh, self._stats_timer, self._names_timer, self._poll_timer):
             timer.stop()
         self._queued_files.clear()
         self.missed.clear()
+        self._short.clear()
         self.indexing.sealed = self.search.sealed = True
         self.names.seal()
         self.indexing.stop_transcripts()
@@ -3454,9 +3512,15 @@ class App(QObject):
         self.watch.forget()
         # 화면에 남은 것
         self.window.forget()
-        self.folders.log.clear()
+        self.index_active = self.speech_active = False
+        self.name_job, self.ai_job = {"state": "idle", "added": 0}, {"state": "idle", "done": 0, "total": 0, "planned": False}
+        self.speech_job = {"state": "idle", "progress": None, "error": ""}
+        self.last_stats, self.left_files = {}, None
         self.folders.show_scope(self.settings)
+        self.folders.forget()
+        self.folders.lock(True)
         self.window.set_jobs("", False)
+        self.preferences.forget()
         # 범위를 비우고 다른 스레드가 색인을 놓게 한다
         self._tell_indexing()
         self.search_extra.emit([])
@@ -3466,44 +3530,41 @@ class App(QObject):
         self.watch.set_extra([])
         self.watch.set_scope([], [], [])
         self.let_go.emit()
-        self.erase_all_request.emit(self.base)
 
-    def _all_erased(self, left: list) -> None:
+    def _all_erased(self, outcome: erase.Outcome) -> None:
         if self.quitting or not self.erasing:
             return
-        if not left:
-            try:
-                erase.clear_scope(self.base)        # 시작할 때 저장하지 못했으면 여기서 비운다
-            except OSError:
-                left = ["settings.json"]
-        if not left and not erase.finish(self.base):
-            left = [erase.MARK]
-        if left:         # 다른 프로그램이 잡고 있다. 지울 때까지 색인을 새로 만들지 않는다
-            self.preferences.show_erasing("다른 프로그램이 쓰고 있어 아직 지우지 못한 파일이 있습니다: " + ", ".join(left)
-                                          + ". 계속 다시 해 봅니다. NoseOut을 꺼도 다음에 켤 때 마저 지웁니다.", busy=True)
+        if outcome.left:         # 지울 때까지 색인을 새로 만들지 않는다
+            self._show_left(outcome.left)
             QTimer.singleShot(ERASE_AGAIN_MS, lambda: not self.quitting and self.erase_all_request.emit(self.base))
             return
         asked, self.erasing = self.erasing, None
         self.indexing.prepare()                 # 멈추라고 한 것을 푼다
-        log.info("everything stored was erased")
-        note = erase.erase_old(self.base) if asked["old"] else \
-            f"{erase.OLD_NAME}은 지우지 않아 그대로 남아 있습니다." if asked["had_old"] else ""
+        log.info("everything stored was erased" if outcome.whole else "the indexes were erased; something else is still left")
+        kept = f"{erase.OLD_NAME}은 지우지 않아 그대로 남아 있습니다." if asked["had_old"] and not asked["old"] else ""
         self.indexing.sealed = self.search.sealed = self.names.sealed = False
         self.index_active = self.speech_active = False
-        self.name_job, self.ai_job = {"state": "idle", "added": 0}, {"state": "idle", "done": 0, "total": 0, "planned": False}
-        self.speech_job = {"state": "idle", "progress": None, "error": ""}
-        self.last_stats, self.left_files = {}, None
         self._stats_busy = self._stats_again = False
         self.folders.forget()
+        self.folders.lock(False)
         self._poll_timer.start()
         self.window.notice.hide()
         self.search_reload.emit()
         self.refresh_stats()
         self._update_jobs()
-        self.preferences.show_erasing(" ".join(text for text in ("저장된 내용을 모두 지웠습니다.", note) if text))
+        self.preferences._show_speech_state()
+        head = "저장된 내용을 모두 지웠습니다." if outcome.whole else "색인과 파일 이름 목록은 지웠습니다."
+        self.preferences.show_erasing(" ".join(text for text in (head, *outcome.notes, kept) if text))
+
+    def _show_left(self, left: list) -> None:
+        """아직 지우지 못한 것과 까닭, 사용자가 할 일."""
+        text = f"저장된 내용을 아직 다 지우지 못했습니다. {erase.said(left)} 그동안 계속 다시 지우고, 다 지우면 다시 색인할 수 있습니다."
+        self.preferences.show_erasing(text, busy=True)
+        self.window.notice.setText(text)
+        self.window.notice.show()
 
     def _ai_scope(self, path: str) -> bool:
-        return scope.allows(path, self.settings.folders + self.settings.code_folders, self.settings.exclusions) or \
+        return scope.allows(path, self.settings.folders + self.settings.code_folders, self.settings.exclusions) or self.watch.ai_allows(path) or \
             os.path.normcase(os.path.abspath(path)) in {os.path.normcase(f) for f in self.settings.extra_files}
 
     def _analyzable(self, hit) -> bool:
@@ -4006,7 +4067,7 @@ class App(QObject):
         self.run_index.emit(list(folders))
 
     def _index_finished(self, summary: dict) -> None:
-        if summary.get("stopped") and not self.quitting:
+        if summary.get("stopped") and not self.quitting and not self.erasing:
             self.speech_job = {"state": "stopped", "progress": None, "error": ""}     # 중지를 누르면 받아쓰기도 시작하지 않는다
         self._show_finished(summary)
         self._run_queued_files()
@@ -4068,7 +4129,13 @@ class App(QObject):
 
     def _part_ready(self, what: str) -> None:
         """방금 받은 부품을 바로 쓴다. FFmpeg가 없어 빠졌던 영상·녹음만 이어서 분석하고, 그것이 끝나면 받아쓰기가 시작된다."""
-        if self.quitting or self.erasing:
+        if self.quitting:
+            return
+        if self.erasing:
+            self._parts_came = True
+            self.preferences._show_speech_state()        # 지우는 중에 받았어도 "부품이 없습니다"라고 하지 않게
+            if what == "media":
+                self.folders.parts_button.hide()
             return
         if what == "media":
             self.folders.parts_button.hide()
@@ -4168,6 +4235,8 @@ class App(QObject):
             self.speech_job = {"state": "idle", "progress": None, "error": ""}
         self.refresh_stats()
         self._show_speech()
+        if self._erase_timer.isActive() or report is not None:
+            self._tidy_later()       # 이어 붙이다 버린 문장이 있을 수 있다
         if again or report is not None and report.stopped:
             self._start_speech()     # 물러난 까닭이 그 사이 없어졌으면(껐다 켬, 이어하기) 바로 잇는다
 
@@ -4322,16 +4391,12 @@ def main() -> int:
     qt_app.setApplicationName("NoseOut")
     install_korean(qt_app)
     qt_app.setQuitOnLastWindowClosed(False)
-    if resumed and resumed[0]:
-        QMessageBox.warning(None, "NoseOut", "저장된 내용을 지우다가 멈췄고, 다른 프로그램이 파일을 쓰고 있어 아직 마저 지우지 못했습니다: "
-                            f"{', '.join(resumed[0])}\n\n잠시 뒤 NoseOut을 다시 켜면 이어서 지웁니다.")
-        lock.unlock()
-        return 1
     app = None
     try:
-        app = App(qt_app, base)
-        if resumed:
-            app.window.notice.setText("\n".join(text for text in ("지난번에 멈춘 지우기를 마쳤습니다.", resumed[1]) if text))
+        app = App(qt_app, base, erasing=resumed if resumed and resumed.left else None)
+        if resumed and not resumed.left:
+            done = "지난번에 멈춘 지우기를 마쳤습니다." if resumed.whole else "지난번에 멈춘 지우기를 이어서 했습니다. 색인과 파일 이름 목록은 지웠습니다."
+            app.window.notice.setText("\n".join([done, *resumed.notes]))
             app.window.notice.show()
         app.start()
         return qt_app.exec()

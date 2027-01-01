@@ -15,18 +15,20 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 NAME = "app.log"
+STARTUP = "startup-error.log"          # 켜지 못한 까닭 하나
 HEADER = "NoseOut log 2"
 SIZE, BACKUPS = 1_000_000, 2
 DAYS = 30
 # 글에 사용자의 것이 들어가지 않는, 앱이 만든 예외
 SAFE = {"EngineUnstable", "EngineGaveUp", "EngineTrouble", "IncompatibleIndex", "InputRejected", "SpeechError", "BadParts",
         "EnoughLaunches", "JournalGap", "HelperDenied", "HelperFailed"}
+_PATH = re.compile(r"(?:\b[A-Za-z]:[\\/]|\\\\|\bfile:/).*", re.S)        # http://는 경로가 아니다
 _DATE = re.compile(r"\d{4}-\d\d-\d\d ")
 
 
 def without_paths(text: str) -> str:
     """글에서 경로를 뺀다. 경로에는 빈칸이 들 수 있어 그 뒤를 모두 버린다."""
-    return re.sub(r"[A-Za-z]:[\\/].*|\\\\.*", "…", text, flags=re.S)
+    return _PATH.sub("…", text)
 
 
 def describe(error: BaseException) -> str:
@@ -55,6 +57,10 @@ def _chain(error: BaseException) -> list[BaseException]:
 
 
 class SafeFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        """적는 쪽이 놓쳐도 경로는 남지 않게, 나가는 곳에서 줄마다 한 번 더 뺀다."""
+        return "\n".join(map(without_paths, super().format(record).split("\n")))
+
     def formatException(self, ei) -> str:
         lines = []
         for error in _chain(ei[1]):
@@ -66,11 +72,20 @@ class SafeFormatter(logging.Formatter):
         return "\n".join(lines)
 
 
+def failed_to_start(folder: Path, error: BaseException | str) -> None:
+    """앱을 켜지 못한 까닭을 적는다. 기록을 열기 전이라 파일이 따로다. 규칙은 같다."""
+    text = error if isinstance(error, str) else SafeFormatter().formatException((type(error), error, error.__traceback__))
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / STARTUP).write_text("\n".join([HEADER, *map(without_paths, text.split("\n")), ""]), encoding="utf-8")
+
+
 class LogFile(RotatingFileHandler):
     def __init__(self, folder: Path):
         self._day = ""
         super().__init__(folder / NAME, maxBytes=SIZE, backupCount=BACKUPS, encoding="utf-8", delay=True)
         self.setFormatter(SafeFormatter("%(asctime)s %(levelname)s %(message)s"))
+        prune(Path(folder))                # 기록을 한 줄도 쓰지 않는 날에도 기한을 지킨다
+        self._day = time.strftime("%Y-%m-%d")
 
     def _open(self):
         stream = super()._open()
@@ -91,7 +106,14 @@ class LogFile(RotatingFileHandler):
 
 def prune(folder: Path, now: float | None = None) -> None:
     """기한이 지난 줄과, 표지가 없는 옛 기록을 지운다."""
-    oldest = time.strftime("%Y-%m-%d ", time.localtime((now or time.time()) - DAYS * 86400))
+    limit = (now or time.time()) - DAYS * 86400
+    oldest = time.strftime("%Y-%m-%d ", time.localtime(limit))
+    try:
+        started = folder / STARTUP
+        if started.stat().st_mtime < limit or not started.read_text(encoding="utf-8", errors="replace").startswith(HEADER):
+            started.unlink()
+    except OSError:
+        pass                               # 없거나, 다른 프로그램이 잡고 있다
     for file in [folder / NAME, *(folder / f"{NAME}.{n}" for n in range(1, 10))]:
         try:
             lines = file.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)

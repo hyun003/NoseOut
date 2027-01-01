@@ -227,8 +227,9 @@ def ensure_for_frozen_app(home: Path, notify: Callable[[str], None] = show_error
                 "폴더 전체를 다시 압축 해제하거나, Microsoft Visual C++ x64 런타임을 설치·복구한 뒤 다시 실행하세요.\n"
                 f"{REDIST_URL}\n\n지금 안내 페이지를 열까요?")
     try:
-        home.mkdir(parents=True, exist_ok=True)
-        (home / "startup-error.log").write_text(reason + "\n", encoding="utf-8")
+        from . import logs
+
+        logs.failed_to_start(home, reason)
     except OSError:
         pass
     notify(text)

@@ -10,7 +10,6 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -18,9 +17,10 @@ import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
 from erase_lab import KINDS, Embedder, Words, contents, touch_later, traces, vectors_of, write  # noqa: E402
-from noseout import erase, indexer as indexer_module, logs, names, ocr, scope, services, store as store_module  # noqa: E402
+from noseout import erase, indexer as indexer_module, logs, names, ocr, places, scope, services  # noqa: E402
 from noseout.indexer import Chosen, Indexer  # noqa: E402
 from noseout.store import IndexStore  # noqa: E402
+from speech_lab import Voices, lab  # noqa: E402,F401
 
 
 @pytest.fixture(autouse=True)
@@ -290,7 +290,7 @@ def test_index_of_an_older_version_is_rewritten_once(library):
     assert library.left(words)
     made = service(library, [library.root])
     made.erase(True)
-    assert made.reports == [{"removed": 0, "next": None, "problem": ""}]
+    assert made.reports == [{"removed": 0, "next": None, "problem": "", "moved": False}]
     assert library.left(words) == {}
     with IndexStore(library.db) as store:
         assert [store.db.execute(f"SELECT * FROM {table} ORDER BY id").fetchall() for table in ("files", "segments")] == rows
@@ -313,20 +313,50 @@ def test_too_little_room_keeps_the_index_and_says_so(library, monkeypatch):
     with IndexStore(library.db) as store:
         assert store.db.execute("SELECT * FROM files").fetchall() == before and erase.due(store.db) == 0
     monkeypatch.undo()
+    made.erase(False)                                # 다른 일로 불렸다: 정한 간격 전에는 다시 해 보지 않고, 안내도 그대로다
+    assert made.reports[-1]["problem"] == "space" and services.RETRY_MS / 1000 - 30 < made.reports[-1]["next"] <= services.RETRY_MS / 1000
+    made._hold = {name: 0.0 for name in made._hold}   # 그때가 되었다
     made.erase(False)
-    assert made.reports[-1] == {"removed": 0, "next": None, "problem": ""}
+    assert made.reports[-1] == {"removed": 0, "next": None, "problem": "", "moved": False}
 
 
 def test_disk_that_fills_up_midway_keeps_the_index(library):
     """SQLite가 쓸 자리를 얻지 못하면 되돌린다."""
-    remove_files(library)
     with IndexStore(library.db) as store:
+        store.db.execute("VACUUM")                                 # 빈 페이지가 있으면 그것을 쓰므로 모자라지 않는다
+        erase.mark_soon(store.db)
+        store.commit()
         before = store.db.execute("SELECT * FROM segments").fetchall()
-        pages = store.db.execute("PRAGMA page_count").fetchone()[0]
+        pages, free = (store.db.execute(f"PRAGMA {name}").fetchone()[0] for name in ("page_count", "freelist_count"))
+        assert not free
         store.db.execute(f"PRAGMA max_page_count = {pages}")       # 낱말을 다시 쓸 자리가 없다
-        assert erase.wipe(store.db, library.db) in ("space", "")
+        with pytest.raises(sqlite3.OperationalError, match="full"):
+            erase._merge(store.db)                                 # 정말 모자라다
+        store.db.rollback()
+        assert erase.wipe(store.db, library.db) == "space" and erase.due(store.db) == 0
         assert store.db.execute("SELECT * FROM segments").fetchall() == before
         assert store.db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        store.db.execute("PRAGMA max_page_count = 1000000")
+        assert erase.wipe(store.db, library.db) == "" and erase.due(store.db) is None
+
+
+def test_words_already_rewritten_are_not_rewritten_again(library, monkeypatch):
+    """자리가 모자라 마지막 단계만 못 했다. 10분마다 다시 해 볼 때 끝낸 단계까지 되풀이하면 큰 색인에서 쓰기가 쌓인다."""
+    remove_files(library)
+    merged = []
+    monkeypatch.setattr(erase, "_merge", lambda db, real=erase._merge: (merged.append(1), real(db)))
+    with IndexStore(library.db) as store:
+        size = erase._bytes(store.db)
+        monkeypatch.setattr(erase, "_room", lambda folder: size + erase.SPARE + size // 2)
+        for _ in range(3):
+            assert erase.wipe(store.db, library.db) == "space" and erase.due(store.db) is not None
+        assert merged == [1]
+        store.remove_file(store.db.execute("SELECT id FROM files LIMIT 1").fetchone()[0])
+        store.commit()                                             # 그 뒤로 또 지웠으면 처음부터 다시 한다
+        assert erase.wipe(store.db, library.db) == "space" and merged == [1, 1]
+        monkeypatch.setattr(erase, "_room", lambda folder: 1 << 50)
+        assert erase.wipe(store.db, library.db) == "" and merged == [1, 1] and erase.due(store.db) is None
+    assert library.left(library.words_under(library.go)) == {}
 
 
 def test_a_reader_delays_the_end_but_not_the_search(library):
@@ -378,9 +408,9 @@ def test_hidden_files_are_the_erased_files(tmp_path):
         files = words.rng.sample(sorted(paths), 2)
         extra = {os.path.normcase(f) for f in files}
         shown = {p for p in paths if scope.allows(p, folders, exclusions) or os.path.normcase(p) in extra}
-        fake = SimpleNamespace(meta=lambda key: None, set_meta=lambda *a: None, files_under=lambda root: {})
-        allows = erase.kept(fake, folders, exclusions, files)
-        assert {p for p in paths if allows(p)} == shown, (folders, exclusions, files)
+        here = Chosen(folders, exclusions, files)
+        assert {p for p in paths if here.allows(p)} == shown, (folders, exclusions, files)
+        assert {p for p in paths if here.verdict(p) != places.ERASE} == shown, (folders, exclusions, files)
 
 
 def test_file_chosen_one_by_one_stays_in_an_excluded_folder(library):
@@ -394,35 +424,6 @@ def test_file_chosen_one_by_one_stays_in_an_excluded_folder(library):
         indexer = Indexer(store, Embedder(), chosen=lambda: Chosen([str(library.root)], [str(library.go)], [str(picked)]))
         indexer.sync([library.root], exclusions=[library.go])
         assert store.file_at(str(picked))
-
-
-def test_unplugged_drive_keeps_its_files(tmp_path, monkeypatch):
-    """네트워크 드라이브는 색인에 실제 주소로 들어간다. 끊긴 동안에는 Z:가 어디인지 알 수 없다."""
-    real, letter = r"\\server\share\docs", "Z:\\docs"
-    online = {"now": True}
-    path_type = type(Path())
-    resolve, exists = path_type.resolve, os.path.exists
-    monkeypatch.setattr(path_type, "resolve", lambda self, strict=False: path_type(real)
-                        if online["now"] and str(self) == letter else self if str(self)[0] in "Z\\" else resolve(self, strict))
-    monkeypatch.setattr(os.path, "exists", lambda p: online["now"] if str(p).lower().startswith("z:") else exists(p))
-    with IndexStore(tmp_path / "index.sqlite") as store:
-        for path in (real + r"\a.txt", r"C:\gone\b.txt", r"C:\out\c.txt"):
-            store.upsert_file(path, "doc", 1, 1.0, 1, 1)
-        store.commit()
-
-        def rest(folders, exclusions=()):
-            allows = erase.kept(store, folders, list(exclusions), [])
-            return [path for (path,) in store.db.execute("SELECT path FROM files ORDER BY id") if allows(path)]
-
-        online["now"] = False
-        assert len(rest([letter])) == 3                                # 모르면 미룬다
-        assert len(rest([letter], [r"C:\out"])) == 2                   # 제외한 것은 분명하다
-        online["now"] = True
-        assert rest([letter]) == [real + r"\a.txt"]
-        online["now"] = False
-        assert rest([letter]) == [real + r"\a.txt"]                    # 이어져 있을 때 적어 두었다
-        assert rest([]) == []
-        assert store.meta(erase.ROOTS) == "{}"                         # 뺀 폴더는 적어 둔 것에서도 없앤다
 
 
 def test_index_with_another_engine_is_erased_too_but_an_unknown_format_is_not(library):
@@ -476,7 +477,7 @@ with IndexStore({db!r}) as store:
     store.ensure_erasing()
     print("ready", flush=True)
     while True:
-        erase.drop(store, lambda path: "keep" in path)
+        erase.drop(store, lambda path: "keep" if "keep" in path else "erase")
         erase.mark_soon(store.db)
         store.commit()
         erase.wipe(store.db, store.path)
@@ -622,7 +623,7 @@ def test_erasing_everything_finishes_after_a_crash_at_any_step(tmp_path, step):
         (base / "app.log").unlink()
     if step == "files":
         assert erase.erase_all(base) == []
-    assert erase.resume(base) == ([], "")
+    assert erase.resume(base) == erase.Outcome([])
     assert traces(base, rare) == {}
     assert sorted(p.name for p in base.iterdir()) == ["mine.txt", "runtime", "settings.json"]
     settings = json.loads((base / "settings.json").read_text(encoding="utf-8"))
@@ -638,11 +639,11 @@ def test_held_file_keeps_the_mark_until_it_is_gone(tmp_path, monkeypatch):
     erase.begin(base, False)
     monkeypatch.setattr(erase.time, "sleep", lambda seconds: None)
     with locked(base / "names.sqlite"):
-        assert erase.resume(base) == (["names.sqlite"], "")
+        assert erase.resume(base) == erase.Outcome([erase.Left("names.sqlite", erase.BUSY)])
         assert (base / erase.MARK).exists() and not (base / "index.sqlite").exists()
     with locked(base / "settings.json"):
-        assert erase.resume(base) == (["settings.json"], "")
-    assert erase.resume(base) == ([], "") and traces(base, rare) == {}
+        assert erase.resume(base) == erase.Outcome([erase.Left("settings.json", erase.BUSY)])
+    assert erase.resume(base) == erase.Outcome([]) and traces(base, rare) == {}
 
 
 def test_damaged_settings_and_mark_do_not_stop_it(tmp_path):
@@ -650,7 +651,7 @@ def test_damaged_settings_and_mark_do_not_stop_it(tmp_path):
     rare = fill(base, Words(13))
     (base / "settings.json").write_text('{"folders": ["C:\\\\' + rare[0], encoding="utf-8")
     (base / erase.MARK).write_text("{", encoding="utf-8")
-    assert erase.resume(base) == ([], "") and traces(base, rare) == {} and not (base / "settings.json").exists()
+    assert erase.resume(base) == erase.Outcome([]) and traces(base, rare) == {} and not (base / "settings.json").exists()
 
 
 def test_leftover_temporary_files_go_at_every_start(tmp_path):
@@ -698,20 +699,20 @@ def test_old_folder_goes_only_when_asked_and_only_what_the_app_made(tmp_path):
     base, old, rare = old_home(tmp_path)
     assert erase.old_folder(base) == old
     erase.begin(base, False)
-    assert erase.resume(base) == ([], "") and traces(old, rare) and erase.old_folder(base) == old
+    assert erase.resume(base) == erase.Outcome([]) and traces(old, rare) and erase.old_folder(base) == old
     erase.begin(base, True)
-    assert erase.resume(base) == ([], "")
+    assert erase.resume(base) == erase.Outcome([])
     assert traces(old, rare) == {} and sorted(p.name for p in old.iterdir()) == ["mine.txt", "runtime"]
     shutil.rmtree(old / "runtime")
     (old / "mine.txt").unlink()
-    assert erase.erase_old(base) == "" and not old.exists() and erase.old_folder(base) is None
+    assert erase.old_folder(base) is None                  # 지울 것이 없으면 다시 묻지 않는다
 
 
 def test_old_folder_without_a_record_is_not_offered(tmp_path):
     base, old, _ = old_home(tmp_path)
     for text in ("{", json.dumps({"from": str(tmp_path / "other")}), json.dumps({}), json.dumps([1])):
         (base / "migrated-from-DigUpWin.json").write_text(text, encoding="utf-8")
-        assert erase.old_folder(base) is None and erase.erase_old(base) == ""
+        assert erase.old_folder(base) is None and erase.erase_old(base) == ("", True)
     (base / "migrated-from-DigUpWin.json").unlink()
     assert erase.old_folder(base) is None and (old / "index.sqlite").exists()
 
@@ -722,7 +723,7 @@ def test_old_folder_in_use_stays_and_says_why(tmp_path):
     base, old, rare = old_home(tmp_path)
     lock = QLockFile(str(old / "app.lock"))
     assert lock.tryLock(100)
-    assert "쓰는 중" in erase.erase_old(base) and traces(old, rare)
+    assert "쓰는 중" in erase.erase_old(base)[0] and not erase.erase_old(base)[1] and traces(old, rare)
     lock.unlock()
 
 
@@ -731,5 +732,271 @@ def test_old_folder_that_is_a_junction_is_left_alone(tmp_path):
     real = tmp_path / "elsewhere"
     old.rename(real)
     subprocess.run(["cmd", "/c", "mklink", "/J", str(old), str(real)], check=True, capture_output=True)
-    assert "연결되어" in erase.erase_old(base) and traces(real, rare)
+    assert "연결되어" in erase.erase_old(base)[0] and traces(real, rare)
     os.rmdir(old)
+
+
+# 지우지 못한 것
+
+
+def read_only(*files):
+    for file in files:
+        os.chmod(file, 0o400)
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    monkeypatch.setattr(erase.time, "sleep", lambda seconds: None)
+
+
+def test_read_only_files_of_the_app_are_erased(tmp_path, quick):
+    """백업에서 되돌리거나 읽기 전용 매체에서 복사한 데이터 폴더. 앱이 만든 이름의 파일이면 표시를 풀고 지운다."""
+    base, old, rare = old_home(tmp_path)
+    mine = fill(base, Words(16))
+    erase.begin(base, True)
+    read_only(*(f for folder in (base, old) for f in folder.iterdir() if f.is_file()), base / "noseout-pdf-ab12cd_9" / "page-1.png")
+    assert erase.resume(base) == erase.Outcome([])
+    assert traces(base, mine) == {} and traces(old, rare) == {} and not (base / erase.MARK).exists()
+    for folder in (base, old):
+        assert (folder / "mine.txt").exists() and not os.access(folder / "mine.txt", os.W_OK)        # 앱의 것이 아니면 표시도 그대로다
+        os.chmod(folder / "mine.txt", 0o600)
+
+
+def test_folder_that_cannot_be_read_is_not_called_empty(tmp_path, monkeypatch, quick):
+    base = tmp_path / "NoseOut"
+    rare = fill(base, Words(17))
+    erase.begin(base, False)
+    real = os.scandir
+
+    def scandir(folder="."):
+        if Path(folder) == base:
+            raise PermissionError(13, "denied", str(folder), 5)
+        return real(folder)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    outcome = erase.resume(base)
+    assert [one.why for one in outcome.left] == [erase.UNREAD] and "읽지 못해" in erase.said(outcome.left)
+    monkeypatch.setattr(os, "scandir", real)
+    assert erase.asked(base) and traces(base, rare)
+    assert erase.resume(base) == erase.Outcome([]) and traces(base, rare) == {}
+
+
+@pytest.mark.parametrize("name, kind", [("page-1.png", "pdf"), (f"frame-{'a' * 32}-000001.jpg", "video"), (f"{'b' * 32}.wav", "audio")])
+def test_locked_picture_or_sound_is_counted(tmp_path, quick, name, kind):
+    """잠긴 쪽 그림, 장면, 소리가 남았는데 모두 지웠다고 하지 않는다. 다음에 켤 때 그것만 지우고, 그 사이 새로 저장한 것은 그대로 둔다."""
+    from test_scope_saving import locked
+
+    base = tmp_path / "NoseOut"
+    fill(base, Words(18))
+    folder = base / f"noseout-{kind}-zz12cd_9"
+    folder.mkdir()
+    (folder / name).write_bytes(b"secret")
+    (folder / "noseout-working").write_bytes(b"NoseOut working folder\n")
+    erase.begin(base, False)
+    with locked(folder / name):
+        outcome = erase.resume(base)
+        assert not outcome.left and not outcome.whole and folder.name in outcome.notes[0] and "다른 프로그램" in outcome.notes[0]
+        assert erase.asked(base) == {"old": False, "only": [folder.name]} and (folder / "noseout-working").exists()
+        (base / "index.sqlite").write_text("새 색인", encoding="utf-8")
+        (base / "settings.json").write_text('{"folders": ["C:\\\\new"]}', encoding="utf-8")
+        assert erase.resume(base) is None                  # 켤 때마다 다시 말하지 않는다
+    assert erase.resume(base) == erase.Outcome([]) and not folder.exists() and erase.asked(base) is None
+    assert (base / "index.sqlite").exists() and "new" in (base / "settings.json").read_text(encoding="utf-8")
+
+
+def test_working_folder_keeps_its_mark_until_it_is_empty(tmp_path, monkeypatch):
+    """쓰고 나서 지우지 못한 파일이 있으면 표식을 남긴다. 표식이 먼저 없어지면 하루가 지나야 앱의 것으로 안다."""
+    from noseout import workdir
+    from test_scope_saving import locked
+
+    with workdir.working_folder("pdf", tmp_path) as folder:
+        (folder / "page-1.png").write_bytes(b"secret")
+        held = locked(folder / "page-1.png")
+        held.__enter__()
+    try:
+        assert workdir.sweep(tmp_path) == 0 and {p.name for p in folder.iterdir()} == {"page-1.png", "noseout-working"}
+    finally:
+        held.__exit__(None, None, None)
+    assert workdir.sweep(tmp_path) == 1 and not folder.exists()
+
+
+def deny(monkeypatch, *names, truncate=True):
+    """지울 권한이 없는 파일."""
+    real, opened = erase.workdir.remove, open
+
+    def remove(file):
+        if Path(file).name in names:
+            raise PermissionError(13, "denied", str(file), 5)
+        real(file)
+
+    def writing(file, mode="r", *args, **options):
+        if not truncate and Path(file).name in names and "+" in mode:
+            raise PermissionError(13, "denied", str(file), 5)
+        return opened(file, mode, *args, **options)
+
+    monkeypatch.setattr(erase.workdir, "remove", remove)
+    monkeypatch.setattr("builtins.open", writing)
+
+
+def test_without_permission_the_reason_is_told_and_the_contents_go_if_possible(tmp_path, monkeypatch, quick):
+    base = tmp_path / "NoseOut"
+    rare = fill(base, Words(19))
+    erase.begin(base, False)
+    with monkeypatch.context() as patch:
+        deny(patch, "index.sqlite", truncate=False)
+        outcome = erase.resume(base)
+        assert outcome.left == [erase.Left("index.sqlite", erase.DENIED)]
+        said = erase.said(outcome.left)
+        assert "권한" in said and "index.sqlite" in said and "다른 프로그램" not in said and erase.asked(base)
+    with monkeypatch.context() as patch:
+        deny(patch, "index.sqlite")                     # 지울 수는 없어도 쓸 수는 있다: 내용을 비운다
+        assert erase.resume(base) == erase.Outcome([])
+    assert traces(base, rare) == {} and (base / "index.sqlite").stat().st_size == 0
+
+
+def test_link_is_neither_followed_nor_erased_and_it_is_said(tmp_path, monkeypatch, quick):
+    """보통 파일처럼 보이지만 다른 곳을 가리키는 표시(재분석 지점)가 있는 파일. scandir의 is_file은 참이다."""
+    base = tmp_path / "NoseOut"
+    fill(base, Words(20))
+    real = erase.rules.is_link
+    linked = os.lstat(base / "code.sqlite").st_ino
+    monkeypatch.setattr(erase.rules, "is_link", lambda info: real(info) or os.path.exists(base / "code.sqlite")
+                        and (info.st_size, info.st_mtime) == (os.lstat(base / "code.sqlite").st_size, os.lstat(base / "code.sqlite").st_mtime))
+    erase.begin(base, False)
+    outcome = erase.resume(base)
+    assert (base / "code.sqlite").stat().st_size and os.lstat(base / "code.sqlite").st_ino == linked
+    assert not outcome.whole and "code.sqlite" in outcome.notes[0] and "링크" in outcome.notes[0] and erase.asked(base) is None
+
+
+@pytest.mark.parametrize("damage", ["garbage", "cut", "empty schema"])
+def test_broken_index_can_be_erased_at_once(tmp_path, damage):
+    """깨진 색인을 열다가 실패하면 연결을 바로 닫는다. 열린 채 두면 앱이 꺼질 때까지 지우지 못한다."""
+    path = tmp_path / "index.sqlite"
+    with IndexStore(path) as store:
+        for n in range(200):
+            store.upsert_file(rf"C:\x\{n}.txt", "doc", 1, 1.0, n, 1)
+        store.commit()
+    data = bytearray(path.read_bytes())
+    path.write_bytes(b"not a database " * 1000 if damage == "garbage" else bytes(data[:5000]) if damage == "cut"
+                     else bytes(data[:100]) + b"\xff" * (len(data) - 100))
+    search = services.SearchService(path, roots=["C:\\x"])
+    errors = []
+    for attempt in (lambda: IndexStore(path), lambda: names.NameIndex(path), search._open):
+        try:
+            attempt()
+        except sqlite3.Error as error:
+            errors.append(error)           # 오류의 자취가 연결을 붙들고 있어도 닫혀 있어야 한다
+    assert errors
+    path.unlink()
+
+
+def test_old_folder_that_cannot_be_erased_is_tried_again_alone(tmp_path, quick):
+    """옛 폴더의 파일 하나가 잠겨 있다. 표시는 남지만, 앱은 쓸 수 있고 다음에 켤 때 옛 폴더만 다시 지운다."""
+    from test_scope_saving import locked
+
+    base, old, rare = old_home(tmp_path)
+    fill(base, Words(22))
+    erase.begin(base, True)
+    with locked(old / "index.sqlite"):
+        outcome = erase.resume(base)
+        assert not outcome.left and not outcome.whole and "index.sqlite" in outcome.notes[0]
+        assert erase.asked(base) == {"old": True, "only": []}
+        (base / "index.sqlite").write_text("새 색인", encoding="utf-8")
+        assert erase.resume(base) is None and erase.asked(base)
+    assert erase.resume(base) == erase.Outcome([])
+    assert traces(old, rare) == {} and erase.asked(base) is None and (base / "index.sqlite").exists()
+    assert erase.old_folder(base) is None
+
+
+def test_half_moved_copy_of_the_old_folder_goes_too(tmp_path, quick):
+    """옛 폴더에서 옮겨 오다가 꺼지면 복사본이 옆에 남는다."""
+    base, copy, other = tmp_path / "NoseOut", tmp_path / "NoseOut.migrating-123-00aa11bb", tmp_path / "NoseOut.migrating-mine"
+    fill(base, Words(23))
+    rare = fill(copy, Words(24))
+    fill(other, Words(25))
+    erase.begin(base, False)
+    assert erase.resume(base) == erase.Outcome([])
+    assert traces(copy, rare) == {} and (copy / "mine.txt").exists() and (other / "index.sqlite").exists()
+
+
+def test_mark_that_cannot_be_removed_does_not_erase_again(tmp_path, monkeypatch, quick):
+    base = tmp_path / "NoseOut"
+    fill(base, Words(26))
+    erase.begin(base, False)
+    deny(monkeypatch, erase.MARK)
+    assert erase.resume(base) == erase.Outcome([])
+    (base / "index.sqlite").write_text("새 색인", encoding="utf-8")
+    assert erase.resume(base) is None and (base / "index.sqlite").exists()
+
+
+# 받아쓰기
+
+
+def test_sentence_dropped_while_joining_is_cleaned_up(lab):
+    """앞 조각에서는 믿을 만했던 문장이 다음 조각과 이으니 되풀이라 버려진다. 지운 것이므로 언제까지 정리할지가 정해져야 한다."""
+    lab.record(content="50")
+    store = lab.store
+    store.ensure_erasing()
+    store.set_meta(erase.WIPED, "1")
+    store.set_meta(erase.WIPED_AT, str(time.time()))
+    fine = [(18.5, 18.9, "내년"), (19.2, 19.8, "예산은"), (20.1, 20.5, "동결"), (20.6, 21.0, "합니다.")]
+    assert lab.run(Voices(fine)).done == 1
+    store.db.execute("DELETE FROM meta WHERE key = 'x'")
+    assert erase.due(store.db) is None                       # 이어 붙인 문장에 앞의 글이 그대로 있다: 지운 것이 아니다
+    lab.record("둘째.m4a", content="50")
+    said = [(18.0, 18.3, "비밀번호"), (18.5, 18.8, "비밀번호"), (19.0, 19.5, "비밀번호"), *[(20.1 + n / 2, 20.4 + n / 2, "비밀번호") for n in range(6)]]
+    seen = []
+    assert lab.run(Voices(said), progress=lambda p: seen.append(any("비밀" in text for (text,) in store.db.execute("SELECT text FROM lines")))).done == 1
+    assert True in seen and seen[-1] is False                # 넣었다가 버렸다
+    assert erase.due(store.db) is not None and store.erased
+
+
+# 기록
+
+
+def test_no_path_reaches_the_log_whoever_writes_it(tmp_path):
+    handler, logger = logs.LogFile(tmp_path / "x"), logging.Logger("three")
+    (tmp_path / "x").mkdir()
+    logger.addHandler(handler)
+    logger.warning("the engine failed: %s", r"FileNotFoundError: Could not find module 'C:\Users\홍길동\x.dll' (or one of its dependencies)")
+    logger.warning("first line\nsecond \\\\서버\\공유\\비밀.txt")
+    logger.warning("asked http://127.0.0.1:8080/health and got 503")
+    handler.close()
+    text = (tmp_path / "x" / "app.log").read_text(encoding="utf-8")
+    assert "홍길동" not in text and "비밀" not in text and "Could not find module" in text and "127.0.0.1:8080/health and got 503" in text
+
+
+def test_old_log_goes_even_when_nothing_is_logged(tmp_path):
+    old = time.strftime("%Y-%m-%d", time.localtime(time.time() - 40 * 86400))
+    (tmp_path / "app.log").write_text("2026-10-14 10:00:00,000 INFO 옛 버전의 기록\n", encoding="utf-8")
+    (tmp_path / "app.log.1").write_text(f"{logs.HEADER}\n{old} 10:00:00,000 INFO old\n", encoding="utf-8")
+    logs.LogFile(tmp_path).close()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_versions_read_from_an_index_are_not_logged_as_they_are(tmp_path, caplog):
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        indexer_module._write_versions(store)
+        store.set_meta("engine", r"C:\Users\홍길동\model.gguf")
+    with caplog.at_level(logging.INFO, "noseout"):
+        services.SearchService(tmp_path / "index.sqlite", roots=[])._open()
+    assert "not usable" in caplog.text and "홍길동" not in caplog.text
+
+
+def test_reason_the_app_did_not_start_holds_no_path_and_does_not_stay_forever(tmp_path):
+    file, missing = tmp_path / "startup-error.log", tmp_path / "홍길동의 일기.txt"
+    try:
+        missing.read_bytes()
+    except OSError as error:
+        logs.failed_to_start(tmp_path, error)
+    text = file.read_text(encoding="utf-8")
+    assert "홍길동" not in text and str(tmp_path) not in text and "FileNotFoundError" in text and "test_erase.py:" in text
+    logs.failed_to_start(tmp_path, r"runtime setup failed: [WinError 5] denied: 'C:\Users\홍길동\x.dll'")
+    assert "홍길동" not in file.read_text(encoding="utf-8") and "WinError 5" in file.read_text(encoding="utf-8")
+    logs.prune(tmp_path)
+    assert file.exists()
+    logs.prune(tmp_path, time.time() + 31 * 86400)
+    assert not file.exists()
+    file.write_text("Traceback (most recent call last): 옛 버전의 글", encoding="utf-8")
+    logs.prune(tmp_path)
+    assert not file.exists()

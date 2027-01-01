@@ -234,7 +234,7 @@ def test_erasing_everything_while_a_recording_plays(home):
 def test_a_program_holding_a_file_only_delays_it(home, monkeypatch):
     made = home.start(("keep", "go"))
     home.index(made)
-    monkeypatch.setattr(erase, "erase_all", lambda base, real=erase.erase_all: real(base, tries=2, wait=0.05))
+    monkeypatch.setattr(erase, "erase_all", lambda base, *_, real=erase.erase_all: real(base, 2, 0.05))
     with open(home.base / "names.sqlite", "rb"):          # 백신처럼 지우기만 막는다
         home.erase(made)
         assert wait_for(lambda: "names.sqlite" in made.preferences.erase_note.text(), 10)
@@ -249,13 +249,13 @@ def test_a_program_holding_a_file_only_delays_it(home, monkeypatch):
 def test_quitting_midway_finishes_at_the_next_start(home, monkeypatch):
     made = home.start(("keep", "go"))
     home.index(made)
-    monkeypatch.setattr(erase, "erase_all", lambda base, real=erase.erase_all: real(base, tries=1, wait=0))
+    monkeypatch.setattr(erase, "erase_all", lambda base, *_, real=erase.erase_all: real(base, 1, 0))
     with open(home.base / "index.sqlite", "rb"):
         home.erase(made)
         assert wait_for(lambda: "index.sqlite" in made.preferences.erase_note.text(), 10)
         made.quit()
     monkeypatch.undo()
-    assert erase.resume(home.base) == ([], "")
+    assert erase.resume(home.base) == erase.Outcome([])
     assert traces(home.base, home.rare["go"] + home.rare["keep"]) == {} and set(home.files()) <= {"app.log", "settings.json"}
 
 
@@ -426,3 +426,139 @@ def test_second_app_does_not_touch_the_data_folder(home, monkeypatch, tmp_path):
     assert app.main() == 0 and "이미 실행 중" in shown[0]
     assert sorted(p.name for p in base.iterdir()) == ["app.lock", erase.MARK]
     lock.unlock()
+
+
+def test_app_starts_even_when_an_index_cannot_be_erased(home, monkeypatch):
+    """지울 권한이 없는 색인이 남았다. 앱은 켜지고, 까닭과 할 일을 알리고, 그 색인을 열지 않고, 지워지면 바로 쓸 수 있다."""
+    made = home.start(("keep", "go"))
+    home.index(made)
+    made.quit()
+    erase.begin(home.base, False)
+    real = erase.workdir.remove
+
+    def remove(file):
+        if file.name.startswith("index.sqlite"):
+            raise PermissionError(13, "denied", str(file), 5)
+        real(file)
+
+    monkeypatch.setattr(erase.workdir, "remove", remove)
+    monkeypatch.setattr(erase, "_delete", lambda files, tries, wait, real=erase._delete: real(files, 1, 0))
+    # 내용을 비우지도 못하게
+    monkeypatch.setattr("builtins.open", lambda file, mode="r", *a, real=open, **k: _refuse(file) if "+" in mode else real(file, mode, *a, **k))
+    left = erase.resume(home.base)
+    assert left.left and {one.name for one in left.left} == {"index.sqlite"} and not left.whole
+    made = app.App(home.qt, home.base, index_factory=Slow, register_hotkey=False, setup=False,
+                   startup=prefs.Startup(prefs.MemoryRun(), exe=""), erasing=left)
+    home.apps.append(made)
+    made.start()
+    note = made.preferences.erase_note.text()
+    assert made.erasing and "권한" in note and "index.sqlite" in note and "다른 프로그램" not in note and "모두 지웠습니다" not in note
+    assert made.window.notice.text() == note and not made.settings.folders and not made.folders.add_button.isEnabled()
+    made.start_indexing([str(home.root / "keep")])
+    assert not made.index_active and made.search.searcher is None
+    monkeypatch.undo()
+    assert wait_for(lambda: not made.erasing, 15)
+    assert "모두 지웠습니다" in made.preferences.erase_note.text() and made.folders.add_button.isEnabled() and not erase.asked(home.base)
+    assert traces(home.base, home.rare["go"] + home.rare["keep"]) == {}
+
+
+def _refuse(file):
+    raise PermissionError(13, "denied", str(file), 5)
+
+
+def test_what_is_left_besides_the_indexes_is_named(home):
+    """잠긴 쪽 그림만 남았다. 모두 지웠다고 하지 않고 이름을 말하지만, 앱은 바로 쓸 수 있다."""
+    made = home.start(("keep",))
+    folder = home.base / "noseout-pdf-ab12cd_9"
+    folder.mkdir()
+    (folder / "page-1.png").write_bytes(b"secret")
+    with locked(folder / "page-1.png"):
+        home.erase(made)
+        assert wait_for(lambda: not made.erasing, 30)
+        note = made.preferences.erase_note.text()
+        assert "모두 지웠습니다" not in note and folder.name in note and "다음에" in note and erase.asked(home.base)
+    assert erase.resume(home.base).whole and not folder.exists()
+
+
+def test_old_folder_without_anything_to_erase_is_not_offered(home):
+    """옛 폴더에 내 파일만 남았거나, 지운 뒤 app.lock만 남았다."""
+    old = home.base.with_name("DigUpWin")
+    old.mkdir()
+    (old / "내 메모.txt").write_text("mine", encoding="utf-8")
+    (old / "app.lock").write_text("", encoding="utf-8")
+    (home.base / "migrated-from-DigUpWin.json").write_text(json.dumps({"from": str(old)}), encoding="utf-8")
+    made = home.start(("keep",))
+    offered = []
+    made.preferences.confirm_erase = lambda old: (offered.append(old), (False, False))[1]
+    made.erase_everything()
+    (old / "names.sqlite").write_text("x", encoding="utf-8")
+    made.erase_everything()
+    assert offered == [False, True]
+
+
+def test_settings_window_matches_while_and_after_erasing(home, monkeypatch):
+    """지우는 동안: 범위 단추가 모두 꺼지고, 현황에 지난 수가 남지 않는다. 지운 뒤: 다시 켜지고, 지난 작업의 안내가 없다."""
+    made = home.start(("keep", "go"))
+    home.index(made)
+    folders, prefs_ = made.folders, made.preferences
+    prefs_.show()
+    made.refresh_stats()
+    assert wait_for(lambda: "개" in prefs_.stats_labels["names"].text(), 10)
+    buttons = [folders.start_button, folders.add_button, folders.exclude_button, folders.add_code_button, folders.add_name_button]
+    monkeypatch.setattr(erase, "erase_all", lambda base, *_, real=erase.erase_all: real(base, 1, 0))
+    with open(home.base / "names.sqlite", "rb"):
+        home.erase(made)
+        assert not any(button.isEnabled() for button in buttons) and not prefs_.erase_button.isEnabled()
+        assert {label.text() for label in prefs_.stats_labels.values()} == {"지우는 중"}
+        made._part_ready("media")                          # 지우는 중에 부품을 받았다
+        made._index_failed("멈췄습니다") if hasattr(made, "_index_failed") else folders.indexing_failed("멈췄습니다")
+        assert wait_for(lambda: "names.sqlite" in prefs_.erase_note.text(), 10)
+        assert not any(button.isEnabled() for button in buttons)
+        assert {label.text() for label in prefs_.stats_labels.values()} == {"지우는 중"}
+    assert wait_for(lambda: not made.erasing, 10)
+    assert all(button.isEnabled() for button in buttons) and prefs_.erase_button.isEnabled()
+    assert wait_for(lambda: "지우는 중" not in {label.text() for label in prefs_.stats_labels.values()}, 10)
+    assert "마쳤습니다" not in folders.state.text()
+
+
+def test_full_disk_is_told_even_for_the_name_list_alone(home, monkeypatch):
+    """이름 목록만 다시 쓰지 못했다. 안내가 나오고, 다른 일이 생겨도 정한 때보다 먼저 다시 하지 않고, 되면 안내가 사라진다."""
+    made = home.start(("keep", "go"))
+    home.index(made)
+    tried, full = [], [True]
+    real = erase.wipe
+
+    def wipe(db, path, *args, **options):
+        if path.name != "names.sqlite":
+            return real(db, path, *args, **options)
+        tried.append(path.name)
+        return "space" if full[0] else real(db, path, *args, **options)
+
+    monkeypatch.setattr(erase, "wipe", wipe)
+    assert made.folders.add_exclusion(str(home.root / "go"))
+    note = made.preferences.erase_note
+    assert wait_for(lambda: "빈 자리가 모자라" in note.text(), 15) and len(tried) == 1
+    for _ in range(2):
+        write(home.root / "keep", "txt", home.words)
+        made._scan_names()
+        assert wait_for(lambda: made.name_job["state"] == "done", 10)
+        made._tidy_later()
+        QTest.qWait(700)
+    assert len(tried) == 1 and "빈 자리가 모자라" in note.text()
+    full[0] = False
+    made.names._hold = 0.0
+    made._scan_names()
+    assert wait_for(lambda: note.text() == "", 15) and len(tried) == 2
+
+
+def test_read_only_data_folder_is_erased_while_the_app_runs(home):
+    """읽기 전용 표시가 남은 색인과 설정(백업에서 되돌린 폴더). 다른 프로그램이 쓴다고 하며 영원히 기다리면 안 된다."""
+    made = home.start(("keep",))
+    made.start_indexing(list(made.settings.folders))
+    assert wait_for(lambda: not made.index_active and made.search.searcher is not None and made.name_job["state"] == "done", 20)
+    for name in ("index.sqlite", "names.sqlite", "settings.json"):
+        os.chmod(home.base / name, 0o400)
+    home.erase(made)
+    assert wait_for(lambda: not made.erasing, 15)
+    assert "모두 지웠습니다" in made.preferences.erase_note.text() and wait_for(lambda: set(home.files()) <= {"app.log", "settings.json"}, 5)
+    assert json.loads((home.base / "settings.json").read_text(encoding="utf-8"))["folders"] == [] and not traces(home.base, home.rare["keep"])

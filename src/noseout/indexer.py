@@ -10,7 +10,6 @@ import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
-from functools import cached_property
 from itertools import chain
 from pathlib import Path
 from typing import Callable, Iterator
@@ -18,7 +17,7 @@ from typing import Callable, Iterator
 import requests
 
 from . import code as code_files
-from . import crawler, extractors, hangul, image_sizing, media, ocr, original, parts, prompts, reading, retries, rules, scope, search_text
+from . import crawler, extractors, hangul, image_sizing, media, ocr, original, parts, places, prompts, reading, retries, rules, scope, search_text
 from .engine import BadAnswer, Embedder, InputRejected, control
 from .original import Original
 from .retries import DOUBT_REST, ENGINE_DOUBT, ENGINE_SILENT, ENGINE_STOPPED, EngineUnstable  # noqa: F401 (시험이 여기서 가져간다)
@@ -155,13 +154,13 @@ def check_versions(store: IndexStore, components: dict[str, tuple[str, str]] | N
     if fmt == INDEX_FORMAT:
         engine = store.meta("engine")
         if engine != ENGINE:
-            raise IncompatibleIndex(_refusal(store, f"engine {engine!r}"))
+            raise IncompatibleIndex(_refusal(store, f"engine {_shown(engine)}"))
         stored = json.loads(store.meta("components") or "{}")
     elif fmt is None and legacy in LEGACY_COMPONENTS and components is COMPONENTS:
         stored = LEGACY_COMPONENTS[legacy]
         result.migrated_from = "stage2-3" if legacy == LEGACY_STAGE2_3 else "stage4"
     else:
-        raise IncompatibleIndex(_refusal(store, f"format {fmt!r}, vectors {legacy!r}"))
+        raise IncompatibleIndex(_refusal(store, f"format {_shown(fmt)}, vectors {_shown(legacy)}"))
     result.changed_components = [name for name, version in current_components(components).items()
                                  if stored.get(name) != version]
     try:
@@ -187,10 +186,15 @@ def version_problem(store: IndexStore, components: dict[str, tuple[str, str]] | 
         return "no version record, but vectors are present" if vectors else None
     if fmt == INDEX_FORMAT:
         engine = store.meta("engine")
-        return None if engine == ENGINE else f"engine {engine!r}"
+        return None if engine == ENGINE else f"engine {_shown(engine)}"
     if fmt is None and legacy in LEGACY_COMPONENTS and components is COMPONENTS:
         return None
-    return f"format {fmt!r}, vectors {legacy!r}"
+    return f"format {_shown(fmt)}, vectors {_shown(legacy)}"
+
+
+def _shown(version: str | None) -> str:
+    """기록에 적을 버전. 색인에서 읽은 글이라 버전처럼 생긴 것만 적는다."""
+    return repr(version) if version is None or re.fullmatch(r"[\w.@+/;' -]{1,120}", version) else "unknown"
 
 
 def _write_versions(store: IndexStore, commit: bool = True, components: dict | None = None) -> None:
@@ -234,31 +238,7 @@ def unread_without_tool(db: sqlite3.Connection) -> list[tuple[int, str]]:
                          AND detail LIKE '%' || ?""", (parts.NEEDED,)).fetchall()
 
 
-@dataclass
-class Chosen:
-    """사용자가 AI에 읽기를 허락한 범위: 고른 폴더(제외 폴더를 뺀)와 '내용 분석'으로 하나씩 고른 파일."""
-    folders: list = field(default_factory=list)
-    exclusions: list = field(default_factory=list)
-    files: list = field(default_factory=list)
-
-    @cached_property
-    def _picked(self) -> set[str]:
-        return {os.path.normcase(os.path.abspath(f)) for f in self.files}
-
-    @cached_property
-    def _bounds(self) -> tuple:
-        def keys(folders) -> tuple[set[str], tuple[str, ...]]:
-            whole = {os.path.normcase(os.path.abspath(folder)).rstrip("\\/") for folder in folders}
-            return whole, tuple(key + os.sep for key in whole)
-
-        return keys(Path(folder).resolve() for folder in self.folders), keys(self.exclusions)     # 색인에 든 경로는 고른 폴더를 resolve한 것이다
-
-    def allows(self, path: str) -> bool:
-        """`path`: 색인에 든 절대 경로. scope.allows와 같은 판정인데, 남은 파일을 셀 때 수십만 번 부르므로 폴더는 한 번만 정리해 둔다."""
-        if os.path.normcase(path) in self._picked:
-            return True
-        path, ((folders, inside), (excluded, outside)) = os.path.normcase(os.path.abspath(path)), self._bounds
-        return (path in folders or path.startswith(inside)) and not (path in excluded or path.startswith(outside))
+Chosen = places.Range       # 사용자가 AI에 읽기를 허락한 범위: 고른 폴더(제외 폴더를 뺀)와 '내용 분석'으로 하나씩 고른 파일
 
 
 class Indexer:
@@ -313,14 +293,30 @@ class Indexer:
         """`on_plan(파일 수, 추정 초)`은 읽기 전에 한 번 불린다. `progress(처리한 수, 전체 수, 경로, 결과)`는 파일(긴 파일은 단계)마다 불린다. `should_stop()`이 참이면 다음
         파일 앞에서 멈춘다: 파일마다 커밋하므로 이미 읽은 것은 남고, 남은 파일은 pending으로 다음 sync에서 이어진다."""
         started = time.perf_counter()
-        exclusions = exclusions or []
-        self._given = Chosen(list(roots), exclusions)
-        found = crawler.crawl(roots, exclusions=exclusions, code=self.code, chosen=self._scope().folders)
-        known: dict[str, tuple[int, int, float, int]] = {}
+        exclusions = self._limits(roots, exclusions)
         for root in roots:
-            for path, row in self.store.files_under(str(Path(root).resolve())).items():
-                known[os.path.normcase(path)] = row
+            if self._given.lost(root):
+                raise ValueError(f"not a folder: {root}")      # 네트워크 드라이브의 주소가 지금 풀리지 않는다
+        found = crawler.crawl(roots, exclusions=exclusions, code=self.code, chosen=self._scope().folders)
+        reached = {places.key(root): str(Path(root).resolve()) for root in roots}
+        self._remember(reached)
+        known: dict[str, tuple] = {}
+        for place in reached.values():
+            for path, row in self.store.files_under(place).items():
+                known[os.path.normcase(path)] = (*row, path)
         return self._apply(found, known, exclusions, started, finish_long, progress, should_stop, checkpoint, on_plan)
+
+    def _limits(self, roots: list[str | Path], exclusions: list[str | Path] | None) -> list[str]:
+        """이번에 맞출 범위를 정하고, 제외한 폴더를 색인에 적힌 꼴로 준다(places.py)."""
+        self._given = Chosen(list(roots), exclusions or [], known=places.load(self.store.db))
+        return self._given.excluded_surely
+
+    def _remember(self, reached: dict[str, str]) -> None:
+        """고른 폴더가 어디를 가리키는지 적어 둔다: 네트워크 드라이브가 끊기면 알 수 없다. 읽을 때의 꼴 그대로 적는다."""
+        known = places.load(self.store.db)
+        if places.remember(self.store.db, {**self._scope().memory(), **{
+                folder: places.added(known.get(folder, []), place) for folder, place in reached.items()}}):
+            self.store.commit()
 
     def sync_files(self, paths: list[str | Path],
                    progress: Callable[[int, int, str, str], None] | None = None,
@@ -332,11 +328,11 @@ class Indexer:
         started = time.perf_counter()
         self._given = Chosen(files=list(paths))
         found = crawler.crawl_files(paths)
-        known: dict[str, tuple[int, int, float, int]] = {}
+        known: dict[str, tuple] = {}
         for path in paths:
             exact = self.store.file_at(os.path.abspath(path))
             if exact:
-                known[os.path.normcase(exact[0])] = exact[1]
+                known[os.path.normcase(exact[0])] = (*exact[1], os.path.abspath(path))       # 설정에 적힌 표기라 디스크의 것과 다를 수 있다: 고치지 않는다
         return self._apply(found, known, [], started, True, progress, should_stop, checkpoint, on_plan)
 
     def sync_paths(self, roots: list[str | Path], targets: list[str | Path],
@@ -347,19 +343,19 @@ class Indexer:
         """감시가 알려 준 경로(파일·폴더)만 sync와 같은 규칙으로 맞춘다(6단계). 새 파일·바뀐 파일은 다시 읽고, 없어진
         경로의 색인만 지운다. 열 수 없는 경로·고른 폴더는 지우지 않는다(crawler.crawl_targets)."""
         started = time.perf_counter()
-        exclusions = exclusions or []
-        self._given = Chosen(list(roots), exclusions)
+        exclusions = self._limits(roots, exclusions)
+        roots = [root for root in roots if not self._given.lost(root)]
         found, covered = crawler.crawl_targets(roots, targets, exclusions=exclusions, code=self.code)
-        known: dict[str, tuple[int, int, float, int]] = {}
+        known: dict[str, tuple] = {}
         for path in covered:
             for under, row in self.store.files_under(path).items():
-                known[os.path.normcase(under)] = row
+                known[os.path.normcase(under)] = (*row, under)
             exact = self.store.file_at(path)
             if exact:
-                known[os.path.normcase(exact[0])] = exact[1]
+                known[os.path.normcase(exact[0])] = (*exact[1], exact[0])
         return self._apply(found, known, exclusions, started, True, progress, should_stop, checkpoint)
 
-    def _apply(self, found: crawler.CrawlResult, known: dict[str, tuple[int, int, float, int]],
+    def _apply(self, found: crawler.CrawlResult, known: dict[str, tuple],
                exclusions: list[str | Path], started: float, finish_long: bool,
                progress: Callable[[int, int, str, str], None] | None,
                should_stop: Callable[[], bool] | None,
@@ -374,6 +370,8 @@ class Indexer:
             old = known.get(os.path.normcase(f.path))
             if old and old[1] == f.size and old[2] == f.mtime and old[3] == signed64(f.file_id):
                 report.unchanged += 1
+                if old[4] != f.path:            # 파일이나 폴더 이름의 대소문자만 바뀌었다: 다시 읽지 않고 적힌 경로만 고친다
+                    self.store.respell(old[0], f.path)
                 continue
             self.store.upsert_file(f.path, f.kind, f.size, f.mtime, f.file_id, f.device)
             if old:
@@ -390,7 +388,7 @@ class Indexer:
                     self.store.remove_file(file_id)
                     report.removed += 1
                 continue
-            if path not in seen and path not in unreadable and not path.startswith(under):
+            if path not in seen and path not in unreadable and not path.startswith(under) and not self._other_disk(path, file_id):
                 self.store.remove_file(file_id)
                 report.removed += 1
         self.store.commit()
@@ -416,6 +414,20 @@ class Indexer:
         self._check_photo_dates(seen, checkpoint)
         report.seconds = time.perf_counter() - started
         return report
+
+    def _other_disk(self, path: str, file_id: int) -> bool:
+        """같은 드라이브 문자에 지금 다른 디스크가 꽂혀 있는가. 그러면 그 파일이 지워진 것이 아니다: 읽은 내용을 그대로 둔다."""
+        if path[1:2] != ":":
+            return False
+        device = self.store.db.execute("SELECT device FROM files WHERE id = ?", (file_id,)).fetchone()[0]
+        folder = os.path.dirname(path)
+        while True:
+            try:
+                return signed64(os.stat(folder).st_dev) != device
+            except OSError:
+                if folder == os.path.dirname(folder):
+                    return True             # 드라이브가 통째로 없다
+                folder = os.path.dirname(folder)
 
     def _check_photo_dates(self, seen: set[str], checkpoint: Callable[[], None] | None) -> None:
         """전에는 촬영한 때를 모르면 고친 때를 "taken"에 적었다. 둘을 색인만으로는 가릴 수 없어, 그런 사진은 파일의 머리만 다시 읽고 촬영한 때를
