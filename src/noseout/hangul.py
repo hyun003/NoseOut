@@ -35,8 +35,11 @@ NOTICE = "본 제품은 한글과컴퓨터의 ᄒᆞᆫ글 문서 파일(.hwp) �
 MAX_BODY_BYTES = MAX_DOCX_XML_BYTES     # 압축을 푼 본문(HWP의 레코드, HWPX의 XML)
 MAX_CHARS = MAX_TABLE_CHARS             # 꺼내는 글
 # 읽는 일의 양(Budget). 레코드, 컨트롤 글자, XML 태그 하나가 1이고, 글은 64자, 읽은 섹터는 4개가 1이다. 그래서 어느 쪽으로 다 쓰든 걸리는
-# 시간이 비슷하다. 글 백만 자에 백만쯤 쓰고, 한도까지 채운 보통 모양의 문서(글 2천 7백만 자, 칸 90만 개)가 430만과 580만을 쓴다
+# 시간과 쥐는 메모리가 비슷하다. 글 백만 자에 백만쯤 쓰고, 한도까지 채운 보통 모양의 문서(글 2천 7백만 자, 칸 90만 개)가 430만과 580만을 쓴다
 MAX_WORK = 6_000_000
+FAR = 20                                # 떨어진 섹터로 옮겨 가는 일은 섹터 이만큼과 같다: 파일의 버퍼(128KB)를 새로 채운다
+ERASED = 4                              # 변경 추적에서 지운 자리 하나를 들고 있는 일
+MAX_FORM = 1 << 20                      # 단추나 입력 칸 하나의 속성
 SECTION = 50                            # 구역 하나를 여는 일. 빈 구역만 수만 개여도 센다
 MAX_DEPTH = 32                          # 표와 글상자가 겹친 깊이
 MAX_XML_DEPTH = 1000
@@ -447,8 +450,8 @@ class _Storage:
         directory, _, self.cutoff, mini_fat, _, more = struct.unpack_from("<6I", head, 48)
         per = self.sector // 4
         tables = list(struct.unpack_from("<109I", head, 76))
-        for _ in range(self.sectors // per + 1):                # 큰 파일은 FAT의 자리가 섹터로 이어진다
-            if more >= self.sectors or len(part := self._words(more)) < per:
+        while more < self.sectors and len(tables) <= self.sectors // per:      # 큰 파일은 FAT의 자리가 섹터로 이어진다
+            if len(part := self._words(more)) < per:
                 break
             tables += part[:-1]
             more = part[-1]
@@ -457,7 +460,8 @@ class _Storage:
             if number >= self.sectors:
                 break
             self.fat += self._words(number)
-        listing = self._join(self._chain(directory, self.fat), 1 << 24)
+        listing = self._join(directory, 1 << 24)
+        self.budget.spend(len(listing) >> 7)
         self.entries = []
         for at in range(0, len(listing) - 127, 128):
             used, kind, _, left, right, child = struct.unpack_from("<HBB3I", listing, at + 64)
@@ -466,7 +470,7 @@ class _Storage:
             self.entries.append((name, kind, left, right, child, start, size))
         if not self.entries:
             raise ExtractError(UNKNOWN)
-        mini = self._join(self._chain(mini_fat, self.fat), min(self.length, MAX_BODY_BYTES))
+        mini = self._join(mini_fat, min(self.length, MAX_BODY_BYTES))
         self.mini_fat = array("I", mini[:min(len(mini), self.length // 64 * 4) // 4 * 4])
         self.mini: bytes | None = None
         self.root = self._under(0)
@@ -480,25 +484,34 @@ class _Storage:
         self.file.seek((number + 1) * self.sector)
         return self.file.read(self.sector)
 
-    def _chain(self, number: int, table: array) -> list[int]:
-        out = []
-        while number < len(table) and len(out) <= self.length // 64:
-            out.append(number)
+    def _chain(self, number: int, table: array, most: int) -> array:
+        """`number`에서 이어지는 섹터의 번호, 앞의 `most`개. 사슬이 제대로 끝나는지는 끝까지 따라가 본다."""
+        out, first, count = array("I"), number, 0
+        while number < len(table) and count <= self.length // 64:
+            if count < most:
+                out.append(number)
+            count += 1
             number = table[number]
-            if number == out[0]:
+            if number == first:
                 break
-            if not len(out) & 0xFFF:
-                self.budget.spend(0xFFF >> 2)
-        if number != 0xFFFFFFFE and out:
+            if not count & 0xFFF:
+                self.budget.spend(0x1000 >> 2)
+        self.budget.spend((count & 0xFFF) >> 2)
+        if number != 0xFFFFFFFE and count:
             self.damaged = True
         return out
 
-    def _join(self, chain: list[int], most: int) -> bytes:
-        out = []
-        for number in chain[:most // self.sector + 1]:
-            if not len(out) & 0xFF:
-                self.budget.spend(0xFF >> 2)
+    def _join(self, number: int, most: int) -> bytes:
+        """`number`에서 이어지는 섹터의 내용, `most`바이트가 넘을 때까지."""
+        out, last, work = [], -1, 0
+        for number in self._chain(number, self.fat, most // self.sector + 1):
+            work += 1 if number == last + 1 else FAR
+            last = number
+            if work >= 0x400:
+                self.budget.spend(work >> 2)
+                work = 0
             out.append(self._read(number))
+        self.budget.spend(work >> 2)
         return b"".join(out)
 
     def _under(self, number: int) -> dict[str, int]:
@@ -522,11 +535,11 @@ class _Storage:
         *_, start, size = self.entries[at]
         size = min(size, most, self.length)
         if self.entries[at][6] >= self.cutoff:
-            data = self._join(self._chain(start, self.fat), size)
+            data = self._join(start, size)
         else:
             if self.mini is None:
-                self.mini = self._join(self._chain(self.entries[0][5], self.fat), min(self.length, MAX_BODY_BYTES))
-            data = b"".join(self.mini[i * 64:i * 64 + 64] for i in self._chain(start, self.mini_fat)[:size // 64 + 1])
+                self.mini = self._join(self.entries[0][5], min(self.length, MAX_BODY_BYTES))
+            data = b"".join(self.mini[i * 64:i * 64 + 64] for i in self._chain(start, self.mini_fat, size // 64 + 1))
         self.damaged = self.damaged or len(data) < size
         return data[:size]
 
@@ -699,20 +712,27 @@ class _HwpSection:
 
     def _advance(self, para: _Level, to_end: bool = False) -> bool:
         """문단의 글을 다음 컨트롤 자리까지 쓴다. 그 컨트롤이 지운 곳에 있으면 True."""
-        units, at = para.units, para.at
-        for match in _CONTROL.finditer(units, at):
-            self.spend()
-            self._write(units, at, match.start())
-            at = match.end()
-            sign = units[match.start()]
-            if sign in _SPACES:
-                self.page.write(_SPACES[sign])
-            elif sign == "\x04":                         # 필드의 끝
-                self.page.end_field()
-            elif sign in _EXTENDED and not to_end:
-                para.at = at
-                before = bisect_right(para.gone, (match.start(), 1 << 32)) - 1
-                return before >= 0 and match.start() < para.gone[before][1]
+        units, at, seen = para.units, para.at, para.at          # 여기까지 썼다, 여기까지 훑었다
+        while seen < len(units):
+            stop = min(seen + BLOCK, len(units))
+            for match in _CONTROL.finditer(units, seen, stop):
+                if match.end() == stop < len(units):            # 가운데에서 나뉜 컨트롤일 수 있다: 거기서부터 다시 훑는다
+                    stop = match.start()
+                    break
+                self.spend()
+                self._write(units, at, match.start())
+                at = match.end()
+                sign = units[match.start()]
+                if sign in _SPACES:
+                    self.page.write(_SPACES[sign])
+                elif sign == "\x04":                         # 필드의 끝
+                    self.page.end_field()
+                elif sign in _EXTENDED and not to_end:
+                    para.at = at
+                    before = bisect_right(para.gone, (match.start(), 1 << 32)) - 1
+                    return before >= 0 and match.start() < para.gone[before][1]
+            self.spend(stop - seen >> 9)
+            seen = stop
         self._write(units, at, len(units))
         para.at = len(units)
         return False
@@ -734,6 +754,21 @@ class _HwpSection:
             self.page.write(_text(units[at:cut]))
             at = cut
         self.page.write(_text(units[at:end]))
+
+    def _spans(self, data: bytes) -> list[tuple[int, int]]:
+        """변경 추적에서 지운 자리. 바로 앞의 것과 겹치거나 이어지면 합친다: 같은 자리를 되풀이해 적어도 그만큼 들고 있지 않는다."""
+        spans: list[tuple[int, int]] = []
+        for at in range(0, len(data) // 12 * 12, 12 << 12):
+            part, before = data[at:at + (12 << 12)], len(spans)
+            self.spend(len(part) // 12)
+            for start, end, what in struct.iter_unpack("<3I", part[:len(part) // 12 * 12]):
+                if what >> 24 == DELETED and start < end:
+                    if spans and spans[-1][0] <= start <= spans[-1][1]:
+                        spans[-1] = (spans[-1][0], max(spans[-1][1], end))
+                    else:
+                        spans.append((start, end))
+            self.spend((len(spans) - before) * ERASED)
+        return spans
 
     def _erase(self, para: _Level, spans: list[tuple[int, int]]) -> None:
         """지운 자리의 글자를 아무것도 아닌 글자(0)로 바꾼다. 컨트롤은 딸린 CTRL_HEADER와 짝이 맞게 남긴다."""
@@ -764,12 +799,8 @@ class _HwpSection:
             if top and top.kind == PARA and not top.units:
                 top.units = self._units(data)
         elif tag == RANGE:
-            if self.tracked and top and top.kind == PARA:
-                self.spend(len(data) // 12)
-                spans = [(start, end) for start, end, what in struct.iter_unpack("<3I", data[:len(data) // 12 * 12])
-                         if what >> 24 == DELETED and start < end]
-                if spans and not top.gone:
-                    self._erase(top, spans)
+            if self.tracked and top and top.kind == PARA and not top.gone and (spans := self._spans(data)):
+                self._erase(top, spans)
         elif tag == CTRL:
             gone = self._advance(top) if top and top.kind == PARA else False
             self._control(level, data[3::-1], data, gone)
@@ -785,7 +816,8 @@ class _HwpSection:
         elif tag == TEXT_ART:
             page.write(_counted(data, 32))
         elif tag == FORM:
-            page.write(_strings(data.decode("utf-16-le", "replace"), "Caption|Text"))      # 단추, 확인란, 입력 칸에 보이는 글
+            page.cut = page.cut or len(data) > MAX_FORM
+            page.write(_strings(data[:MAX_FORM].decode("utf-16-le", "replace"), "Caption|Text"))      # 단추, 확인란, 입력 칸에 보이는 글
 
     def _control(self, level: int, name: bytes, data: bytes, gone: bool) -> None:
         entry = _Level(level, CTRL, name)
