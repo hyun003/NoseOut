@@ -11,6 +11,10 @@
 #ifndef AppName
   #define AppName "NoseOut"
 #endif
+; 예전 이름의 설정 폴더(src/noseout/paths.py의 LEGACY_DIR)
+#ifndef OldName
+  #define OldName "DigUpWin"
+#endif
 #ifndef AppExe
   #define AppExe "NoseOut.exe"
 #endif
@@ -113,8 +117,9 @@ FinishedLabel=시작 메뉴에서 [name]을 열 수 있습니다.%n제거는 Win
 ClickFinish=
 ConfirmUninstall=%1을 제거할까요?%n%n검색하던 내 파일은 그대로 남습니다.
 UninstallStatusLabel=%1을 제거하고 있습니다.
-UninstalledAll=%1을 제거했습니다.%n%n설치 폴더에 직접 넣거나 바꾼 파일이 있으면 그대로 두었습니다.
-UninstalledMost=%1을 제거했습니다.%n%n설치 폴더에 파일이 남아 있으면 직접 넣거나 바꿨거나 다른 프로그램이 쓰고 있는 파일입니다.
+; 남은 파일이 있으면 [Code]의 TellLeft가 그때만 알린다.
+UninstalledAll=%1을 제거했습니다.
+UninstalledMost=%1을 제거했습니다.%n%n다른 프로그램이 쓰고 있어 지우지 못한 것이 있습니다.
 StatusUninstalling=%1을 제거하는 중...
 
 [Dirs]
@@ -1998,6 +2003,8 @@ begin
   UpdateNote.Height := ScaleY(64);
   if Updating then begin
     HasList(CleanFolder(WizardForm.PrevAppDir), OldVersion);
+    UpdateName := '업데이트';
+    UpdateButton := '업데이트(&U)';
     UpdateTitle := '{#AppVersion} 버전을 설치합니다.';
     if StrToVersion(OldVersion, Old) and StrToVersion('{#AppVersion}', New) then begin
       Order := ComparePackedVersion(Old, New);
@@ -2087,7 +2094,7 @@ begin
 end;
 
 const
-  CloseReason = '설치하려면 {#AppName}을 닫아야 합니다. 설정과 색인은 그대로 남습니다.';
+  CloseReason = '설치하려면 {#AppName}을 닫아야 합니다. 설정과 색인(미리 읽어 둔 검색 자료)은 그대로 남습니다.';
 
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
