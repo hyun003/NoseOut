@@ -104,6 +104,24 @@ def test_long_names_in_the_search_window_stay_inside(narrow, scale):
         assert line.width() <= window.width() and line.height() >= 3 * QFontMetrics(look.font(look.SMALL)).height()
 
 
+@pytest.mark.parametrize("scale", [1.0, 2.25])
+def test_every_word_in_the_search_window_follows_the_text_size(narrow, monkeypatch, scale):
+    """빈자리의 예시와 단추도 본문 크기다: 글자를 키워도 혼자 작게 남는 것이 없다."""
+    one = narrow("general", scale)
+    monkeypatch.setattr(look, "read_text_scale", lambda: scale)          # 창이 앞에 나올 때 다시 읽는다
+    one.preferences.close()
+    window = one.window
+    window.show()
+    window.offer_examples(["이번 달 문서"])
+    settle()
+    window.empty.say("찾을 폴더를 아직 고르지 않았습니다.", "folders", ["이번 달 문서"])
+    settle()
+    font = look.font()
+    font.setPixelSize(round(look.TEXT * scale))
+    for widget in (window.empty.button, *window.empty.links, window.empty.text):
+        assert widget.isVisible() and abs(widget.fontMetrics().height() - QFontMetrics(font).height()) <= 1, widget
+
+
 def test_words_break_inside_a_long_word_only_when_they_must(qt):  # noqa: F811
     """짧은 글은 낱말 사이에서만 접는다."""
     short = controls.words("폴더를 뺐습니다. 되돌릴 수 있습니다.")

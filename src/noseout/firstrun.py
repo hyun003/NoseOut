@@ -201,7 +201,7 @@ class FolderRow(QWidget):
             else:
                 text = "다 세지 못했습니다" if found.closed else "지금 읽을 파일이 없습니다" if found.waiting else "읽을 파일이 없습니다"
             text += f"\n온라인에만 있는 {found.online:,}개는 빼고" if found.online else ""
-            text += f"\n{start.media_words(found.waiting)}는 부품을 받으면" if found.waiting else ""
+            text += f"\n{start.media_words(found.waiting)}는 부품이 있어야 읽습니다" if found.waiting else ""
             text += f"\n확인하지 못한 {found.closed:,}개는 빼고" if found.closed else ""
         self.told.setText(text)
         self.box.setAccessibleDescription(text.replace("\n", ", "))

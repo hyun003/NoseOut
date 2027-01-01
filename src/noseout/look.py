@@ -190,6 +190,7 @@ def sheet(look: Look) -> str:
 #page QPlainTextEdit, #page QTextEdit {{ border: 0; selection-background-color: {look.chosen};
     selection-color: {look.chosen_ink}; }}
 #page QPlainTextEdit#path {{ border-top: 1px solid {look.line}; color: {look.sub}; padding: 9px {PAD}px; }}
+#page QPushButton#plain, #page QPushButton#link {{ font-size: {px(TEXT)}px; }}
 #page QPushButton#plain {{ border: 1px solid {look.edge}; background: {look.ground}; padding: 6px 12px; }}
 #page QPushButton#plain:hover, #page QPushButton#plain:focus {{ background: {look.chosen}; color: {look.chosen_ink}; }}
 #page QPushButton#link {{ border: 1px solid transparent; background: transparent; padding: 3px 4px; text-align: left; text-decoration: underline; }}

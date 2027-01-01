@@ -7,11 +7,13 @@
 
 from __future__ import annotations
 
+import time
 from typing import Callable
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 SHOWN = 3
+REST = 10         # 모두 확인하는 데 걸린 시간의 이만큼은 쉬었다 다시 확인한다: 목록이 아주 커도 읽는 동안 찾는 스레드를 붙들지 않는다
 
 
 class Examples(QObject):
@@ -27,6 +29,12 @@ class Examples(QObject):
         self._known: dict[str, bool] = {}
         self._asked = ""             # 답을 기다리는 예시
         self._number = 0
+        self._spent = 0.0            # 이번에 확인하느라 걸린 시간 (초)
+        self._since = 0.0
+        self._rest_until = 0.0
+        self._later = QTimer(self)
+        self._later.setSingleShot(True)
+        self._later.timeout.connect(self.forget)
 
     def want(self, wanted: list[str], afresh: bool = False) -> None:
         """권할 것의 차례. 파일을 새로 센 뒤에 부르므로 모두 다시 확인한다. `afresh`: 보이던 것도 새 차례대로 다시 고른다(파일을 읽기 시작해 권할
@@ -39,6 +47,14 @@ class Examples(QObject):
     def forget(self, hide: bool = False, only_shown: bool = False) -> None:
         """찾을 것이 바뀌었다: 다시 확인한다. `hide`: 범위가 바뀌어 보이던 것도 믿을 수 없다. `only_shown`: 읽은 파일이 늘었을 뿐이다. 보이는 것만 다시
         보고, 결과가 없던 것은 다음에 셀 때 본다(읽는 내내 모두를 다시 찾지 않는다)."""
+        rest = self._rest_until - time.monotonic()
+        if rest > 0.05 and not hide:
+            if not self._later.isActive():
+                self._later.start(int(rest * 1000) + 1)
+            self.go_on()
+            return
+        self._later.stop()
+        self._spent = 0.0
         self._known = {text: found for text, found in self._known.items() if only_shown and not found}
         self.hold()
         if hide:
@@ -62,11 +78,14 @@ class Examples(QObject):
         for text in self._order():
             if text not in self._known:
                 self._asked = text
+                self._since = time.monotonic()
                 self._number += 1
                 self.ask.emit(self._number, text)
                 return
             if sum(self._known.get(text, False) for text in self.wanted) >= SHOWN:
                 break
+        if self._spent:
+            self._rest_until, self._spent = time.monotonic() + REST * self._spent, 0.0
         self._show(self._good()[:SHOWN])
 
     def answer(self, number: int, found: bool) -> None:
@@ -74,6 +93,7 @@ class Examples(QObject):
         if number != self._number or not self._asked:
             return
         self._known[self._asked] = found
+        self._spent += time.monotonic() - self._since
         text, self._asked = self._asked, ""
         if not found and text in self.shown:
             self._show([one for one in self.shown if one != text])

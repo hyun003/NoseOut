@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from functools import cache
 from pathlib import Path
 
@@ -46,6 +47,16 @@ LAUNCH_WAIT = (2.0, 10.0)   # 첫 번째, 두 번째 실패 뒤에 쉬는 초
 
 class EngineGaveUp(RuntimeError):
     """검색 엔진을 MAX_LAUNCHES번 띄워도 검색 한 번을 끝내지 못했다."""
+
+
+@contextmanager
+def giving_way(db: sqlite3.Connection, over: Callable[[], bool]) -> Iterator[None]:
+    """이 안에서 하는 조회는 `over`가 참이 되면 도중에도 그만둔다(sqlite3.OperationalError). 큰 목록에서 조회 하나가 오래 걸려도 기다리는 것이 없다."""
+    db.set_progress_handler(over, 20_000)
+    try:
+        yield
+    finally:
+        db.set_progress_handler(None, 0)
 
 
 def friendly(error: BaseException) -> str:
@@ -407,9 +418,11 @@ class SearchService(QObject):
         found: list | None = []
         if self.embedder is not None and not self._engine_down and self.searcher is not None:
             try:
-                found = self._hits(text, kinds, reading, embed, limit=1)
+                with giving_way(self.store.db, lambda: number != self.probing):
+                    found = self._hits(text, kinds, reading, embed, limit=1)
             except Exception:  # noqa: BLE001 - 예시를 보이지 않을 뿐이다
-                log.warning("an example could not be checked", exc_info=True)
+                if number == self.probing:
+                    log.warning("an example could not be checked", exc_info=True)
         if found is not None and number == self.probing:
             self.probed.emit(number, bool(found))
 
@@ -418,6 +431,11 @@ class SearchService(QObject):
         try:
             allowed = narrowing.files(self.store, reading, self.allowed_files, self.db.with_name("names.sqlite"))
             hits = self.searcher.search(reading.rest, vector, kinds=kinds, limit=limit, allowed_files=allowed)
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT:      # 확인을 그만두었다 (probe)
+                raise
+            log.exception("narrowed search failed")
+            return []
         except Exception:  # noqa: BLE001
             log.exception("narrowed search failed")
             return []
@@ -929,10 +947,16 @@ class NameSearchService(QObject):
     @Slot(int, str, object, object)
     def probe(self, number: int, text: str, kinds: set[str] | None = None, reading: when_what.Reading | None = None) -> None:
         """예시를 눌렀을 때 결과가 나오는지 search와 같은 길로 본다 (SearchService.probe)."""
+        if number != self.probing:
+            return
+        db = self.index.db if self.index is not None else None
+        with giving_way(db, lambda: number != self.probing) if db is not None else nullcontext():
+            found = bool(self._hits(text, kinds, reading, lambda: number != self.probing))
         if number == self.probing:
-            self.probed.emit(number, bool(self._hits(text, kinds, reading)))
+            self.probed.emit(number, found)
 
-    def _hits(self, text: str, kinds: set[str] | None, reading: when_what.Reading | None) -> list:
+    def _hits(self, text: str, kinds: set[str] | None, reading: when_what.Reading | None, over=None) -> list:
+        """`over`: 참이 되면 찾는 도중에도 그만둔다 (예시를 확인할 때)."""
         if code_files.query_text(text) is not None or not self.roots:
             return []                    # 코드 검색은 코드 색인만 본다
         try:
@@ -940,6 +964,8 @@ class NameSearchService(QObject):
                 self.index = names.NameIndex(self.db, readonly=True)
             hits = self.index.search(text, kinds=kinds, roots=self.roots, exclusions=self.exclusions)
         except Exception:  # noqa: BLE001
+            if over is not None and over():
+                return []
             # 이름 목록을 읽지 못해도 AI 검색은 계속된다. 다음 검색에서 다시 연다.
             log.exception("name search failed")
             self.shutdown()
@@ -948,7 +974,8 @@ class NameSearchService(QObject):
             try:
                 hits += narrowing.find_names(self.index, reading, kinds, self.roots, self.exclusions, self.db.with_name("index.sqlite"))
             except Exception:  # noqa: BLE001
-                log.exception("narrowed name search failed")
+                if over is None or not over():
+                    log.exception("narrowed name search failed")
         return hits
 
     @Slot(list, list)

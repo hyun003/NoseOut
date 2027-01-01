@@ -8,6 +8,7 @@ import pytest
 pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
 from noseout import pace, parts, start, when_what  # noqa: E402
 from noseout.examples import Examples  # noqa: E402
+from parts_shop import qt  # noqa: E402,F401
 
 
 class Clock:
@@ -148,6 +149,25 @@ def test_only_checked_examples_are_shown():
     assert one.shown == []
     work()
     assert one.shown == ["나", "마", "바"]
+
+
+def test_slow_checks_are_not_repeated_right_away(qt, monkeypatch):  # noqa: F811
+    """확인하는 데 1초 걸리는 목록이면 10초는 쉬었다 다시 본다. 범위가 바뀌면 쉬지 않는다."""
+    now = [100.0]
+    monkeypatch.setattr("noseout.examples.time.monotonic", lambda: now[0])
+    one, asked, shown, free, work = checked(lambda text: now.__setitem__(0, now[0] + 1) or True)
+    one.want(["가"])
+    work()
+    assert one.shown == ["가"]
+    now[0] += 5
+    one.forget(only_shown=True)
+    assert not asked and one.shown == ["가"] and one._later.isActive()
+    now[0] += 6
+    one.forget(only_shown=True)
+    assert len(asked) == 1
+    work()
+    one.forget(hide=True)
+    assert len(asked) == 1 and one.shown == []
 
 
 def test_a_late_answer_is_thrown_away():

@@ -138,7 +138,7 @@ def test_videos_that_wait_for_a_part_are_told_apart(home):
     one = row(setup, "사진")
     one.box.setChecked(True)
     assert wait_for(lambda: one.count is not None and one.count.done)
-    assert one.told.text() == "지금 읽을 파일이 없습니다\n영상 1개, 녹음 2개는 부품을 받으면"
+    assert one.told.text() == "지금 읽을 파일이 없습니다\n영상 1개, 녹음 2개는 부품이 있어야 읽습니다"
     assert setup.total.text() == "지금 읽을 파일이 없습니다.\n영상 1개, 녹음 2개는 부품을 받으면 읽습니다."
     fill(home.places["문서"], 2)
     row(setup, "문서").box.setChecked(True)
@@ -523,6 +523,27 @@ def test_checking_examples_gives_way_to_a_search(searching):
     assert len(order) == 2 and "산행" in order[1]                 # 바로 다음이 사람의 검색이다
     one.window.box.clear()
     assert wait_for(lambda: "회의에서 정한 일정" in offered(one))      # 그만둔 확인을 이어서 한다
+
+
+def test_a_long_check_is_cut_short_by_a_search(searching, monkeypatch):
+    """목록이 아주 커서 확인 하나가 오래 걸려도, 쓰기 시작하면 조회 도중에 그만둔다."""
+    fill(searching.places["문서"], 30)
+    one = begin(searching)
+    assert wait_for(lambda: offered(one))
+    searcher, real, going = one.search.searcher, one.search.searcher.search, threading.Event()
+    endless = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 4000000000) SELECT count(*) FROM n"
+
+    def search(text, *args, **options):
+        if options.get("limit") == 1:
+            going.set()
+            searcher.store.db.execute(endless).fetchone()
+        return real(text, *args, **options)
+    monkeypatch.setattr(searcher, "search", search)
+    one.examples._rest_until = 0
+    one.examples.forget()
+    assert wait_for(going.is_set)
+    one.window.box.setText("회의")
+    assert wait_for(lambda: one.window.content_state == "done" and one.window.hits, 5)
 
 
 def test_examples_are_checked_again_without_asking_the_engine(searching):
