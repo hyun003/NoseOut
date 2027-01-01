@@ -95,6 +95,18 @@ def test_removing_settings_knows_the_working_folders():
             assert fits(name, shape) == bool(re.fullmatch(workdir.FILES[kind], name)), (kind, name)
 
 
+def test_every_place_that_deletes_is_in_the_document():
+    """지우는 함수를 부르는 줄에는 모두 '표: 이름'이 있고, 그 이름들이 docs/installer.md의 지우는 자리 표와 같다."""
+    tools, rest = re.search(r"-- 파일 지우기\n.+?(?=// -{60,} )", SCRIPT, re.S)[0], SCRIPT
+    calls = r"\b(DelTree|DeleteFile|RemoveDir|RegDeleteValue|DeleteOne|DeleteOnly|DeleteTree|DeleteIntact|DeleteFiles)\("
+    sites = [line for line in rest.replace(tools, "").splitlines() if re.search(calls, line)]
+    assert len(sites) > 15 and [line for line in sites if "// 표: " not in line] == []
+    assert tools.count("RemoveDir(") == 1 and "[InstallDelete]" not in SCRIPT and "[UninstallDelete]" not in SCRIPT
+    table = (ROOT / "docs" / "installer.md").read_text(encoding="utf-8").split("| 지우는 것 |")[1].split("\n\n")[0]
+    rows = {line.split("|")[1].split("(")[0].strip() for line in table.splitlines()[2:]}
+    assert set(re.findall(r"(?:;|//) 표: (.+)", SCRIPT)) == rows
+
+
 def test_runtime_rule_is_the_same_as_the_app():
     names = re.search(r"Names := \[('vcruntime.+)\];", SCRIPT)[1]
     assert tuple(re.findall(r"'([^']+)'", names)) == runtime_setup.REQUIRED
@@ -141,11 +153,37 @@ def test_only_the_public_folder_as_it_was_made_goes_into_the_installer(tmp_path,
     """만든 뒤에 섞이거나 바뀐 파일이 있으면 어디에 있든 이름을 알리고 멈춘다."""
     build = load("build_installer")
     bundle = make_public(tmp_path / "NoseOut")
-    build.check_bundle(bundle)
+    assert build.check_bundle(bundle) == (tmp_path / "NoseOut.files.txt").read_text(encoding="utf-8").splitlines()
     (bundle / extra).parent.mkdir(parents=True, exist_ok=True)
     (bundle / extra).write_bytes(b"y")
     with pytest.raises(SystemExit, match=re.escape(extra.replace("/", "\\"))):
         build.check_bundle(bundle)
+
+
+def symlink(path: Path, target: Path) -> None:
+    try:
+        path.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError:
+        pytest.skip("이 계정은 심볼릭 링크를 만들 수 없다")
+
+
+@pytest.mark.parametrize("kind", ["폴더 링크", "파일 링크", "깨진 링크", "연결(junction)"])
+def test_links_in_the_public_folder_are_refused_by_name(tmp_path, kind):
+    """폴더를 훑는 코드마다 링크를 다르게 다룬다. 그래서 링크가 하나라도 있으면 종류와 상관없이 목록을 만들지 않는다."""
+    build = load("build_installer")
+    bundle = make_public(tmp_path / "NoseOut")
+    outside = tmp_path / "내 문서"
+    put(outside, "메모.txt")
+    place = bundle / "_internal" / "personal"
+    if kind == "연결(junction)":
+        if os.name != "nt":
+            pytest.skip("Windows에만 있다")
+        link(place, outside)
+    else:
+        symlink(place, {"폴더 링크": outside, "파일 링크": outside / "메모.txt", "깨진 링크": outside / "없음"}[kind])
+    for make in (build.check_bundle, load("build_exe").file_list):
+        with pytest.raises(SystemExit, match="personal"):
+            make(bundle)
 
 
 def test_folder_without_its_list_or_of_another_version_is_refused(tmp_path):
@@ -181,6 +219,8 @@ UNINSTALL_KEY = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP}_is1
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 DOWNLOADED = [line.split("|")[-1].replace("\\", "/") for line in load("build_installer").downloaded_parts()]
+# 받은 부품 가운데 실제로 실행해 보는 것. 내용은 가짜 앱이다.
+RUNNABLE = "vendor/ffmpeg/runs/bin/ffmpeg.exe"
 ALIAS = f"_internal/numpy.libs/msvcp140-{'0a' * 16}.dll"
 KILLED = 99
 
@@ -277,7 +317,8 @@ class Kit:
         # 받은 부품은 이름만 진짜이고 내용은 put이 적는 가짜다.
         self.parts = folder / "parts.txt"
         self.parts.write_text("".join(f"{len(name)}|{hashlib.sha256(name.encode()).hexdigest()}|{name}\n".replace("/", "\\")
-                                      for name in DOWNLOADED), encoding="ascii")
+                                      for name in DOWNLOADED)
+                              + f"{self.exe.stat().st_size}|{self.build.sha256(self.exe)}|{RUNNABLE}\n".replace("/", "\\"), encoding="ascii")
         # 받는 주소를 닿지 않는 곳으로 바꿔, 런타임이 있는 PC에서도 인터넷 없는 상황을 시험한다.
         nowhere = {"RuntimeUrl": "https://127.0.0.1:9/vc_redist.x64.exe"}
         self.setup_old = self.compile(self.old, "old", "0.1.0", **nowhere)
@@ -295,8 +336,16 @@ class Kit:
         return folder
 
     def compile(self, bundle: Path, name: str, version: str, **defines) -> Path:
-        return self.build.compile_installer(self.iscc, bundle, self.folder, name, self.icon, version, "none",
-                                            app=APP, AppExe=f"{APP}.exe", Testing=1, PartsSource=self.parts, **defines)
+        return self.pack(bundle, self.build.build_exe.file_list(bundle, version, APP), name, **defines)
+
+    def pack(self, bundle: Path, lines: list[str], name: str, **defines) -> Path:
+        return self.build.compile_installer(self.iscc, bundle, lines, self.folder, name, self.icon, "none",
+                                            AppExe=f"{APP}.exe", Testing=1, PartsSource=self.parts, **defines)
+
+    def copy_program(self, target: Path, mine: bool = False) -> None:
+        """실행할 수 있는 파일을 놓는다. mine이면 내용이 달라 우리가 설치하거나 받은 것이 아니다."""
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(self.exe.read_bytes() + (b"mine" if mine else b""))
 
     def run(self, setup: Path, *args: str, folder: Path | None = None) -> int:
         self.log = self.folder / "setup.log"
@@ -321,12 +370,12 @@ class Kit:
             assert registry(UNINSTALL_KEY, "DisplayName") is None
         return code
 
-    def is_exactly(self, folder: Path, bundle: Path, *others: str) -> None:
+    def is_exactly(self, folder: Path, bundle: Path, *others: str, uninstaller: bool = True) -> None:
         """설치 폴더에 그 버전의 파일과 others만 있는가."""
         found = tree(folder)
         expected = tree(bundle)
         own = {name for name in found if name.startswith("uninstall/")} | {"installed-files.txt"}
-        assert own >= {"uninstall/unins000.exe", "uninstall/unins000.dat"}
+        assert not uninstaller or own >= {"uninstall/unins000.exe", "uninstall/unins000.dat"}
         assert set(found) - own == set(expected) | set(others)
         assert {name: found[name] for name in expected} == expected
         assert not (folder / ".setup").exists()
@@ -362,8 +411,8 @@ def running():
     """가짜 앱을 띄우고 시험이 끝나면 직접 띄운 것만 끝낸다."""
     started = []
 
-    def start(exe: Path, *args: str) -> subprocess.Popen:
-        process = subprocess.Popen([str(exe), *args])
+    def start(exe: Path, *args: str, cwd: Path | None = None) -> subprocess.Popen:
+        process = subprocess.Popen([str(exe), *args], cwd=cwd)
         started.append(process)
         if exe.stem == APP:
             assert until(lambda: (DATA / "app.lock").exists() and (DATA / "app.lock").stat().st_size)
@@ -386,6 +435,26 @@ def test_install_then_remove_leaves_nothing_but_settings(kit, place):
     assert kit.uninstall(DEFAULT) == 0
     assert not DEFAULT.exists() and not shortcut("start").exists()
     assert sorted(tree(DATA)) == ["index.sqlite", "settings.json"]
+
+
+@installs
+def test_only_what_was_checked_goes_into_the_installer(kit, place, tmp_path):
+    """목록을 만든 뒤에 폴더에 무엇이 생겨도 담기지 않는다. 담을 파일의 내용이 바뀌었으면 만들지 않는다."""
+    bundle = tmp_path / "담을 폴더"
+    shutil.copytree(kit.new, bundle)
+    lines = kit.build.build_exe.file_list(bundle, "0.2.0", APP)
+    put(tmp_path / "내 문서", "메모.txt")
+    put(bundle, "_internal/나중에 생긴 것.txt")
+    link(bundle / "_internal/personal", tmp_path / "내 문서")
+    symlink(bundle / "licenses/personal", tmp_path / "내 문서")
+    kit.install(kit.pack(bundle, lines, "late"), folder=place)
+    kit.is_exactly(place, kit.new)
+    for folder in ("_internal/personal", "licenses/personal"):
+        os.rmdir(bundle / folder)
+    (bundle / "LICENSE").write_text("licence", encoding="utf-8")      # 크기는 같다
+    with pytest.raises(SystemExit):
+        kit.pack(bundle, lines, "changed")
+    assert not (kit.folder / "changed.exe").exists()
 
 
 @installs
@@ -622,22 +691,96 @@ def test_only_the_engine_left_in_this_folder_is_ended(kit, place, running):
 
 
 @installs
-def test_only_programs_we_installed_or_downloaded_are_ended(kit, place, running):
-    """이름이 같아도 사용자가 따로 넣어 실행한 프로그램은, vendor 아래에 있어도 끝내지 않는다."""
+def test_second_copy_that_only_shows_a_notice_is_closed_too(kit, place, running):
+    """앱을 두 번 켜면 두 번째는 "이미 실행 중"이라는 창만 띄운다. 그 창이 열려 있어도 설치가 막히지 않는다."""
+    import ctypes
+
     kit.install(kit.setup_old, folder=place)
-    downloaded = next(name for name in DOWNLOADED if name.endswith("/ffmpeg.exe"))
-    mine = ["llama-server.exe", "vendor/personal/llama-server.exe", "vendor/llama/mine/llama-server.exe", "vendor/ffmpeg/mine/bin/ffmpeg.exe"]
-    for name in (downloaded, *mine):
-        (place / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(kit.exe, place / name)
-    ours = running(place / downloaded)
-    theirs = [running(place / name) for name in mine if "llama/mine" not in name]
+    app, second = running(place / f"{APP}.exe"), running(place / f"{APP}.exe")
+    assert until(lambda: ctypes.windll.user32.FindWindowW(None, f"{APP} notice"))
+    assert kit.run(kit.setup_new) != 0 and app.poll() is None and second.poll() is None
+    kit.install(kit.setup_new, "/CLOSEAPPLICATIONS")
+    assert app.poll() == 0 and second.poll() == 0
+    kit.is_exactly(place, kit.new)
+
+
+PROGRAM = "vendor/llama/llama-server.exe"
+
+
+def short_path(path: Path) -> Path:
+    """짧은 이름(8.3)으로 적은 경로. 이렇게 실행하면 Windows가 알려 주는 프로세스의 경로도 짧은 이름이다. 짧은 이름이 없으면 그대로다."""
+    import ctypes
+
+    name = ctypes.create_unicode_buffer(600)
+    return Path(name.value) if ctypes.windll.kernel32.GetShortPathNameW(str(path), name, 600) else path
+
+
+@installs
+def test_only_programs_we_installed_or_downloaded_are_ended(kit, place, running, tmp_path):
+    """설치한(받은) 그대로인 파일로 실행한 것만 끝낸다. 자리와 이름이 같아도 내용이 다르거나, 내용이 같아도 연결 너머에 있으면 사용자의 것이다."""
+    kit.install(kit.setup_old, folder=place)
+    replaced = next(name for name in DOWNLOADED if name.endswith("/ffmpeg.exe"))
+    mine = [replaced, "llama-server.exe", "vendor/personal/llama-server.exe", "vendor/llama/mine/llama-server.exe"]
+    for name in (RUNNABLE, *mine):
+        kit.copy_program(place / name, mine=name == replaced)
+    outside = tmp_path / "다른 폴더"
+    linked = "vendor/ffmpeg/runs2"
+    kit.copy_program(outside / "bin/ffmpeg.exe")
+    link(place / linked, outside)
+    ours = [running(short_path(place / RUNNABLE)), running(place / PROGRAM)]
+    theirs = [running(place / name) for name in (*mine, f"{linked}/bin/ffmpeg.exe")] + [running(outside / "bin/ffmpeg.exe")]
     kit.install(kit.setup_new)
-    assert ours.poll() is not None and [p.poll() for p in theirs] == [None] * 3
-    kit.is_exactly(place, kit.new, downloaded, *mine)
+    assert None not in [p.poll() for p in ours] and {p.poll() for p in theirs} == {None}
+    kit.is_exactly(place, kit.new, RUNNABLE, *mine, f"{linked}/bin/ffmpeg.exe")
     assert kit.uninstall(place) == 0
-    assert [p.poll() for p in theirs] == [None] * 3
-    assert set(tree(place)) == {downloaded, *mine}    # 받은 것과 내용이 다른 ffmpeg.exe도 남는다
+    assert {p.poll() for p in theirs} == {None}
+    assert set(tree(place)) == {*mine, f"{linked}/bin/ffmpeg.exe"}
+    os.rmdir(place / linked)
+
+
+@installs
+def test_linked_download_folder_does_not_make_outside_programs_ours(kit, place, running, tmp_path):
+    """받은 부품의 bin을 다른 곳으로 옮기고 이어 두었으면, 그곳에서 실행한 프로그램은 내용이 같아도 끝내지 않는다."""
+    kit.install(kit.setup_old, folder=place)
+    outside = tmp_path / "옮긴 곳"
+    kit.copy_program(outside / "ffmpeg.exe")
+    folder = (place / RUNNABLE).parent
+    link(folder, outside)
+    program = running(outside / "ffmpeg.exe")
+    kit.install(kit.setup_new)
+    assert kit.uninstall(place) == 0
+    assert program.poll() is None and folder.is_junction() and sorted(tree(outside)) == ["ffmpeg.exe"]
+    os.rmdir(folder)
+
+
+@installs
+def test_program_in_the_way_is_named_and_left_running(kit, place, running):
+    """엔진 자리에 사용자가 넣은 프로그램이 폴더를 붙들고 있어 바꿀 수 없으면, 끝내지 않고 무엇을 닫아야 하는지 알린다."""
+    kit.install(kit.setup_old, folder=place)
+    kit.copy_program(place / PROGRAM, mine=True)
+    program = running(place / PROGRAM, cwd=(place / PROGRAM).parent)
+    assert kit.run(kit.setup_new) != 0
+    assert program.poll() is None
+    log = kit.log.read_text(encoding="utf-8", errors="replace")
+    assert str(place / PROGRAM) in log.split("닫아야 하는 프로그램:")[1]
+    assert (place / "_internal/version.txt").read_text() == "0.1.0" and not (place / ".setup").exists()
+    program.kill()
+    program.wait()
+    kit.install(kit.setup_new)
+    kit.is_exactly(place, kit.new, f"{PROGRAM}.이전")
+
+
+@installs
+def test_program_whose_folder_was_swapped_is_not_mistaken_for_the_new_one(kit, place, running):
+    """실행한 뒤 폴더째 옮겨지면 Windows는 옛 경로를 알려 준다. 그 자리에 들어온 새 엔진의 내용을 보고 사용자의 프로그램을 끝내면 안 된다."""
+    kit.install(kit.setup_old, folder=place)
+    kit.copy_program(place / PROGRAM, mine=True)
+    program = running(place / PROGRAM)
+    assert kit.run(kit.setup_new, "/TESTKILLAT=lifted 사용법.txt") == KILLED
+    assert (place / PROGRAM).read_bytes() == kit.exe.read_bytes()
+    kit.install(kit.setup_new)
+    assert program.poll() is None
+    kit.is_exactly(place, kit.new, f"{PROGRAM}.이전")
 
 
 @installs
@@ -904,6 +1047,77 @@ def test_nothing_behind_a_link_is_deleted(kit, place, tmp_path):
 
 
 @installs
+def test_uninstaller_behind_a_link_is_not_deleted(kit, place, tmp_path):
+    """제거 프로그램의 폴더를 옮기고 이어 두었으면 그곳의 파일을 지우거나 고치지 않고 멈춘다. 제자리에 돌려놓으면 제거된다."""
+    outside = tmp_path / "옮긴 제거 프로그램"
+    kit.install(kit.setup_old, folder=place)
+    shutil.move(place / "uninstall", outside)
+    link(place / "uninstall", outside)
+    put(outside, "my.txt")
+    before = everything(outside)
+    assert kit.uninstall(place) != 0 and kit.run(kit.setup_new) != 0
+    assert everything(outside) == before and (place / "uninstall").is_junction()
+    os.rmdir(place / "uninstall")
+    kit.is_exactly(place, kit.old, uninstaller=False)
+    shutil.move(outside, place / "uninstall")
+    assert kit.uninstall(place) == 0
+    assert set(tree(place)) == {"uninstall/my.txt"}
+
+
+@installs
+@pytest.mark.parametrize("folder", [".setup/new", ".setup/old", ".setup/old/models", ".setup/new/vendor"])
+def test_interrupted_install_moved_behind_a_link_is_left_alone(kit, place, tmp_path, folder):
+    """바꾸던 중에 꺼진 뒤 임시 폴더를 옮기고 이어 두었으면, 되돌리려고 그곳의 파일을 옮기거나 지우지 않는다."""
+    kit.install(kit.setup_old, folder=place)
+    assert kit.run(kit.setup_new, r"/TESTKILLAT=lifted vendor\llama") == KILLED
+    outside = tmp_path / "옮긴 곳"
+    shutil.move(place / folder, outside)
+    link(place / folder, outside)
+    put(outside, "사진.jpg")
+    before = everything(outside)
+    assert kit.run(kit.setup_new) != 0 and kit.uninstall(place) != 0
+    assert everything(outside) == before and (place / folder).is_junction()
+    os.rmdir(place / folder)
+    (outside / "사진.jpg").unlink()
+    shutil.move(outside, place / folder)
+    kit.install(kit.setup_new)
+    kit.is_exactly(place, kit.new)
+
+
+@installs
+def test_link_in_place_of_unpacked_files_is_kept(kit, place, tmp_path):
+    """푸는 도중에 꺼진 뒤 .setup/new를 다른 폴더로 이어 두어도, 그 연결도 그곳의 파일도 없어지지 않는다."""
+    outside = tmp_path / "사진"
+    put(outside, "사진.jpg")
+    kit.install(kit.setup_old, folder=place)
+    assert kit.run(kit.setup_new, "/TESTKILLCOPY=1") == KILLED
+    shutil.rmtree(place / ".setup/new")
+    link(place / ".setup/new", outside)
+    assert kit.run(kit.setup_new) != 0
+    assert (place / ".setup/new").is_junction() and sorted(everything(outside)) == ["사진.jpg"]
+    assert kit.uninstall(place) == 0
+    assert (place / ".setup/new").is_junction() and sorted(everything(outside)) == ["사진.jpg"]
+    assert not (place / "LICENSE").exists()
+    os.rmdir(place / ".setup/new")
+
+
+@installs
+def test_file_replaced_by_a_link_is_kept(kit, place, tmp_path):
+    """설치한 파일 하나를 옮기고 심볼릭 링크로 이어 두었으면, 내용이 같아도 링크를 지우지 않는다."""
+    outside = tmp_path / "옮긴 파일"
+    outside.mkdir()
+    kit.install(kit.setup_old, folder=place)
+    for name in ("LICENSE", "removed.txt"):
+        shutil.move(place / name, outside / name)
+        symlink(place / name, outside / name)
+    kit.install(kit.setup_new)
+    assert (place / "LICENSE.이전").is_symlink() and (place / "removed.txt").is_symlink()
+    assert kit.uninstall(place) == 0
+    assert (place / "LICENSE.이전").is_symlink() and (place / "removed.txt").is_symlink()
+    assert sorted(tree(outside)) == ["LICENSE", "removed.txt"]
+
+
+@installs
 def test_app_folder_moved_to_another_place_and_linked(kit, place, tmp_path, running):
     """앱 폴더를 다른 드라이브로 옮기고 원래 자리에 연결(junction)을 두고 쓴다. 똑같이 업데이트하고 제거하되 사용자의 파일과 연결은 남긴다."""
     moved = tmp_path / "다른 드라이브"
@@ -933,13 +1147,31 @@ def test_app_folder_moved_to_another_place_and_linked(kit, place, tmp_path, runn
 @installs
 def test_settings_folder_moved_to_another_place_and_linked(kit, place, tmp_path):
     """설정 폴더를 옮기고 연결해 두었을 때 '지우기'를 고르면, 옮긴 곳에서도 앱이 만드는 이름만 지운다."""
+    from noseout.app import Settings
+
     moved = tmp_path / "옮긴 설정"
     kit.install(kit.setup_new, folder=place)
-    put(moved, "settings.json", "index.sqlite", f"runtime/msvcp140-{'0a' * 16}.dll", "내 메모.txt")
+    put(moved, "index.sqlite", f"runtime/msvcp140-{'0a' * 16}.dll", "내 메모.txt")
+    Settings().save(moved / "settings.json")
     link(DATA, moved)
     try:
         assert kit.uninstall(place, "/REMOVEDATA") == 0
         assert DATA.is_junction() and set(everything(moved)) == {"내 메모.txt"}
+    finally:
+        os.rmdir(DATA)
+
+
+@installs
+def test_settings_folder_linked_to_an_unrelated_folder_is_left_alone(kit, place, tmp_path):
+    """설정 폴더가 NoseOut과 관계없는 폴더를 가리키면, 이름이 같은 파일이 있어도 지우지 않는다."""
+    other = tmp_path / "다른 프로그램"
+    kit.install(kit.setup_new, folder=place)
+    put(other, "settings.json", "index.sqlite", "app.log", f"runtime/msvcp140-{'0a' * 16}.dll", "noseout-pdf-abcd1234/page-1.png")
+    before = everything(other)
+    link(DATA, other)
+    try:
+        assert kit.uninstall(place, "/REMOVEDATA") == 0
+        assert DATA.is_junction() and everything(other) == before and not place.exists()
     finally:
         os.rmdir(DATA)
 

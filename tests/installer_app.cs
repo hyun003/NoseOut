@@ -3,6 +3,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -10,6 +11,10 @@ using System.Windows.Forms;
 class FakeApp : Form
 {
     static bool stubborn;
+
+    // MessageBox.Show는 화면이 없는 세션에서 창을 띄우지 않고 오류를 낸다.
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int MessageBoxW(IntPtr owner, string text, string title, uint kind);
 
     protected override void WndProc(ref Message m)
     {
@@ -31,11 +36,14 @@ class FakeApp : Form
         stubborn = Array.IndexOf(args, "--stubborn") >= 0;
         string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), name);
         Directory.CreateDirectory(data);
-        string engine = Path.Combine(Path.GetDirectoryName(exe), "vendor", "llama", "llama-server.exe");
-        Process child = Process.Start(new ProcessStartInfo(engine) { UseShellExecute = false, CreateNoWindow = true });
         string path = Path.Combine(data, "app.lock");
         // Qt의 QLockFile처럼 읽기만 허용하고 열어 둔다.
-        using (FileStream file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.Read))
+        FileStream file;
+        try { file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.Read); }
+        catch (IOException) { MessageBoxW(IntPtr.Zero, "already running", name + " notice", 0); return; }      // 두 번째로 켰다
+        string engine = Path.Combine(Path.GetDirectoryName(exe), "vendor", "llama", "llama-server.exe");
+        Process child = Process.Start(new ProcessStartInfo(engine) { UseShellExecute = false, CreateNoWindow = true });
+        using (file)
         {
             byte[] text = Encoding.ASCII.GetBytes(Process.GetCurrentProcess().Id + "\n" + name + "\n");
             file.Write(text, 0, text.Length);

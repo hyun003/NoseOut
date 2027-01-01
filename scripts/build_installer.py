@@ -55,8 +55,8 @@ def compiler(cache: Path, folder: Path) -> Path:
     return folder / "ISCC.exe"
 
 
-def check_bundle(bundle: Path) -> None:
-    """build_exe.py --public-candidate가 만든 그대로인 폴더만 받는다. 섞이거나 바뀌거나 없어진 파일이 있으면 이름을 알리고 멈춘다."""
+def check_bundle(bundle: Path) -> list[str]:
+    """build_exe.py --public-candidate가 만든 그대로인 폴더만 받아 그 목록을 돌려준다. 섞이거나 바뀌거나 없어진 파일이 있으면 이름을 알리고 멈춘다."""
     listing = bundle.with_name(f"{bundle.name}.files.txt")
     if not listing.is_file():
         raise SystemExit(f"공개용 폴더의 목록이 없습니다(build_exe.py --public-candidate로 새로 만든 것이 필요함): {listing}")
@@ -65,6 +65,7 @@ def check_bundle(bundle: Path) -> None:
         names = sorted({line.rsplit("|", 1)[1] for line in set(made[1:]) ^ set(found[1:])})
         raise SystemExit("만든 뒤에 섞이거나 바뀌거나 없어진 파일이 있습니다. 새로 만든 폴더를 쓰세요: "
                          + (", ".join(names) or f"버전이 다름({made[0]})"))
+    return found
 
 
 def downloaded_parts() -> list[str]:
@@ -76,22 +77,31 @@ def downloaded_parts() -> list[str]:
     return sorted((line.replace("/", "\\") for line in lines), key=lambda line: line.split("|")[2])
 
 
-def compile_installer(iscc: Path, bundle: Path, output: Path, name: str, icon: Path, version: str,
-                      compression: str = "lzma2/max", app: str = "NoseOut", **defines: object) -> Path:
-    """설치 파일을 만들어 그 경로를 돌려준다. app과 defines는 테스트가 실제 설치와 겹치지 않는 이름을 주려고 쓴다."""
-    listing = output / f"{name}.list"
-    lines = build_exe.file_list(bundle, version, app)
+def compile_installer(iscc: Path, bundle: Path, lines: list[str], output: Path, name: str, icon: Path,
+                      compression: str = "lzma2/max", **defines: object) -> Path:
+    """lines(file_list)에 적힌 것만 담은 설치 파일을 만들어 그 경로를 돌려준다. defines는 테스트가 바꾸는 값이다.
+
+    폴더를 훑어 담지 않는다. 목록의 한 줄마다 [Files]의 한 줄을 적고, 담으면서 읽은 내용의 SHA-256이 목록과 다르면 Inno Setup이 멈춘다.
+    그래서 목록을 만든 뒤에 폴더가 바뀌어도 목록에 없는 것은 담기지 않는다."""
+    app, version, _ = lines[0].split("|")
+    files = [line.split("|") for line in lines[1:]]
+    listing, packing = output / f"{name}.list", output / f"{name}.files.iss"
     listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    total = sum(int(line.split("|")[0]) for line in lines[1:])
     removable = output / f"{name}.parts"
     removable.write_text("\n".join(downloaded_parts()) + "\n", encoding="ascii")
-    values = {"AppVersion": version, "AppName": app, "BundleDir": bundle, "ListSource": listing, "PartsSource": removable, "PayloadBytes": total,
+    packing.write_text("".join(
+        f'Source: "{{#BundleDir}}\\{path}"; DestDir: "{{app}}\\.setup\\new\\{path.rpartition("\\")[0]}"; Hash: "{digest}"; {{#PackFlags}}\n'
+        for _, digest, path in files), encoding="utf-8-sig")
+    values = {"AppVersion": version, "AppName": app, "BundleDir": bundle, "ListSource": listing, "FilesSource": packing,
+              "PartsSource": removable, "PayloadBytes": sum(int(size) for size, _, _ in files),
               "OutputDir": output, "OutputName": name, "IconFile": icon, "Compression": compression, **defines}
     try:
-        subprocess.run([str(iscc), "/Qp", *(f"/D{key}={value}" for key, value in values.items()), str(SCRIPT)], check=True)
+        if subprocess.run([str(iscc), "/Qp", *(f"/D{key}={value}" for key, value in values.items()), str(SCRIPT)]).returncode:
+            raise SystemExit("설치 파일을 만들지 못했습니다. 위에 적힌 파일이 목록을 만든 뒤에 바뀌었으면 공개용 폴더를 새로 만드세요.")
     finally:
         listing.unlink()
         removable.unlink()
+        packing.unlink()
     return output / f"{name}.exe"
 
 
@@ -109,14 +119,14 @@ def main() -> int:
     if not args.bundle:
         subprocess.run([sys.executable, str(ROOT / "scripts" / "build_exe.py"), "--public-candidate", "--output", str(output)],
                        check=True)
-    check_bundle(bundle)
+    lines = check_bundle(bundle)
     icon = build_exe.make_icon(ROOT / ".tmp" / "installer-icon")
     tools = ROOT / ".tmp" / "tools"
     tools.mkdir(parents=True, exist_ok=True)
     # 방금 끝난 ISCC.exe를 백신이 잠깐 붙들고 있을 수 있다. 못 지운 것은 .tmp에 남는다.
     with tempfile.TemporaryDirectory(dir=tools, ignore_cleanup_errors=True) as folder:
-        compile_installer(compiler(tools, Path(folder) / "inno"), bundle, output, target.stem, icon, build_exe.VERSION)
-    installed = sum(p.stat().st_size for p in bundle.rglob("*") if p.is_file())
+        compile_installer(compiler(tools, Path(folder) / "inno"), bundle, lines, output, target.stem, icon)
+    installed = sum(int(line.split("|")[0]) for line in lines[1:])
     print(f"설치 파일: {target}\n받는 크기: {target.stat().st_size:,}바이트\n설치 뒤 크기: {installed:,}바이트\nSHA-256: {sha256(target)}")
     return 0
 
