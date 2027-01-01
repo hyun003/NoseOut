@@ -35,15 +35,15 @@ def locked(file: Path):
 
 @pytest.fixture(params=["whole", "changed files", "watch"])
 def place(request, tmp_path, monkeypatch):
-    """저장소의 일부인 `문서` 폴더를 색인해 두었다. `sync()`는 전체 색인, 바뀐 파일의 반영, 감시가 알려 준 규칙의 반영 가운데 하나로 다시 살피고
+    """저장소의 일부인 `docs` 폴더를 색인해 두었다. `sync()`는 전체 색인, 바뀐 파일의 반영, 감시가 알려 준 규칙의 반영 가운데 하나로 다시 살피고
     색인에 남은 이름들을 돌려준다."""
     alone(monkeypatch, tmp_path)
-    repo = put(tmp_path / "저장소", {"문서/.gitignore": "*.log\n", **{f"문서/{name}": name for name in ALL}})
+    repo = put(tmp_path / "저장소", {"docs/.gitignore": "*.log\n", **{f"docs/{name}": name for name in ALL}})
     if crawler.GIT:
         git(repo, "init", "-q")
     else:
         put(repo, {".git/HEAD": ""})
-    root = repo / "문서"
+    root = repo / "docs"
     with IndexStore(tmp_path / "index.sqlite") as store:
         watch = WatchService([str(root)], [], index=tmp_path / "index.sqlite")
 
@@ -52,7 +52,7 @@ def place(request, tmp_path, monkeypatch):
             if request.param == "whole":
                 work.sync([root])
             elif request.param == "changed files":
-                work.sync_paths([root], [root / name for name in (*ALL, "새것.md")])
+                work.sync_paths([root], [root / name for name in (*ALL, "new.md")])
             else:
                 target = watch._relevant("modified", str(root / ".gitignore"))
                 assert target is not None and watch.ai_allows(target)
@@ -60,7 +60,7 @@ def place(request, tmp_path, monkeypatch):
             return {Path(path).name for path in store.files_under(str(root.resolve()))}
 
         assert sync() == ALL
-        put(root, {"새것.md": "새것"})
+        put(root, {"new.md": "새것"})
         (root / "지울 것.md").unlink()              # 진짜로 지운 것은 언제나 빠진다
         yield repo, sync
         watch.shutdown()
@@ -70,19 +70,19 @@ KEPT = ALL - {"지울 것.md"}
 
 
 @pytest.mark.parametrize("rules, names", [
-    ("[[:digit:]].log\n", KEPT), ("[!b].md\n", KEPT | {"새것.md"}), ("tmp**/memo.md\n", KEPT | {"새것.md"}), ("[]새a]*.md\n", KEPT), ("*.MD\n", KEPT),
+    ("[[:digit:]].log\n", KEPT), ("[!b].md\n", KEPT | {"new.md"}), ("tmp**/memo.md\n", KEPT | {"new.md"}), ("[]na]*.md\n", KEPT), ("*.MD\n", KEPT),
     ("*.md\n!a.md\n", {"a.md"}), ("*.md\n![[:alpha:]]*\n", KEPT),
     # 확실한 것은 전처럼 바로 빠진다
-    ("*.md\n", set()), ("문서.md\n[a-c].md\n", {"tmpmemo.md", "새것.md"}), ("/문서.*\n**/?.md\n", {"tmpmemo.md", "새것.md"}), ("[Tt]mp*\n", KEPT - {"tmpmemo.md"} | {"새것.md"})])
+    ("*.md\n", set()), ("문서.md\n[a-c].md\n", {"tmpmemo.md", "new.md"}), ("/문서.*\n**/?.md\n", {"tmpmemo.md", "new.md"}), ("[Tt]mp*\n", KEPT - {"tmpmemo.md"} | {"new.md"})])
 def test_only_a_clear_rule_removes_documents_without_git(place, monkeypatch, rules, names):
     """앱이 규칙을 넉넉하게 읽어 걸릴 수도 있다고 본 문서는 남는다."""
     repo, sync = place
     monkeypatch.setattr(crawler, "GIT", None)
-    put(repo, {"문서/.gitignore": rules})
+    put(repo, {"docs/.gitignore": rules})
     assert sync() == names
 
 
-@pytest.mark.parametrize("rules", ["*\n", "/문서/\n*.md\n", "[!b]*\n"])
+@pytest.mark.parametrize("rules", ["*\n", "/docs/\n*.md\n", "[!b]*\n"])
 def test_a_repository_that_may_ignore_the_chosen_folder(place, monkeypatch, rules):
     """고른 폴더까지 무시하는 저장소는 git이 있으면 듣지 않는다. git이 없을 때 그 줄에 걸린다고 지우면 안 된다."""
     repo, sync = place
@@ -91,7 +91,7 @@ def test_a_repository_that_may_ignore_the_chosen_folder(place, monkeypatch, rule
         without.setattr(crawler, "GIT", None)
         assert sync() == KEPT
     if crawler.GIT:
-        assert sync() == KEPT | {"새것.md"}
+        assert sync() == KEPT | {"new.md"}
 
 
 def test_a_home_folder_kept_in_git_that_may_ignore_ordinary_documents(place, monkeypatch):
@@ -103,7 +103,7 @@ def test_a_home_folder_kept_in_git_that_may_ignore_ordinary_documents(place, mon
         without.setattr(crawler, "GIT", None)
         assert sync() == KEPT
     if crawler.GIT:
-        assert sync() == KEPT | {"새것.md"}
+        assert sync() == KEPT | {"new.md"}
 
 
 @pytest.mark.parametrize("settings", ["[core]\n\texcludesFile = other\n", "[core]\n\tbare = false\n[includeIf \"gitdir:x\"]\n\tpath = other\n"])
@@ -113,11 +113,11 @@ def test_a_repository_whose_rules_are_not_all_known(place, monkeypatch, settings
     monkeypatch.setattr(crawler, "GIT", None)
     (repo / ".git" / where).write_text(settings, encoding="utf-8")
     assert sync() == KEPT
-    put(repo, {"문서/.gitignore": "*.md\n"})
+    put(repo, {"docs/.gitignore": "*.md\n"})
     assert sync() == KEPT
     (repo / ".git" / where).write_text("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = include\n", encoding="utf-8")
-    put(repo, {"문서/.gitignore": "문서.md\n"})
-    assert sync() == KEPT - {"문서.md"} | {"새것.md"}
+    put(repo, {"docs/.gitignore": "문서.md\n"})
+    assert sync() == KEPT - {"문서.md"} | {"new.md"}
 
 
 @windows
@@ -127,32 +127,97 @@ def test_a_rule_file_that_is_locked(place, monkeypatch, git_is_there):
     repo, sync = place
     if not git_is_there:
         monkeypatch.setattr(crawler, "GIT", None)
-    rules = put(repo, {"문서/.gitignore": "*.md\n"}) / "문서" / ".gitignore"
+    rules = put(repo, {"docs/.gitignore": "*.md\n"}) / "docs" / ".gitignore"
     with locked(rules):
         assert sync() == KEPT
         put(repo, {".gitignore": "문서.md\n"})
         assert sync() == KEPT
-    put(repo, {"문서/.gitignore": "*.log\n"})
-    assert sync() == KEPT - {"문서.md"} | {"새것.md"}
+    put(repo, {"docs/.gitignore": "*.log\n"})
+    assert sync() == KEPT - {"문서.md"} | {"new.md"}
 
 
 @needs_git
 def test_a_repository_git_cannot_open_for_a_while(place):
     """저장소 설정이 깨져 있는 동안 다른 방법으로 얻은 답으로는 지우지 않는다. 규칙에 걸리지 않는 것은 읽는다."""
     repo, sync = place
-    git(repo, "add", "문서/a.md")
+    git(repo, "add", "docs/a.md")
     settings = (repo / ".git" / "config").read_bytes()
-    put(repo, {"문서/.gitignore": "*.md\n", "문서/새것.txt": "새것"})
+    put(repo, {"docs/.gitignore": "*.md\n", "docs/새것.txt": "새것"})
     (repo / ".git" / "config").write_bytes(b"[core\n")
     assert sync() - {"새것.txt"} == KEPT
-    put(repo, {"문서/.gitignore": "문서.md\n"})
-    assert sync() - {"새것.txt"} == KEPT | {"새것.md"}
+    put(repo, {"docs/.gitignore": "문서.md\n"})
+    assert sync() - {"새것.txt"} == KEPT | {"new.md"}
     (repo / ".git" / "config").write_bytes(b"[core\n\texcludesFile = other\n")
-    put(repo, {"문서/a.md": "바뀐 글", "문서/새것.md": "바뀐 글"})
-    assert sync() - {"새것.txt"} == KEPT | {"새것.md"}
+    put(repo, {"docs/a.md": "바뀐 글", "docs/new.md": "바뀐 글"})
+    assert sync() - {"새것.txt"} == KEPT | {"new.md"}
     (repo / ".git" / "config").write_bytes(settings)
-    put(repo, {"문서/.gitignore": "*.md\n"})
+    put(repo, {"docs/.gitignore": "*.md\n"})
     assert sync() - {"새것.txt"} == {"a.md"}
+
+
+@pytest.fixture(params=["broken settings", "first answer"])
+def refused(request, monkeypatch):
+    """git이 저장소를 한동안 열어 주지 않는다: 설정이 깨져 있거나, 첫 물음만 거절한다."""
+    @contextlib.contextmanager
+    def during(repo: Path):
+        settings, real, asked = repo / ".git" / "config", subprocess.run, []
+        before = settings.read_bytes()
+
+        def run(args, **more):
+            asked.append(args)
+            return subprocess.CompletedProcess(args, 128, b"", b"") if len(asked) == 1 else real(args, **more)
+
+        with monkeypatch.context() as failing:
+            if request.param == "first answer":
+                failing.setattr(crawler.subprocess, "run", run)
+            else:
+                settings.write_bytes(before + b"\n[bad\n")
+            yield
+        settings.write_bytes(before)
+
+    return during
+
+
+@needs_git
+def test_a_refused_repository_that_minds_case(place, refused):
+    """대소문자를 가리는 저장소를 열 수 없는 동안, 대소문자만 다른 줄이 고른 폴더를 무시한다고 보아 위쪽 규칙을 잊지 않는다."""
+    repo, sync = place
+    git(repo, "config", "core.ignoreCase", "false")
+    git(repo, "add", "docs/a.md")
+    put(repo, {".gitignore": "DOCS/\nnew.md\n", "docs/package.json": "{}", "docs/.gitignore": "a.md\n"})
+    with refused(repo):
+        assert sync() == KEPT
+    assert sync() == KEPT
+
+
+@needs_git
+def test_an_exception_of_a_refused_repository_that_minds_case(place, refused):
+    repo, sync = place
+    git(repo, "config", "core.ignoreCase", "false")
+    put(repo, {"docs/.gitignore": "new.md\n!NEW.md\n"})
+    with refused(repo):
+        assert sync() == KEPT
+    assert sync() == KEPT
+
+
+@needs_git
+def test_a_refused_repository_that_ignores_the_chosen_folder(place, refused):
+    """고른 폴더를 무시하는 것이 어느 쪽이든 맞으면 평범한 문서는 읽는다. 안쪽 프로젝트의 규칙으로 지우는 것은 저장소가 열린 뒤다."""
+    repo, sync = place
+    put(repo, {".gitignore": "docs/\n", "docs/package.json": "{}", "docs/.gitignore": "a.md\n"})
+    with refused(repo):
+        assert sync() == KEPT | {"new.md"}
+    assert sync() == KEPT - {"a.md"} | {"new.md"}
+
+
+@needs_git
+def test_a_refused_home_folder_kept_in_git(place, refused, monkeypatch):
+    repo, sync = place
+    monkeypatch.setattr(Path, "home", lambda: repo)
+    put(repo, {".gitignore": "*\n!.gitconfig\n", "docs/package.json": "{}", "docs/.gitignore": "a.md\n"})
+    with refused(repo):
+        assert sync() == KEPT | {"new.md"}
+    assert sync() == KEPT - {"a.md"} | {"new.md"}
 
 
 @needs_git
