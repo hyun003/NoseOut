@@ -9,38 +9,30 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
-import re
 import sqlite3
+import time
 from contextlib import closing
-from datetime import datetime
 from pathlib import Path
 
 from . import names
 from .store import IndexStore
-from .when_what import CREATED, TAKEN, Reading
+from .when_what import CREATED, TAKEN, Reading, taken_at
 
 LISTED = 200            # 날짜와 종류만 말했을 때 보일 수
-_TAKEN = re.compile(r"(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})")
 # 이름의 확장자 (names.fold를 거친 소문자)
 _EXTENSION = "replace(e.name_fold, rtrim(e.name_fold, replace(e.name_fold, '.', '')), '')"
 
 
-def taken_at(text: str | None) -> float | None:
-    """사진에 적힌 촬영 날짜("2026:08:14 19:20:00")의 시각. 카메라가 적은 날짜는 그 자리의 시계 그대로다."""
-    found = _TAKEN.match(text or "")
-    try:
-        return datetime(*map(int, found.groups())).timestamp() if found else None
-    except (ValueError, OSError, OverflowError):
-        return None                 # "0000:00:00 00:00:00"처럼 시계를 맞추지 않은 카메라
-
-
 def _taken(db: sqlite3.Connection) -> dict[str, float]:
-    """촬영 날짜를 아는 사진: 경로(소문자) → 시각."""
-    rows = db.execute("""SELECT path, json_extract(info, '$.taken') FROM files
-                         WHERE kind IN ('image', 'screenshot') AND info LIKE '%"taken"%'""")
-    return {path.casefold(): when for path, text in rows if (when := taken_at(text)) is not None}
+    """촬영 날짜를 아는 사진: 경로(소문자) → 시각. "taken"은 전의 색인이 적은 것이다: 카메라가 적은 날이 대부분이라, 색인이 사진의 머리를 다시
+    읽어 "shot"으로 옮겨 적기(Indexer._check_photo_dates) 전까지는 그것을 쓴다."""
+    rows = db.execute("""SELECT path, coalesce(json_extract(info, '$.shot'), json_extract(info, '$.taken')) FROM files
+                         WHERE kind IN ('image', 'screenshot') AND (info LIKE '%"shot"%' OR info LIKE '%"taken"%')""")
+    now = time.time()
+    return {path.casefold(): when for path, text in rows if (when := taken_at(text, now)) is not None}
 
 
 def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None = None, roots: list[str] | None = None,
@@ -53,8 +45,9 @@ def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None 
     if reading.by == TAKEN and content is not None and content.exists():
         with closing(sqlite3.connect(f"{content.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as db:
             taken = _taken(db)
-        index.db.create_function("noseout_taken", 2, lambda path, mtime: taken.get(path.casefold(), mtime))
-        date = "noseout_taken(e.path, e.mtime)"
+        if taken:
+            index.db.create_function("noseout_taken", 2, lambda path, mtime: taken.get(path.casefold(), mtime))
+            date = "noseout_taken(e.path, e.mtime)"
     where, params = ["e.is_dir = 0"], []
     if kinds is not None:
         where.append(f"e.kind IN ({','.join('?' * len(kinds))})")
@@ -66,10 +59,13 @@ def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None 
         if reading.kind.shots is not None:
             where.append(f"e.kind {'=' if reading.kind.shots else '!='} 'screenshot'")
     if reading.dated:
-        # SQLite는 적은 차례로 본다. 고친 날의 비교는 종류보다 싸고, 촬영 날짜는 행마다 파이썬 함수를 불러 비싸다
+        # SQLite는 적은 차례로 본다. 날짜의 비교는 종류보다 싸다. 촬영 날짜는 행마다 파이썬 함수를 불러 비싸므로, 그 사이에 고쳤거나
+        # 찍은 것만 먼저 고른 뒤에 본다
         when, at = f"{date} BETWEEN ? AND ?", [reading.start, math.nextafter(reading.end, 0)]
         if date.startswith("noseout_taken"):
-            where, params = [*where, when], params + at
+            there = json.dumps([path for path, moment in taken.items() if reading.within(moment)])
+            where = ["(e.mtime BETWEEN ? AND ? OR e.path IN (SELECT value FROM json_each(?)))", *where, when]
+            params = [*at, there, *params, *at]
         else:
             where, params = [when, *where], at + params
     where += ["instr(s.f, ?) > 0"] * len(words)

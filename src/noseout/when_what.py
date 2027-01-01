@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
@@ -27,6 +28,20 @@ EXCEL_FILES = frozenset({"xls", "xlsx", "xlsm", "xlsb"})
 SLIDE_FILES = frozenset({"ppt", "pptx", "pptm", "pps", "ppsx"})
 IMAGES, VIDEOS = frozenset(rules.IMAGE_EXTENSIONS), frozenset(rules.VIDEO_EXTENSIONS)
 SHOTS = "screenshots"           # 스크린샷은 확장자가 아니라 이름으로 안다 (rules.is_screenshot)
+
+
+_TAKEN = re.compile(r"(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+\-]\d{2}:?\d{2})?")
+
+
+def taken_at(text: str | None, now: float | None = None) -> float | None:
+    """사진에 적힌 촬영 날짜("2026:08:14 19:20:00")의 시각. 카메라가 적은 날짜는 그 자리의 시계 그대로다. 시계를 맞추지 않은 카메라의
+    "0000:00:00 00:00:00", 깨진 값, 아직 오지 않은 날은 쓰지 않는다."""
+    found = _TAKEN.fullmatch((text or "").strip("\0 "))
+    try:
+        when = datetime(*map(int, found.groups())).timestamp() if found else None
+    except (ValueError, OSError, OverflowError):
+        return None
+    return None if when is None or when > (time.time() if now is None else now) else when
 
 
 @dataclass(frozen=True)

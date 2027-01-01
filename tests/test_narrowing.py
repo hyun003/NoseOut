@@ -10,13 +10,15 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from PIL import Image
 
-from noseout import names, narrowing, ntfs, services, watcher, when_what
-from noseout.indexer import check_versions
+from noseout import extractors, names, narrowing, ntfs, services, watcher, when_what
+from noseout.indexer import Indexer, check_versions
 from noseout.searcher import Searcher
 from noseout.store import DIM, IndexStore
 from test_names_app import wait_for
 from test_ntfs import FakeJournal, FakeVolume, real_volume, touch
+from test_review_fixes import FakeEmbedder
 from test_ui import qt  # noqa: F401
 from test_watch import FakeWatcher, service
 
@@ -175,6 +177,87 @@ def test_photos_use_the_day_they_were_taken(tmp_path):
         index.db.executemany("INSERT INTO entries(path, parent, name, is_dir, kind, name_fold, stem_fold, dir_fold, mtime) VALUES(?, 'C:\\t', ?, 0, 'image', ?, ?, '', ?)",
                              [(rf"C:\t\{n}.jpg", f"{n}.jpg", f"{n}.jpg", n, at("2026-03-01 09:00")) for n in "abcd"])
         assert found(index, "작년 8월에 찍은 사진", content=tmp_path / "index.sqlite") == ["a.jpg"]
+
+
+@pytest.mark.parametrize("text, known", [
+    ("2026:08:14 19:20:00", True), ("2026:08:14 19:20:00\0", True), ("2026-08-14T19:20:00+09:00", True), ("2026:08:14 19:20:00.55", True),
+    ("2026:08:14 19:20:000", False), ("2026:13:14 19:20:00", False), ("2026:08:14", False), ("    :  :     :  :  ", False), ("2026:12:17 09:01:00", False),
+    ("2126:08:14 19:20:00", False), ("", False), (None, False)])
+def test_a_broken_or_future_date_in_a_photo_is_not_used(text, known):
+    """지금은 2026년 12월 17일 9시다."""
+    assert (when_what.taken_at(text, at("2026-12-17 09:00")) is not None) == known
+
+
+def photo(path: Path, changed: str, edited: str | None = None, shot: str | None = None, digitized: str | None = None) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    picture = Image.new("RGB", (300, 200), "gray")
+    exif = Image.Exif()
+    if edited:
+        exif[0x0132] = edited
+    for tag, text in ((0x9003, shot), (0x9004, digitized)):
+        if text:
+            exif.get_ifd(0x8769)[tag] = text
+    picture.save(path, exif=exif)
+    os.utime(path, (at(changed), at(changed)))
+    return path
+
+
+def test_the_day_a_photo_was_edited_is_not_the_day_it_was_taken(tmp_path):
+    dates = [extractors.image_info(str(photo(tmp_path / f"{n}.jpg", "2026-03-01 09:00", **given))).taken for n, given in enumerate((
+        {"edited": "2026:05:05 10:00:00"}, {"edited": "2026:05:05 10:00:00", "shot": "2026:04:04 10:00:00"}, {"digitized": "2026:02:02 10:00:00"},
+        {"shot": "0000:00:00 00:00:00", "digitized": "2026:02:02 10:00:00"}, {"shot": "2926:04:04 10:00:00"}, {}))]
+    assert dates == [None, "2026:04:04 10:00:00", "2026:02:02 10:00:00", "2026:02:02 10:00:00", None, None]
+
+
+class Counting(FakeEmbedder):
+    asked = 0
+
+    def embed_image(self, path, budget=280):
+        self.asked += 1
+        return super().embed_image(path, budget)
+
+
+def test_photos_already_read_get_the_right_day_without_reading_them_again(tmp_path):
+    """전의 색인은 고친 날(0x0132)도 "taken"에 적었다. 엔진을 부르지 않고 날짜만 바로잡는다."""
+    root, engine, now = tmp_path / "사진", Counting(), "2026-03-01 09:00"
+    edited = photo(root / "편집.jpg", now, edited="2026:05:05 10:00:00")
+    shot = photo(root / "촬영.jpg", now, edited="2026:05:05 10:00:00", shot="2026:04:04 10:00:00")
+    changed = photo(root / "바뀜.jpg", now, edited="2026:05:05 10:00:00")
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        def info() -> dict:
+            return {path.split("\\")[-1][:-4]: json.loads(text) for path, text in store.db.execute("SELECT path, info FROM files")}
+
+        def vectors() -> list:
+            return store.db.execute("SELECT id, vec FROM segments ORDER BY id").fetchall()
+
+        indexer = Indexer(store, engine)
+        indexer.sync([root])
+        assert "shot" not in info()["편집"] and info()["촬영"]["shot"] == "2026:04:04 10:00:00" and engine.asked == 3
+        for path, text in ((edited, "2026:05:05 10:00:00"), (shot, "2026:04:04 10:00:00"), (changed, "2026:05:05 10:00:00")):
+            store.db.execute("UPDATE files SET info = ? WHERE path = ?", (json.dumps({"width": "300", "height": "200", "taken": text}), str(path)))
+        store.commit()
+        before = vectors()
+        assert len(narrowing.files(store, read("작년 5월에 찍은 사진"), None, None)) == 2           # 확인하기 전에는 전의 날짜를 쓴다
+        asked = iter([True])
+        indexer.sync([root], should_stop=lambda: next(asked, True))                                    # 바로 멈추면 그대로 둔다
+        assert info()["편집"]["taken"]
+        original_find = indexer._find
+
+        def find(file_id, path):
+            if path == str(changed):
+                raise OSError("지금은 못 연다")
+            return original_find(file_id, path)
+
+        indexer._find = find
+        indexer.sync([root])
+        assert info()["편집"] == {"width": "300", "height": "200"}
+        assert info()["촬영"] == {"width": "300", "height": "200", "shot": "2026:04:04 10:00:00"}
+        assert info()["바뀜"]["taken"]                                                                  # 다음 색인 때 다시 본다
+        indexer._find = original_find
+        indexer.sync([root])
+        assert "taken" not in info()["바뀜"] and engine.asked == 3 and vectors() == before
+        assert narrowing.files(store, read("작년 5월에 찍은 사진"), None, None) == set()
+        assert len(narrowing.files(store, read("작년 3월에 찍은 사진"), None, None)) == 2
 
 
 # 날짜 채우기

@@ -151,7 +151,7 @@ def test_bad_pdf(tmp_path):
 def test_image_info(test_data):
     rotated = extractors.image_info(str(test_data / "pictures" / "IMG_0042.jpg"))
     assert (rotated.width, rotated.height) == (600, 800)          # 저장은 800×600, EXIF 회전 적용
-    assert rotated.taken == "2026:05:17 14:03:00"
+    assert rotated.taken is None                                  # 고친 때(0x0132)만 적힌 사진: 촬영한 때가 아니다
     heic = extractors.image_info(str(test_data / "pictures" / "sunset_beach.heic"))
     assert (heic.width, heic.height) == (1200, 800)
     with pytest.raises(extractors.ExtractError, match="small image"):

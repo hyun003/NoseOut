@@ -18,7 +18,7 @@ from typing import BinaryIO, Callable, Iterator
 
 from PIL import Image, ImageOps
 
-from . import rules, search_text
+from . import rules, search_text, when_what
 
 try:
     import pillow_heif
@@ -594,16 +594,28 @@ class ImageInfo:
     taken: str | None
 
 
+def _shot_at(image: Image.Image) -> str | None:
+    """촬영한 때: 원본을 찍은 때, 없으면 디지털로 만든 때. 고친 때(0x0132)는 촬영한 때가 아니다."""
+    camera = image.getexif().get_ifd(0x8769)
+    return next((text for tag in (0x9003, 0x9004)
+                 if when_what.taken_at(text := str(camera.get(tag) or "").strip("\0 ")) is not None), None)
+
+
+def shot_at(source: str | BinaryIO) -> str | None:
+    """촬영한 때만. 그림은 풀지 않는다."""
+    with opened(source) as file, Image.open(file) as image:
+        return _shot_at(image)
+
+
 def image_info(source: str | BinaryIO) -> ImageInfo:
     """보이는 방향(EXIF 회전 적용) 크기와 촬영 시각. 너무 작은 그림(아이콘)은 ExtractError."""
     try:
         with opened(source) as file, Image.open(file) as image:
-            exif = image.getexif()
-            taken = exif.get_ifd(0x8769).get(0x9003) or exif.get(0x0132)
+            taken = _shot_at(image)
             oriented = ImageOps.exif_transpose(image)
             width, height = oriented.size
     except Exception as error:
         raise ExtractError(f"unreadable image: {error}") from None
     if max(width, height) < rules.MIN_IMAGE_SIDE:
         raise ExtractError(f"small image {width}x{height}")
-    return ImageInfo(width, height, str(taken) if taken else None)
+    return ImageInfo(width, height, taken)

@@ -392,8 +392,34 @@ class Indexer:
                           or finish_long and self._read_files(self._long(seen), *options, to_end=True))
         if self._shared is None:
             read_last(self.job, progress, should_stop, checkpoint, finish_long)
+        self._check_photo_dates(seen, checkpoint)
         report.seconds = time.perf_counter() - started
         return report
+
+    def _check_photo_dates(self, seen: set[str], checkpoint: Callable[[], None] | None) -> None:
+        """전에는 촬영한 때를 모르면 고친 때를 "taken"에 적었다. 둘을 색인만으로는 가릴 수 없어, 그런 사진은 파일의 머리만 다시 읽고 촬영한 때를
+        "shot"에 옮겨 적는다. 그림은 다시 분석하지 않는다(엔진을 부르지 않는다). 지금 읽지 못하는 사진은 그대로 두고 다음 색인 때 본다."""
+        old = [row for row in self.store.db.execute(
+            """SELECT id, path FROM files WHERE kind IN ('image', 'screenshot') AND state = 'done' AND info LIKE '%"taken"%'""")
+            if os.path.normcase(row[1]) in seen]
+        for at in range(0, len(old), 50):
+            if checkpoint:
+                checkpoint()
+            found = []
+            for file_id, path in old[at:at + 50]:
+                if self._should_stop():
+                    break
+                try:
+                    with self._find(file_id, path).open() as file:
+                        found.append((file_id, extractors.shot_at(file)))
+                except Exception as error:  # noqa: BLE001 - 날짜 하나 때문에 색인이 끝나지 못하면 안 된다
+                    log.info("photo date not checked: %s", type(error).__name__)
+            for file_id, shot in found:
+                info = {key: value for key, value in self.store.info(file_id).items() if key != "taken"} | ({"shot": shot} if shot else {})
+                self.store.db.execute("UPDATE files SET info = ? WHERE id = ?", (json.dumps(info, ensure_ascii=False), file_id))
+            self.store.commit()
+            if self._should_stop():
+                return
 
     def finish_long_files(self, scope: set[str] | None = None,
                           progress: Callable[[int, int, str, str], None] | None = None,
@@ -685,7 +711,7 @@ class Indexer:
         self.store.add_segment(file_id, "image", "image", vector=vector)
         details = {"width": str(info.width), "height": str(info.height)}
         if info.taken:
-            details["taken"] = info.taken
+            details["shot"] = info.taken
         if kind == "screenshot":
             # 화면 속 글자는 키워드 검색용(에러 코드, 이름을 그대로 찾게). 뜻은 그림 벡터만 (원본과 같음)
             text = ocr.text_of_image(screen)
