@@ -222,6 +222,108 @@ def test_the_page_and_the_time_with_the_right_color_are_chosen(shelf):
     assert hits and not any(hit.sure for hit in hits)
 
 
+def board(color: str, frame: str = "#4C4C4C", left: int = 620, top: int = 90, right: int = 1180, bottom: int = 660) -> Image.Image:
+    """상태판: 글자와 테두리는 같고, 글자가 없는 넓은 칸의 색이 상태를 말한다."""
+    image = Image.new("RGB", (1280, 720), "#F4F6F8")
+    draw, font = ImageDraw.Draw(image), ImageFont.load_default(28)
+    lines = ("Line 4 status", "Pressure 2.41 bar, limit 3.00", "Flow 118 l/min, limit 140", "Operator: Park, Shift B", "Started 06:00, next check 14:30",
+             "Temperature 71.5 C, limit 90", "Motor 1480 rpm, load 62 %", "Vibration 2.8 mm/s, limit 4.5", "Tank 3 level 77 %, tank 4 level 41 %")
+    for n, line in enumerate(lines * 2):
+        draw.text((40, 40 + 36 * n), line, "#202020", font)
+    draw.rectangle((left - 40, top - 40, right + 40, bottom + 40), frame)
+    draw.rectangle((left, top, right, bottom), color)
+    return image
+
+
+RED, GREEN = "#FE0000", "#008200"         # 회색으로 보면 같은 밝기(76)
+
+
+@pytest.mark.parametrize("one, other", [
+    (board(RED), board(GREEN)),
+    (board(RED, left=980, top=480), board(GREEN, left=980, top=480)),
+    (board(RED, left=1100, top=590, bottom=655, right=1165), board(GREEN, left=1100, top=590, bottom=655, right=1165)),
+    (board(RED, "#FFFFFF"), board(GREEN, "#FFFFFF")),
+    (board(RED, "#101010"), board(GREEN, "#101010")),
+    (board("#7A1010", "#333333"), board("#0B4A0B", "#333333")),
+    (board("#F8BBBB", "#C9C9C9"), board("#9FE0A4", "#C9C9C9")),
+    (board("#1565C0", "#5A5A5A"), board("#9A4A10", "#5A5A5A")),
+    (board("#C62828", "#4C4C4C"), board("#4C4C4C", "#4C4C4C"))],
+    ids=["넓은 면", "작은 면", "더 작은 면", "흰 테두리", "검은 테두리", "어두운 색", "옅은 색", "파랑과 갈색", "켜짐과 꺼짐"])
+def test_a_wide_plain_area_in_another_color_is_only_alike(one, other):
+    """QA에서 나온 것: 무늬가 있는 칸만 봐서, 글자 없는 넓은 면이 빨강에서 초록으로 바뀌어도 원본이라고 했다."""
+    for capture, source in ((one, other), (other, one)):
+        for change in (lambda image: image, lambda image: ImageEnhance.Brightness(image).enhance(.6), lambda image: jpeg(image.resize((800, 450)), 50)):
+            shot = matching.Capture(change(capture))
+            own, apart = (shot.compare(matching.Picture.of(image))[0] for image in (capture, source))
+            assert own.sure and apart.score >= captures.SURE and apart.sure is False
+            assert matching.closest([apart, own]) is own
+
+
+def covered(image: Image.Image, *boxes, color=(20, 20, 20), strength=.8) -> Image.Image:
+    layer = Image.new("L", image.size)
+    for box in boxes:
+        ImageDraw.Draw(layer).rectangle(box, int(255 * strength))
+    return Image.composite(Image.new("RGB", image.size, color), image, layer)
+
+
+@pytest.mark.parametrize("change", [
+    lambda image: covered(image, (840, 300, 960, 420)),
+    lambda image: covered(image, (500, 650, 1000, 690)),
+    lambda image: covered(image, (0, 690, 1280, 720)),
+    lambda image: covered(image, (900, 470, 1280, 720), color=(250, 250, 250), strength=1),
+    lambda image: covered(image, (700, 150, 1000, 350), color=(0, 110, 210), strength=1),
+    lambda image: image.crop((40, 40, 1000, 600)),
+    lambda image: ImageEnhance.Brightness(image).enhance(1.1),
+    lambda image: image.point([round(255 * (v / 255) ** 1.3) for v in range(256)] * 3),
+    lambda image: image.point([round(255 * (v / 255) ** .8) for v in range(256)] * 3),
+    lambda image: tinted(image, 1, .93, .8),
+    lambda image: tinted(image, .88, .97, 1),
+    lambda image: Image.blend(image, Image.new("RGB", image.size, "white"), .25),
+    lambda image: jpeg(ImageEnhance.Brightness(image.resize((700, 394))).enhance(.7), 50)],
+    ids=["재생 단추", "자막", "재생 막대", "덮은 흰 창", "덮은 파란 창", "일부만", "밝게", "진한 감마", "옅은 감마", "따뜻하게", "차갑게", "옅게", "작고 어둡고 압축"])
+@pytest.mark.parametrize("original", [board(RED), board(GREEN), board("#F8BBBB", "#C9C9C9")], ids=["빨강", "초록", "옅은 색"])
+def test_a_covered_or_brighter_wide_area_is_still_the_same_picture(original, change):
+    match = compare(change(original), original)
+    assert match.sure is True
+
+
+def test_the_board_in_the_right_color_comes_first_and_its_time_starts_where_the_color_changes(shelf):
+    red, green, blue = board(RED), board(GREEN), board("#1565C0")
+    pages = [slide(1), red, green]
+    pages[0].save(shelf.folder / "board.pdf", "PDF", save_all=True, append_images=pages[1:])
+    file = shelf.add("board.pdf", "pdf", {"pages": 3})
+    for at in range(1, 4):
+        shelf.store.add_segment(file, "page_image", "image", at, vector=unit(0))
+    shelf.store.commit()
+    shelf.photo("red.png", red, 0)
+    shelf.photo("green.png", green, 0)
+    shelf.film("board.mp4", [(0, slide(1)), (40, red), (100, green), (160, slide(2))], 240.0, 0)
+    for picture, name, page, start, end in ((red, "red.png", 2, 40, 100), (green, "green.png", 3, 100, 160)):
+        for capture in (picture, ImageEnhance.Brightness(picture).enhance(.7), covered(picture, (840, 300, 960, 420), (500, 650, 1000, 690))):
+            photos = shelf.find(capture, kinds={"image"}).ordered()
+            assert names(photos)[0] == name and [hit.sure for hit in photos] == [True, False]
+            hits = {Path(hit.path).name: hit for hit in shelf.find(capture, kinds={"pdf", "video"}).ordered()}
+            assert hits["board.pdf"].sure and hits["board.pdf"].loc == page
+            film = hits["board.mp4"]
+            assert film.sure and film.loc == start and [(m.start, m.end) for m in film.moments] == [(start, end)]
+    shelf.film("short.mp4", [(0, red), (43, green), (48, red)], 120.0, 0)           # 초록은 키프레임(10초마다) 사이에만 나온다
+    hit = next(hit for hit in shelf.find(green, kinds={"video"}).ordered() if hit.path.endswith("short.mp4"))
+    assert hit.sure and [(m.start, m.end) for m in hit.moments] == [(43, 48)]
+    hits = shelf.find(blue).ordered()
+    assert hits and not any(hit.sure for hit in hits)
+    assert all("비슷한" in app.captured_place(hit) for hit in hits)
+
+
+def test_a_heavily_covered_capture_still_picks_the_page_in_its_color():
+    """많이 가려져 '비슷한'으로만 나와도, 모양이 같은 것 가운데 색이 맞는 쪽이 먼저다."""
+    boards = [matching.Picture.of(board(color)) for color in (RED, GREEN)]
+    for own, color in enumerate((RED, GREEN)):
+        capture = matching.Capture(covered(board(color), (0, 560, 600, 720), color=(120, 120, 120), strength=.9))
+        matches = [capture.compare(picture)[0] for picture in boards]
+        assert captures.SHOWN <= matches[own].score < captures.SURE
+        assert matching.closest(matches) is matches[own] and matching.closest(matches[::-1]) is matches[own]
+
+
 # 후보와 확인. 벡터는 진짜 모델 대신 그림마다 정해 둔 것을 쓴다
 
 
