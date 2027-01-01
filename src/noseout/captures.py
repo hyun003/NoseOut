@@ -144,6 +144,7 @@ class Finder:
         self.store, self.image, self.read, self.embed = store, image, read, embed
         self.allowed, self.kinds, self.should_stop = allowed, kinds, should_stop
         self.hits: list[Hit] = []
+        self.near: dict[str, float] = {}       # 파일마다 색까지 본 가까운 정도
         self.layouts: list[matching.Place] = []     # PDF에서 확실히 찾은 자리
         self.skipped_videos = False            # 영상을 다루는 부품(FFmpeg)이 없어 영상 후보를 보지 못했다
 
@@ -204,6 +205,11 @@ class Finder:
     def ordered(self) -> list[Hit]:
         """맞는 것부터. 모양이 거의 같아도 색이 다르면 확실한 것 아래에 둔다. 가장 맞은 것보다 많이 덜 맞으면 틀만 같은 다른 쪽·장면이라 뺀다."""
         hits = sorted((hit for hit in self.hits if hit.score >= SHOWN), key=lambda hit: (not hit.sure, -hit.score))
+        for n in range(1, len(hits)):              # 모양이 거의 같은 사진·쪽·장면끼리는 색이 가까운 것부터
+            while n and hits[n].segment == hits[n - 1].segment and hits[n].sure == hits[n - 1].sure \
+                    and hits[n].score >= max(hits[n - 1].score - matching.RECOLORED, matching.COLORED) \
+                    and self.near[hits[n].path] > self.near[hits[n - 1].path]:
+                hits[n - 1], hits[n], n = hits[n], hits[n - 1], n - 1
         top = max((hit.score for hit in hits), default=0.0)
         return [hit for hit in hits if hit.sure or hit.score >= top - APART]
 
@@ -266,6 +272,7 @@ class Finder:
 
     def _add(self, file: _File, match: matching.Match, segment: str, loc: float | None, moments: list[Moment] | None = None) -> None:
         if match.blocks:
+            self.near[file.path] = match.near
             self.hits.append(Hit(file.path, file.kind, match.score, None, None, None, segment, 0, loc, None, file.info,
                                  moments=moments or [], sure=match.sure))
 
@@ -463,16 +470,21 @@ class Finder:
         for at, match in video.seen:
             best.setdefault(round(at, 1), match)
         seen, top = list(best.items()), matching.closest(best.values())
+
+        def same(match: matching.Match) -> bool:
+            return match is top or (match.score >= top.score - TIE and match.near >= top.near - matching.RECOLORED and match.colors >= top.colors)
+
+        shown, match = max(((at, match) for at, match in seen if same(match)), key=lambda look: look[1].score)     # 같으면 먼저 나온 시각
         runs: list[list[float]] = []          # [시작, 끝, 가장 맞은 정도]
         open_run = False
-        for (at, match), after in zip(seen, [*(at for at, _ in seen[1:]), video.duration]):
-            if match is top or (match.score >= top.score - TIE and match.colors >= top.colors):
+        for (at, look), after in zip(seen, [*(at for at, _ in seen[1:]), video.duration]):
+            if same(look):
                 if open_run:
-                    runs[-1][1], runs[-1][2] = after, max(runs[-1][2], match.score)
+                    runs[-1][1], runs[-1][2] = after, max(runs[-1][2], look.score)
                 else:
-                    runs.append([at, after, match.score])
+                    runs.append([at, after, look.score])
                 open_run = True
             elif at > (runs[-1][0] if runs else -1):
                 open_run = False
         moments = [Moment(round(a, 2), round(b, 2), "capture") for a, b, _ in runs]
-        self._add(video.file, top, "capture", next(at for at, match in seen if match is top), moments)
+        self._add(video.file, match, "capture", shown, moments)
