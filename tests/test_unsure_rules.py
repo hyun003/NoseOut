@@ -14,7 +14,7 @@ from noseout.store import IndexStore
 from noseout.watcher import WatchService
 from test_git_ignored_documents import alone, git, needs_git, put
 from test_review_fixes import FakeEmbedder
-from test_without_git import NAMES, random_rules
+from test_without_git import NAMES, random_case, random_rules
 
 windows = pytest.mark.skipif(os.name != "nt", reason="Windows file locks")
 ALL = {"문서.md", "a.md", "tmpmemo.md", "지울 것.md"}
@@ -87,6 +87,18 @@ def test_a_repository_that_may_ignore_the_chosen_folder(place, monkeypatch, rule
     """고른 폴더까지 무시하는 저장소는 git이 있으면 듣지 않는다. git이 없을 때 그 줄에 걸린다고 지우면 안 된다."""
     repo, sync = place
     put(repo, {".gitignore": rules})
+    with monkeypatch.context() as without:
+        without.setattr(crawler, "GIT", None)
+        assert sync() == KEPT
+    if crawler.GIT:
+        assert sync() == KEPT | {"새것.md"}
+
+
+def test_a_home_folder_kept_in_git_that_may_ignore_ordinary_documents(place, monkeypatch):
+    """사용자 폴더의 저장소가 평범한 문서까지 무시하면 git이 있을 때 듣지 않는다. 그럴 수도 있는 저장소의 줄로 지우면 안 된다."""
+    repo, sync = place
+    monkeypatch.setattr(Path, "home", lambda: repo)
+    put(repo, {".gitignore": "*.[!x]*\n문서.md\n"})
     with monkeypatch.context() as without:
         without.setattr(crawler, "GIT", None)
         assert sync() == KEPT
@@ -194,3 +206,28 @@ def test_what_is_surely_ignored_without_git_is_ignored_by_git(tmp_path, monkeypa
         surely = {path for path, answer in answers.items() if answer == crawler.YES}
         assert surely <= ignored and len(surely) > len(ignored) / 2
         assert not ignored & {path for path, answer in answers.items() if answer == crawler.NO}
+
+
+@needs_git
+@pytest.mark.parametrize("home", [False, True])
+def test_what_git_reads_is_not_surely_ignored_without_git(tmp_path, monkeypatch, home):
+    """무작위 저장소에서 어느 폴더를 골라도, git이 있을 때 읽는 것을 git 없이 지우지 않는다. 추적하는 파일만은 git 없이 알 수 없다."""
+    alone(monkeypatch, tmp_path)
+    for name, value in (("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", os.devnull), ("XDG_CONFIG_HOME", str(tmp_path))):
+        monkeypatch.setenv(name, value)
+    sure = 0
+    for seed in (5, 1026, 3029, 4014, 4023):
+        chosen = random_case(tmp_path / str(seed), seed)
+        if home:
+            monkeypatch.setattr(Path, "home", lambda top=chosen[1]: top)
+        tracked = {os.path.join(repo, name) for repo in {str(place.parent) for place in chosen[1].rglob(".git")} for name in subprocess.run(
+            [crawler.GIT, "-C", repo, "ls-files", "-z"], capture_output=True, check=True).stdout.decode().replace("/", os.sep).split("\0")}
+        for folder in chosen[2:] if home else chosen:       # 사용자 폴더와 그 위쪽은 고를 수 없다
+            there = {found.path for found in crawler.crawl([folder]).files}
+            with monkeypatch.context() as without:
+                without.setattr(crawler, "GIT", None)
+                left_out = crawler.crawl([folder]).skipped
+            gone = {path for path, why in left_out.items() if why == "ignored by git"}
+            assert not gone & there - tracked, (seed, str(folder))
+            sure += len(gone)
+    assert sure

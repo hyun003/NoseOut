@@ -549,17 +549,19 @@ class _GitRules:
 
     def _guess(self, top: str, paths: list[str], root: str, everything: bool) -> tuple[set[str], set[str]] | None:
         """git에 물을 수 없을 때 `_ask`의 답. 적힌 규칙의 어느 줄에도 걸리지 않는 것이 분명한 파일만 읽는다. 추적하는지는 알 수 없어 걸리는
-        것으로 친다. git이 있는데 답하지 않은 것이거나, 고른 폴더도 규칙에 걸려 이 저장소를 듣지 않을 수 있으면 걸리는 파일도 확실하지 않다."""
+        것으로 친다. git이 있는데 답하지 않은 것이거나, git이 있다면 이 저장소를 듣지 않을 수도 있으면 걸리는 파일도 확실하지 않다."""
         if GIT is None and self.code:
             return set(), set()                   # 코드 색인은 전처럼 모두 읽는다
-        if everything and any(self._caught(os.path.join(root, name), top, root) == YES for name in ORDINARY):
+        trial = {self._caught(os.path.join(root, name), top, root) for name in ORDINARY if everything}
+        if YES in trial:
             return None
+        if len(top) < len(root):
+            trial.add(self._caught(root + os.sep, top, top))
         caught: dict[int, set[str]] = {NO: set(), MAYBE: set(), YES: set(), UNREAD: set()}
         for path in paths:
             caught[self._caught(path, top, root)].add(path)
         del caught[NO]
-        heard = GIT is None and (len(top) >= len(root) or self._caught(root + os.sep, top, top) == NO)
-        sure = caught.pop(YES) if heard else set()
+        sure = caught.pop(YES) if GIT is None and trial <= {NO} else set()
         return sure, set().union(*caught.values())
 
     def _caught(self, path: str, top: str, root: str) -> int:
