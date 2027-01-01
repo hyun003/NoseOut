@@ -1,0 +1,532 @@
+{
+ "date": "2027-01-02",
+ "pc": "Ryzen 7 7800X3D, 64GB, GeForce RTX 4070 SUPER (driver 621.40)",
+ "engine": "llama.cpp b11461",
+ "note": "다른 작업이 CPU와 그래픽카드를 함께 쓰는 PC에서 쟀다. 내장 그래픽은 꺼져 있어 재지 못했다. Vulkan은 CUDA를 숨기고 같은 그래픽카드로 잰 것이다.",
+ "before_after_with_cuda": [
+  {
+   "which": "old",
+   "launch_s": 2.65,
+   "doc8_ms": 404.9,
+   "photo_ms": 96.5,
+   "screen_ms": 139.9,
+   "sound_ms": 32.6,
+   "gpu": 1832,
+   "device": "usual",
+   "query_ms": 8.3,
+   "query_gpu": 1024,
+   "sha": "fdf06b6de018823e"
+  },
+  {
+   "which": "new",
+   "launch_s": 2.35,
+   "doc8_ms": 479.5,
+   "photo_ms": 128.5,
+   "screen_ms": 140.1,
+   "sound_ms": 32.8,
+   "gpu": 1832,
+   "device": "usual",
+   "query_ms": 8.1,
+   "query_gpu": 1024,
+   "sha": "fdf06b6de018823e"
+  },
+  {
+   "which": "new",
+   "launch_s": 2.64,
+   "doc8_ms": 470.2,
+   "photo_ms": 81.6,
+   "screen_ms": 119.1,
+   "sound_ms": 35.3,
+   "gpu": 1832,
+   "device": "usual",
+   "query_ms": 7.9,
+   "query_gpu": 1024,
+   "sha": "fdf06b6de018823e"
+  },
+  {
+   "which": "old",
+   "launch_s": 2.58,
+   "doc8_ms": 517.2,
+   "photo_ms": 89.4,
+   "screen_ms": 112.4,
+   "sound_ms": 27.9,
+   "gpu": 1832,
+   "device": "usual",
+   "query_ms": 7.9,
+   "query_gpu": 1024,
+   "sha": "fdf06b6de018823e"
+  },
+  {
+   "which": "old",
+   "launch_s": 2.39,
+   "doc8_ms": 515.4,
+   "photo_ms": 89.3,
+   "screen_ms": 123.4,
+   "sound_ms": 31.4,
+   "gpu": 1832,
+   "device": "usual",
+   "query_ms": 8.0,
+   "query_gpu": 1024,
+   "sha": "fdf06b6de018823e"
+  },
+  {
+   "which": "new",
+   "launch_s": 2.59,
+   "doc8_ms": 522.2,
+   "photo_ms": 90.7,
+   "screen_ms": 123.9,
+   "sound_ms": 43.5,
+   "gpu": 1832,
+   "device": "usual",
+   "query_ms": 8.3,
+   "query_gpu": 1024,
+   "sha": "fdf06b6de018823e"
+  },
+  {
+   "which": "new",
+   "launch_s": 3.09,
+   "doc8_ms": 360.1,
+   "photo_ms": 103.8,
+   "screen_ms": 139.6,
+   "sound_ms": 35.0,
+   "gpu": 1832,
+   "device": "usual",
+   "query_ms": 8.6,
+   "query_gpu": 1024,
+   "sha": "fdf06b6de018823e"
+  },
+  {
+   "which": "old",
+   "launch_s": 3.11,
+   "doc8_ms": 369.9,
+   "photo_ms": 100.9,
+   "screen_ms": 137.2,
+   "sound_ms": 34.0,
+   "gpu": 1832,
+   "device": "usual",
+   "query_ms": 8.4,
+   "query_gpu": 1024,
+   "sha": "fdf06b6de018823e"
+  }
+ ],
+ "before_after_without_cuda": [
+  {
+   "which": "old",
+   "launch_s": 3.08,
+   "doc8_ms": 3569.7,
+   "photo_ms": 1214.1,
+   "screen_ms": 2953.5,
+   "sound_ms": 295.8,
+   "gpu": 0,
+   "device": "usual",
+   "query_ms": 18.0,
+   "query_gpu": 0,
+   "sha": "729a347d5713e5a9"
+  },
+  {
+   "which": "new",
+   "launch_s": 3.77,
+   "doc8_ms": 260.7,
+   "photo_ms": 160.0,
+   "screen_ms": 214.4,
+   "sound_ms": 46.8,
+   "gpu": 1984,
+   "device": "Vulkan0",
+   "query_ms": 22.2,
+   "query_gpu": 0,
+   "sha": "43e5e690f09cb9aa"
+  },
+  {
+   "which": "new",
+   "launch_s": 4.23,
+   "doc8_ms": 252.4,
+   "photo_ms": 130.8,
+   "screen_ms": 185.0,
+   "sound_ms": 46.3,
+   "gpu": 2034,
+   "device": "Vulkan0",
+   "query_ms": 13.6,
+   "query_gpu": 0,
+   "sha": "43e5e690f09cb9aa"
+  },
+  {
+   "which": "old",
+   "launch_s": 2.09,
+   "doc8_ms": 3328.6,
+   "photo_ms": 1142.8,
+   "screen_ms": 2765.7,
+   "sound_ms": 257.7,
+   "gpu": 0,
+   "device": "usual",
+   "query_ms": 14.0,
+   "query_gpu": 0,
+   "sha": "729a347d5713e5a9"
+  },
+  {
+   "which": "old",
+   "launch_s": 2.07,
+   "doc8_ms": 3009.6,
+   "photo_ms": 1130.2,
+   "screen_ms": 2575.6,
+   "sound_ms": 245.1,
+   "gpu": 0,
+   "device": "usual",
+   "query_ms": 15.6,
+   "query_gpu": 0,
+   "sha": "729a347d5713e5a9"
+  },
+  {
+   "which": "new",
+   "launch_s": 3.55,
+   "doc8_ms": 239.0,
+   "photo_ms": 111.7,
+   "screen_ms": 198.2,
+   "sound_ms": 47.3,
+   "gpu": 1947,
+   "device": "Vulkan0",
+   "query_ms": 13.8,
+   "query_gpu": 0,
+   "sha": "43e5e690f09cb9aa"
+  },
+  {
+   "which": "new",
+   "launch_s": 2.98,
+   "doc8_ms": 250.2,
+   "photo_ms": 124.3,
+   "screen_ms": 210.9,
+   "sound_ms": 47.1,
+   "gpu": 1947,
+   "device": "Vulkan0",
+   "query_ms": 14.0,
+   "query_gpu": 0,
+   "sha": "43e5e690f09cb9aa"
+  }
+ ],
+ "index_120_files_seconds": {
+  "cuda": 38.5,
+  "vulkan": 143.5,
+  "cpu": 1853.7,
+  "note": "서로 다른 때에 한 번씩: 부하가 달라 빠르기를 견줄 값은 아니다"
+ },
+ "index_21_files_with_engine_killed": {
+  "cuda": {
+   "failed": 0,
+   "engines": [
+    "CUDA",
+    "CPU",
+    "CUDA"
+   ]
+  },
+  "vulkan": {
+   "failed": 0,
+   "engines": [
+    "Vulkan",
+    "CPU",
+    "Vulkan"
+   ]
+  }
+ },
+ "lowest_cosine_to_cuda": {
+  "vulkan": {
+   "text": 0.99968,
+   "photo": 0.99995,
+   "sound": 0.99973
+  },
+  "cpu": {
+   "text": 0.99978,
+   "photo": 0.99995,
+   "sound": 0.99989
+  }
+ },
+ "first_run_seconds": {
+  "vulkan_first_ever": {
+   "start": 7.6,
+   "text": 11.7,
+   "photo": 2.4,
+   "sound": 2.4
+  }
+ },
+ "questions_index_x_query": {
+  "색인 cuda × 검색어 cuda": {
+   "top1": 26,
+   "top3": 27,
+   "top5": 27,
+   "same_rank_of_answer": null,
+   "same_order_top1": 36,
+   "top3_same": 36,
+   "top5_same": 36,
+   "all_same": 36,
+   "n": 36,
+   "lost": 0,
+   "score_diff_max": 0.0,
+   "score_diff_mean": 0.0,
+   "answer_rank_changed": 0
+  },
+  "색인 cuda × 검색어 vulkan": {
+   "top1": 26,
+   "top3": 27,
+   "top5": 27,
+   "same_rank_of_answer": 30,
+   "same_order_top1": 36,
+   "top3_same": 34,
+   "top5_same": 33,
+   "all_same": 30,
+   "n": 36,
+   "lost": 1,
+   "score_diff_max": 0.0516,
+   "score_diff_mean": 0.0104,
+   "answer_rank_changed": 0
+  },
+  "색인 cuda × 검색어 cpu": {
+   "top1": 26,
+   "top3": 27,
+   "top5": 27,
+   "same_rank_of_answer": 30,
+   "same_order_top1": 36,
+   "top3_same": 33,
+   "top5_same": 31,
+   "all_same": 31,
+   "n": 36,
+   "lost": 0,
+   "score_diff_max": 0.0425,
+   "score_diff_mean": 0.01014,
+   "answer_rank_changed": 0
+  },
+  "색인 vulkan × 검색어 cuda": {
+   "top1": 26,
+   "top3": 27,
+   "top5": 27,
+   "same_rank_of_answer": 30,
+   "same_order_top1": 36,
+   "top3_same": 32,
+   "top5_same": 29,
+   "all_same": 29,
+   "n": 36,
+   "lost": 3,
+   "score_diff_max": 0.0814,
+   "score_diff_mean": 0.02078,
+   "answer_rank_changed": 0
+  },
+  "색인 vulkan × 검색어 vulkan": {
+   "top1": 26,
+   "top3": 27,
+   "top5": 27,
+   "same_rank_of_answer": 30,
+   "same_order_top1": 36,
+   "top3_same": 32,
+   "top5_same": 27,
+   "all_same": 27,
+   "n": 36,
+   "lost": 3,
+   "score_diff_max": 0.0805,
+   "score_diff_mean": 0.02352,
+   "answer_rank_changed": 0
+  },
+  "색인 vulkan × 검색어 cpu": {
+   "top1": 26,
+   "top3": 27,
+   "top5": 27,
+   "same_rank_of_answer": 30,
+   "same_order_top1": 36,
+   "top3_same": 32,
+   "top5_same": 24,
+   "all_same": 24,
+   "n": 36,
+   "lost": 6,
+   "score_diff_max": 0.0802,
+   "score_diff_mean": 0.02207,
+   "answer_rank_changed": 0
+  },
+  "색인 cpu × 검색어 cuda": {
+   "top1": 26,
+   "top3": 27,
+   "top5": 27,
+   "same_rank_of_answer": 30,
+   "same_order_top1": 36,
+   "top3_same": 32,
+   "top5_same": 28,
+   "all_same": 28,
+   "n": 36,
+   "lost": 2,
+   "score_diff_max": 0.1458,
+   "score_diff_mean": 0.02262,
+   "answer_rank_changed": 0
+  },
+  "색인 cpu × 검색어 vulkan": {
+   "top1": 26,
+   "top3": 27,
+   "top5": 27,
+   "same_rank_of_answer": 30,
+   "same_order_top1": 36,
+   "top3_same": 33,
+   "top5_same": 28,
+   "all_same": 28,
+   "n": 36,
+   "lost": 3,
+   "score_diff_max": 0.1489,
+   "score_diff_mean": 0.025,
+   "answer_rank_changed": 0
+  },
+  "색인 cpu × 검색어 cpu": {
+   "top1": 26,
+   "top3": 27,
+   "top5": 27,
+   "same_rank_of_answer": 30,
+   "same_order_top1": 36,
+   "top3_same": 31,
+   "top5_same": 26,
+   "all_same": 26,
+   "n": 36,
+   "lost": 3,
+   "score_diff_max": 0.1357,
+   "score_diff_mean": 0.02539,
+   "answer_rank_changed": 0
+  }
+ },
+ "thresholds_index_x_query": {
+  "cuda × cuda": {
+   "results": 148,
+   "empty_questions": 1,
+   "no_answer_results": [
+    5,
+    4,
+    0,
+    4,
+    8,
+    1
+   ],
+   "came": 0,
+   "gone": 0,
+   "best_rank_of_changed": null,
+   "answer_lost": 0
+  },
+  "cuda × vulkan": {
+   "results": 148,
+   "empty_questions": 1,
+   "no_answer_results": [
+    5,
+    4,
+    0,
+    4,
+    8,
+    1
+   ],
+   "came": 1,
+   "gone": 1,
+   "best_rank_of_changed": 6,
+   "answer_lost": 0
+  },
+  "cuda × cpu": {
+   "results": 148,
+   "empty_questions": 1,
+   "no_answer_results": [
+    5,
+    4,
+    0,
+    4,
+    8,
+    1
+   ],
+   "came": 0,
+   "gone": 0,
+   "best_rank_of_changed": null,
+   "answer_lost": 0
+  },
+  "vulkan × cuda": {
+   "results": 147,
+   "empty_questions": 1,
+   "no_answer_results": [
+    5,
+    4,
+    0,
+    4,
+    8,
+    2
+   ],
+   "came": 2,
+   "gone": 3,
+   "best_rank_of_changed": 2,
+   "answer_lost": 0
+  },
+  "vulkan × vulkan": {
+   "results": 147,
+   "empty_questions": 1,
+   "no_answer_results": [
+    5,
+    4,
+    0,
+    4,
+    8,
+    2
+   ],
+   "came": 2,
+   "gone": 3,
+   "best_rank_of_changed": 2,
+   "answer_lost": 0
+  },
+  "vulkan × cpu": {
+   "results": 143,
+   "empty_questions": 1,
+   "no_answer_results": [
+    5,
+    3,
+    0,
+    4,
+    8,
+    1
+   ],
+   "came": 1,
+   "gone": 6,
+   "best_rank_of_changed": 2,
+   "answer_lost": 0
+  },
+  "cpu × cuda": {
+   "results": 150,
+   "empty_questions": 1,
+   "no_answer_results": [
+    5,
+    4,
+    0,
+    4,
+    8,
+    1
+   ],
+   "came": 4,
+   "gone": 2,
+   "best_rank_of_changed": 2,
+   "answer_lost": 0
+  },
+  "cpu × vulkan": {
+   "results": 150,
+   "empty_questions": 1,
+   "no_answer_results": [
+    5,
+    4,
+    0,
+    4,
+    8,
+    1
+   ],
+   "came": 5,
+   "gone": 3,
+   "best_rank_of_changed": 2,
+   "answer_lost": 0
+  },
+  "cpu × cpu": {
+   "results": 150,
+   "empty_questions": 1,
+   "no_answer_results": [
+    5,
+    4,
+    0,
+    4,
+    8,
+    1
+   ],
+   "came": 5,
+   "gone": 3,
+   "best_rank_of_changed": 2,
+   "answer_lost": 0
+  }
+ }
+}

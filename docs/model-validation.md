@@ -18,7 +18,7 @@
 | 설치한 것 | `.venv`: numpy, pillow, requests, pytest, huggingface-hub · `vendor/llama`: llama.cpp b11461 CUDA · `models/`: GGUF 2개 | 모두 프로젝트 폴더 안 |
 
 받은 파일 무결성:
-- `llama-b11461-bin-win-cuda-13.4-x64.zip` `62c91b76…61cf`, `cudart-llama-bin-win-cuda-13.4-x64.zip` `738f8c25…e668`: GitHub 릴리스 digest와 일치. `llama-server --version` → build 11461, commit `4d756bc72` (원본이 고정한 커밋과 같음)
+- `llama-b11461-bin-win-cuda-13.4-x64.zip` `62c91b76…61cf`, `cudart-llama-bin-win-cuda-13.4-x64.zip` `738f8c25…e668`, 6단계에서 더한 `llama-b11461-bin-win-vulkan-x64.zip` `6b9ca8ad3e43ac3e166d1997875709e4547214bb5bf1c2ebfdd17a2350a8380c`: GitHub 릴리스 digest와 일치. `llama-server --version` → build 11461, commit `4d756bc72` (원본이 고정한 커밋과 같음)
 - `embeddinggemma-2-Q8_0.gguf` `2188ac1d…9135`, `mmproj-embeddinggemma-2-Q8_0.gguf` `c4a8a526…ab64f`: 원본 `ModelFiles.swift`의 SHA-256과 일치
 
 ## 2. 추론 엔진 조사
@@ -29,7 +29,7 @@ EmbeddingGemma 2(2026-10 공개, 740M, 768차원)는 텍스트·이미지·음�
 |---|---|---|---|---|
 | **llama.cpp b11461 공식 CUDA 바이너리 + llama-server** | 동작 확인 | **예** (코사인 ≥ 0.9997) | 압축 해제만 (~550 MB) | **채택** |
 | llama.cpp 직접 빌드 (MSVC + CUDA Toolkit) | 가능 (원본 `build-llama.sh`가 지원) | 예 | VS Build Tools + CUDA Toolkit (수 GB) | 보류. 원본의 logits 패치가 꼭 필요해지면 |
-| llama.cpp Vulkan / CPU 바이너리 | CPU 동작 확인 | CPU 예 (≥ 0.9997) | 작음 | 대체 경로(GPU 문제 시) |
+| llama.cpp Vulkan / CPU 바이너리 | 둘 다 동작 확인 (Vulkan은 2027-01-02, NVIDIA에서만) | 예 (CPU ≥ 0.9997, Vulkan ≥ 0.9996) | 작음 | CUDA를 쓸 수 없을 때 (architecture 2.4.15) |
 | transformers / sentence-transformers + PyTorch CUDA | 가능할 것 (모델 카드 공식 경로) | 기준 구현 자체 | ~3 GB | 이번엔 미승인으로 미설치. 교차 검증이 더 필요할 때 |
 | llama-cpp-python | 미확인 | — | 빌드 필요할 수 있음 | 비추천: 원본이 쓰는 새 API(`llama_batch_ext`, `llama_process`)와 b11452+ 모델 지원을 따라왔는지 불확실 |
 | mlx-vlm (원본 Python 워커) | 불가 (Apple 전용) | — | — | 제외 |
@@ -135,6 +135,8 @@ python -m venv .venv
 #   https://github.com/ggml-org/llama.cpp/releases/download/b11461/llama-b11461-bin-win-cuda-13.4-x64.zip
 #   https://github.com/ggml-org/llama.cpp/releases/download/b11461/cudart-llama-bin-win-cuda-13.4-x64.zip
 #   → vendor\llama\ 에 둘 다 압축 해제
+#   https://github.com/ggml-org/llama.cpp/releases/download/b11461/llama-b11461-bin-win-vulkan-x64.zip
+#   → 이 가운데 ggml-vulkan.dll 하나만 vendor\llama\vulkan\ 에 둔다 (SHA-256 905256b09c55a0d9df17ea74fb296b8da80bbde23a217efdfd5f0b1bc6695b8f)
 .venv\Scripts\python -c "from huggingface_hub import hf_hub_download as d; [d('ggml-org/embeddinggemma-2-GGUF', f, revision='bfcd298762cc34d0357ece5ebdd31791a3a374d8', local_dir='models') for f in ['embeddinggemma-2-Q8_0.gguf','mmproj-embeddinggemma-2-Q8_0.gguf']]"
 .venv\Scripts\python scripts\make_fixtures.py
 .venv\Scripts\python -m pytest -q

@@ -34,6 +34,9 @@ README의 개발 환경(모델, 엔진, `requirements-build.txt`)을 갖춘 Wind
 만드는 데 8분쯤 걸린다(GitHub의 Windows 러너). 가장 큰 덩어리는 NVIDIA 그래픽 카드에서만 쓰는 CUDA DLL 네 개로, 설치 뒤 696MB,
 받는 크기로는 550MB쯤이다.
 
+AMD·Intel 그래픽카드에 쓰는 `ggml-vulkan.dll`을 넣으면 설치 뒤 45MB(43MiB), 받는 크기로는 5MB쯤 늘어난다(그 파일만 LZMA로 줄여 본 값. 설치 파일을 새로
+만들어 재지는 않았다).
+
 ## 도구를 고른 이유
 
 | 도구 | 확인한 조건 | 판단 |
