@@ -203,6 +203,8 @@ UNINSTALL_KEY = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP}_is1
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 DOWNLOADED = [line.split("|")[-1].replace("\\", "/") for line in PARTS.read_text(encoding="ascii").splitlines()]
+# 받은 부품 가운데 실제로 실행해 보는 것. 내용은 가짜 앱이다.
+RUNNABLE = "vendor/ffmpeg/runs/bin/ffmpeg.exe"
 ALIAS = f"_internal/numpy.libs/msvcp140-{'0a' * 16}.dll"
 KILLED = 99
 
@@ -299,7 +301,8 @@ class Kit:
         # 받은 부품은 이름만 진짜이고 내용은 put이 적는 가짜다.
         parts = folder / "parts.txt"
         parts.write_text("".join(f"{len(name)}|{hashlib.sha256(name.encode()).hexdigest()}|{name}\n".replace("/", "\\")
-                                 for name in DOWNLOADED), encoding="ascii")
+                                 for name in DOWNLOADED)
+                         + f"{self.exe.stat().st_size}|{self.build.sha256(self.exe)}|{RUNNABLE}\n".replace("/", "\\"), encoding="ascii")
         self.parts = parts
         # 받는 주소를 닿지 않는 곳으로 바꿔, 런타임이 있는 PC에서도 인터넷 없는 상황을 시험한다.
         nowhere = {"RuntimeUrl": "https://127.0.0.1:9/vc_redist.x64.exe"}
@@ -393,8 +396,8 @@ def running():
     """가짜 앱을 띄우고 시험이 끝나면 직접 띄운 것만 끝낸다."""
     started = []
 
-    def start(exe: Path, *args: str) -> subprocess.Popen:
-        process = subprocess.Popen([str(exe), *args])
+    def start(exe: Path, *args: str, cwd: Path | None = None) -> subprocess.Popen:
+        process = subprocess.Popen([str(exe), *args], cwd=cwd)
         started.append(process)
         if exe.stem == APP:
             assert until(lambda: (DATA / "app.lock").exists() and (DATA / "app.lock").stat().st_size)
@@ -672,23 +675,83 @@ def test_only_the_engine_left_in_this_folder_is_ended(kit, place, running):
     kit.is_exactly(place, kit.new)
 
 
+PROGRAM = "vendor/llama/llama-server.exe"
+
+
+def short_path(path: Path) -> Path:
+    """짧은 이름(8.3)으로 적은 경로. 이렇게 실행하면 Windows가 알려 주는 프로세스의 경로도 짧은 이름이다. 짧은 이름이 없으면 그대로다."""
+    import ctypes
+
+    name = ctypes.create_unicode_buffer(600)
+    return Path(name.value) if ctypes.windll.kernel32.GetShortPathNameW(str(path), name, 600) else path
+
+
 @installs
-def test_only_programs_we_installed_or_downloaded_are_ended(kit, place, running):
-    """이름이 같아도 사용자가 따로 넣어 실행한 프로그램은, vendor 아래에 있어도 끝내지 않는다."""
+def test_only_programs_we_installed_or_downloaded_are_ended(kit, place, running, tmp_path):
+    """설치한(받은) 그대로인 파일로 실행한 것만 끝낸다. 자리와 이름이 같아도 내용이 다르거나, 내용이 같아도 연결 너머에 있으면 사용자의 것이다."""
     kit.install(kit.setup_old, folder=place)
-    downloaded = next(name for name in DOWNLOADED if name.endswith("/ffmpeg.exe"))
-    mine = ["llama-server.exe", "vendor/personal/llama-server.exe", "vendor/llama/mine/llama-server.exe", "vendor/ffmpeg/mine/bin/ffmpeg.exe"]
-    for name in (downloaded, *mine):
-        (place / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(kit.exe, place / name)
-    ours = running(place / downloaded)
-    theirs = [running(place / name) for name in mine if "llama/mine" not in name]
+    replaced = next(name for name in DOWNLOADED if name.endswith("/ffmpeg.exe"))
+    mine = [replaced, "llama-server.exe", "vendor/personal/llama-server.exe", "vendor/llama/mine/llama-server.exe"]
+    for name in (RUNNABLE, *mine):
+        kit.copy_program(place / name, mine=name == replaced)
+    outside = tmp_path / "다른 폴더"
+    linked = "vendor/ffmpeg/runs2"
+    kit.copy_program(outside / "bin/ffmpeg.exe")
+    link(place / linked, outside)
+    ours = [running(short_path(place / RUNNABLE)), running(place / PROGRAM)]
+    theirs = [running(place / name) for name in (*mine, f"{linked}/bin/ffmpeg.exe")] + [running(outside / "bin/ffmpeg.exe")]
     kit.install(kit.setup_new)
-    assert ours.poll() is not None and [p.poll() for p in theirs] == [None] * 3
-    kit.is_exactly(place, kit.new, downloaded, *mine)
+    assert None not in [p.poll() for p in ours] and {p.poll() for p in theirs} == {None}
+    kit.is_exactly(place, kit.new, RUNNABLE, *mine, f"{linked}/bin/ffmpeg.exe")
     assert kit.uninstall(place) == 0
-    assert [p.poll() for p in theirs] == [None] * 3
-    assert set(tree(place)) == {downloaded, *mine}    # 받은 것과 내용이 다른 ffmpeg.exe도 남는다
+    assert {p.poll() for p in theirs} == {None}
+    assert set(tree(place)) == {*mine, f"{linked}/bin/ffmpeg.exe"}
+    os.rmdir(place / linked)
+
+
+@installs
+def test_linked_download_folder_does_not_make_outside_programs_ours(kit, place, running, tmp_path):
+    """받은 부품의 bin을 다른 곳으로 옮기고 이어 두었으면, 그곳에서 실행한 프로그램은 내용이 같아도 끝내지 않는다."""
+    kit.install(kit.setup_old, folder=place)
+    outside = tmp_path / "옮긴 곳"
+    kit.copy_program(outside / "ffmpeg.exe")
+    folder = (place / RUNNABLE).parent
+    link(folder, outside)
+    program = running(outside / "ffmpeg.exe")
+    kit.install(kit.setup_new)
+    assert kit.uninstall(place) == 0
+    assert program.poll() is None and folder.is_junction() and sorted(tree(outside)) == ["ffmpeg.exe"]
+    os.rmdir(folder)
+
+
+@installs
+def test_program_in_the_way_is_named_and_left_running(kit, place, running):
+    """엔진 자리에 사용자가 넣은 프로그램이 폴더를 붙들고 있어 바꿀 수 없으면, 끝내지 않고 무엇을 닫아야 하는지 알린다."""
+    kit.install(kit.setup_old, folder=place)
+    kit.copy_program(place / PROGRAM, mine=True)
+    program = running(place / PROGRAM, cwd=(place / PROGRAM).parent)
+    assert kit.run(kit.setup_new) != 0
+    assert program.poll() is None
+    log = kit.log.read_text(encoding="utf-8", errors="replace")
+    assert str(place / PROGRAM) in log.split("닫아야 하는 프로그램:")[1]
+    assert (place / "_internal/version.txt").read_text() == "0.1.0" and not (place / ".setup").exists()
+    program.kill()
+    program.wait()
+    kit.install(kit.setup_new)
+    kit.is_exactly(place, kit.new, f"{PROGRAM}.이전")
+
+
+@installs
+def test_program_whose_folder_was_swapped_is_not_mistaken_for_the_new_one(kit, place, running):
+    """실행한 뒤 폴더째 옮겨지면 Windows는 옛 경로를 알려 준다. 그 자리에 들어온 새 엔진의 내용을 보고 사용자의 프로그램을 끝내면 안 된다."""
+    kit.install(kit.setup_old, folder=place)
+    kit.copy_program(place / PROGRAM, mine=True)
+    program = running(place / PROGRAM)
+    assert kit.run(kit.setup_new, "/TESTKILLAT=lifted 사용법.txt") == KILLED
+    assert (place / PROGRAM).read_bytes() == kit.exe.read_bytes()
+    kit.install(kit.setup_new)
+    assert program.poll() is None
+    kit.is_exactly(place, kit.new, f"{PROGRAM}.이전")
 
 
 @installs

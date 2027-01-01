@@ -181,6 +181,7 @@ var
   HadStartMenu, HadDesktop: Boolean;
   AppDirExisted, Started, Swapped, Done: Boolean;
   Gathered: Boolean;          // 제자리에 둘 수 없어 '이전 파일'에 모은 것이 있는가
+  Judged: TStringList;        // 내용을 확인한 실행 중인 파일과 그 결과(IsOurProgram)
   DesktopCheck: TNewCheckBox;
   FolderNote, UpdateText, UpdateNote: TNewStaticText;
   UpdateTitle: String;
@@ -1069,54 +1070,29 @@ end;
 
 // ---------------------------------------------------------------- 켜져 있는 앱
 
-function ProcessPath(const Id: DWORD): String;
+// 파일을 쓰기로 열 수 없는 이유. 열 수 있으면 0이다. 켜진 앱의 app.lock과 실행 중인 파일은 쓰기로 열 수 없다.
+function WriteError(const FileName: String): Integer;
 var
-  Process: THandle;
-  Size: DWORD;
+  Handle: THandle;
 begin
-  Result := '';
-  Process := OpenProcess($1000, False, Id);     // PROCESS_QUERY_LIMITED_INFORMATION
-  if Process = 0 then
-    Exit;
-  try
-    Size := 2000;
-    SetLength(Result, Size);
-    if QueryFullProcessImageName(Process, 0, Result, Size) then
-      SetLength(Result, Size)
-    else
-      Result := '';
-  finally
-    CloseHandle(Process);
-  end;
+  Result := 0;
+  Handle := CreateFile(FileName, $40000000, 7, 0, 3, 0, 0);     // GENERIC_WRITE, 모든 공유, OPEN_EXISTING
+  if Handle = THandle(-1) then
+    Result := DLLGetLastError
+  else
+    CloseHandle(Handle);
 end;
 
 // 켜진 앱은 설정 폴더의 app.lock을 쓰기 공유 없이 열어 둔다. 파일의 첫 줄이 그 프로세스 번호다.
-function LockOwner(var Held: Boolean): DWORD;
+// 읽기 전용이어서 못 여는 것(접근 거부)은 켜져 있는 것이 아니다.
+function LockOwner(var Held: Boolean): String;
 var
-  Name: String;
-  Handle: THandle;
   Text: AnsiString;
-  P: Integer;
 begin
-  Result := 0;
-  Held := False;
-  Name := DataDir + '\app.lock';
-  if not FileExists(Name) then
-    Exit;
-  Handle := CreateFile(Name, $40000000, 7, 0, 3, 0, 0);     // GENERIC_WRITE, 모든 공유, OPEN_EXISTING
-  if Handle <> THandle(-1) then begin
-    CloseHandle(Handle);
-    Exit;
-  end;
-  // 읽기 전용이어서 못 연 것(접근 거부)은 켜져 있는 것이 아니다.
-  if DLLGetLastError <> ERROR_SHARING_VIOLATION then
-    Exit;
-  Held := True;
-  if LoadStringFromLockedFile(Name, Text) then begin
-    P := Pos(#10, Text);
-    if P > 0 then
-      Result := StrToIntDef(Trim(String(Copy(Text, 1, P - 1))), 0);
-  end;
+  Result := '';
+  Held := WriteError(DataDir + '\app.lock') = ERROR_SHARING_VIOLATION;
+  if Held and LoadStringFromLockedFile(DataDir + '\app.lock', Text) then
+    Result := Trim(Copy(String(Text), 1, Pos(#10, String(Text))));
 end;
 
 // 연결된 폴더(junction)를 따라간 실제 경로. Windows가 알려 주는 프로세스의 경로가 이 모양이다. 없는 파일이면 ''이다.
@@ -1137,60 +1113,143 @@ begin
   Result := Copy(Result, 5, Integer(Size) - 4);             // 앞의 \\?\를 뗀다
 end;
 
-// 앱이 띄우는 프로그램. 앱이 끝난 뒤에도 남아 있을 때 끝내도 되는 것은 설치한 엔진과 받은 FFmpeg, 이 파일들뿐이다.
-procedure ListHelpers(const Helpers: TStringList);
+function ProcessPath(const Process: THandle): String;
 var
-  Paths, Sums: TStringList;
-  I: Integer;
+  Size: DWORD;
 begin
-  Helpers.Clear;
-  Helpers.Add(RealPath(AppDir + '\vendor\llama\llama-server.exe'));
+  Size := 2000;
+  SetLength(Result, Size);
+  if not QueryFullProcessImageName(Process, 0, Result, Size) then
+    Size := 0;
+  SetLength(Result, Size);
+  // 짧은 이름(8.3)으로 실행했으면 경로도 짧은 이름으로 온다.
+  if Pos('~', Result) > 0 then
+    Result := RealPath(Result);
+end;
+
+// 켜진 프로세스의 번호와 실행한 파일의 실제 경로
+procedure ListProcesses(const Ids, Paths: TStringList);
+var
+  Buffer: INT_PTR;
+  Used, I, Id: DWORD;
+  Process: THandle;
+begin
+  Buffer := LocalAlloc($40, 65536);
+  if EnumProcesses(Buffer, 65536, Used) then
+    for I := 0 to (Used div 4) - 1 do begin
+      GetDWORD(Id, Buffer + I * 4, 4);
+      Process := OpenProcess($1000, False, Id);     // PROCESS_QUERY_LIMITED_INFORMATION
+      if Process <> 0 then begin
+        Ids.Add(IntToStr(Id));
+        Paths.Add(ProcessPath(Process));
+        CloseHandle(Process);
+      end;
+    end;
+  LocalFree(Buffer);
+end;
+
+// Folder 안에서 실행한 프로그램이면 Folder에서의 경로, 아니면 ''. Folder 안의 연결 너머에서 실행한 것은 실제 경로가 달라 ''이다.
+function PathInside(const Folder, Path: String): String;
+var
+  Root: String;
+begin
+  Result := '';
+  Root := RealPath(Folder);
+  if (Root <> '') and (CompareText(Copy(Path, 1, Length(Root) + 1), Root + '\') = 0) then
+    Result := Copy(Path, Length(Root) + 2, Length(Path));
+end;
+
+// 실행 중인 파일이 이 폴더에 설치한(앱이 받은) 그대로인가. 이름과 자리가 같아도 내용이 다르면 사용자의 프로그램이다.
+// 끝내도 되는지 정하는 일이라 고친 시각을 믿지 않고 해시를 계산한다. 기다리는 동안 여러 번 부르므로 한 번 본 파일은 결과를 적어 둔다.
+function IsOurProgram(const Path: String): Boolean;
+var
+  Name, Key, Version: String;
+  Paths, Sums: TStringList;
+  Unread: Boolean;
+  I, K: Integer;
+begin
+  Result := False;
+  Name := PathInside(AppDir, Path);
+  // 실행한 뒤 폴더째 옮겨지면 Windows는 옛 경로를 그대로 알려 준다. 그 자리의 파일을 쓰기로 열 수 있으면 실행 중인 파일이 아니다.
+  if (Name = '') or (WriteError(Path) = 0) then
+    Exit;
+  Key := Path + '|' + Stamp(Path);
+  if Judged = nil then
+    Judged := TStringList.Create;
+  Result := Judged.IndexOf('+' + Key) >= 0;
+  if Result or (Judged.IndexOf('-' + Key) >= 0) then
+    Exit;
   Paths := TStringList.Create;
   Sums := TStringList.Create;
   try
-    ReadParts(Paths, Sums);
-    for I := 0 to Paths.Count - 1 do
-      if FitsAny(ExtractFileName(Paths[I]), 'ffmpeg.exe|ffprobe.exe') then
-        Helpers.Add(RealPath(AppDir + '\' + Paths[I]));
+    for K := 1 to 4 do begin
+      case K of
+        1: ReadParts(Paths, Sums);
+        2: ReadList(AppDir + '\{#ListFile}', Paths, Sums, Version);
+        3: ReadList(Staging('old\{#ListFile}'), Paths, Sums, Version);     // 바꾸던 중에 끊긴 설치
+        4: ReadList(Staging('new\{#ListFile}'), Paths, Sums, Version);
+      end;
+      I := Paths.IndexOf(Name);
+      if not Result and (I >= 0) then
+        Result := IsIntact(Path, Copy(Sums[I], 1, Pos('|', Sums[I]) + 64), Unread);
+    end;
   finally
     Paths.Free;
     Sums.Free;
   end;
+  if Result then
+    Judged.Add('+' + Key)
+  else
+    Judged.Add('-' + Key);
 end;
 
-// Apps: 이 폴더의 앱과 설정을 쓰고 있는 다른 폴더의 앱(전에 ZIP으로 쓰던 것). Parts: 이 폴더의 엔진과 FFmpeg.
+// Folder 안에서 실행 중인 프로그램을 한 줄씩 적는다.
+function ProgramsIn(const Folder: String): String;
+var
+  Ids, Paths: TStringList;
+  I: Integer;
+begin
+  Result := '';
+  Ids := TStringList.Create;
+  Paths := TStringList.Create;
+  try
+    ListProcesses(Ids, Paths);
+    for I := 0 to Paths.Count - 1 do
+      if PathInside(Folder, Paths[I]) <> '' then
+        Result := Result + #13#10 + Paths[I];
+  finally
+    Ids.Free;
+    Paths.Free;
+  end;
+  if Result <> '' then
+    Result := #13#10#13#10'닫아야 하는 프로그램:' + Result;
+end;
+
+// Apps: 이 폴더의 앱과, 설정을 쓰고 있는 다른 폴더의 앱(전에 ZIP으로 쓰던 것). Parts: 이 폴더의 엔진과 FFmpeg.
 procedure FindRunning(const Apps, Parts: TStringList);
 var
-  Buffer: INT_PTR;
-  Used, I, Id, Owner: DWORD;
-  Path, App: String;
-  Held: Boolean;
-  Helpers: TStringList;
+  Ids, Paths: TStringList;
+  Owner: String;
+  Held, IsApp: Boolean;
+  I: Integer;
 begin
   Apps.Clear;
   Parts.Clear;
   Owner := LockOwner(Held);
-  App := RealPath(AppDir + '\{#AppExe}');
-  Helpers := TStringList.Create;
-  Buffer := LocalAlloc($40, 65536);
+  Ids := TStringList.Create;
+  Paths := TStringList.Create;
   try
-    ListHelpers(Helpers);
-    if EnumProcesses(Buffer, 65536, Used) then
-      for I := 0 to (Used div 4) - 1 do begin
-        GetDWORD(Id, Buffer + I * 4, 4);
-        Path := ProcessPath(Id);
-        if Path = '' then
-          Continue;
-        if CompareText(Path, App) = 0 then
-          Apps.Add(IntToStr(Id))
-        else if Helpers.IndexOf(Path) >= 0 then
-          Parts.Add(IntToStr(Id))
-        else if (Id = Owner) and (CompareText(ExtractFileName(Path), '{#AppExe}') = 0) then
-          Apps.Add(IntToStr(Id));
-      end;
+    ListProcesses(Ids, Paths);
+    for I := 0 to Ids.Count - 1 do begin
+      IsApp := CompareText(ExtractFileName(Paths[I]), '{#AppExe}') = 0;
+      if IsApp and ((Ids[I] = Owner) or IsOurProgram(Paths[I])) then
+        Apps.Add(Ids[I])
+      else if not IsApp and IsOurProgram(Paths[I]) then
+        Parts.Add(Ids[I]);
+    end;
   finally
-    LocalFree(Buffer);
-    Helpers.Free;
+    Ids.Free;
+    Paths.Free;
   end;
   // 소스에서 실행한 앱처럼 이름을 확인할 수 없는 것이 설정을 쓰고 있다. 닫지는 못하고 알리기만 한다.
   if Held and (Apps.Count = 0) then
@@ -1225,16 +1284,21 @@ begin
   end;
 end;
 
+// 내용이 설치한 그대로인 것만 끝낸다. 그 사이 번호가 다른 프로그램에 다시 쓰였을 수 있어 끝내기 직전에 확인한다.
 procedure EndProcesses(const Ids: TStringList);
 var
   I: Integer;
   Process: THandle;
+  Path: String;
 begin
   for I := 0 to Ids.Count - 1 do begin
-    Process := OpenProcess(1, False, StrToIntDef(Ids[I], 0));
+    Process := OpenProcess($1001, False, StrToIntDef(Ids[I], 0));     // 끝내기, 경로 읽기
     if Process <> 0 then begin
-      Log('남은 프로세스를 끝냄: ' + Ids[I]);
-      TerminateProcess(Process, 1);
+      Path := ProcessPath(Process);
+      if IsOurProgram(Path) then begin
+        Log('남은 프로세스를 끝냄: ' + Path);
+        TerminateProcess(Process, 1);
+      end;
       CloseHandle(Process);
     end;
   end;
@@ -1907,7 +1971,7 @@ begin
     for I := 0 to Units.Count - 1 do begin
       if Exists(AppDir + '\' + Units[I]) and not Move(AppDir + '\' + Units[I], Staging('old\' + Units[I])) then
         SwapFailed('다른 프로그램이 쓰고 있는 파일이 있습니다. 그 프로그램을 닫거나 Windows를 다시 시작한 뒤 다시 실행하세요.'#13#10#13#10 +
-          AppDir + '\' + Units[I]);
+          AppDir + '\' + Units[I] + ProgramsIn(AppDir + '\' + Units[I]));
       TestPoint('lifted ' + Units[I]);
       if ((I < NewCount) or (I = Units.Count - 1)) and not Move(Staging('new\' + Units[I]), AppDir + '\' + Units[I]) then
         SwapFailed('파일을 옮기지 못했습니다. 백신 프로그램이 막았는지 확인하세요.'#13#10#13#10 + AppDir + '\' + Units[I]);
