@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 import threading
 import zipfile
+from collections import Counter
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
@@ -13,7 +14,7 @@ from typing import Callable, Iterator
 
 from PIL import Image, ImageOps
 
-from . import rules
+from . import rules, search_text
 
 try:
     import pillow_heif
@@ -27,6 +28,9 @@ CHUNK_OVERLAP = 200
 MAX_CHUNKS = 5000
 MAX_PAGES = 5000
 MIN_PAGE_TEXT = 200       # 이보다 글자가 적은 페이지는 그림으로 렌더링해 이미지 벡터를 만든다
+SHORT_PAGE_WORDS = 5      # 그런 쪽도 단어가 이만큼 있으면 글 벡터를 함께 만든다
+REPEATED_LINE = 3         # 이만큼의 쪽에 되풀이되는 줄은 머리글·바닥글로 보고 그때 세지 않는다
+_DIGITS = re.compile(r"\d+")
 PAGE_TEXT_LIMIT = 4000    # 페이지 텍스트 임베딩에 쓰는 앞부분
 RENDER_PIXELS = 1400      # 렌더링한 페이지의 긴 변
 # 텍스트 파일은 앞부분만 읽는다. MAX_CHUNKS × CHUNK_SIZE(900만 자)를 덮는 크기라 결과는 같고, 수 GB짜리 덤프가
@@ -280,6 +284,21 @@ def pdf_pages(path: str, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
     finally:
         with PDFIUM:
             pdf.close()
+
+
+def own_words(pages: list[Page]) -> dict[int, str]:
+    """그림으로 읽는 쪽(MIN_PAGE_TEXT보다 글자가 적은 쪽) 가운데 뜻으로도 찾을 글이 있는 것: 쪽 번호 → 글. 여러 쪽에 되풀이되는
+    머리글·바닥글(숫자는 달라도 같은 줄로 본다)을 빼고도 단어가 SHORT_PAGE_WORDS개는 있어야 한다: 쪽 번호나 머리글만인 쪽의
+    벡터는 아무 질문에나 걸린다."""
+    lines = {page.number: [" ".join(line.split()) for line in page.text.splitlines()] for page in pages}
+    seen = Counter(key for found in lines.values() for key in {_DIGITS.sub("0", line) for line in found})
+    out = {}
+    for page in pages:
+        if page.image_path is not None:
+            text = "\n".join(line for line in lines[page.number] if line and seen[_DIGITS.sub("0", line)] < REPEATED_LINE)
+            if sum(any(ch.isalpha() for ch in word) for word in search_text.words(text)) >= SHORT_PAGE_WORDS:
+                out[page.number] = text
+    return out
 
 
 def _read_page(pdf, index: int, render_to: Path) -> Page:
