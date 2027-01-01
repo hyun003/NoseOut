@@ -35,6 +35,7 @@ def tools(monkeypatch):
         return started[-1]
 
     monkeypatch.setattr(media, "_tool", lambda name: name)
+    monkeypatch.setattr(media, "_takes_open_files", lambda tool: True)
     monkeypatch.setattr(media.subprocess, "Popen", popen)
     code["started"] = started
     yield code

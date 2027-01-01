@@ -78,6 +78,7 @@ def test_many_name_hits_are_folded_until_asked(qt):
     window = app.SearchWindow()
     window.engine_is_ready("준비됨")
     window.box.setText("report")
+    window._send()
     request = window.request
     many = [name_hit(rf"C:\d\report_{i:02d}.txt") for i in range(12)]
     window.show_name_results(request, "report", many)
@@ -121,6 +122,7 @@ def test_executables_folders_and_unreachable_hits_are_not_run(qt, monkeypatch, t
     window = app.SearchWindow()
     window.engine_is_ready("준비됨")
     window.box.setText("x")
+    window._send()
     hits = [name_hit(r"C:\d\setup.exe", "other"), name_hit(r"C:\d\run.bat", "code"),
             name_hit(r"C:\d\tool.py", "code"), name_hit(r"C:\d\바로 가기.lnk", "other"),
             name_hit(r"C:\d\사진", "folder", is_dir=True), name_hit(r"E:\usb\a.txt", "doc", status="unavailable"),
@@ -320,7 +322,8 @@ def test_search_refresh_sees_only_committed_files(qt, tmp_path, test_data):
     writer = IndexStore(db)
     indexer = Indexer(writer, FakeEmbedder())
     writer.db.execute("BEGIN")
-    file_id = writer.upsert_file(str(root / "new.md"), "doc", 1, 1.0, 1, 1)
+    found = os.stat(root / "new.md")
+    file_id = writer.upsert_file(str(root / "new.md"), "doc", found.st_size, found.st_mtime, found.st_ino, found.st_dev)
     indexer._index(file_id, str(root / "new.md"), "doc")     # 아직 커밋하지 않음
     search.refresh()
     assert len(search.searcher.row_file) == before

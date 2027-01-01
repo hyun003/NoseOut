@@ -206,9 +206,8 @@ class Finder:
     def ordered(self) -> list[Hit]:
         """맞는 것부터. 모양이 거의 같아도 색이 다르면 확실한 것 아래에 둔다. 가장 맞은 것보다 많이 덜 맞으면 틀만 같은 다른 쪽·장면이라 뺀다."""
         hits = sorted((hit for hit in self.hits if hit.score >= SHOWN), key=lambda hit: (not hit.sure, -hit.score))
-        for n in range(1, len(hits)):              # 모양이 거의 같은 사진·쪽·장면끼리는 색이 가까운 것부터
-            while n and hits[n].segment == hits[n - 1].segment and hits[n].sure == hits[n - 1].sure \
-                    and hits[n].score >= max(hits[n - 1].score - matching.RECOLORED, matching.COLORED) \
+        for n in range(1, len(hits)):              # 모양이 거의 같으면 사진, 쪽, 장면을 가리지 않고 색이 가까운 것부터
+            while n and hits[n].sure == hits[n - 1].sure and hits[n].score >= max(hits[n - 1].score - matching.RECOLORED, matching.COLORED) \
                     and self.near[hits[n].path] > self.near[hits[n - 1].path]:
                 hits[n - 1], hits[n], n = hits[n], hits[n - 1], n - 1
         top = max((hit.score for hit in hits), default=0.0)
