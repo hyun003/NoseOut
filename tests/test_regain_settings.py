@@ -2,12 +2,14 @@
 저장돼 있던 것보다 우선이며, 바꾸지 않은 것은 저장돼 있던 값이다. 잠금은 실제 Windows 잠금이고, 풀리거나 잠기는 순간을 고정한다."""
 
 import os
+import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
 
-from noseout import app, prefs  # noqa: E402
+from noseout import app, prefs, updates  # noqa: E402
+from parts_shop import Shop  # noqa: E402
 from test_scope_saving import CHANGES, LISTS, REGISTERED, lab, locked  # noqa: E402,F401
 from test_ui import qt, wait_for  # noqa: E402,F401
 
@@ -293,3 +295,105 @@ def test_window_the_user_moved_wins(lost):
     window.setGeometry(44, 66, 640, 520)                              # 되살린 뒤에 옮긴 것도 남는다
     window.hide()
     assert app.Settings.read(lost.settings_path).window_small == [44, 66, 640, 520]
+
+
+# 새 버전 알림(updates.py)의 값
+
+
+@pytest.fixture
+def github(monkeypatch):
+    """컴퓨터 안의 서버. 앱은 아주 자주 살핀다."""
+    shop = Shop()
+    shop.goods["/latest"] = b'{"tag_name": "v9.9.9", "draft": false, "prerelease": false}'
+    monkeypatch.setattr(updates, "ADDRESS", shop.url + "/latest")
+    monkeypatch.setattr(updates, "EVERY_MS", 10)
+    monkeypatch.setattr(updates.ask, "__defaults__", (lambda url: url.host() == "127.0.0.1",))
+    yield shop
+    shop.close()
+
+
+def store_again(lab, **values):  # noqa: F811
+    """잠긴 채 켜졌던 파일의 값을 바꾸고 다시 잠글 수 있게 준다."""
+    lab.unlock()
+    for name, value in values.items():
+        setattr(lab.saved, name, value)
+    lab.saved.save(lab.settings_path)
+    lab.app.updates._timer.setInterval(10)
+    return locked(lab.settings_path)
+
+
+@pytest.mark.parametrize("then", ["add-folder", "theme", "watch", "rescan"])
+@pytest.mark.parametrize("state", ["ask", "off", "on"])
+def test_no_connection_unless_the_stored_settings_allow_it(lost, github, state, then):
+    stored = {"update_check": state, "update_asks": updates.ASKS, "first_day": "2026-12-01"}
+    with store_again(lost, **stored):
+        wait_for(lambda: False, 0.3)
+        assert lost.app.updates.state() == "ask" and not github.asked
+    act(lost, then)
+    assert lost.app.updates.state() == state
+    wait_for(lambda: github.asked, 10 if state == "on" else 0.3)
+    wait_for(lambda: not lost.app.updates._busy, 10)
+    wait_for(lambda: False, 0.1)
+    assert len(github.asked) == (state == "on")
+    act(lost, "theme")
+    now = app.Settings.read(lost.settings_path)
+    assert {name: getattr(now, name) for name in stored} == stored and now.update_latest == ("v9.9.9" if state == "on" else "")
+
+
+@pytest.mark.parametrize("stored, chosen, want", [("off", [True, False], "off"), ("on", [True, False], "off"), ("ask", [True, False], "ask"),
+                                                  ("off", [True], "on")])
+def test_update_box_touched_while_locked(lost, github, stored, chosen, want):
+    """켰다가 다시 끈 것은 끈 것이다: 저장돼 있던 '켬'으로 접속하지도, '끔'을 지우고 다시 묻지도 않는다."""
+    dialog = lost.app.preferences
+    with store_again(lost, update_check=stored):
+        for on in chosen:
+            dialog.update_row.box.setChecked(on)
+        dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("light"))
+    assert dialog.apply_now()
+    now = app.Settings.read(lost.settings_path)
+    assert (now.update_check, now.theme) == (want, "light") and not dialog.pending()
+    assert dialog.update_row.box.isChecked() == (want == "on")
+    if want == "on":
+        assert wait_for(lambda: github.asked, 10) and wait_for(lambda: not lost.app.updates._busy, 10)
+    wait_for(lambda: False, 0.3)
+    assert len(github.asked) == (want == "on")
+
+
+def test_the_search_window_follows_the_stored_settings(lost, github):
+    """되살리는 바로 그때, 열려 있던 창에 저장돼 있던 대로 묻거나 알린다."""
+    line = lost.app.window.update_line
+    with store_again(lost, update_check="on", update_latest="v9.9.9", update_tried=time.time(), update_asks=0):
+        wait_for(lambda: False, 0.1)
+        assert line.isHidden()
+    lost.app._regain_settings()
+    assert line.isVisible() and line.go.isVisible() and "9.9.9" in line.text.text()
+    wait_for(lambda: False, 0.2)
+    assert line.isVisible() and not github.asked
+
+
+@pytest.mark.parametrize("then", ["add-folder", "theme", "watch"])
+def test_people_who_used_it_before_are_asked_after_the_settings_come_back(lost, github, then):
+    """이 기능이 생기기 전의 설정이다: 고른 폴더가 있고 처음 쓴 날이 없다. 하던 저장을 마친 뒤에 묻는다."""
+    line = lost.app.window.update_line
+    with store_again(lost, update_check="ask", update_asks=0, first_day=""):
+        wait_for(lambda: False, 0.1)
+        assert line.isHidden()
+    act(lost, then)
+    assert wait_for(line.isVisible, 5) and line.yes.isVisible()
+    now = app.Settings.read(lost.settings_path)
+    assert (now.update_asks, now.first_day, now.update_check) == (1, "", "ask") and not github.asked
+    assert now.folders[:len(lost.saved.folders)] == lost.saved.folders
+
+
+def test_check_now_while_locked_is_remembered(lost, github):
+    """누른 [지금 확인]은 잠긴 채로도 되고, 확인한 때는 되살린 설정에 남아 하루 한 번의 확인이 바로 뒤따르지 않는다."""
+    with store_again(lost, update_check="on"):
+        lost.app.updates.check_now()
+        assert wait_for(lambda: not lost.app.updates.checking())
+        checked = lost.app.settings.update_checked
+        assert checked and len(github.asked) == 1
+    act(lost, "add-folder")
+    now = app.Settings.read(lost.settings_path)
+    assert (now.update_check, now.update_checked, now.update_latest) == ("on", checked, "v9.9.9") and 0 < now.update_tried <= checked
+    wait_for(lambda: False, 0.3)
+    assert len(github.asked) == 1

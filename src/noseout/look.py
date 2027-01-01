@@ -100,7 +100,8 @@ def sheet(look: Look) -> str:
 #page #sub, #page #status {{ color: {look.sub}; }}
 #page #top, #page #notice {{ border-bottom: 1px solid {look.edge}; }}
 #page #tools, #page #jobs {{ border-bottom: 1px solid {look.line}; }}
-#page #jobs, #page #status {{ border-bottom: 0; border-top: 1px solid {look.line}; }}
+#page #jobs, #page #status, #page #update {{ border-bottom: 0; border-top: 1px solid {look.line}; }}
+#page #update QLabel {{ border: 0; }}
 #page #foot {{ border-top: 1px solid {look.edge}; }}
 #page #top QLabel, #page #tools QLabel {{ border: 0; }}
 #page QListWidget {{ border: 0; outline: 0; }}

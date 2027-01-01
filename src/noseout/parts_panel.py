@@ -1,6 +1,6 @@
 """설정의 '영상·녹음' 탭: 따로 받는 부품의 상태를 보이고 버튼으로 받는다. 받는 일은 자기 스레드에서 한다(parts.get, fetch.fetch).
 
-인터넷에는 [받기]를 눌렀을 때만 접속한다. 탭을 열 때 하는 확인은 이 PC에 있는 파일을 읽는 것뿐이다.
+이 탭은 [받기]를 눌렀을 때만 인터넷에 접속한다. 탭을 열 때 하는 확인은 이 PC에 있는 파일을 읽는 것뿐이다.
 """
 
 from __future__ import annotations
@@ -232,7 +232,7 @@ class PartsPanel(QScrollArea):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        intro = QLabel("영상과 녹음에 쓰는 부품은 크기가 커서 따로 받습니다. 받기를 누르기 전에는 인터넷에 접속하지 않습니다.")
+        intro = QLabel("영상과 녹음에 쓰는 부품은 크기가 커서 따로 받습니다. 받기를 눌러야 받습니다.")
         intro.setWordWrap(True)
         intro.setContentsMargins(look.PAD, look.GAP, look.PAD, look.GAP)
         layout.addWidget(intro)

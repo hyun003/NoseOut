@@ -55,6 +55,18 @@ def no_real_transcription(monkeypatch):
     monkeypatch.setattr(App, "speech_missing", staticmethod(lambda: ["받아쓰기 엔진"]))
 
 
+@pytest.fixture(autouse=True)
+def no_real_update_check(monkeypatch):
+    """어떤 테스트도 진짜 GitHub에 새 버전을 묻지 않는다. 새 버전 테스트는 컴퓨터 안의 서버로 바꿔 쓴다. 코드에 적힌 진짜 주소를 준다."""
+    try:
+        from noseout import updates
+    except ImportError:
+        return None
+    real = updates.ADDRESS
+    monkeypatch.setattr(updates, "ADDRESS", "https://127.0.0.1:9/")
+    return real
+
+
 @pytest.fixture(scope="session", autouse=True)
 def delete_leftover_widgets():
     """세션이 끝날 때 남은 최상위 Qt 위젯을 QApplication이 살아 있을 때 지운다. 부모 없는 대화상자가 Python 종료
