@@ -137,5 +137,6 @@
 - [x] 한국어 녹음의 받아쓰기 검색 (2027-01-01, `architecture.md` 2.4.7)
 - [x] 한국어 질문 30개 평가, 입력 중인 글자 검색, 글자 적은 PDF 쪽, `</head>` 없는 HTML, 프로젝트 안의 문서, 파일이 적을 때의 뜻 검색
   (2027-01-01, `architecture.md` 2.4.9)
+- [x] 한글 문서(HWP 5.0, HWPX)의 본문과 표로 찾기 (2027-01-01, `architecture.md` 2.4.10)
 - NVIDIA(RTX 4070 SUPER)의 하드웨어 해독으로 4K 30fps H.264·HEVC 재생이 끊기지 않는 것을 확인 (2027-01-01)
 - 미확인: NVIDIA의 AV1 해독, AMD·Intel GPU의 하드웨어 해독, 실제 고대비 설정, 실제 OneDrive 파일
