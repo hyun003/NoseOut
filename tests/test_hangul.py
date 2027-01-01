@@ -752,6 +752,9 @@ def test_stopping_is_heard_inside_the_zip_reader(tmp_path):
         archive.writestr("Contents/section0.xml", b"\0\0\0\xff\xff" * (1 << 21) + deflate(xml))
         part = archive.infolist()[0]
         part.compress_type, part.file_size, part.CRC = zipfile.ZIP_DEFLATED, len(xml), zlib.crc32(xml)
+    with open(tmp_path / "a", "r+b") as file:        # 항목의 머리에도 같은 압축 방식을 적는다: 목록과 다르면 새 zipfile이 거절한다
+        file.seek(8)
+        file.write(struct.pack("<H", zipfile.ZIP_DEFLATED))
     assert hangul.read(str(tmp_path / "a")) == ("글", None)
     with pytest.raises(Stopped):
         hangul.read(str(tmp_path / "a"), lambda: True)
