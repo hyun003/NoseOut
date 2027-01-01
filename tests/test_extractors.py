@@ -199,20 +199,12 @@ def test_pdf_text_pages(test_data, tmp_path):
     assert "SECTION 7. PETS" in pages[1].text
 
 
-def page(number, text, drawn=True):
-    return extractors.Page(number, text, f"page-{number}.png" if drawn else None)
-
-
-def test_short_page_has_words_of_its_own():
-    """쪽 번호와 되풀이되는 머리글만으로는 글이 아니다. 숫자만 다른 머리글은 같은 줄이고, 그런 줄은 글에서 뺀다."""
-    head = "주식회사 한빛상사 2026년 사업 보고서 대외비 {}쪽"
-    pages = [page(1, head.format(1) + "\n지하 주차장 바닥을 3월에 다시 칠합니다"), page(2, head.format(2)),
-             page(3, head.format(3) + "\n" + "긴 글 " * 100, drawn=False), page(4, "- 4 -"), page(5, ""), page(6, "목차")]
-    own_words = lambda pages: extractors.own_words(pages, extractors.repeated_lines(p.text for p in pages))  # noqa: E731
-    assert own_words(pages) == {1: "지하 주차장 바닥을 3월에 다시 칠합니다"}
-    assert own_words([page(1, "1234 5678 90 11 12 13 14 15\n16 17 18")]) == {}
-    two = [page(n, "이번 주 토요일 오전에 물이 나오지 않습니다") for n in (1, 2)]       # 같은 안내문 두 장은 머리글이 아니다
-    assert set(own_words(two)) == {1, 2}
+@pytest.mark.parametrize("text, own", [
+    ("지하 주차장 바닥을 3월에\n다시 칠합니다", "지하 주차장 바닥을 3월에\n다시 칠합니다"),
+    ("- 4 -", ""), ("", ""), ("목차", ""), ("1234 5678 90 11 12 13 14 15\n16 17 18", "")])
+def test_short_page_has_words_of_its_own(text, own):
+    """쪽 번호나 제목만으로는 글이 아니다. 머리글은 tests/test_pdf_pages.py에서 본다."""
+    assert extractors._own_text(extractors.Page(1, text, "page-1.png"), {}) == own
 
 
 def test_pdf_scanned_page_is_rendered(test_data, tmp_path):

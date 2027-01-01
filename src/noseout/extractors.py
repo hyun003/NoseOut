@@ -8,12 +8,11 @@ import os
 import re
 import threading
 import zipfile
-from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import BinaryIO, Callable, Iterable, Iterator
+from typing import BinaryIO, Callable, Iterator
 
 from PIL import Image, ImageOps
 
@@ -31,8 +30,10 @@ CHUNK_OVERLAP = 200
 MAX_CHUNKS = 5000
 MAX_PAGES = 5000
 MIN_PAGE_TEXT = 200       # 이보다 글자가 적은 페이지는 그림으로 렌더링해 이미지 벡터를 만든다
-SHORT_PAGE_WORDS = 5      # 그런 쪽도 단어가 이만큼 있으면 글 벡터를 함께 만든다
-REPEATED_LINE = 3         # 이만큼의 쪽에 되풀이되는 줄은 머리글·바닥글로 보고 그때 세지 않는다
+SHORT_PAGE_WORDS = 5      # 그런 쪽도 단어가 이만큼 있으면 글 벡터를 함께 만든다. 머리글과 바닥글의 단어는 세지 않는다
+EDGE = 0.15               # 머리글과 바닥글은 쪽의 맨 위나 맨 아래 이만큼(높이의 비율) 안에 있고
+NEARBY = 4                # 앞뒤 이만큼의 쪽에서 같은 자리에 되풀이된다 (홀수 쪽과 짝수 쪽이 따로인 책도 든다)
+REPEATED = 3              # 그 쪽까지 이만큼의 쪽에 있어야 되풀이다
 _DIGITS = re.compile(r"\d+")
 PAGE_TEXT_LIMIT = 4000    # 페이지 텍스트 임베딩에 쓰는 앞부분
 RENDER_PIXELS = 1400      # 렌더링한 페이지의 긴 변
@@ -286,26 +287,33 @@ class Page:
     number: int              # 1부터
     text: str
     image_path: str | None   # 글자가 적어 렌더링했을 때
+    edges: tuple[list[str], list[str]] = ((), ())     # 머리글과 바닥글이 있을 자리의 줄 (_edges)
+    own: str = ""            # 그 가운데 글로도 찾을 글 (_own_text)
 
 
 def pdf_pages(source: str | BinaryIO, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
               cancelled: Callable[[], bool] = lambda: False) -> tuple[list[Page], int, str | None]:
-    """페이지 `start`..`stop`(0부터, stop 미포함)의 (페이지들, 전체 페이지 수, 문서 제목). 긴 PDF는 나눠 읽는다.
-    `cancelled`가 참이면 다음 쪽 앞에서 Stopped."""
+    """페이지 `start`..`stop`(0부터, stop 미포함)의 (페이지들, 전체 페이지 수, 문서 제목). 긴 PDF는 나눠 읽는다. 어떻게 나누어도
+    같은 결과가 되게, 머리글을 가릴 때는 앞뒤의 쪽도 본다. `cancelled`가 참이면 다음 쪽 앞에서 Stopped."""
     with _open_pdf(source) as pdf:
         with PDFIUM:
             total = len(pdf)
             title = (pdf.get_metadata_dict().get("Title") or "").strip() or None
-        return list(_each_page(pdf, range(start, min(total, stop, MAX_PAGES)), cancelled,
-                               lambda page, index: _read_page(page, index, render_to))), total, title
-
-
-def pdf_repeated_lines(source: str | BinaryIO, cancelled: Callable[[], bool] = lambda: False) -> set[str]:
-    """PDF 전체에서 되풀이되는 줄(repeated_lines). 글자만 읽고 그리지 않는다."""
-    with _open_pdf(source) as pdf:
-        with PDFIUM:
-            total = len(pdf)
-        return repeated_lines(_each_page(pdf, range(min(total, MAX_PAGES)), cancelled, lambda page, _: _page_text(page)))
+        stop = min(total, stop, MAX_PAGES)
+        pages = []
+        for index in range(start, stop):
+            if cancelled():
+                raise Stopped
+            with PDFIUM, _page(pdf, index) as page:
+                pages.append(_read_page(page, index, render_to))
+        short = [page for page in pages if page.image_path is not None and page.text]
+        if short:
+            edges = {page.number: page.edges for page in pages}
+            for index in (*range(max(0, start - NEARBY), start), *range(stop, min(total, stop + NEARBY))):
+                edges[index + 1] = _edges_at(pdf, index)
+            for page in short:
+                page.own = _own_text(page, edges)
+        return pages, total, title
 
 
 @contextmanager
@@ -327,61 +335,82 @@ def _open_pdf(source: str | BinaryIO) -> Iterator:
             pdf.close()
 
 
-def _each_page(pdf, numbers: range, cancelled: Callable[[], bool], read: Callable) -> Iterator:
-    for index in numbers:
-        if cancelled():
-            raise Stopped
-        with PDFIUM:
-            page = pdf[index]
-            try:
-                found = read(page, index)
-            finally:
-                page.close()
-        yield found
+@contextmanager
+def _page(pdf, index: int) -> Iterator:
+    page = pdf[index]
+    try:
+        yield page
+    finally:
+        page.close()
 
 
-def _lines(text: str) -> list[str]:
-    return [" ".join(line.split()) for line in text.splitlines()]
+def _read_page(page, index: int, render_to: Path) -> Page:
+    with _letters(page) as letters:
+        found = Page(index + 1, _clean(letters.get_text_bounded()), None, _edges(page, letters))
+    if len(found.text) < MIN_PAGE_TEXT:
+        width, height = page.get_size()
+        bitmap = page.render(scale=RENDER_PIXELS / max(width, height))
+        render_to.mkdir(parents=True, exist_ok=True)
+        found.image_path = str(render_to / f"page-{index + 1}.png")
+        bitmap.to_pil().convert("RGB").save(found.image_path)
+        bitmap.close()
+    return found
 
 
-def repeated_lines(texts: Iterable[str]) -> set[str]:
-    """PDF의 쪽마다의 글에서 머리글·바닥글로 볼 줄: REPEATED_LINE쪽 이상에 나온다. 숫자는 달라도 같은 줄로 보고 0으로 적는다.
-    문서 전체를 보아야 한다: 나눠 읽는 묶음만 보면 마지막 몇 쪽의 머리글은 되풀이되지 않는 것처럼 보인다."""
-    seen = Counter(key for text in texts for key in {_DIGITS.sub("0", line) for line in _lines(text)})
-    return {line for line, count in seen.items() if count >= REPEATED_LINE}
-
-
-def own_words(pages: list[Page], repeated: set[str]) -> dict[int, str]:
-    """그림으로 읽는 쪽(MIN_PAGE_TEXT보다 글자가 적은 쪽) 가운데 뜻으로도 찾을 글이 있는 것: 쪽 번호 → 글. 머리글·바닥글(`repeated`)을
-    빼고도 단어가 SHORT_PAGE_WORDS개는 있어야 한다: 쪽 번호나 머리글만인 쪽의 벡터는 아무 질문에나 걸린다."""
-    out = {}
-    for page in pages:
-        if page.image_path is not None:
-            text = "\n".join(line for line in _lines(page.text) if line and _DIGITS.sub("0", line) not in repeated)
-            if sum(any(ch.isalpha() for ch in word) for word in search_text.words(text)) >= SHORT_PAGE_WORDS:
-                out[page.number] = text
-    return out
-
-
-def _page_text(page) -> str:
+@contextmanager
+def _letters(page) -> Iterator:
     textpage = page.get_textpage()
     try:
-        return textpage.get_text_bounded().replace("\r\n", "\n").strip()
+        yield textpage
     finally:
         textpage.close()
 
 
-def _read_page(page, index: int, render_to: Path) -> Page:
-    text = _page_text(page)
-    image_path = None
-    if len(text) < MIN_PAGE_TEXT:
-        width, height = page.get_size()
-        bitmap = page.render(scale=RENDER_PIXELS / max(width, height))
-        render_to.mkdir(parents=True, exist_ok=True)
-        image_path = str(render_to / f"page-{index + 1}.png")
-        bitmap.to_pil().convert("RGB").save(image_path)
-        bitmap.close()
-    return Page(index + 1, text, image_path)
+def _clean(text: str) -> str:
+    return text.replace("\r\n", "\n").strip()
+
+
+def _lines(text: str) -> list[str]:
+    return [" ".join(line.split()) for line in _clean(text).splitlines() if line.strip()]
+
+
+def _edges(page, letters) -> tuple[list[str], list[str]]:
+    """쪽의 맨 위와 맨 아래 EDGE 안의 줄들. 쪽을 돌려서 보이는 PDF는 보이는 대로의 위아래다."""
+    left, bottom, right, top = page.get_bbox()
+    across, up = EDGE * (right - left), EDGE * (top - bottom)
+    bands = {0: ((left, top - up, right, top), (left, bottom, right, bottom + up)),
+             90: ((left, bottom, left + across, top), (right - across, bottom, right, top))}
+    first, last = bands[page.get_rotation() % 180]
+    found = _lines(letters.get_text_bounded(*first)), _lines(letters.get_text_bounded(*last))
+    return found if page.get_rotation() < 180 else found[::-1]
+
+
+def _edges_at(pdf, index: int) -> tuple[list[str], list[str]]:
+    """앞뒤 쪽의 _edges. 그 쪽이 깨졌어도 읽는 쪽은 그대로 읽는다."""
+    import pypdfium2 as pdfium
+
+    try:
+        with PDFIUM, _page(pdf, index) as page, _letters(page) as letters:
+            return _edges(page, letters)
+    except pdfium.PdfiumError:
+        return [], []
+
+
+def _own_text(page: Page, edges: dict[int, tuple[list[str], list[str]]]) -> str:
+    """글자가 적어 그림으로 읽는 쪽에서 뜻으로도 찾을 글. 머리글과 바닥글을 빼고도 단어가 SHORT_PAGE_WORDS개는 있어야 한다: 쪽 번호나
+    머리글만인 쪽의 벡터는 아무 질문에나 걸린다."""
+    near = [number for number in range(page.number - NEARBY, page.number + NEARBY + 1) if number in edges]
+    repeated = {line for place in (0, 1) for line in page.edges[place]
+                if sum(any(_same_line(line, other, number - page.number) for other in edges[number][place]) for number in near) >= REPEATED}
+    text = "\n".join(line for line in _lines(page.text) if line not in repeated)
+    return text if sum(any(ch.isalpha() for ch in word) for word in search_text.words(text)) >= SHORT_PAGE_WORDS else ""
+
+
+def _same_line(line: str, other: str, ahead: int) -> bool:
+    """`ahead`쪽 뒤의 줄과 같은가. 숫자는 쪽 번호처럼 그만큼 커진 것만 달라도 된다: 금액이나 수량이 다른 줄은 다른 줄이다."""
+    return line == other or _DIGITS.split(line) == _DIGITS.split(other) and all(
+        a == b or len(a) < 7 and len(b) < 7 and int(b) - int(a) == ahead
+        for a, b in zip(_DIGITS.findall(line), _DIGITS.findall(other)))
 
 
 # 이미지

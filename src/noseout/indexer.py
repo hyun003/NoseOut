@@ -46,12 +46,12 @@ INDEX_FORMAT = "2"
 ENGINE = "embeddinggemma-2@bfcd298 q8_0 llama.cpp-b11461"
 _HTML = "(lower(path) LIKE '%.html' OR lower(path) LIKE '%.htm')"
 _SCANNED_PDF = "kind = 'pdf' AND id IN (SELECT file FROM segments WHERE kind = 'page_image')"
-# 글자가 조금 든 쪽(200자 미만)이 있는 PDF. 그런 쪽은 전에 그림 벡터만 있었고, 쪽 번호만 글자인 스캔은 그림 속 글자를 읽지 않았다.
-# 스캔에서 읽은 글자가 적은 쪽과 구별할 수 없어 그런 PDF도 든다. 글 구간도 있는 쪽은, 나눠 읽은 긴 PDF면 머리글을 잘못 가렸을 수 있다
+# 글자가 조금 든 쪽(200자 미만)이 있는 PDF. 그런 쪽은 전에 그림 벡터만 있었고, 쪽 번호나 머리글만 글자인 스캔은 그림 속 글자를 읽지 않았다.
+# 스캔에서 읽은 글자가 적은 쪽과 구별할 수 없어 그런 PDF도 든다. 글 구간도 있는 쪽은 머리글을 달리 가렸을 수 있다
 _SHORT_PAGES = f"""kind = 'pdf' AND (id IN (SELECT s.file FROM segments s JOIN fts t ON t.rowid = s.id
                      WHERE s.kind = 'page_image' AND length(t.body) BETWEEN 1 AND {extractors.MIN_PAGE_TEXT - 1})
-                  OR json_extract(info, '$.pages') + 0 > {BIG_PDF_PAGES} AND id IN (SELECT i.file FROM segments i
-                     JOIN segments t ON t.file = i.file AND t.loc = i.loc AND t.kind = 'page' WHERE i.kind = 'page_image'))"""
+                  OR id IN (SELECT i.file FROM segments i JOIN segments t ON t.file = i.file AND t.loc = i.loc
+                     WHERE i.kind = 'page_image' AND t.kind = 'page'))"""
 # 이름: (현재 버전, 그 구성요소가 바뀌면 다시 읽을 파일을 고르는 SQL 조건)
 COMPONENTS: dict[str, tuple[str, str]] = {
     "image.vectors": (f"photo{PHOTO_BUDGET}", "kind = 'image'"),
@@ -60,7 +60,7 @@ COMPONENTS: dict[str, tuple[str, str]] = {
     "pdf.vectors": (f"page{PAGE_BUDGET} text{extractors.PAGE_TEXT_LIMIT} render{extractors.RENDER_PIXELS}",
                     "kind = 'pdf'"),
     "pdf.ocr": ("winocr1", _SCANNED_PDF),
-    "pdf.short_text": (f"words{extractors.SHORT_PAGE_WORDS} whole1 ocr1", _SHORT_PAGES),
+    "pdf.short_text": (f"words{extractors.SHORT_PAGE_WORDS} near1 ocr1", _SHORT_PAGES),
     "doc.vectors": (f"chunk{extractors.CHUNK_SIZE}/{extractors.CHUNK_OVERLAP}", "kind = 'doc'"),
     "doc.html": ("htmlparser1", f"kind = 'doc' AND {_HTML}"),
     # </head>가 없는 HTML의 본문 읽기. 전에는 글 전체가 빠져 "no text"였으므로 그것만 다시 읽는다(나머지의 추출은 그대로다)
@@ -266,7 +266,6 @@ class Indexer:
         self._used: set[str] = set()          # 지금 파일로 보낸 종류들
         self._chosen = chosen
         self._given: Chosen | None = None     # 지금 sync에 준 범위
-        self._headers: tuple[int, set[str]] = (0, set())      # 나눠 읽는 PDF와 그 전체에서 되풀이되는 줄
         self.code = code
         self.versions = check_versions(store, CODE_COMPONENTS if code else COMPONENTS)
         store.ensure_path_index()
@@ -688,8 +687,8 @@ class Indexer:
             title = title or Path(source.path).stem
             text_pages = [p for p in pages if p.image_path is None]
             worded = [p for p in text_pages if search_text.has_words(p.text)]
-            short = extractors.own_words(pages, self._repeated(file_id, source, pages, end, again=step is None))
-            texts = [(p.number, p.text[: extractors.PAGE_TEXT_LIMIT]) for p in worded] + list(short.items())
+            short = [p for p in pages if p.own]
+            texts = [(p.number, p.text[: extractors.PAGE_TEXT_LIMIT]) for p in worded] + [(p.number, p.own) for p in short]
             vectors = self._embed_texts([prompts.document(text, title) for _, text in texts])
             by_page = {number: v for (number, _), v in zip(texts, vectors)}
             self._replace(file_id, start, read_to, end)
@@ -703,12 +702,12 @@ class Indexer:
                 # 스캔이나 그림이 대부분인 페이지: 글자는 OCR로 읽어 키워드 검색에만 (원본 macOS와 같음). 쪽 번호나 머리글만
                 # 글자인 스캔도 읽는다
                 words = page.text
-                if page.number not in short:
+                if not page.own:
                     seen = ocr.text_of_image(page.image_path)
                     read_by_ocr += bool(seen)
                     words = "\n".join(text for text in (seen, words) if text)
                 excerpt = search_text.excerpt(words) if words else None
-                if page.number in short:      # 글로도 찾는 쪽. 단어는 글 구간에만 둔다(같은 쪽이 두 번 세어지지 않게)
+                if page.own:                  # 글로도 찾는 쪽. 단어는 글 구간에만 둔다(같은 쪽이 두 번 세어지지 않게)
                     self.store.add_segment(file_id, "page", "text", loc=page.number, excerpt=excerpt, text=words,
                                            vector=by_page[page.number])
                     words = None
@@ -721,17 +720,6 @@ class Indexer:
                                      f"{len(pages)} pages, {len(image_pages)} as images"
                                      + (f" ({len(short)} also as text)" if short else "")
                                      + (f", {read_by_ocr} read by OCR" if read_by_ocr else ""))
-
-    def _repeated(self, file_id: int, source: Original, pages: list[extractors.Page], end: int, again: bool) -> set[str]:
-        """이 PDF의 머리글·바닥글로 볼 줄. 나눠 읽어도 문서 전체에서 센다: 처음 한 번 글자만 훑고, 이어 읽는 동안 기억한다."""
-        if len(pages) == end:
-            return extractors.repeated_lines(page.text for page in pages)
-        if all(page.image_path is None for page in pages):
-            return set()                # 이번 묶음에는 머리글을 가릴 쪽이 없다
-        if again or self._headers[0] != file_id:
-            with source.open() as file:
-                self._headers = (file_id, extractors.pdf_repeated_lines(file, self._cancelled))
-        return self._headers[1]
 
     def _doc(self, file_id: int, source: Original, step: tuple[int, int] | None) -> str:
         """문서는 처음 DOC_STEP 청크를 읽고, 더 길면 partial로 남긴다. 청크는 매번 같은 규칙으로 자르므로
