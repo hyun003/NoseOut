@@ -35,7 +35,7 @@ NOTICE = "본 제품은 한글과컴퓨터의 ᄒᆞᆫ글 문서 파일(.hwp) �
 MAX_BODY_BYTES = MAX_DOCX_XML_BYTES     # 압축을 푼 본문(HWP의 레코드, HWPX의 XML)
 MAX_CHARS = MAX_TABLE_CHARS             # 꺼내는 글
 # 읽는 일의 양(Budget). 레코드, 컨트롤 글자, XML 태그 하나가 1이고, 글은 64자, 읽은 섹터는 4개가 1이다. 그래서 어느 쪽으로 다 쓰든 걸리는
-# 시간이 비슷하다. 글 백만 자에 백만쯤 쓰고, 글의 한도(MAX_CHARS)나 본문의 한도까지 채운 보통 모양의 문서가 5백만쯤 쓴다
+# 시간이 비슷하다. 글 백만 자에 백만쯤 쓰고, 한도까지 채운 보통 모양의 문서(글 2천 7백만 자, 칸 90만 개)가 430만과 580만을 쓴다
 MAX_WORK = 6_000_000
 SECTION = 50                            # 구역 하나를 여는 일. 빈 구역만 수만 개여도 센다
 MAX_DEPTH = 32                          # 표와 글상자가 겹친 깊이
@@ -551,7 +551,7 @@ def _hwp(file: BinaryIO, cancelled: Callable[[], bool]) -> tuple[str, str | None
         at = storage.root.get("PrvText")
         return _preview(storage.stream(at, BLOCK) if at is not None else b"", blocked)
     page, note, left = _Page(budget), None, MAX_BODY_BYTES
-    body = {name: at for name, at in storage.folder("BodyText").items() if storage.entries[at][1] == 2}
+    body = {name: at for name, at in storage.folder("BodyText").items() if storage.entries[at][1] != 1}      # 1은 저장소: 구역이 아니다
     sections, complete = _numbered(body, r"Section(\d{1,5})")
     storage.damaged = storage.damaged or not complete
     try:
