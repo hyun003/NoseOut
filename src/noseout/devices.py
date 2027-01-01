@@ -250,9 +250,13 @@ def adapters() -> list[str]:
 
 
 def fingerprint() -> str:
-    """이것이 그대로면 전에 정한 것을 쓴다."""
+    """이것이 그대로면 전에 정한 것을 쓴다. 파일은 크기와 시각만 본다(몇 ms)."""
     parts = [str(RULES), *adapters(), *(f"{name}={os.environ.get(name)}" for name in ("CUDA_VISIBLE_DEVICES", "GGML_VK_VISIBLE_DEVICES"))]
-    for path in (engine.SERVER_EXE, engine.SERVER_EXE.with_name("ggml-cuda.dll"), engine.VULKAN_DLL, engine.ROOT / "VERSION", Path(sys.executable)):
+    try:                                                        # 엔진은 여러 파일로 되어 있다: ggml.dll, llama-server-impl.dll, ggml-cuda.dll …
+        beside = sorted(path for path in engine.SERVER_EXE.parent.iterdir() if path.suffix.lower() in (".dll", ".exe"))
+    except OSError:
+        beside = []
+    for path in (*beside, engine.VULKAN_DLL, engine.TEXT_MODEL, engine.MEDIA_MODEL, engine.ROOT / "VERSION", Path(sys.executable)):
         try:
             stat = path.stat()
             parts.append(f"{path.name} {stat.st_size} {stat.st_mtime_ns}")

@@ -393,9 +393,11 @@ def test_memory_that_cannot_be_written(pc, tmp_path, monkeypatch):
 
 
 def test_mark_follows_the_pc(monkeypatch, tmp_path):
-    """그래픽카드, 드라이버, 엔진 파일, 환경 변수가 바뀌면 표시가 바뀐다."""
-    for name in ("llama-server.exe", "ggml-cuda.dll", "vulkan.dll"):
+    """그래픽카드, 드라이버, 함께 쓰이는 엔진 파일, 모델, 환경 변수가 바뀌면 표시가 바뀐다."""
+    files = ("llama-server.exe", "ggml-cuda.dll", "ggml.dll", "llama-server-impl.dll", "vulkan.dll", "text.gguf")
+    for name in files:
         (tmp_path / name).write_bytes(b"1")
+    monkeypatch.setattr(engine, "TEXT_MODEL", tmp_path / "text.gguf")
     monkeypatch.setattr(engine, "SERVER_EXE", tmp_path / "llama-server.exe")
     monkeypatch.setattr(engine, "VULKAN_DLL", tmp_path / "vulkan.dll")
     monkeypatch.setattr(devices, "adapters", lambda: ["card 1.0 0"])
@@ -404,13 +406,14 @@ def test_mark_follows_the_pc(monkeypatch, tmp_path):
     assert devices.fingerprint() == marks[0]
     monkeypatch.setattr(devices, "adapters", lambda: ["card 1.1 0"])
     marks.append(devices.fingerprint())
-    (tmp_path / "vulkan.dll").write_bytes(b"22")
-    marks.append(devices.fingerprint())
+    for name in files:
+        (tmp_path / name).write_bytes(b"22")
+        marks.append(devices.fingerprint())
     (tmp_path / "ggml-cuda.dll").unlink()
     marks.append(devices.fingerprint())
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
     marks.append(devices.fingerprint())
-    assert len(set(marks)) == 5
+    assert len(set(marks)) == 4 + len(files)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows의 장치 목록")
