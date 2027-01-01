@@ -358,12 +358,17 @@ ORDINARY = [f"NoseOut.{ext}" for ext in sorted({"pdf"} | rules.DOC_EXTENSIONS | 
                                                | rules.VIDEO_EXTENSIONS)]
 
 
-def git_ignored(folder: str, relative: list[str], trial: list[str] = ()) -> dict[str, str | None] | None:
-    """`folder` 기준 상대 경로(normcase) 가운데 그 저장소가 무시하는 것 → 그 규칙이 적힌 파일. 저장소에 넣은(추적하는) 파일은 규칙에
+class Ignored(NamedTuple):
+    """한 파일을 두고 얻은 git의 답 (git_ignored)."""
+    source: str | None      # 규칙이 적힌 파일. 규칙을 읽지 못해 무시하는지조차 알 수 없으면 None
+    sure: bool              # git이 그 저장소를 열어 아무 문제 없이 답했다. 아니면 이미 읽은 것을 지우지 않는다
+
+
+def git_ignored(folder: str, relative: list[str], trial: list[str] = ()) -> dict[str, Ignored] | None:
+    """`folder` 기준 상대 경로(normcase) 가운데 그 저장소가 무시하는 것과 무시하는지 알 수 없는 것. 저장소에 넣은(추적하는) 파일은 규칙에
     걸려도 무시하지 않는 것이다. 저장소가 아니거나 git이 저장소로 열어 주지 않으면(깨졌거나 소유자가 다른 폴더) 적힌 규칙만으로 답한다.
     `trial`: 함께 물을 이름들. 하나라도 규칙에 걸리면 부른 쪽이 나머지를 쓰지 않으므로 추적하는 파일을 묻지 않고 바로 답한다.
-    규칙에는 걸리지만 추적하는지 알 수 없으면 값이 None이다. git이 없거나 답하지 않으면 None, 실행하지 못했거나 시간이 지났으면 예외.
-    읽기만 한다."""
+    git이 없거나 답하지 않으면 None, 실행하지 못했거나 시간이 지났으면 예외. 읽기만 한다."""
     if GIT is None:
         return None
     if not relative and not trial:
@@ -373,36 +378,77 @@ def git_ignored(folder: str, relative: list[str], trial: list[str] = ()) -> dict
     ask = ("check-ignore", "-z", "--verbose", "--no-index", "--stdin")
     paths = "\0".join(r.replace(os.sep, "/") for r in (*relative, *trial)) + "\0"
 
-    def ruled(answer: list[str]) -> dict[str, str]:
-        return {os.path.normcase(os.path.normpath(path)): source for source, _, pattern, path in zip(*[iter(answer)] * 4)
-                if not pattern.startswith("!")}       # !로 시작하는 규칙: 무시하지 않는다
+    def ruled(reply: _Reply, sure: bool) -> dict[str, Ignored]:
+        found = {os.path.normcase(os.path.normpath(path)): Ignored(source, sure and not reply.warned)
+                 for source, _, pattern, path in zip(*[iter(reply.answers)] * 4)
+                 if not pattern.startswith("!")}       # !로 시작하는 규칙: 무시하지 않는다
+        if reply.unread:
+            found.update((name, Ignored(None, False)) for name in map(os.path.normcase, (*relative, *trial)) if name.startswith(reply.unread))
+        return found
 
-    answer = _git(folder, ask, paths) if os.path.exists(os.path.join(folder, ".git")) else None
-    if answer is not None:
-        found = ruled(answer)
-        if not found or any(os.path.normcase(name) in found for name in trial):
+    is_repository = os.path.exists(os.path.join(folder, ".git"))
+    reply = _git(folder, ask, paths) if is_repository else None
+    if reply is not None:
+        found = ruled(reply, sure=True)
+        if not found or any(found.get(os.path.normcase(name), Ignored(None, False)).source for name in trial):
             return found
         tracked = _git(folder, ("ls-files", "-z", "--cached", "--ignored", "--exclude-standard"))
-        if tracked is None:
-            return dict.fromkeys(found)
-        for path in tracked:
+        if tracked is None or tracked.warned:      # 추적하는 파일을 다 알 수 없다
+            found = {name: ignored._replace(sure=False) for name, ignored in found.items()}
+        for path in tracked.answers if tracked else ():
             found.pop(os.path.normcase(os.path.normpath(path)), None)
         return found
-    answer = _git(folder, ask, paths, as_repository=False)
-    return None if answer is None else ruled(answer)
+    rules_file = os.path.join(folder, ".git", "info", "exclude")
+    if not is_repository:
+        reply = _git(folder, ask, paths, rules_file, ignore_case=os.name == "nt")
+        return None if reply is None else ruled(reply, sure=True)
+    # 저장소인데 열어 주지 않아 다른 방법으로 얻은 답은 확실하지 않다. 대소문자를 가리는 저장소인지도 모르므로 두 가지로 묻고, 하나라도
+    # 걸리면 걸리는 것이다
+    private = _private_rules(folder)
+    if any(file is None for _, file in private):
+        return {os.path.normcase(name): Ignored(None, False) for name in (*relative, *trial)}
+    answers = []
+    for ignore_case in (True, False):
+        reply = _git(folder, ask, paths, next((file for _, file in private), rules_file), ignore_case)
+        if reply is None:
+            return None
+        answers.append(ruled(reply, sure=False))
+    one, other = answers
+    found = {name: one.get(name) or other[name] for name in one.keys() | other.keys()}
+    unsure = {name for name in one.keys() & other.keys() if one[name].source != other[name].source}       # 어느 규칙인지 알 수 없다
+    # 부른 쪽이 나머지를 쓰지 않는 것은 어느 쪽이든 그럴 때뿐이다
+    tried = {os.path.normcase(name) for name in trial} & found.keys()
+    if all(any(name in answer and answer[name].source for name in tried) for answer in answers):
+        unsure -= tried
+    else:
+        unsure |= tried
+    found.update(dict.fromkeys(unsure, Ignored(None, False)))
+    return found
 
 
-def _git(folder: str, args: tuple[str, ...], text: str = "", as_repository: bool = True) -> list[str] | None:
-    """git의 답(\\0으로 나뉜 것들). None은 거절한 것, 예외는 실행하다 죽은 것이다. 저장소 잠금을 잡지 않는다(GIT_OPTIONAL_LOCKS=0)."""
-    env = {**os.environ, **GIT_OFFLINE, "GIT_OPTIONAL_LOCKS": "0",
+class _Reply(NamedTuple):
+    answers: list[str]           # \0으로 나뉜 것들
+    unread: tuple[str, ...]      # git이 읽지 못한 규칙이 쓰이는 폴더들(normcase, 구분자로 끝난다). ""이면 저장소 전체
+    warned: bool                 # 경고가 있었다
+
+
+# 규칙 파일을 읽지 못했다는 git의 경고. 경로는 물은 폴더 기준이다
+_UNREAD = re.compile(r"^warning: (?:unable to access '(.*)': |ignoring excessively large pattern file: (.*)$)", re.MULTILINE)
+
+
+def _git(folder: str, args: tuple[str, ...], text: str = "", rules_file: str | None = None, ignore_case: bool = True) -> _Reply | None:
+    """git의 답. None은 거절한 것, 예외는 실행하다 죽은 것이다. 저장소 잠금을 잡지 않는다(GIT_OPTIONAL_LOCKS=0).
+    `rules_file`을 주면 `folder`를 저장소로 열지 않고, 그 안의 .gitignore와 이 파일에 적힌 규칙만으로 답하게 한다.
+    `ignore_case`는 그때만 쓴다."""
+    env = {**os.environ, **GIT_OFFLINE, "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C",      # 경고를 영어로 받는다
            # 찾은 저장소 위로 올라가지 않게: .git이 깨진 폴더에서 바깥 저장소가 대신 답하면 물은 저장소의 답인 줄 안다
            "GIT_CEILING_DIRECTORIES": str(Path(folder).parent)}
     options = [*GIT_SAFE]
-    if not as_repository:
+    if rules_file is not None:
         env.update(GIT_DIR=str(NO_REPOSITORY), GIT_WORK_TREE=".")
-        # 사용자의 전역 무시 규칙은 저장소에만 쓴다. 대신 저장소의 info/exclude를 읽게 한다(없어도 된다)
-        options += ["-c", f"core.excludesFile={Path(folder, '.git', 'info', 'exclude').as_posix()}",
-                    "-c", f"core.ignoreCase={str(os.name == 'nt').lower()}"]
+        # 사용자의 전역 무시 규칙은 저장소에만 쓴다. 그 자리에 `rules_file`을 읽게 한다(없어도 된다)
+        options += ["-c", f"core.excludesFile={Path(rules_file).as_posix()}",
+                    "-c", f"core.ignoreCase={str(ignore_case).lower()}"]
     reply = subprocess.run([GIT, *options, "-C", folder, *args], input=text.encode("utf-8"), capture_output=True, timeout=60,
                            env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if reply.returncode == 128:
@@ -410,7 +456,12 @@ def _git(folder: str, args: tuple[str, ...], text: str = "", as_repository: bool
         return None
     if reply.returncode not in (0, 1):       # 1: 무시하는 것이 없다
         raise subprocess.CalledProcessError(reply.returncode, f"git {args[0]}")
-    return reply.stdout.decode("utf-8", "replace").split("\0")[:-1]
+    unread = [found[1] or found[2] for found in _UNREAD.finditer(reply.stderr.decode("utf-8", "replace"))]
+    if unread:
+        log.warning("git %s could not read ignore rules in %s", args[0], folder)
+    return _Reply(reply.stdout.decode("utf-8", "replace").split("\0")[:-1],
+                  tuple(os.path.normcase(file[:-len(".gitignore")]) if re.fullmatch(r"(?:[^/:][^:]*/)?\.gitignore", file) else ""
+                        for file in unread), bool(reply.stderr.strip()))
 
 
 def _leave_out_ignored(result: CrawlResult, code: bool) -> None:
@@ -424,12 +475,21 @@ def _leave_out_ignored(result: CrawlResult, code: bool) -> None:
     for root, files in by_root.items():
         ignored, unknown = git.ignored(root, files)
         result.skipped.update(dict.fromkeys(ignored, "ignored by git"))
-        result.unreadable |= unknown       # 이번에 알 수 없다: 새로 읽지 않고, 이미 읽은 것은 지우지 않는다
+        result.unreadable |= unknown       # 새로 읽지 않고, 이미 읽은 것은 지우지 않는다
         drop |= ignored | unknown
     result.files = [f for f in result.files if f.path not in drop]
 
 
-NO, UNSURE, YES = range(3)     # 규칙에 걸릴 수 있는가 (_GitRules._caught)
+# 적힌 규칙에 걸리는가 (_GitRules._caught): 아니다, 걸릴 수도 있다, 걸린다, 규칙을 읽지 못해 알 수 없다. 뒤의 것이 앞의 것보다 먼저다
+NO, MAYBE, YES, UNREAD = range(4)
+
+
+class _Answer(NamedTuple):
+    """저장소(나 프로젝트) 하나의 답 (_GitRules._ask)."""
+    out: set[str]            # 확실히 무시하는 파일
+    unknown: set[str]        # 확실하지 않은 파일
+    heard: bool = True       # 이 저장소의 규칙을 듣는가
+    sure: bool = True        # 듣지 않는다는 판단이 확실한가
 
 
 class _GitRules:
@@ -438,13 +498,14 @@ class _GitRules:
     규칙은 하나다: 파일에서 위로 올라가며 만나는 저장소 가운데 하나라도 무시하면 무시하는 파일이다. 고른 폴더가 저장소의 일부여도,
     저장소 안에 저장소가 있어도 같다. 고른 폴더의 위쪽에서는 .git이 있는지와 무시 규칙만 본다.
     사용자가 고른 것이 먼저인 때만 듣지 않는다: 고른 폴더를 통째로 무시하는 저장소와, 사용자 폴더 전체나 드라이브 맨 위가 저장소이고
-    평범한 파일까지 무시할 때다(설정 파일만 담으려고 나머지를 모두 무시한다)."""
+    평범한 파일까지 무시할 때다(설정 파일만 담으려고 나머지를 모두 무시한다).
+    이미 읽은 문서는 무시한다는 답이 확실할 때만 색인에서 뺀다. 확실하지 않으면 새로 읽지도, 지우지도 않는다."""
 
     def __init__(self, code: bool):
         self.code = code
         self._repos: dict[str, tuple[str, ...]] = {}
         self._files: dict[tuple[str, str], tuple[tuple[str, str | None], ...]] = {}
-        self._written: dict[str | None, re.Pattern | None] = {None: None}
+        self._written: dict[str | None, _Rules | None] = {None: None}
         self._folders: dict[tuple[str, str, str], int] = {}
 
     def repos(self, folder: str) -> tuple[str, ...]:
@@ -456,10 +517,13 @@ class _GitRules:
         return self._repos[folder]
 
     def ignored(self, root: str, files: list[Found]) -> tuple[set[str], set[str]]:
-        """고른 폴더 `root`에서 찾은 파일 가운데 (무시하는 것, git이 제때 답하지 못했거나 규칙을 읽지 못해 알 수 없는 것)."""
+        """고른 폴더 `root`에서 찾은 파일 가운데 (무시하는 것이 확실한 것, 확실하지 않은 것). 저장소 하나가 확실히 무시하면 다른 저장소의
+        답과 관계없이 무시하는 파일이다."""
         out: set[str] = set()
         unknown: set[str] = set()
         unheard: set[str] = set()                 # 듣지 않는 저장소
+        doubtful: set[str] = set()                # 그 가운데 확실하지 않은 것
+        doubted: set[str] = set()                 # 확실하지 않은 저장소에 든 파일: 그 저장소를 듣지 않아서 물은 답으로는 빼지 않는다
 
         def ask(asked: dict[str, list[str]]) -> None:
             for top, paths in asked.items():
@@ -469,11 +533,12 @@ class _GitRules:
                     log.warning("git failed", exc_info=True)
                     unknown.update(paths)
                     continue
-                if found is None:
+                if not found.heard:
                     unheard.add(top)
-                else:
-                    out.update(found[0])
-                    unknown.update(found[1])
+                    if not found.sure:
+                        doubtful.add(top)
+                out.update(found.out - doubted)
+                unknown.update(found.unknown, found.out & doubted)
 
         by_repo: dict[str, list[str]] = defaultdict(list)
         for f in files:
@@ -481,6 +546,7 @@ class _GitRules:
                 by_repo[repo].append(f.path)
         ask(by_repo)
         # 저장소가 아닌 프로젝트(git init을 하지 않았거나 .git 없이 복사했다)는 그 안의 .gitignore를 듣는다
+        doubted.update(f.path for f in files if not doubtful.isdisjoint(self.repos(os.path.dirname(f.path))))
         by_project: dict[str, list[str]] = defaultdict(list)
         for f in files:
             if f.project and not self.code:
@@ -490,8 +556,8 @@ class _GitRules:
         ask(by_project)
         return out, unknown - out
 
-    def _ask(self, top: str, paths: list[str], root: str) -> tuple[set[str], set[str]] | None:
-        """(`top`이 무시하는 파일, 무시하는지 알 수 없는 파일). 이 저장소의 규칙을 듣지 않기로 했으면 None."""
+    def _ask(self, top: str, paths: list[str], root: str) -> _Answer:
+        """`top`이 `paths` 가운데 무시하는 것."""
         prefix = top.rstrip("\\/") + os.sep
         names = {os.path.normcase(p[len(prefix):]): p for p in paths}
         trial: list[str] = []                     # 이 가운데 무시하는 것이 있으면 듣지 않는다
@@ -501,34 +567,42 @@ class _GitRules:
             everything = rules.forbidden_root_reason(Path(top)) is not None
             trial = [here, *(os.path.join(here, name) for name in ORDINARY if everything)]
         elif top not in self.repos(top) and not any(self._rule_files(os.path.dirname(p), top) for p in paths):
-            return set(), set()                   # 규칙이 없는 프로젝트
+            return _Answer(set(), set())          # 규칙이 없는 프로젝트
         found = git_ignored(top, [p[len(prefix):] for p in paths], trial)
         if found is None:
             return self._guess(top, paths, root, everything)
-        if any(os.path.normcase(name) in found for name in trial):
-            return None
-        if None in found.values():
-            return set(), {names[name] for name in found if name in names}
-        inner = {source for source in set(found.values()) if self._inner(top, source)}
-        return {names[name] for name, source in found.items() if name in names and source not in inner}, set()
+        hits = [found[name] for name in map(os.path.normcase, trial) if name in found and found[name].source]
+        if hits:
+            return _Answer(set(), set(), heard=False, sure=all(hit.sure for hit in hits))
+        inner = {source for source in {ignored.source for ignored in found.values()} if source and self._inner(top, source)}
+        answer = _Answer(set(), set())
+        for name, ignored in found.items():
+            if name in names and ignored.source not in inner:
+                (answer.out if ignored.sure else answer.unknown).add(names[name])
+        return answer
 
-    def _guess(self, top: str, paths: list[str], root: str, everything: bool) -> tuple[set[str], set[str]] | None:
-        """git에 물을 수 없을 때 `_ask`의 답. 적힌 규칙의 어느 줄에도 걸리지 않는 것이 분명한 파일만 읽는다. 추적하는지와 ! 예외는 알 수 없어
-        걸리는 것으로 친다. git이 있는데 답하지 않은 것이면 걸리는 파일도 이미 읽은 것은 지우지 않는다."""
+    def _guess(self, top: str, paths: list[str], root: str, everything: bool) -> _Answer:
+        """git에 물을 수 없을 때 `_ask`의 답. 적힌 규칙의 어느 줄에도 걸리지 않는 것이 분명한 파일만 읽는다. 추적하는지는 알 수 없어 걸리는
+        것으로 친다. git이 있는데 답하지 않은 것이거나, git이 있다면 이 저장소를 듣지 않을 수도 있으면 걸리는 파일도 확실하지 않다."""
         if GIT is None and self.code:
-            return set(), set()                   # 코드 색인은 전처럼 모두 읽는다
-        if everything and any(self._caught(os.path.join(root, name), top, root) == YES for name in ORDINARY):
-            return None
-        caught: dict[int, set[str]] = {NO: set(), UNSURE: set(), YES: set()}
+            return _Answer(set(), set())          # 코드 색인은 전처럼 모두 읽는다
+        trial = {self._caught(os.path.join(root, name), top, root) for name in ORDINARY if everything}
+        if YES in trial:
+            return _Answer(set(), set(), heard=False, sure=GIT is None)
+        if len(top) < len(root):
+            trial.add(self._caught(root + os.sep, top, top))
+        caught: dict[int, set[str]] = {NO: set(), MAYBE: set(), YES: set(), UNREAD: set()}
         for path in paths:
             caught[self._caught(path, top, root)].add(path)
-        return (caught[YES], caught[UNSURE]) if GIT is None else (set(), caught[YES] | caught[UNSURE])
+        del caught[NO]
+        sure = caught.pop(YES) if GIT is None and trial <= {NO} else set()
+        return _Answer(sure, set().union(*caught.values()))
 
     def _caught(self, path: str, top: str, root: str) -> int:
-        """`path`(폴더이면 구분자로 끝난다)나 그 위쪽 폴더에 걸릴 수 있는 규칙이 `top`에 있는가. 고른 폴더 `root`와 그 위쪽에 걸리는 것은
+        """`path`(폴더이면 구분자로 끝난다)나 그 위쪽 폴더가 `top`에 적힌 규칙에 걸리는가. 고른 폴더 `root`와 그 위쪽에 걸리는 것은
         세지 않는다: 사용자가 고른 것이 먼저다. 그 저장소가 고른 폴더를 무시하지 않는 것이라면 셀 것이 없으니 놓치는 파일도 없다."""
         folder = os.path.dirname(path.rstrip(os.sep))
-        answer = NO
+        certain = possible = excepted = False
         for base, file in self._rule_files(folder, top):
             if file not in self._written:
                 try:
@@ -538,9 +612,12 @@ class _GitRules:
                     self._written[file] = None
             written = self._written[file]
             if written is None:
-                answer = UNSURE
-            elif written.match(path[len(base.rstrip(os.sep)) + 1:].replace(os.sep, "/").encode("utf-8")):
-                return YES
+                return UNREAD
+            name = path[len(base.rstrip(os.sep)) + 1:].replace(os.sep, "/").encode("utf-8")
+            possible = possible or bool(written.possible.match(name))
+            certain = certain or bool(written.certain.match(name))
+            excepted = excepted or bool(written.excepted.match(name))
+        answer = NO if not possible else YES if certain and not excepted else MAYBE
         if len(folder) <= max(len(top), len(root)):       # 길이로 견준다: 감시가 준 경로는 고른 폴더와 대소문자가 다를 수 있다
             return answer
         key = folder, top, root
@@ -566,13 +643,18 @@ class _GitRules:
 
 
 def _private_rules(repo: str) -> tuple[tuple[str, str | None], ...]:
-    """저장소의 .git 안에 적힌 무시 규칙. 하위 모듈과 워크트리는 .git이 그 자리를 적은 파일이고, 워크트리의 규칙은 본래 저장소에 있다."""
+    """저장소의 .git 안에 적힌 무시 규칙. 하위 모듈과 워크트리는 .git이 그 자리를 적은 파일이고, 워크트리의 규칙은 본래 저장소에 있다.
+    설정이 다른 규칙이나 다른 설정 파일을 가리키면 규칙을 다 알 수 없는 것이다. 그 파일을 찾아가지는 않는다."""
     place = os.path.join(repo, ".git")
     try:
         if os.path.isfile(place):
             place = _pointed(place, repo)
+        settings = [os.path.join(place, "config.worktree")]
         if os.path.isfile(common := os.path.join(place, "commondir")):
             place = _pointed(common, place)
+        settings.append(os.path.join(place, "config"))
+        if any(re.search(rb"excludesfile|\[\s*include", _small(file), re.IGNORECASE) for file in settings if os.path.isfile(file)):
+            return ((repo, None),)
     except (OSError, ValueError):
         log.warning("cannot find the ignore rules of a repository", exc_info=True)
         return ((repo, None),)
@@ -597,7 +679,8 @@ def _small(file: str) -> bytes:
     return data
 
 
-# git 없이 읽는 무시 규칙. Git을 그대로 흉내 내지 않고, Git이 무시할 수 있는 것을 빠뜨리지 않게 넉넉히 잡는다
+# git 없이 읽는 무시 규칙. Git을 그대로 흉내 내지 않고, Git이 무시할 수 있는 것을 빠뜨리지 않게 넉넉히 잡는다. 그 가운데 뜻이 분명한 줄에
+# 걸린 것만 확실히 무시하는 것이다
 
 MAX_RULES, MAX_RULE = 1 << 18, 1 << 12       # 바이트. 이보다 긴 파일이나 줄은 사람이 적은 규칙이 아니다: 읽지 못한 것으로 친다
 # 규칙의 조각. ?와 대괄호는 Git처럼 글자가 아니라 바이트 하나다. 영문자, 숫자, 그 범위만 든 대괄호는 그대로 쓰고 나머지는 아무 바이트나,
@@ -605,36 +688,78 @@ MAX_RULES, MAX_RULE = 1 << 18, 1 << 12       # 바이트. 이보다 긴 파일�
 _PIECE = re.compile(rb"(?P<listed>\[(?:\w-\w|[\w.])+\])|(?P<one>\?|\[[!^]?[^][\\!^][^][\\]*\])|(?P<rest>\*\*+\Z|\[.*\].*)"
                     rb"|(?P<deep>\*\*+\\?/)|(?P<star>\*+)|\\?(?P<plain>.)", re.DOTALL)
 
+# 뜻이 분명한 줄: 글자 그대로의 이름, *, ?, 구분자 사이에 혼자 있는 **, 영문자·숫자·범위만 든 대괄호로만 적었다
+_CLEAR = re.compile(rb"(?:(?<![^/])\*\*(?![^/])|(?<!\*)\*(?!\*)|[^][*\\]|\[(?:\w-\w|[\w.])+\])+", re.DOTALL)
 
-def _written_rules(file: str) -> re.Pattern:
-    """규칙 파일의 어느 줄에든 걸릴 수 있는 상대 경로(UTF-8, 폴더는 /로 끝난다). ! 예외는 보지 않는다. 읽을 수 없으면 예외.
+
+class _Rules(NamedTuple):
+    """규칙 파일의 줄에 걸리는 상대 경로(UTF-8, 폴더는 /로 끝난다)."""
+    possible: re.Pattern      # 걸릴 수 있다
+    certain: re.Pattern       # 뜻이 분명한 줄에 걸린다. 대소문자를 가리는 저장소도 있어 적힌 그대로일 때만
+    excepted: re.Pattern      # ! 예외에 걸릴 수 있다
+
+
+def _written_rules(file: str) -> _Rules:
+    """`file`에 적힌 규칙. 읽을 수 없으면 예외.
     Git은 규칙을 UTF-8로 본다. 다른 인코딩(PowerShell의 UTF-16, 옛 메모장의 CP949)으로 적은 것은 적은 사람의 뜻대로도 본다."""
-    data = _small(file).removeprefix(codecs.BOM_UTF8)
+    data, other = _small(file).removeprefix(codecs.BOM_UTF8), b""
+    wide = data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
     try:
         data.decode("utf-8")
     except UnicodeDecodeError:
-        wide = data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
-        data += b"\n" + data.decode("utf-16" if wide else "cp949").encode("utf-8")
+        other = data.decode("utf-16" if wide else "cp949").encode("utf-8")
     else:
         if b"\0" in data:
             raise ValueError(f"not text: {file}")
-    names, paths = [], []
-    for line in data.split(b"\n"):
-        if line.startswith((b"#", b"!")):
+    possible, certain, excepted = [], [], []
+    for line in (*data.split(b"\n"), *other.split(b"\n")):
+        if line.startswith(b"#"):
             continue
         if len(line) > MAX_RULE:
             raise ValueError(f"too long: {file}")
-        line = line.removesuffix(b"\r")
-        rule = line.rstrip(b" ")
-        if rule != line and rule.endswith(b"\\"):
-            rule += b" "                          # "\ "로 적은 끝의 공백은 이름의 일부다
+        rule = _trimmed(line.removesuffix(b"\r"))
+        if rule.startswith(b"!"):
+            excepted.append(rule[1:])
+            continue
+        possible.append(rule)
+        if _is_clear(rule) and (not other or line.isascii() and not wide):
+            certain.append(rule)
+    return _Rules(_any_of(possible, re.IGNORECASE), _any_of(certain), _any_of(excepted, re.IGNORECASE))
+
+
+def _trimmed(line: bytes) -> bytes:
+    """끝의 공백을 뺀 줄. "\\ "로 적은 것은 이름의 일부다."""
+    rule = line.rstrip(b" ")
+    return rule + b" " if rule != line and rule.endswith(b"\\") else rule
+
+
+def _is_clear(rule: bytes) -> bool:
+    """Git이 이 줄을 `_shape`와 똑같이 보는가."""
+    if not _CLEAR.fullmatch(rule):
+        return False
+    for listed in re.findall(rb"\[[^]]*\]", rule):
+        letters = re.sub(rb"\w-\w", b"", listed)
+        # 대소문자를 가리지 않는 Git도 대괄호 안의 대문자 하나는 대문자로만 본다: [Tt]처럼 둘 다 적힌 것만 분명하다
+        if not _in_order(listed) or any(letter not in letters for letter in re.sub(rb"[^A-Z]", b"", letters).lower()):
+            return False
+    return True
+
+
+def _in_order(listed: bytes) -> bool:
+    return all(a <= b for a, b in re.findall(rb"(\w)-(\w)", listed))
+
+
+def _any_of(rules: list[bytes], flags: int = 0) -> re.Pattern:
+    """`rules`의 어느 줄에든 걸리는 상대 경로."""
+    names, paths = [], []
+    for rule in rules:
         end = rb"/\Z" if rule.endswith(b"/") else rb"/?\Z"
         rule = rule.removesuffix(b"/")
         if rule:
             (paths if b"/" in rule else names).append(_shape(rule.removeprefix(b"/"), end))
     if names:                                     # /가 없는 규칙은 깊이와 관계없이 이름에 걸린다
         paths.append(rb"(?:.*/(?!\Z))?+(?:" + b"|".join(names) + b")")
-    return re.compile(b"|".join(paths) or b"(?!)", re.DOTALL | re.IGNORECASE)
+    return re.compile(b"|".join(paths) or b"(?!)", re.DOTALL | flags)
 
 
 def _shape(rule: bytes, end: bytes) -> bytes:
@@ -648,9 +773,9 @@ def _shape(rule: bytes, end: bytes) -> bytes:
             parts[-1].append(b"")
         elif piece["rest"]:
             parts[-1][-1] += b".*"
-        elif piece["plain"]:
-            parts[-1][-1] += re.escape(piece["plain"])
-        elif piece["listed"] and all(a <= b for a, b in re.findall(rb"(\w)-(\w)", piece["listed"])):
+        elif piece["plain"]:                     # a/*가 a 자신에 걸리지 않게: 구분자 뒤에는 이름이 있다
+            parts[-1][-1] += rb"/(?!\Z)" if piece["plain"] == b"/" else re.escape(piece["plain"])
+        elif piece["listed"] and _in_order(piece["listed"]):
             parts[-1][-1] += piece["listed"]
         else:
             parts[-1][-1] += b"[^/]"
@@ -658,5 +783,5 @@ def _shape(rule: bytes, end: bytes) -> bytes:
     shapes = []
     for first, *more in parts:
         last = b"[^/]*" + more.pop() if more else b""
-        shapes.append((b"(?:.*?/)??" if shapes else b"") + first + b"".join(b"(?>[^/]*?%b)" % chunk for chunk in more) + last)
+        shapes.append((rb"(?:.*?/(?!\Z))??" if shapes else b"") + first + b"".join(b"(?>[^/]*?%b)" % chunk for chunk in more) + last)
     return b"".join(b"(?>%b)" % shape for shape in shapes[:-1]) + shapes[-1]

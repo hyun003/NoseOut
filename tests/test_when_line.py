@@ -4,9 +4,10 @@ from datetime import datetime, timedelta
 
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 
-from noseout import app, when_line, when_what
+from noseout import app, captures, when_line, when_what
 from noseout.names import NameHit
 from noseout.results import HEAD, INDEX, MORE_LISTED, ROW
 from test_names_app import groups, name_hit, rows
@@ -151,6 +152,41 @@ def test_what_was_found_without_the_date_is_still_in_sight(window):
     assert window.count.text() == "파일 9개"
 
 
+def test_the_picked_row_stays_while_the_same_words_are_searched_again(window):
+    """분석이 끝나 저절로 다시 찾을 때: 답이 하나씩 와도, 고른 줄이 든 묶음이 접히게 되어도 고른 줄이 남는다."""
+    type_in(window, "3월 회의록")
+    names = [listed_hit(rf"C:\d\회의록 {i}.txt", "2026-03-05") for i in range(6)]
+    window.show_name_results(window.request, "3월 회의록", names)
+    window.show_results(window.request, "3월 회의록", [])
+    assert shown(window) == [["", *(f"회의록 {i}.txt" for i in range(6))]]
+    for _ in range(6):
+        QTest.keyClick(window.box, Qt.Key.Key_Down)
+    picked = r"C:\d\회의록 5.txt"
+    assert window.current_hit().path == window.preview.hit.path == picked
+    window.engine_is_ready("준비됨")
+    window.show_name_results(window.request, "3월 회의록", [])                     # 내용의 답에 있을 수 있다
+    assert window.current_hit().path == window.preview.hit.path == picked
+    window.show_name_results(window.request, "3월 회의록", [name_hit(r"C:\d\3월 회의록.txt"), *names])
+    window.show_results(window.request, "3월 회의록", [content_hit("정답.txt")])
+    assert groups(window) == ["이름 일치 · 1개", "날짜가 맞음 · 6개", "날짜와 상관없이 · 1개"] and len(window.hits) == 8
+    assert window.current_hit().path == window.preview.hit.path == picked
+    window.show_name_results(window.request, "3월 회의록", names[:5])
+    assert window.picked is None and window.preview.hit is None                   # 두 답이 다 왔는데 없다
+
+
+def test_the_row_for_more_stays_when_the_list_is_drawn_again(window):
+    type_in(window, "3월 회의록")
+    names = [name_hit(r"C:\d\3월 회의록.txt"), *(listed_hit(rf"C:\d\회의록 {i}.txt", "2026-03-05") for i in range(6))]
+    window.show_name_results(window.request, "3월 회의록", names)
+    window.show_results(window.request, "3월 회의록", [content_hit("정답.txt")])
+    for _ in range(5):
+        QTest.keyClick(window.box, Qt.Key.Key_Down)
+    assert window.list.currentItem().data(INDEX) == MORE_LISTED
+    window.refresh_names()
+    window.show_name_results(window.request, "3월 회의록", names)
+    assert window.list.currentItem().data(INDEX) == MORE_LISTED and len(window.hits) == 5
+
+
 def test_nothing_in_the_range_says_so_above_what_was_found_before(window):
     type_in(window, "3월 회의록")
     window.show_name_results(window.request, "3월 회의록", [])
@@ -278,6 +314,15 @@ def test_the_list_starts_at_the_same_place_while_typing(window, qt, width):  # n
             look()
     window.show_error(-1, "검색 엔진을 시작하지 못했습니다. " * 4)
     look()
+    window.set_capture(QImage(8, 8, QImage.Format.Format_RGB32))
+    look()
+    found = content_hit("가.txt")
+    found.sure = True
+    for hits in ([], [found]):
+        window.show_capture_results(window.request, hits, captures.NO_FFMPEG, True)
+        look()
+        assert window.parts_button.isVisible()
+        assert window.rect().contains(QRect(window.parts_button.mapTo(window, QPoint()), window.parts_button.size()))
     assert len(places) == 1 and inside == {True}
 
 

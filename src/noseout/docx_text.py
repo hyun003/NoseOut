@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Callable, Iterator
 
 from docx.opc.constants import RELATIONSHIP_TYPE
@@ -23,8 +24,10 @@ _WRAPPERS = {qn(name) for name in ("w:ins", "w:moveTo", "w:hyperlink", "w:smartT
 _PAGE_NUMBER = re.compile(r"\s*(?:PAGE|NUMPAGES|SECTIONPAGES)\b", re.IGNORECASE)
 _BOX = qn("w:txbxContent")
 # 같은 그림을 새 방식과 옛 방식으로 두 번 적은 것. 글상자가 든 쪽 하나만 읽는다
-_EITHER = "{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent"
+_MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+_EITHER, _WAYS = _MC + "AlternateContent", (_MC + "Choice", _MC + "Fallback")
 _DRAWN = (qn("w:drawing"), qn("w:pict"), _EITHER)
+_AROUND = (_BOX, *_DRAWN, *_WAYS)
 _NOTES = {qn("w:footnoteReference"): RELATIONSHIP_TYPE.FOOTNOTES, qn("w:endnoteReference"): RELATIONSHIP_TYPE.ENDNOTES}
 
 
@@ -50,17 +53,14 @@ def _inside(element, *tags: str) -> Iterator:
                 yield from _inside(content, *tags)
 
 
-def _boxes(element) -> list:
-    """그림 안의 글상자. 글상자 안의 글상자는 세지 않는다: 그 글을 읽을 때 본다."""
-    out = []
-    for child in element:
-        if child.tag == _BOX:
-            out.append(child)
-        elif child.tag == _EITHER:
-            out += next(filter(None, map(_boxes, child)), [])
-        else:
-            out += _boxes(child)
-    return out
+@dataclass(slots=True)
+class _Around:
+    """글상자를 찾는 동안 지금 자리를 감싼 것."""
+    element: object
+    tag: str
+    boxes: list              # 이것이 든 그림의 글상자
+    read: bool               # 글을 읽을 쪽이다
+    found: bool = False      # 두 번 적은 그림: 앞쪽에 글상자가 있었다
 
 
 class _Word:
@@ -69,6 +69,7 @@ class _Word:
         self.page = hangul._Page(extractors.Budget(hangul.MAX_WORK, cancelled))      # 표를 짜고, 글의 양을 세고, 중지를 본다
         self.depth = 0                                       # 표와 글상자가 겹친 깊이
         self.parts: dict[str, dict[str, object]] = {}        # 각주와 미주: 종류 → 번호 → 아직 읽지 않은 것
+        self.boxes: dict[object, list] = {}                  # 그림 → 글상자. 아직 읽지 않은 것
 
     def read(self) -> tuple[str, str | None]:
         page = self.page
@@ -142,13 +143,40 @@ class _Word:
             if not any(number for number, _ in fields):
                 out.append(run.text)
             for drawn in run.iterchildren(*_DRAWN):
-                boxes += _boxes([drawn])
+                if drawn not in self.boxes:
+                    self._find_boxes(drawn)
+                boxes += self.boxes.pop(drawn)
             for reference in run.iterchildren(*_NOTES):
                 self._note(reference)
         lines = ["".join(out)]
         for box in boxes:
             lines += [line for line in self._deeper(self._story, box) if line and not line.isspace()]
         return lines
+
+    def _find_boxes(self, top) -> None:
+        """`top`과 그 안의 글상자에 든 그림까지, 그림마다 글상자를 한 번에 찾는다. 글상자 안의 글상자는 그 안의 그림의 것이다.
+        다른 태그는 lxml이 안에서 건너뛴다. 하나씩 꺼내면 꺼낼 때마다 이름공간의 주소를 다시 펼쳐, 주소의 길이 × 태그의 수만큼 일한다
+        (한글 문서가 이름을 펼치지 않는 것과 같은 까닭, extractors.read_xml)."""
+        around: list[_Around] = []
+        for element in top.iter(*_AROUND):
+            self.page.budget.owe(1)
+            outer = next(element.iterancestors(*_AROUND), None)
+            while around and around[-1].element is not outer:
+                around.pop()
+            tag, last = element.tag, around[-1] if around else None
+            if last is None or last.tag == _BOX:
+                here = _Around(element, tag, [], tag in _DRAWN)
+                if here.read:
+                    self.boxes[element] = here.boxes
+            else:
+                here = _Around(element, tag, last.boxes, last.read and (last.tag != _EITHER or tag in _WAYS and not last.found))
+                if tag == _BOX and here.read:
+                    last.boxes.append(element)
+                    for entry in reversed(around):            # 이 쪽에 글상자가 있으니 다른 쪽은 읽지 않는다
+                        if entry.tag == _BOX or entry.found:
+                            break
+                        entry.found = entry.tag == _EITHER
+            around.append(here)
 
     def _note(self, reference) -> None:
         kind = _NOTES[reference.tag]
