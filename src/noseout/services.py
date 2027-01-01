@@ -794,6 +794,18 @@ class NameService(QObject):
             self._open().set_scope(self.roots, self.exclusions, self.code_roots, self.name_roots)
         self._run(lambda index: index.apply(list(targets), list(rescans), should_stop=self._stop.is_set))
 
+    @Slot(list)
+    def rewritten(self, paths: list) -> None:
+        """감시가 알려 준, 내용만 바뀐 파일의 크기와 날짜를 다시 읽는다. 이름은 그대로라 화면에 알리지 않는다."""
+        if self.index is None or self._stop.is_set():
+            return
+        try:
+            self.index.refresh_written(paths)
+            self.index.db.commit()
+        except Exception:  # noqa: BLE001
+            log.exception("refreshing file dates failed")      # 다음 전체 확인에서 맞춘다
+            self.index.db.rollback()
+
     @Slot()
     def shutdown(self) -> None:
         self._close_ntfs()

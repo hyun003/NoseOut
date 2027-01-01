@@ -10,12 +10,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from noseout import names, narrowing, ntfs, services, when_what
+from noseout import names, narrowing, ntfs, services, watcher, when_what
 from noseout.searcher import Searcher
 from noseout.store import DIM, IndexStore
 from test_names_app import wait_for
 from test_ntfs import FakeJournal, FakeVolume, real_volume, touch
 from test_ui import qt  # noqa: F401
+from test_watch import FakeWatcher, service
 
 NOW = datetime(2027, 1, 20, 14, 30)
 
@@ -257,3 +258,51 @@ def test_evaluation_answers_are_consistent():
     now = datetime.strptime(evals["now"], "%Y-%m-%d %H:%M")
     assert (len(evals["range"]), len(evals["content"])) == (30, 20)
     assert all(when_what.read(q["q"], now) for q in evals["range"]) and not any(when_what.read(q["q"], now) for q in evals["content"])
+
+
+def test_folder_watch_follows_a_write(tmp_path, qt):
+    """USN을 쓸 수 없는 범위(네트워크 드라이브, '폴더 순회')도 저장한 파일의 고친 날을 맞춘다."""
+    root = (tmp_path / "chosen").resolve()
+    path = write(root / "메모.txt", "2020-01-01 09:00")
+    service = services.NameService(tmp_path / "names.sqlite")
+    service.scan_with([str(root)], [], [], [], {"method": "walk"})
+    watch = watcher.WatchService([str(root)], [])
+    watch.names_written.connect(service.rewritten)
+    watch.start()
+    time.sleep(0.5)
+    with path.open("a", encoding="utf-8") as file:
+        file.write("더 씀")
+    row = lambda: service.index.db.execute("SELECT mtime, size FROM entries WHERE name = '메모.txt'").fetchone()
+    deadline = time.time() + 10
+    while time.time() < deadline and row()[1] != path.stat().st_size:
+        watch.tick()
+        time.sleep(0.05)
+    assert row() == (path.stat().st_mtime, path.stat().st_size)
+    watch.shutdown()
+    service.shutdown()
+
+
+def test_a_file_written_all_the_time_does_not_hold_the_others_back(tmp_path, qt):
+    root = (tmp_path / "chosen").resolve()
+    root.mkdir()
+    svc, clock = service(tmp_path, [root])
+    sent = []
+    svc.names_written.connect(sent.append)
+    sink = FakeWatcher.made[0].sink
+    log, memo = str(root / "a.log"), str(root / "메모.txt")
+    for step in range(30):                       # 3초 동안 0.1초마다 쓴다
+        sink("modified", str(root), log, clock.now)
+        if step == 5:
+            sink("modified", str(root), memo, clock.now)
+        svc.tick()
+        clock.now += 0.1
+    assert 2 <= len(sent) <= 4 and sum(memo in paths for paths in sent) == 1 and all(paths.count(log) == 1 for paths in sent)
+    clock.now += 5
+    svc.tick()
+    sent.clear()
+    svc.usn_roots = [str(root)]                  # USN이 맡은 범위는 두 번 읽지 않는다
+    sink("modified", str(root), log, clock.now)
+    clock.now += 5
+    svc.tick()
+    assert not sent
+    svc.shutdown()

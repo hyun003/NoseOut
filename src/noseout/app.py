@@ -2811,6 +2811,7 @@ class App(QObject):
                                   extra_files=self.settings.extra_files)
         self.watch.dispatch.connect(self._auto_index)
         self.watch.names_changed.connect(self._names_watch)
+        self.watch.names_written.connect(self.names.rewritten)
         self.watch.state_changed.connect(self._watch_state)
         self.watch.engine_idle.connect(self.release_engine)
         self.folders.watch_toggled.connect(self._toggle_watch)
