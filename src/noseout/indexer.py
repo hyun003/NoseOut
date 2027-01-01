@@ -351,7 +351,13 @@ class Indexer:
         self._should_stop = should_stop or (lambda: False)
         # Windows 경로는 대소문자를 가리지 않는다: 폴더 이름의 대소문자만 바뀐 경우도 같은 파일로 본다
         seen = {os.path.normcase(f.path) for f in found.files}
+        fresh = seen               # 이 작업에서 처음 살핀 파일. 앞에서 이미 살핀 것(폴더 전체와 그 안의 파일이 한 작업에 함께 올 때)은 다시 세지도 읽지도 않는다
+        for indexer, before, _ in self.job.parts if self._shared else ():
+            if indexer is self:
+                fresh = fresh - before
         for f in found.files:
+            if os.path.normcase(f.path) not in fresh:
+                continue           # 그 사이 바뀌었으면 기록과 달라진 채로 남아 다음 작업이 읽는다
             old = known.get(os.path.normcase(f.path))
             if old and old[1] == f.size and old[2] == f.mtime and old[3] == signed64(f.file_id):
                 report.unchanged += 1
@@ -373,11 +379,11 @@ class Indexer:
         self.store.commit()
         if self._shared is None:
             self.job = retries.Job()
-        self.job.parts.append((self, seen, report))
+        self.job.parts.append((self, fresh, report))
         self._take_note(report)
-        self._tools_came(seen)
+        self._tools_came(fresh)
         # 이번에 고른 폴더에서 찾은 파일만 읽는다 (다른 폴더의 대기 파일은 그 폴더를 sync할 때)
-        now, waiting = time.time(), self.waiting(seen)
+        now, waiting = time.time(), self.waiting(fresh)
         todo = sorted((row for place, row in waiting if place.turn == retries.FIRST), key=lambda row: (priority(*row[2:], now), row[1]))
         planned = todo + [row for place, row in waiting if place.turn == retries.LAST]
         report.planned = len(planned)
@@ -386,7 +392,7 @@ class Indexer:
             on_plan(report.planned, report.estimated)
         options = (report.results, progress, should_stop, checkpoint)
         report.stopped = (self._read_files(todo, *options)
-                          or finish_long and self._read_files(self._long(seen), *options, to_end=True))
+                          or finish_long and self._read_files(self._long(fresh), *options, to_end=True))
         if self._shared is None:
             read_last(self.job, progress, should_stop, checkpoint, finish_long)
         report.seconds = time.perf_counter() - started
