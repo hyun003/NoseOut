@@ -55,6 +55,11 @@ class SentenceList(QAbstractScrollArea):
     # 내용
 
     def show_lines(self, lines: list[tuple[float, float, str]], words: list[str], at: float) -> None:
+        if lines and list(lines) == self.lines:       # 같은 글: 읽던 자리를 그대로 둔다
+            self.words = list(words)
+            self.set_position(at)
+            self.viewport().update()
+            return
         self.lines, self.words = list(lines), list(words)
         self._starts = np.array([line[0] for line in self.lines])
         self.current = self.cursor = -1

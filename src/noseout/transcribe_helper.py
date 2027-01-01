@@ -8,7 +8,7 @@
 파일이나 네트워크를 쓰지 않고, 말한 내용을 어디에도 남기지 않는다(엔진의 로그도 버린다).
 
 주고받는 것: 4바이트 길이(리틀 엔디언) + 내용. 받는 것은 PCM, 보내는 것은 JSON. 첫 답은 준비 결과({"ready": true} 또는 {"error": …}).
-표준 라이브러리만 쓴다(소스 실행에서는 이 파일만 `python -I`로 단독 실행).
+표준 라이브러리만 쓴다(소스 실행에서는 이 파일만 `python -I`로 단독 실행). 부품 목록은 옆의 assets/parts.json에서 읽는다.
 """
 
 from __future__ import annotations
@@ -24,22 +24,12 @@ import sys
 RATE = 16_000
 LONGEST = 60 * RATE * 2        # 한 조각의 상한(바이트). 앱은 30초까지만 보낸다
 ENGINE_VERSION = "0.6.0"
-# 공식 배포본(licenses/transcribe-download.json)의 파일. Vulkan용 DLL은 쓰지 않아 넣지 않는다(CPU로도 실시간보다 몇 배 빠르다).
-LIBRARIES = {
-    "ggml-base.dll": (712192, "1b654f23ed4e0a931966564eae842cbc592baa99ff186abf3c1f79faa472ba9c"),
-    "ggml-cpu-alderlake.dll": (1114624, "7f403f19221aec401ac729d56b92a2e81ed349dc5cd85e155dd07b1fe5f7f269"),
-    "ggml-cpu-cannonlake.dll": (1232896, "9213efa90456d00d7b638a19809ced43f1a0b3e2de76170a7483336e925e18d5"),
-    "ggml-cpu-cascadelake.dll": (1235456, "fe92aafc4d3070afcb7e3880fafa746e8e2bbd309daddf27ae35e379b3feefc1"),
-    "ggml-cpu-haswell.dll": (1116160, "45b56ae5547a86bb27ac4298fae6cb1a9444be6975fe99198192636b0ecd201e"),
-    "ggml-cpu-icelake.dll": (1235456, "1c085e030e136b525521b595f98219a2704f9e93526b67de673016e2d40ae3ba"),
-    "ggml-cpu-sandybridge.dll": (1094144, "5e9f9f9245db70a63aaf5fdfa7459ea66d46f7bb23083b871484e2fcdbe15858"),
-    "ggml-cpu-skylakex.dll": (1232896, "f3742dd33d3546df7d54bf19202190dbf38d8269646bc0e840d7b655f5781cf8"),
-    "ggml-cpu-sse42.dll": (861184, "db4ff45b3fd9fa8b8f371760cdb98aed53a3141c77e7b53b1938239979061a81"),
-    "ggml-cpu-x64.dll": (862208, "c636957d6b10291e8af897e33328534d5ae39fef4abbf5629da22143aa8de3eb"),
-    "ggml.dll": (61440, "c2e0953c4ec01f71a0dfb991382d8c2d240a63ade24ec390d36dfb3319fe495a"),
-    "transcribe.dll": (2636288, "5b6e946a852b995b1e2454c105bc418a5af30628e203d83e57ab4e6a55b852e7"),
-}
-MODEL = ("koasr-nano-450m-v5.1.3-Q8_0.gguf", 527797280, "6d622caeccf1562ae0ba5a58f62c0210abed43f0be16b093015fbf25ab18c93d")
+# 정해 둔 파일의 이름, 크기, SHA-256. 앱이 받는 것과 같은 목록이다(parts.py). Vulkan용 DLL은 쓰지 않아 목록에 없다(CPU로도 실시간보다
+# 몇 배 빠르다).
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "parts.json"), encoding="utf-8") as listed:
+    _parts = json.load(listed)
+LIBRARIES = {f["file"]: (f["bytes"], f["sha256"]) for f in _parts["engine"]["files"] if f["file"].endswith(".dll")}
+MODEL = tuple(_parts["model"]["files"][0][key] for key in ("file", "bytes", "sha256"))
 
 OK, TRUNCATED, REPETITION = 0, 18, 19      # transcribe_status. 뒤의 둘은 부분 결과가 남아 있다
 BACKEND_CPU, BACKENDS_ONLY_CPU, TIMESTAMPS_WORD = 1, 1, 3

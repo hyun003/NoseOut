@@ -48,10 +48,10 @@ def keep_only_multimedia(bundle: Path) -> None:
 
 
 def copy_speech_parts(bundle: Path, public: bool) -> None:
-    """받아쓰기 엔진과 모델: 공개용에는 넣지 않고 받는 도구만 둔다. 개인용에는 받아 둔 것이 있으면 FFmpeg처럼 함께 복사한다."""
-    parts = json.loads((ROOT / "licenses" / "transcribe-download.json").read_text(encoding="utf-8"))
-    folder = ROOT / "vendor" / "transcribe" / parts["engine"]["folder"]
-    model = ROOT / "models" / parts["model"]["file"]
+    """받아쓰기 엔진과 모델: 공개용에는 넣지 않는다(앱의 설정에서 받는다). 개인용에는 받아 둔 것이 있으면 FFmpeg처럼 함께 복사한다."""
+    parts = json.loads((ROOT / "src" / "noseout" / "assets" / "parts.json").read_text(encoding="utf-8"))
+    folder = ROOT / parts["engine"]["folder"]
+    model = ROOT / parts["model"]["folder"] / parts["model"]["files"][0]["file"]
     if public or not folder.is_dir() or not model.is_file():
         return
     shutil.copytree(folder, bundle / "vendor" / "transcribe" / folder.name)
@@ -209,10 +209,6 @@ def main() -> int:
         if any(any(part in path.name.lower() for part in forbidden) for path in bundle.rglob("*")):
             raise SystemExit("공개 후보에 제외한 HEIC 구성요소가 남아 있습니다.")
         shutil.copy2(ROOT / "docs" / "binary-distribution.md", bundle / "배포조건.md")
-        shutil.copy2(ROOT / "scripts" / "download_ffmpeg.ps1", bundle / "FFmpeg 다운로드.ps1")
-        shutil.copy2(ROOT / "licenses" / "ffmpeg-download.json", bundle / "ffmpeg-download.json")
-        shutil.copy2(ROOT / "scripts" / "download_transcribe.ps1", bundle / "받아쓰기 다운로드.ps1")
-        shutil.copy2(ROOT / "licenses" / "transcribe-download.json", bundle / "transcribe-download.json")
         # 수동 대안. NoseOut.exe가 시작할 때 같은 규칙으로 별칭을 자동 준비한다(runtime_setup.py).
         shutil.copy2(ROOT / "scripts" / "prepare_runtime.ps1", bundle / "런타임 준비.ps1")
         # 런타임이 아예 없으면 python314.dll부터 로드되지 않아 앱이 안내할 수 없으므로 bat로 안내한다.
@@ -240,9 +236,7 @@ def main() -> int:
            "   NVIDIA 드라이버가 없는 환경(Windows 샌드박스)에서 CPU로 동작을 확인했습니다.\n"
            "   측정은 고성능 데스크톱 CPU 기준이며 노트북에서는 더 느릴 수 있습니다.\n"
            "HEIC/HEIF 사진의 내용 분석은 지원하지 않습니다. 이름 검색은 가능합니다.\n"
-           "음성·영상 분석(선택): FFmpeg 다운로드.ps1로 공식 파일을 별도로 받으세요. 실행 정책에 막히면\n"
-           "   powershell -ExecutionPolicy Bypass -File \".\\FFmpeg 다운로드.ps1\"\n"
-           "말한 내용 받아쓰기(선택, FFmpeg도 필요): 받아쓰기 다운로드.ps1로 엔진과 모델을 별도로 받으세요. 실행 방법은 위와 같습니다.\n"
+           "영상·녹음 분석과 말한 내용 찾기(선택): 설정 > 영상·녹음에서 [받기]를 누르세요.\n"
            "서명하지 않은 EXE라 Windows SmartScreen 경고가 뜰 수 있습니다.\n"
            "배포조건.md와 licenses의 고지 및 별도 대응 소스 묶음을 함께 확인하세요.\n"
            "배포 조건은 배포조건.md를 참고하세요.\n"

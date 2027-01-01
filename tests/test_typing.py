@@ -257,6 +257,27 @@ def test_only_files_found_for_the_words_on_screen_are_used(window, used, way):
     assert used == ["이름.txt"] and window.sent == ["늘푸른"]
 
 
+@pytest.mark.parametrize("way", WAYS)
+def test_only_files_found_for_the_letters_on_screen_are_used_while_composing(window, used, way):
+    """조합을 끝내지 않은 채 연다. 그동안 text()는 이전 말("새벽") 그대로라, 그것과 견주면 이전 말의 파일이 열린다."""
+    use = WAYS[way]
+    for preedit in ("비", "빛"):
+        compose(window, "", preedit)
+        use(window)
+        query = f"새벽{preedit}"
+        assert window.box.text() == "새벽" and window.sent[-1] == query and not window.debounce.isActive() and not used
+        window.show_name_results(window.request, query, files(f"{query} 이름.txt"))
+        use(window)                                  # 새 이름은 왔지만 아직 이전 목록이 보인다
+        assert not used
+        window.show_results(window.request, query, files(f"{query} 내용.txt"))
+        use(window)
+        assert used == [f"{query} 이름.txt"]
+        used.clear()
+    compose(window, "빛", "")                        # 글자가 확정되어도 같은 말이다
+    use(window)
+    assert used == ["새벽빛 이름.txt"] and window.sent == ["새벽비", "새벽빛"]
+
+
 def test_late_results_for_the_previous_words_are_not_opened(window, used):
     """보낸 검색의 결과가 그다음 글자를 친 뒤에 왔다."""
     window.box.setText("늘")
@@ -371,15 +392,23 @@ class Steps:
     """검색 창에 일어날 수 있는 일. 서비스의 답은 보낸 차례대로, 아무 때나 온다. 답의 파일 이름에는 어떤 말로, 몇 번째 범위에서 찾았는지
     적혀 있다. 서비스는 하던 것을 마치면 마지막 요청으로 건너뛴다: 기다리는 답은 많아야 둘이다."""
 
-    def __init__(self, window):
+    def __init__(self, window, composing: bool):
+        """`composing`: 두 말을 조합 중인 글자로만 바꾼다. 확정된 글자는 늘 "새벽"이다."""
         self.window, self.scope, self.names, self.contents = window, 0, [], []
+        self.composing, self.words = composing, ("새벽", "새벽빛" if composing else "늘푸른")
         for asked, waiting in ((window.name_query, self.names), (window.query, self.contents)):
             asked.connect(lambda request, text, waiting=waiting: waiting.__setitem__(slice(1, None), [(request, text, self.scope)]))
+
+    def write(self, words: str) -> None:
+        if self.composing:
+            compose(self.window, "", words.removeprefix("새벽"))
+        else:
+            self.window.box.setText(words)
 
     def start(self) -> None:
         """"새벽"으로 찾은 목록이 보인다."""
         self.window.close_preview()
-        self.window.box.setText("새벽")
+        self.write("새벽")
         self.names.clear()
         self.contents.clear()
         self.scope_changes()
@@ -387,7 +416,7 @@ class Steps:
         self.content_comes()
 
     def type(self) -> None:
-        self.window.box.setText("늘푸른" if self.window.box.text() == "새벽" else "새벽")
+        self.write(self.words[self.window.box.query() == "새벽"])
 
     def typing_stops(self) -> None:
         if self.window.debounce.isActive():
@@ -430,19 +459,22 @@ class Steps:
     def state(self) -> str:
         """앞으로 일어날 일이 같으면 같은 글. 두 말은 서로 바꿔도 같고, 범위는 지금 것인지만 본다."""
         w = self.window
-        state = repr((w.box.text(), w.text, w._asked, w.debounce.isActive(), w._hold.isActive(), w.content_state, shown(w),
+        state = repr((w.box.query(), w.text, w._asked, w.debounce.isActive(), w._hold.isActive(), w.content_state, shown(w),
+                      w._names_due, w._drawn, w.names_expanded,
                       w._found_for, w.list.currentRow(), w.touched, w.picked, w.expanded and w.preview.hit and w.preview.hit.path,
                       [hit.path for hit in w.name_hits + w.content_hits],
                       *([(request == w.request, text, scope) for request, text, scope in waiting]
                         for waiting in (self.names, self.contents))))
         state = re.sub(r"\b\d+\b", lambda found: found[0] if int(found[0]) < 100 else str(int(found[0]) == self.scope), state)
-        return state if w.box.text() == "새벽" else re.sub("새벽|늘푸른", lambda found: {"새벽": "늘푸른"}.get(found[0], "새벽"), state)
+        first, second = self.words
+        return state if w.box.query() == first else re.sub(f"{second}|{first}", lambda found: second if found[0] == first else first, state)
 
 
-def test_whatever_the_order_only_files_found_for_the_words_on_screen_open(window, used):
+@pytest.mark.parametrize("composing", [False, True])
+def test_whatever_the_order_only_files_found_for_the_words_on_screen_open(window, used, composing):
     """입력, 검색 보내기, 이름과 내용의 도착, 자동 갱신, 범위 바꾸기, 엔진이 돌아옴, 기다림이 끝남, 고르기, 열기를 가능한 모든 차례로 섞는다.
     여기서는 다섯 번까지다. 새로운 상태가 더 나오지 않을 때까지 돌리면 몇 분 걸린다(longest를 크게)."""
-    steps = Steps(window)
+    steps = Steps(window, composing)
     steps.scope = 100        # 줄 번호와 헷갈리지 않는 수
     happenings = ["type", "typing_stops", "names_come", "content_comes", "names_refresh", "scope_changes", "engine_returns",
                   "wait_is_over", "pick", "open"]
@@ -455,7 +487,7 @@ def test_whatever_the_order_only_files_found_for_the_words_on_screen_open(window
         getattr(steps, name)()
         assert not used or name == "open" and len(used) == 1, path
         for file in used:
-            assert file.startswith(window.box.query()) and file.endswith(f" {steps.scope}.txt"), (path, file)
+            assert file.startswith(window.box.query() + " ") and file.endswith(f" {steps.scope}.txt"), (path, file)
             assert previewed is None or previewed.endswith(file), (path, file, previewed)
 
     while paths:

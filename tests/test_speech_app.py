@@ -14,7 +14,8 @@ import requests
 pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from noseout import app, engine, prefs, services, stats, transcripts  # noqa: E402
+from noseout import app, engine, media, parts, prefs, services, speech, stats, transcripts  # noqa: E402
+from noseout.extractors import ExtractError  # noqa: E402
 from noseout.indexer import _write_versions  # noqa: E402
 from speech_lab import Voices, lab, said  # noqa: E402,F401
 from test_transcripts import StopDuringLookup  # noqa: E402
@@ -60,7 +61,7 @@ class Home:
                 {"folders": [str(self.lab.folder)], "watch": False, **settings}), encoding="utf-8")
         made = app.App(self.qt, self.base, index_factory=FakeEmbedder, register_hotkey=False, setup=False,
                        startup=prefs.Startup(prefs.MemoryRun(), exe=""),
-                       speech_factory=(self.voices.recognizer, self.voices.embedder))
+                       speech_factory=(lambda: self.voices.recognizer(), self.voices.embedder))
         self.apps.append(made)
         made.start()
         return made
@@ -312,6 +313,38 @@ def test_a_broken_engine_is_reported_once(home):
     assert not wait_for(lambda: len(home.voices.launched) > launched, 0.5)
     home.voices.dead = False
     application.start_indexing([str(home.lab.folder)])
+    assert wait_for(lambda: home.done() == [(1,)])
+
+
+def test_parts_that_arrive_while_bad_ones_are_refused_are_used(home):
+    """틀린 부품으로 시작하는 사이에 새로 받기가 끝난다. 먼저 시작한 쪽이 나중에 '부품이 틀렸다'고 알려도 새 부품으로 다시 한다."""
+    home.lab.record()
+    reached, arrived, real = threading.Event(), threading.Event(), home.voices.recognizer
+
+    def refused():
+        home.voices.recognizer = real
+        reached.set()
+        arrived.wait(20)
+        raise speech.BadParts("unexpected file")
+    home.voices.recognizer = refused
+    application = home.start()
+    assert wait_for(reached.is_set)
+    application._part_ready("speech")
+    arrived.set()
+    assert wait_for(lambda: home.done() == [(1,)] and not application.speech_active)
+    assert application.speech_job["state"] == "idle"
+
+
+def test_an_unusable_ffmpeg_is_not_the_fault_of_the_recordings(home, monkeypatch):
+    """받은 FFmpeg를 처음 쓸 때 바뀐 것이 드러났다. 녹음을 실패로 적으면 다시 받아도 받아쓰지 않는다."""
+    home.lab.record()
+    real = media.probe
+    monkeypatch.setattr(media, "probe", lambda *a: (_ for _ in ()).throw(ExtractError(f"ffprobe {parts.NO_TOOL}")))
+    application = home.start()
+    assert wait_for(lambda: application.speech_job["state"] == "failed")
+    assert "설정 > 영상·녹음에서 다시 받으세요" in application.window.jobs.text() and not home.ask("SELECT * FROM transcripts")
+    monkeypatch.setattr(media, "probe", real)
+    application._part_ready("media")
     assert wait_for(lambda: home.done() == [(1,)])
 
 

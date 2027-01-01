@@ -1,15 +1,18 @@
 """받아쓴 문장을 색인에 넣고 찾기 (엔진·ffmpeg 없이, 만든 소리와 가짜 엔진으로)."""
 
 import logging
+import random
 import sqlite3
+import tracemalloc
+from dataclasses import replace
 
 import numpy as np
 import pytest
 import requests
 
-from noseout import media, prompts, rules, speech, transcripts
+from noseout import media, prompts, rules, saying, speech, transcripts
 from noseout.engine import InputRejected
-from noseout.searcher import Moment, Searcher
+from noseout.searcher import STOPWORDS, Moment, Searcher, Spoken, strip_particle
 from noseout.store import DIM
 from noseout.transcripts import EngineTrouble, Transcriber
 from ranking_data import QUERIES, build, near, vector
@@ -569,7 +572,7 @@ def test_video_whose_sound_is_closer_than_its_matching_picture_keeps_its_place(t
 
 SAYS = [        # (검색어, 검색어를 말한 문장, 말하지 않은 문장)
     # 조사와 어미
-    ("API 문서", "그 API를 설명하는 문서를 썼어요.", "Apiary 문서만 봤어요."),
+    ("API 문서", "그 API를 설명하는 문서를 썼어요.", "AP 문서만 봤어요."),
     ("커피를 주문", "커피 주문하실래요?", "커피를 마셨다"),
     ("커피 한 잔을 주문", "커피 한 잔 주문했습니다", "커피주문 했습니다"),
     ("서울 시청 앞", "지금 서울 시청 앞이에요.", "서울 시청에서 앞서 말했듯이"),
@@ -603,11 +606,49 @@ SAYS = [        # (검색어, 검색어를 말한 문장, 말하지 않은 문�
     ("버전 2.1 배포", "버전 2.1을 배포", "버전 1.2 배포"),
     ("버전 12 배포", "버전 12 배포", "버전 1 2 배포"),
     ("3000원", "모두 3,000원입니다", "모두 13,000원입니다"),
+    # 숫자는 통째로 같아야 한다. 맞는 문장이 붙여 쓴 말이라 그 숫자가 단어로 따로 나오지 않아도 그렇다
+    ("요금 100 원", "요금100원", "요금 1000 원"),
+    ("요금 100 원", "요금100원이요", "요금 100만 원"),
+    ("요금 100", "요금100", "요금 100.5"),
+    ("출구 101", "출구101안내", "출구 1010"),
+    ("버전 2.1 배포", "버전2.1배포", "버전 2.10 배포"),
+    ("버전 2.1 배포", "버전2.1배포", "버전 2.1.3 배포"),
+    ("금액 1,000 원", "금액1,000원", "금액 1,000,000 원"),
+    ("1만 원", "1만원입니다", "1만 2천 원입니다"),
+    ("1만 2천 원", "1만2천원입니다", "2천 원입니다"),
+    ("3천 원", "3천원입니다", "3천만 원입니다"),
+    ("3만 원", "3만원이에요", "3만 5천 원이에요"),
+    ("피자 2", "피자 2조각", "피자 2조 원"),
+    ("GPT4 시험", "GPT4시험", "GPT45 시험"),
+    # 시각
+    ("회의 3:30", "회의 3:30에", "회의 3:35에"),
+    ("회의 3:30", "회의는 3시 30분", "회의는 13시 30분"),
+    ("점수 3:3", "점수는 3:3", "점수는 3:30"),
+    ("3 회의", "3 회의", "3:30 회의"),
+    # 단위가 붙은 수
+    ("3층 회의실", "3층회의실", "13층 회의실"),
+    ("100원 동전", "100원짜리 동전", "1100원 동전"),
+    ("3일 휴가", "3일간 휴가", "13일 휴가"),
+    # 한 글자 단위로 시작하는 다른 단위
+    ("2차 회의", "2차는 회의", "2차원 회의"),
+    ("2시 회의", "2시쯤 회의", "2시간 회의"),
+    ("5개 구매", "5개를 구매", "5개월 구매"),
+    ("회의 3시", "회의 3시 간단히", "회의 3시간"),
+    ("10분 휴식", "10분의 휴식", "10분의 1 휴식"),
+    ("2차 도로", "2차선발 도로", "2차선 도로"),
+    ("1등 상품", "1등이 상품", "1등급 상품"),
+    ("2인 좌석", "2인용 좌석", "2인분 좌석"),
+    ("4호 출구", "4호기 출구", "4호선 출구"),
+    ("2군 연습", "2군은 연습", "2군데 연습"),
     # 영어
     ("plan B review", "Plan B review is done", "planreview is done"),
     ("plan B review", "planB review is done", "Plan A review is done"),
     ("plan A review", "The plan A review", "The plan B review"),
     ("A 그룹 결과", "A그룹 결과는", "B그룹 결과는"),
+    ("A team", "the A team won", "the B team won"),
+    ("vitamin a", "Vitamin A is good", "Vitamin C is good"),
+    ("새 API 배포", "새API배포", "새 AP 배포"),
+    ("new API rollout", "the newAPIrollout", "renewAPI rollout"),
     ("water fall", "the waterfall is loud", "the water is loud"),
     ("waterfall", "the water fall is loud", "the watering is loud"),
     ("design review", "We designed it and are reviewing it", "the designer left"),
@@ -626,8 +667,136 @@ SAYS = [        # (검색어, 검색어를 말한 문장, 말하지 않은 문�
 def test_which_sentences_say_the_words(talks, query, says, other):
     store, (a, b, _), order = talks
     speak(store, a, (1.0, 2.0, other, None))
+    assert order(query, None) == ""
     speak(store, b, (1.0, 2.0, says, None))
     assert order(query, None) == "나"
+
+
+ATTACHED = [        # (검색어, 뒤에 다른 말을 붙여 쓴 문장, 그 단어만 통째로 말한 다른 문장)
+    ("약속 3시", "약속 3시30분", "3시 남은시간"),
+    ("회의 3층", "회의 3층회의실", "3층 공사"),
+    ("주소 301호", "주소 301호실", "301호 열쇠"),
+    ("일정 12월", "일정 12월31일", "12월 날씨"),
+    ("발표 2차", "발표 2차회의", "2차 접종"),
+    ("3층 화재", "3층건물 화재", "3층은 비었다"),
+    ("3번 출구", "3번째 출구", "3번을 눌러"),
+    ("회의 3:30", "회의 3시30분까지야", "3시 30분 기차"),
+    ("API 배포", "Apiary 배포", "API를 설명"),
+    ("new API rollout", "new Apiary rollout", "the API"),
+    ("속도 100", "속도 100km", "100을 넘었다"),
+]
+
+
+@pytest.mark.parametrize("query, attached, part", ATTACHED, ids=[query for query, *_ in ATTACHED])
+def test_other_recordings_do_not_decide_what_a_sentence_says(talks, query, attached, part):
+    """QA에서 나온 것: 아무 녹음이나 "3시"를 통째로 말하면 "약속 3시30분"이 결과에서 사라졌다. 통째로 말한 녹음이 위에 올 뿐이다."""
+    store, (a, b, c), order = talks
+    speak(store, a, (1.0, 2.0, attached, None))
+    assert order(query, None) == "가"
+    speak(store, b, (1.0, 2.0, part, None))
+    assert order(query, None) == "가"
+    speak(store, c, (1.0, 2.0, query, None))
+    assert order(query, None) == "다가"
+
+
+def test_what_is_found_in_a_large_index_is_what_is_found_alone(tmp_path):
+    """표의 문장을 모두 한 녹음에 넣고 찾은 문장은, 그 문장 하나만 있을 때 찾은 것과 같다."""
+    texts = list(dict.fromkeys(text for _, *pair in SAYS + ATTACHED for text in pair))
+    queries = list(dict.fromkeys(query for query, *_ in SAYS + ATTACHED))
+
+    def told(name, texts):
+        with build(tmp_path / f"{name}.sqlite") as store:
+            speak(store, 2, *((i * 5.0, i * 5 + 3.0, text, None) for i, text in enumerate(texts)))
+            finder = Searcher(store)
+            return {(query, last): {m.text for hit in finder.search(query, None, {"audio"}, prefix_last=last) for m in hit.moments}
+                    for query in queries for last in (False, True)}
+
+    together = told("all", texts)
+    assert sum(map(len, together.values())) > 2 * len(queries)
+    for text in random.Random(3).sample(texts, 12):
+        for asked, alone in told(texts.index(text), [text]).items():
+            assert (text in alone) == (text in together[asked]), (asked, text)
+
+
+def test_recordings_that_say_it_whole_come_first_then_attached_then_meaning(talks):
+    store, (a, b, c), order = talks
+    speak(store, a, (1.0, 2.0, "완전 냉동.", near(vector(5), 1, .95)))
+    speak(store, b, (1.0, 2.0, "약속 3시30분", near(vector(5), 2, .6)))
+    assert order("약속 3시", 5)[:2] == "나가"
+    speak(store, c, (1.0, 2.0, "약속 3시", near(vector(5), 3, .1)))
+    assert order("약속 3시", 5)[:3] == "다나가"
+    # 한 녹음에 둘 다 있으면 통째로 말한 문장을 가리키고, 붙여 쓴 문장도 찾은 문장으로 보인다
+    speak(store, c, (1.0, 2.0, "약속 3시30분", None), (5.0, 6.0, "약속 3시", None))
+    hit = Searcher(store).search("약속 3시", None)[0]
+    assert (hit.loc, [m.text for m in hit.moments]) == (5.0, ["약속 3시30분", "약속 3시"])
+
+
+def test_recordings_with_attached_words_keep_their_own_order(talks):
+    """통째로 말한 녹음이 하나 늘었다고 나머지의 순서가 바뀌지 않는다."""
+    store, (a, b, c), order = talks
+    speak(store, a, (1.0, 2.0, "약속 3시30분", near(vector(5), 1, .3)))
+    speak(store, b, (1.0, 2.0, "약속 3시40분", near(vector(5), 2, .6)))
+    assert order("약속 3시", 5)[:2] == "나가"
+    speak(store, c, (1.0, 2.0, "약속 3시", near(vector(5), 3, .1)))
+    assert order("약속 3시", 5)[:3] == "다나가"
+
+
+def test_looking_at_all_sentences_at_once_agrees_with_reading_each():
+    """문장이 많으면 단어가 나온 자리를 한꺼번에 찾아 읽을 문장을 줄인다(saying.Lines). 하나씩 읽었을 때와 답이 같아야 한다."""
+    chance = random.Random(7)
+    pieces = ["회의", "자료", "앞", "한", "이", "를", "만", "에서", "층", "차", "원", "시", "분", "간", "100", "10", "1", "0", "2.1", "3:30", "1,000", "만",
+              "천", "api", "API", "a", "A", "b", "plan", "s", "é", "ก", "बि", "😀", "𠀀", "_", "입니다", "짜리"]
+    gaps = ["", "", " ", " ", "  ", "-", ",", ", ", ". ", ".", ":", "\n"]
+    bodies = ["".join(chance.choice(pieces) + chance.choice(gaps) for _ in range(chance.randint(0, 7))) for _ in range(500)] + ["", " ", "끝"]
+    lines = saying.Lines([bodies[:200], [], bodies[200:]])
+    kinds = {"확실": 0, "읽어 봄": 0, "아님": 0}
+    for _ in range(120):
+        query = "".join(chance.choice(pieces) + chance.choice(["", " ", " "]) for _ in range(chance.randint(1, 4)))
+        words = [replace(word, open=chance.random() < .3) for word in saying.query_words(query, STOPWORDS, strip_particle)]
+        whole = chance.random() < .3
+        maybe, sure = lines.look(words, whole)
+        for row, body in enumerate(bodies):
+            told = saying.said(body, words, whole)
+            for number, word in enumerate(words):
+                if word.counts or word.article:
+                    assert maybe[number, row] >= (number in told) >= sure[number, row], (query, body, word)
+                    kinds["확실" if sure[number, row] else "읽어 봄" if maybe[number, row] else "아님"] += 1
+    assert kinds["확실"] > kinds["읽어 봄"] > 0
+
+
+def test_only_doubtful_sentences_are_read(talks, monkeypatch):
+    """검색은 글자를 칠 때마다 한다. 문장이 많아도 흔한 단어나 없는 단어로 찾을 때 문장을 하나하나 읽지 않고, 글을 메모리에 두지도 않는다."""
+    store, (a, b, _), order = talks
+    speak(store, a, *((i * 4.0, i * 4 + 3.0, f"오늘 논의할 회의 자료에 있는 신제품 일정과 고객 요청에 대한 답변입니다 {i}", None) for i in range(3000)))
+    speak(store, b, (1.0, 2.0, "회의자료는 어디에 있나요", None))
+    tracemalloc.start()
+    spoken = Spoken(store)
+    kept = tracemalloc.get_traced_memory()[0] - spoken.matrix.nbytes
+    tracemalloc.stop()
+    assert len(spoken) == 3001 and kept < 3001 * 250         # 전에는 한 문장에 600바이트쯤이었다
+    read, judge = [], saying.said
+    monkeypatch.setattr(saying, "said", lambda text, *rest: read.append(text) or judge(text, *rest))
+    for query, found, most in (("회의 자료", "가나", 1), ("자료", "가", 1), ("산호초", "", 0), ("plan B review", "", 0), ("pla", "", 0), ("일정 20", "가", 0)):
+        read.clear()
+        assert order(query, None) == found and len(read) <= most, (query, read[:3])
+
+
+def test_an_article_counts_only_when_some_sentence_says_it(talks):
+    """"plan a review"의 "a"가 관사인지 이름인지는 알 수 없다: 그대로 말한 문장이 있으면 그것이 먼저, 없으면 빼고 찾는다."""
+    store, (a, b, _), order = talks
+    speak(store, a, (1.0, 2.0, "plan review", near(vector(5), 1, .95)))
+    assert order("plan a review", None) == "가"
+    speak(store, b, (1.0, 2.0, "plan A review", near(vector(5), 2, .1)))
+    assert order("plan a review", None) == order("plan a review", 5)[:2] == "나가"
+    found = {hit.path: hit.score for hit in Searcher(store).search("plan a review", None)}
+    assert len(found) == 2 and len(set(found.values())) == 2
+
+
+@pytest.mark.parametrize("longer", ["요금 1000", "요금 100.5", "요금 100만"])
+def test_a_number_is_not_found_in_another_number(talks, longer):
+    store, (a, *_), order = talks
+    speak(store, a, (1.0, 2.0, longer, None))
+    assert order("요금 100", None) == ""
 
 
 def test_a_missing_letter_does_not_win_by_meaning(talks):

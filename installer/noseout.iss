@@ -20,9 +20,6 @@
 #ifndef RuntimeUrl
   #define RuntimeUrl "https://aka.ms/vc14/vc_redist.x64.exe"
 #endif
-#ifndef PartsSource
-  #define PartsSource AddBackslash(SourcePath) + "downloaded-parts.txt"
-#endif
 #define ListFile "installed-files.txt"
 ; 설치를 시작할 때 .setup에 가장 먼저 만드는 표식. 이것이 있고 내용도 같아야 끊긴 설치로 보고 정리한다.
 #define MarkFile "noseout-setup"
@@ -445,7 +442,7 @@ begin
   end;
 end;
 
-// 설치한 뒤 "FFmpeg 다운로드.ps1"과 "받아쓰기 다운로드.ps1"로 받는 파일(downloaded-parts.txt)
+// 설치한 뒤 앱의 설정에서 받는 파일. PartsSource는 build_installer.py가 src\noseout\assets\parts.json으로 만든다.
 procedure ReadParts(const Paths, Sums: TStringList);
 begin
   Paths.Clear;
