@@ -190,6 +190,20 @@ def test_photos_use_the_day_they_were_taken(tmp_path):
         assert found(index, "작년 8월에 찍은 사진", content=tmp_path / "index.sqlite") == ["a.jpg"]
 
 
+def test_a_photo_in_a_folder_with_capital_letters_is_found_by_the_day_it_was_taken(tmp_path):
+    """고친 날은 범위 밖이고 찍은 날만 범위 안이다. SQLite는 ASCII 밖의 대소문자를 접지 않는다."""
+    paths = [r"C:\t\Фото\a.jpg", r"C:\t\Été\b.jpg", r"C:\t\PHOTO\c.jpg"]
+    with IndexStore(tmp_path / "index.sqlite") as store, names.NameIndex(tmp_path / "names.sqlite") as index:
+        index.scan([tmp_path / "없음"], [])
+        for number, path in enumerate(paths):
+            store.finish(store.upsert_file(path, "image", 1, at("2026-03-01 09:00"), number, 1), "done", info={"shot": "2026:08:14 19:20:00"})
+            index.db.execute("INSERT INTO entries(path, parent, name, is_dir, kind, name_fold, stem_fold, dir_fold, mtime) VALUES(?, '', ?, 0, 'image', ?, '', '', ?)",
+                             (path, path[-5:], path[-5:], at("2026-03-01 09:00")))
+        store.commit()
+        assert sorted(found(index, "작년 8월에 찍은 사진", content=tmp_path / "index.sqlite")) == ["a.jpg", "b.jpg", "c.jpg"]
+        assert len(narrowing.files(store, read("작년 8월에 찍은 사진"), None, None)) == 3
+
+
 @pytest.mark.parametrize("text, known", [
     ("2026:08:14 19:20:00", True), ("2026:08:14 19:20:00\0", True), ("2026-08-14T19:20:00+09:00", True), ("2026:08:14 19:20:00.55", True),
     ("2026:08:14 19:20:000", False), ("2026:13:14 19:20:00", False), ("2026:08:14", False), ("    :  :     :  :  ", False), ("2026:12:17 09:01:00", False),

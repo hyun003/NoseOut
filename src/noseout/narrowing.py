@@ -27,12 +27,12 @@ _EXTENSION = "replace(e.name_fold, rtrim(e.name_fold, replace(e.name_fold, '.', 
 
 
 def _taken(db: sqlite3.Connection) -> dict[str, float]:
-    """촬영 날짜를 아는 사진: 경로(소문자) → 시각. "taken"은 전의 색인이 적은 것이다: 카메라가 적은 날이 대부분이라, 색인이 사진의 머리를 다시
+    """촬영 날짜를 아는 사진: 경로 → 시각. "taken"은 전의 색인이 적은 것이다: 카메라가 적은 날이 대부분이라, 색인이 사진의 머리를 다시
     읽어 "shot"으로 옮겨 적기(Indexer._check_photo_dates) 전까지는 그것을 쓴다."""
     rows = db.execute("""SELECT path, coalesce(json_extract(info, '$.shot'), json_extract(info, '$.taken')) FROM files
                          WHERE kind IN ('image', 'screenshot') AND (info LIKE '%"shot"%' OR info LIKE '%"taken"%')""")
     now = time.time()
-    return {path.casefold(): when for path, text in rows if (when := taken_at(text, now)) is not None}
+    return {path: when for path, text in rows if (when := taken_at(text, now)) is not None}
 
 
 def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None = None, roots: list[str] | None = None,
@@ -46,7 +46,8 @@ def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None 
         with closing(sqlite3.connect(f"{content.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as db:
             taken = _taken(db)
         if taken:
-            index.db.create_function("noseout_taken", 2, lambda path, mtime: taken.get(path.casefold(), mtime))
+            folded = {path.casefold(): when for path, when in taken.items()}
+            index.db.create_function("noseout_taken", 2, lambda path, mtime: folded.get(path.casefold(), mtime))
             date = "noseout_taken(e.path, e.mtime)"
     where, params = ["e.is_dir = 0"], []
     if kinds is not None:
@@ -67,6 +68,7 @@ def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None 
         # 찍은 것만 먼저 고른 뒤에 본다
         when, at = f"{date} BETWEEN ? AND ?", [reading.start, math.nextafter(reading.end, 0)]
         if date.startswith("noseout_taken"):
+            # 경로는 적힌 그대로 준다: SQLite는 ASCII 밖의 대소문자를 접지 않는다
             there = json.dumps([path for path, moment in taken.items() if reading.within(moment)])
             where = ["(e.mtime BETWEEN ? AND ? OR e.path IN (SELECT value FROM json_each(?)))", *where, when]
             params = [*at, there, *params, *at]
@@ -97,7 +99,7 @@ def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None 
 def files(store: IndexStore, reading: Reading, allowed: set[int] | None, names_db: Path | None) -> set[int]:
     """내용 색인에서 날짜와 종류에 맞는 파일의 번호."""
     created = _created(names_db, reading) if reading.by == CREATED else set()
-    taken = _taken(store.db) if reading.by == TAKEN else {}
+    taken = {path.casefold(): when for path, when in _taken(store.db).items()} if reading.by == TAKEN else {}
     out = set()
     for file, path, mtime in store.db.execute("SELECT id, path, mtime FROM files"):
         if (allowed is not None and file not in allowed) or not reading.holds(os.path.basename(path)):
