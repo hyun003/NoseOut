@@ -77,6 +77,22 @@ def test_a_home_folder_kept_in_git_without_git(tmp_path, monkeypatch, no_git, ru
     assert read(top / "Documents") == wanted
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows paths")
+@pytest.mark.parametrize("git_is_there", [pytest.param(True, marks=needs_git), False])
+def test_a_changed_path_written_in_another_case(tmp_path, monkeypatch, git_is_there):
+    """감시가 준 경로의 대소문자가 고른 폴더와 달라도 같은 답이다."""
+    root = put(tmp_path / "work", {
+        "앱/package.json": "{}", "앱/.gitignore": "*.key.md\n", "앱/문서/읽기.md": "", "앱/문서/a.key.md": "",
+        "저장소/.git/HEAD": "", "저장소/.gitignore": "private/\n*.key.md\n", "저장소/private/읽기.md": "", "저장소/private/a.key.md": ""})
+    alone(monkeypatch, tmp_path)
+    if not git_is_there:
+        monkeypatch.setattr(crawler, "GIT", None)
+    for chosen, wanted in ((root / "앱", {"읽기.md"}), (root / "저장소" / "private", {"읽기.md", "a.key.md"} if git_is_there else {"읽기.md"})):
+        targets = [Path(str(chosen).upper()) / path.relative_to(chosen) for path in chosen.rglob("*.md")]
+        found = crawler.crawl_targets([chosen], targets)[0].files
+        assert {Path(f.path).name for f in found} == {Path(f.path).name for f in crawler.crawl([chosen]).files} == wanted
+
+
 @needs_git
 @pytest.mark.parametrize("kind", ["worktree", "submodule"])
 def test_rules_kept_outside_the_folder(tmp_path, monkeypatch, kind):

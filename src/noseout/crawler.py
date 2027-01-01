@@ -536,12 +536,12 @@ class _GitRules:
                 except (OSError, ValueError):
                     log.warning("cannot read ignore rules in %s", file, exc_info=True)
                     self._written[file] = None
-            rules = self._written[file]
-            if rules is None:
+            written = self._written[file]
+            if written is None:
                 answer = UNSURE
-            elif rules.match(path[len(base.rstrip(os.sep)) + 1:].replace(os.sep, "/").encode("utf-8")):
+            elif written.match(path[len(base.rstrip(os.sep)) + 1:].replace(os.sep, "/").encode("utf-8")):
                 return YES
-        if folder in (top, root):
+        if len(folder) <= max(len(top), len(root)):       # 길이로 견준다: 감시가 준 경로는 고른 폴더와 대소문자가 다를 수 있다
             return answer
         key = folder, top, root
         if key not in self._folders:
@@ -559,7 +559,7 @@ class _GitRules:
         """`folder`의 파일에 쓰이는 `top`의 무시 규칙들: (규칙의 기준 폴더, 규칙이 적힌 파일). 파일이 None이면 어디 있는지 알 수 없다."""
         key = folder, top
         if key not in self._files:
-            above = _private_rules(top) if folder == top else self._rule_files(os.path.dirname(folder), top)
+            above = _private_rules(top) if len(folder) <= len(top) else self._rule_files(os.path.dirname(folder), top)
             own = os.path.join(folder, ".gitignore")
             self._files[key] = (*above, (folder, own)) if os.path.isfile(own) else above
         return self._files[key]
