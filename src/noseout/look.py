@@ -99,10 +99,10 @@ def sheet(look: Look) -> str:
     selection-color: {look.chosen_ink}; }}
 #page #sub {{ color: {look.sub}; }}
 #page #top, #page #notice {{ border-bottom: 1px solid {look.edge}; }}
-#page #tools, #page #jobs {{ border-bottom: 1px solid {look.line}; }}
+#page #tools, #page #when, #page #jobs {{ border-bottom: 1px solid {look.line}; }}
 #page #jobs {{ border-bottom: 0; border-top: 1px solid {look.line}; }}
 #page #foot {{ border-top: 1px solid {look.edge}; }}
-#page #top QLabel, #page #tools QLabel {{ border: 0; }}
+#page #top QLabel, #page #tools QLabel, #page #when QLabel {{ border: 0; }}
 #page QListWidget {{ border: 0; outline: 0; }}
 #page QComboBox QAbstractItemView {{ border: 1px solid {look.edge}; background: {look.ground}; color: {look.ink};
     selection-background-color: {look.chosen}; selection-color: {look.chosen_ink}; outline: 0; }}

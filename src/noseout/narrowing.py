@@ -1,0 +1,113 @@
+"""알아들은 날짜와 종류(when_what.Reading)에 맞는 파일만 찾는다. 이름 목록(names.sqlite)과 내용 색인(index.sqlite)이 함께 쓴다.
+
+- 이름: 남은 말이 있으면 지금처럼 이름으로 찾되 범위 안에서, 없으면 해당하는 파일을 새것부터.
+- 내용: 범위에 드는 파일의 번호만 골라 검색기의 allowed_files로 준다. 점수의 평균과 표준편차는 전체에서 구한 그대로라, 좁은 범위 안에서
+  그나마 나은 것이 잘 맞는 것처럼 올라오지 않는다.
+- 만들어진 날은 이름 목록에만, 촬영 날짜는 내용 색인에만 있어 서로의 파일을 읽기만 한다. 촬영 날짜를 모르는 사진과 영상은 고친 날로 본다."""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+import sqlite3
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+
+from . import names
+from .store import IndexStore
+from .when_what import CREATED, TAKEN, Reading
+
+LISTED = 200            # 날짜와 종류만 말했을 때 보일 수
+_TAKEN = re.compile(r"(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})")
+# 이름의 확장자 (names.fold를 거친 소문자)
+_EXTENSION = "replace(e.name_fold, rtrim(e.name_fold, replace(e.name_fold, '.', '')), '')"
+
+
+def taken_at(text: str | None) -> float | None:
+    """사진에 적힌 촬영 날짜("2026:08:14 19:20:00")의 시각. 카메라가 적은 날짜는 그 자리의 시계 그대로다."""
+    found = _TAKEN.match(text or "")
+    try:
+        return datetime(*map(int, found.groups())).timestamp() if found else None
+    except (ValueError, OSError, OverflowError):
+        return None                 # "0000:00:00 00:00:00"처럼 시계를 맞추지 않은 카메라
+
+
+def _taken(db: sqlite3.Connection) -> dict[str, float]:
+    """촬영 날짜를 아는 사진: 경로(소문자) → 시각."""
+    rows = db.execute("""SELECT path, json_extract(info, '$.taken') FROM files
+                         WHERE kind IN ('image', 'screenshot') AND info LIKE '%"taken"%'""")
+    return {path.casefold(): when for path, text in rows if (when := taken_at(text)) is not None}
+
+
+def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None = None, roots: list[str] | None = None,
+               exclusions: list[str] | None = None, content: Path | None = None, limit: int = names.DEFAULT_LIMIT) -> list[names.NameHit]:
+    """`content`: 촬영 날짜를 읽을 내용 색인의 경로. 아직 없으면 고친 날로 찾는다."""
+    if index.db is None and not index.ready() or not index.dated():
+        return []
+    words = list(dict.fromkeys(names.fold(reading.rest).split()))
+    date = "e.created" if reading.by == CREATED else "e.mtime"
+    if reading.by == TAKEN and content is not None and content.exists():
+        with closing(sqlite3.connect(f"{content.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as db:
+            taken = _taken(db)
+        index.db.create_function("noseout_taken", 2, lambda path, mtime: taken.get(path.casefold(), mtime))
+        date = "noseout_taken(e.path, e.mtime)"
+    where, params = ["e.is_dir = 0"], []
+    if reading.dated:
+        where.append(f"{date} BETWEEN ? AND ?")
+        params += [reading.start, math.nextafter(reading.end, 0)]
+    if kinds is not None:
+        where.append(f"e.kind IN ({','.join('?' * len(kinds))})")
+        params += sorted(kinds)
+    if reading.kind is not None:
+        extensions = sorted(reading.kind.extensions)
+        where.append(f"{_EXTENSION} IN ({','.join('?' * len(extensions))})")
+        params += extensions
+        if reading.kind.shots is not None:
+            where.append(f"e.kind {'=' if reading.kind.shots else '!='} 'screenshot'")
+    where += ["instr(s.f, ?) > 0"] * len(words)
+    params += words
+    if roots is not None:
+        clauses, more = names.inside(roots, exclusions or [])
+        where += clauses
+        params += more
+    if words:
+        name = "substr(s.f, 1, instr(s.f, char(1)) - 1)"
+        tier = f"CASE WHEN {' AND '.join([f'instr({name}, ?) > 0'] * len(words))} THEN 2 ELSE 3 END"
+        order, head = "tier, instr(s.f, char(1)), e.id", words
+    else:
+        tier, order, head, limit = "2", f"{date} DESC, e.id", [], LISTED
+    # CROSS JOIN: 단어가 있으면 좁은 표를 먼저 훑는다 (names.NameIndex.search와 같다)
+    tables = "search s CROSS JOIN entries e ON e.id = s.id" if words else "entries e"
+    rows = index.db.execute(f"""SELECT e.path, e.name, e.is_dir, e.kind, e.size, e.mtime, {tier} AS tier, {date}
+                                FROM {tables} WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?""", [*head, *params, limit]).fetchall()
+    hits = index.hits(row[:7] for row in rows)
+    for hit, row in zip(hits, rows):
+        hit.listed, hit.date = not words, row[7]
+    return hits
+
+
+def files(store: IndexStore, reading: Reading, allowed: set[int] | None, names_db: Path | None) -> set[int]:
+    """내용 색인에서 날짜와 종류에 맞는 파일의 번호."""
+    created = _created(names_db, reading) if reading.by == CREATED else set()
+    taken = _taken(store.db) if reading.by == TAKEN else {}
+    out = set()
+    for file, path, mtime in store.db.execute("SELECT id, path, mtime FROM files"):
+        if (allowed is not None and file not in allowed) or not reading.holds(os.path.basename(path)):
+            continue
+        if path.casefold() in created if reading.by == CREATED else reading.within(taken.get(path.casefold(), mtime)):
+            out.add(file)
+    return out
+
+
+def _created(names_db: Path | None, reading: Reading) -> set[str]:
+    """그 사이에 만들어진 파일의 경로(소문자)."""
+    if names_db is None or not names_db.exists():
+        return set()
+    with closing(names.NameIndex(names_db, readonly=True)) as index:
+        if not index.ready() or not index.dated():
+            return set()
+        return {path.casefold() for (path,) in index.db.execute(
+            "SELECT path FROM entries WHERE is_dir = 0 AND created >= ? AND created < ?", (reading.start, reading.end))}
+

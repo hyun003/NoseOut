@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
 from . import code as code_files
-from . import hangul, hotkey, look, opener, paths, prefs, rules, runtime_setup, scope, speech, stats
+from . import hangul, hotkey, look, narrowing, opener, paths, prefs, rules, runtime_setup, scope, speech, stats, when_line
 from .loading import TOO_LONG, Job, Loader
 from .preview import Preview, duration_of, start_thread
 from .results import HEAD, INDEX, MORE, ROW, ResultList, Row, badge, find_words, held_enter, marked
@@ -751,6 +751,7 @@ def result_row(hit, both: bool, words: list[str]) -> Row:
     captured = hit.segment == "capture" or not getattr(hit, "sure", True)
     where = captured_place(hit) if captured else f"{len(moments)}곳" if moments else place(hit)
     detail, marks = "", None
+    dated = getattr(hit, "date", None)
     context = getattr(hit, "context", None)
     if context:
         focus = code_line(hit)
@@ -758,7 +759,7 @@ def result_row(hit, both: bool, words: list[str]) -> Row:
     elif hit.excerpt:
         detail, marks = marked(hit.excerpt)
     return Row(path.name or hit.path, badge(hit.path, "folder" if getattr(hit, "is_dir", False) else hit.kind),
-               " · ".join(t for t in ("이름·내용" if both else "", where) if t), detail or str(path.parent), not detail,
+               " · ".join(t for t in ("이름·내용" if both else "", where, when_line.day(dated) if dated else "") if t), detail or str(path.parent), not detail,
                marks or find_words(detail, words), moments, duration_of(hit),
                at=location(hit) if hit.segment == "speech" and detail else "")
 
@@ -834,6 +835,7 @@ class SearchWindow(QWidget):
         top_layout.addWidget(self.chip)
         top_layout.addWidget(self.box, 1)
         top_layout.addWidget(self.count)
+        self.when = when_line.WhenLine(FootButton("Ctrl+D", "끄기"))      # 날짜와 종류로 알아들은 것
         self.notice = QLabel()
         self.notice.setObjectName("notice")
         self.notice.setWordWrap(True)
@@ -915,6 +917,7 @@ class SearchWindow(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(top)
+        layout.addWidget(self.when)
         layout.addWidget(self.notice)
         layout.addWidget(tools)
         layout.addLayout(body, 1)
@@ -956,7 +959,8 @@ class SearchWindow(QWidget):
         self.reveal_button.clicked.connect(self.reveal_selected)
         self.settings_button.clicked.connect(self.open_settings)
         self.close_button.clicked.connect(self.close_preview)
-        for keys, action in (("Ctrl+Return", self.reveal_selected), ("Ctrl+Enter", self.reveal_selected),
+        self.when.switched.connect(self._when_switched)
+        for keys, action in (("Ctrl+D", self.when.switch), ("Ctrl+Return", self.reveal_selected), ("Ctrl+Enter", self.reveal_selected),
                              ("Escape", self.escape), ("Ctrl+V", self.box.paste_picture), ("Ctrl+P", self.preview.media.toggle),
                              ("Alt+Right", lambda: self.preview.media.step(1)),
                              ("Alt+Left", lambda: self.preview.media.step(-1))):
@@ -980,7 +984,7 @@ class SearchWindow(QWidget):
         self.colors = look.current()
         self.page.setFont(look.font())
         self.page.setStyleSheet(look.sheet(self.colors))
-        for widget in (*self.foot_buttons, self.kind_filter, self.view_mode, self.chip):
+        for widget in (*self.foot_buttons, self.when.button, self.kind_filter, self.view_mode, self.chip):
             widget.colors = self.colors
             widget.update()
         self.preview.paint_with(self.colors)
@@ -1096,6 +1100,7 @@ class SearchWindow(QWidget):
         self.debounce.stop()
         self._hold.stop()
         self._asked = text if self.capture is None else None
+        self.when.hear(text if self.capture is None else "")
         if self.capture is not None:
             self.names_expanded = False
             self.name_hits, self.content_hits, self.content_error, self.capture_note = [], [], "", ""
@@ -1114,6 +1119,11 @@ class SearchWindow(QWidget):
         # 이름 검색은 AI 엔진 시작·실패·버전 불일치·색인 진행과 상관없이 바로 보낸다
         self.text = text
         self.name_query.emit(self.request, text)
+        if self.when.reading is not None and not self.when.reading.rest:
+            self.content_state = "done"      # 날짜와 종류뿐이다: 내용으로 찾을 말이 없어 엔진을 기다리지 않는다
+            if not self.hits:
+                self.status.setText("찾는 중…")
+            return
         if not self.engine_ready:
             self.content_state = "error" if self.engine_problem else "waiting"
             self.content_error = self.engine_problem or ""
@@ -1173,7 +1183,8 @@ class SearchWindow(QWidget):
         names_shown, content, both, hidden = merge(self.name_hits, self.content_hits, self.names_expanded)
         self.hits = names_shown + content
         self._listed = (self.capture, text)
-        self.words = search_words(text)
+        reading = self.when.reading
+        self.words = search_words(reading.rest if reading is not None else text)
         scrolled = [view.verticalScrollBar().value() for view in (self.list, self.grid)]
         self._drop_thumb_jobs()
         # 줄 목록을 먼저 비운다: 격자를 지우는 동안 격자가 옛 줄 번호로 선택 신호를 보내면 이미 지운 목록 줄을 고르려 했다
@@ -1191,9 +1202,14 @@ class SearchWindow(QWidget):
             self.nav.append(item)
             self.grid.add(row, len(self.items) - 1, tip)
 
+        listed = sum(getattr(hit, "listed", False) for hit in names_shown)      # 이름이 아니라 날짜와 종류가 맞은 것. 늘 뒤에 온다
+        named = len(names_shown) + hidden - listed
         if names_shown:
-            self.list.add(Row(f"이름 일치 · {len(names_shown) + hidden}개"), HEAD)
-            for hit in names_shown:
+            if named:
+                self.list.add(Row(f"이름 일치 · {named}개"), HEAD)
+            for at, hit in enumerate(names_shown):
+                if at == len(names_shown) - listed:
+                    self.list.add(Row(f"{reading.label} · 새것부터 {listed}개" if reading else f"새것부터 {listed}개"), HEAD)
                 add(hit)
             if hidden:
                 self.nav.append(self.list.add(Row(f"이름 일치 {hidden}개 더 보기 (Enter)"), MORE))
@@ -1220,12 +1236,15 @@ class SearchWindow(QWidget):
         elif code is not None:
             if self.content_state == "done":
                 self.status.setText("찾은 코드가 없습니다. 코드 폴더를 추가하고 색인했는지 확인하세요.")
+        elif listed:
+            more = f"새것부터 {listed}개만 보입니다" if listed >= narrowing.LISTED else f"해당하는 파일 {listed}개"
+            self.status.setText(" · ".join(t for t in (f"이름 일치 {named}개" if named else "", more, self.when.partial()) if t))
         elif name_count:
             tail = {"waiting": "내용은 찾는 중…" if self.engine_ready else "내용은 검색 엔진 준비 중",
                     "error": self.content_error or "내용 검색을 쓸 수 없습니다"}.get(self.content_state, "내용 결과 없음")
             if self.content_state == "done" and self.index_info.get("running"):
                 tail += " (분석 중: 완료된 파일만 검색)"
-            self.status.setText(f"이름 일치 {name_count}개 · {tail}")
+            self.status.setText(" · ".join(t for t in (f"이름 일치 {name_count}개", tail, self.when.partial()) if t))
         elif self.content_state == "done" or not text:
             self.status.setText(self.empty_text() if text else "")
         # 이름 결과를 보다가 내용 결과가 도착해도 고른 줄을 유지한다
@@ -1250,6 +1269,8 @@ class SearchWindow(QWidget):
         note = content_note(self.index_info) if self.engine_ready else ""
         if self.index_info.get("names_busy"):
             note += (" " if note else "") + "이름 등록이 진행 중이라 이름 결과도 아직 일부입니다."
+        if self.when.reading is not None:
+            return " ".join(t for t in (self.when.nothing(), self.when.partial()) if t)
         return f"일치하는 파일 없음 · {note}" if note else "일치하는 파일 없음"
 
     def set_jobs(self, text: str, busy: bool = True) -> None:
@@ -1437,6 +1458,15 @@ class SearchWindow(QWidget):
         if 0 <= row < len(self.hits):
             self._select(row)
         self._thumb_timer.start()
+
+    def _when_switched(self) -> None:
+        """알아들은 날짜와 종류를 끄거나 켰다. 글자는 그대로라도 옛 목록은 이 검색의 것이 아니다."""
+        self._asked, self._listed = None, (None, None)
+        self.touched, self.picked = False, None
+        self._send()
+
+    def set_dating(self, dating: bool) -> None:
+        self.when.dating = dating
 
     def _filter_changed(self, *_args) -> None:
         self.invalidate_results()
@@ -1637,6 +1667,8 @@ class SearchWindow(QWidget):
             hotkey.bring_to_front(int(self.winId()))
         self.box.setFocus()
         self.box.selectAll()
+        if self.capture is None and self.when.stale(self.box.query()):
+            self._send()
 
     def closeEvent(self, event):  # noqa: N802
         # 창을 닫아도 트레이에서 계속 돈다. 끝내려면 트레이 메뉴의 '종료'.
@@ -2564,7 +2596,7 @@ class App(QObject):
 
     run_index = Signal(list)
     search_reload = Signal()
-    search_request = Signal(int, str, object)
+    search_request = Signal(int, str, object, object)
     search_scope = Signal(list, list)
     capture_request = Signal(int, object, object)
     run_changes = Signal(list, list, list)
@@ -2575,7 +2607,7 @@ class App(QObject):
     search_extra = Signal(list)                  # '내용 분석'으로 고른 파일 (검색 범위)
     run_files = Signal(list)                     # 그 파일만 분석
     name_apply = Signal(list, list)              # 이름 목록: 감시가 알려 준 변경만
-    name_request = Signal(int, str, object)
+    name_request = Signal(int, str, object, object)
     name_scope = Signal(list, list)
     stats_request = Signal(object)               # 색인 현황 세기 (StatsService 스레드)
     name_scan_with = Signal(list, list, list, list, object)   # 이름 목록 맞추기 + 방식·UAC 허용·다시 등록
@@ -2700,6 +2732,7 @@ class App(QObject):
         self.name_poll.connect(self.names.poll)
         self.names.method_state.connect(self._name_method_state)
         self.names.stage.connect(self._name_stage)
+        self.names.dating.connect(self.window.set_dating)
         self.folders.name_method_changed.connect(self._save_name_method)
         self.folders.name_walk_check.connect(lambda: self._scan_names(force=True, method="auto"))
         self._poll_timer = QTimer(self)
@@ -2958,7 +2991,7 @@ class App(QObject):
 
     def _query(self, request: int, text: str) -> None:
         self.search.latest = request            # 서비스가 큐에 쌓인 오래된 요청을 건너뛰게
-        self.search_request.emit(request, text, self.window.kind_filter.currentData())
+        self.search_request.emit(request, text, self.window.kind_filter.currentData(), self.window.when.reading)
 
     def _capture_query(self, request: int, source) -> None:
         self.capture_request.emit(request, source, self.window.kind_filter.currentData())
@@ -3065,7 +3098,7 @@ class App(QObject):
 
     def _name_query(self, request: int, text: str) -> None:
         self.name_search.latest = request
-        self.name_request.emit(request, text, self.window.kind_filter.currentData())
+        self.name_request.emit(request, text, self.window.kind_filter.currentData(), self.window.when.reading)
 
     def _names_changed(self) -> None:
         if not self._names_timer.isActive():

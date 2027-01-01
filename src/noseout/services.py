@@ -20,11 +20,11 @@ from pathlib import Path
 
 import requests
 from PIL import Image
-from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QImage
 
 from . import code as code_files
-from . import captures, engine, names, ntfs, ocr, prompts, retries, rules, scope, speech, stats, transcripts
+from . import captures, engine, names, narrowing, ntfs, ocr, prompts, retries, rules, scope, speech, stats, transcripts, when_what
 from .crawler import root_problem
 from .indexer import Chosen, CODE_COMPONENTS, EngineUnstable, IncompatibleIndex, Indexer, version_problem
 from .reading import ReadingNote
@@ -338,8 +338,9 @@ class SearchService(QObject):
         except Exception:  # noqa: BLE001
             log.exception("search index refresh failed")
 
-    @Slot(int, str, object)
-    def search(self, request: int, text: str, kinds: set[str] | None = None) -> None:
+    @Slot(int, str, object, object)
+    def search(self, request: int, text: str, kinds: set[str] | None = None, reading: when_what.Reading | None = None) -> None:
+        """`reading`: 검색어에서 알아들은 날짜와 종류. 남은 말로 그 범위 안에서만 찾는다."""
         if request < self.latest or self.embedder is None or self._stop.is_set():
             return
         code = code_files.query_text(text)
@@ -353,11 +354,14 @@ class SearchService(QObject):
             self.results.emit(request, text, [])
             return
         try:
-            vector = self._embed(request, prompts.query(text))
+            said = reading.rest if reading else text
+            vector = self._embed(request, prompts.query(said))
             if vector is None:
                 return
-            self.results.emit(request, text, self.searcher.search(text, vector, kinds=kinds, limit=30,
-                                                                 allowed_files=self.allowed_files))
+            allowed = self.allowed_files
+            if reading is not None:
+                allowed = narrowing.files(self.store, reading, allowed, self.db.with_name("names.sqlite"))
+            self.results.emit(request, text, self.searcher.search(said, vector, kinds=kinds, limit=30, allowed_files=allowed))
         except Exception as error:  # noqa: BLE001
             log.exception("search failed")
             self.failed.emit(request, friendly(error))
@@ -575,6 +579,8 @@ class NameService(QObject):
     finished = Signal(dict)
     failed = Signal(str)
     method_state = Signal(dict)   # 이름 목록 방식(자동·빠른 NTFS·폴더 순회)과 볼륨별 상태 (설정 화면, 감시)
+    dating = Signal(bool)         # 파일의 날짜를 채우는 중인가 (그동안 날짜로 찾은 결과는 일부다)
+    _more = Signal()
     stage = Signal(str)           # "checking"(저장된 목록으로 검색하며 변경 확인) | "registering"
 
     def __init__(self, db: Path, volume_factory=None, volume_of=None, helper=None):
@@ -599,6 +605,8 @@ class NameService(QObject):
         self._progress_at = 0.0
         self._stage = ""
         self.busy = False
+        self._undated: list[str] = []       # 날짜를 채울 폴더
+        self._more.connect(self._fill_dates, Qt.ConnectionType.QueuedConnection)
 
     def request_pause(self) -> None:
         with self._control:
@@ -714,7 +722,33 @@ class NameService(QObject):
         report.trouble = index.db.execute("SELECT COUNT(*) FROM trouble").fetchone()[0]
         report.seconds = time.perf_counter() - started
         self._emit_method(index, statuses)
+        self._undated = [] if report.stopped else index.undated()
+        self.dating.emit(bool(self._undated))
+        if self._undated:
+            self._more.emit()
         return report
+
+    @Slot()
+    def _fill_dates(self) -> None:
+        """날짜를 모르는 파일의 날짜를 채운다. 드라이브 전체면 오래 걸리므로 조금씩 나눠, 그 사이에 온 변경을 먼저 반영한다."""
+        if self._stop.is_set() or self.index is None or not self._undated:
+            return
+        until = time.perf_counter() + 0.5
+        self.index.on_commit = None         # 이름은 그대로라 화면을 거듭 그리지 않는다. 다 채운 뒤 한 번 알린다
+        try:
+            while self._undated and time.perf_counter() < until and not self._stop.is_set():
+                folders, self._undated = self._undated[:50], self._undated[50:]
+                self.index.fill_dates(folders)
+        except Exception:  # noqa: BLE001
+            log.exception("filling file dates failed")      # 이름 목록은 그대로 쓴다. 다음 실행에서 다시 채운다
+            self._undated = []
+        finally:
+            self.index.on_commit = self.changed.emit
+        if self._undated:
+            self._more.emit()
+        else:
+            self.dating.emit(False)
+            self.changed.emit()
 
     def _engine(self, index: names.NameIndex) -> ntfs.NtfsNames:
         if self.ntfs is None or self.ntfs.index is not index:
@@ -782,8 +816,9 @@ class NameSearchService(QObject):
         self.exclusions = list(exclusions or [])
         self.latest = 0
 
-    @Slot(int, str, object)
-    def search(self, request: int, text: str, kinds: set[str] | None = None) -> None:
+    @Slot(int, str, object, object)
+    def search(self, request: int, text: str, kinds: set[str] | None = None, reading: when_what.Reading | None = None) -> None:
+        """`reading`이 있으면 그 범위의 파일도 찾는다. 쓴 말이 그대로 이름에 든 것("3월 회의 녹음.m4a")은 범위 밖이어도 전처럼 나온다."""
         if request < self.latest:
             return
         if code_files.query_text(text) is not None or not self.roots:
@@ -793,6 +828,10 @@ class NameSearchService(QObject):
             if self.index is None:
                 self.index = names.NameIndex(self.db, readonly=True)
             hits = self.index.search(text, kinds=kinds, roots=self.roots, exclusions=self.exclusions)
+            if reading is not None:
+                within = narrowing.find_names(self.index, reading, kinds, self.roots, self.exclusions, self.db.with_name("index.sqlite"))
+                found = {hit.path for hit in within}
+                hits = [hit for hit in hits if hit.path not in found] + within
         except Exception:  # noqa: BLE001
             # 이름 목록을 읽지 못해도 AI 검색은 계속된다. 다음 검색에서 다시 연다.
             log.exception("name search failed")

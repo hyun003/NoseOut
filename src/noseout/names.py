@@ -60,10 +60,27 @@ def kind_of(name: str, is_dir: bool) -> str:
     return "other"
 
 
+def created_at(st: os.stat_result) -> float:
+    """만들어진 날. 내려받거나 복사하면 그때가 된다."""
+    return getattr(st, "st_birthtime", st.st_ctime)
+
+
 def _prefix_range(path: str) -> tuple[str, str]:
     """path 아래(path 자체 제외)를 고르는 범위. '\\' 다음 글자가 ']'라서 "C:\\a\\"는 "C:\\a2\\…"를 잡지 않는다."""
     prefix = path.rstrip("\\/") + "\\"
     return prefix, prefix[:-1] + "]"
+
+
+def inside(roots: list[str], exclusions: list[str]) -> tuple[list[str], list[str]]:
+    """entries e가 범위 안인지 보는 (조건들, 값들). 경로 범위 비교로 SQL 안에서 건다. 행마다 Python 함수를 부르면 흔한 글자 하나("a")로
+    찾을 때 1만 개에서 28ms였다(2026-10-14 측정). path 열은 NOCASE라 대소문자를 가리지 않는다."""
+    outer = [_prefix_range(root) for root in outer_roots(roots)]
+    clauses = [f"({' OR '.join(['(e.path >= ? AND e.path < ?)'] * len(outer)) or '0'})"]
+    params = [edge for ends in outer for edge in ends]
+    for excluded in exclusions:
+        clauses.append("NOT (e.path = ? OR (e.path >= ? AND e.path < ?))")
+        params += [os.path.abspath(excluded), *_prefix_range(os.path.abspath(excluded))]
+    return clauses, params
 
 
 def _resolved(root: str | Path) -> str:
@@ -103,6 +120,8 @@ class NameHit:
     context: list | None = None
     focus: int | None = None
     source: str = "name"
+    date: float | None = None       # 날짜나 종류로 좁혀 찾았을 때 그 날짜 (narrowing.py)
+    listed: bool = False            # 이름이 맞은 것이 아니라 날짜와 종류에 해당한다
 
 
 @dataclass
@@ -236,6 +255,9 @@ class NameIndex:
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(volumes)")}
         if "root_info" not in columns:
             self.db.execute("ALTER TABLE volumes ADD COLUMN root_info TEXT")
+        # 만들어진 날("어제 받은 파일"). 이 열이 없던 목록도 지우지 않고 열만 더한다. 빈 값은 fill_dates가 채운다.
+        if not self.dated():
+            self.db.execute("ALTER TABLE entries ADD COLUMN created REAL")
         self.db.commit()
 
     def _meta(self, key: str) -> str | None:
@@ -790,8 +812,8 @@ class NameIndex:
                 self._trouble(path, UNSTORABLE)
             report.folders += 1
             dir_fold = self._dir_fold(current, root)
-            known = {os.path.normcase(path): (id_, path, is_dir, size, mtime) for id_, path, is_dir, size, mtime in
-                     self.db.execute("SELECT id, path, is_dir, size, mtime FROM entries WHERE parent = ?", (current,))}
+            known = {os.path.normcase(row[1]): row for row in
+                     self.db.execute("SELECT id, path, is_dir, size, mtime, created FROM entries WHERE parent = ?", (current,))}
             for key, (path, name, st) in listing.items():
                 is_dir = stat.S_ISDIR(st.st_mode)
                 old = known.pop(key, None)
@@ -804,18 +826,19 @@ class NameIndex:
                     stem = os.path.splitext(name)[0] if not is_dir else name
                     self.db.execute(
                         """INSERT INTO entries(path, parent, name, is_dir, size, mtime, kind, name_fold, stem_fold,
-                           dir_fold) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                           dir_fold, created) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         (path, current, name, int(is_dir), size, st.st_mtime, kind_of(name, is_dir), fold(name),
-                         fold(stem), dir_fold))
+                         fold(stem), dir_fold, created_at(st)))
                     self.db.execute("DELETE FROM trouble WHERE path = ?", (path,))
                     report.added += 1
                     self._dirty += 1
                     if is_dir and not (skip and key in skip):
                         stack.append((path, True))     # 새 폴더(새로 생겼거나 이름이 바뀜)는 아래를 모른다
                     continue
-                if not is_dir and (old[3] != size or old[4] != st.st_mtime):
-                    self.db.execute("UPDATE entries SET size = ?, mtime = ? WHERE id = ?", (size, st.st_mtime, old[0]))
-                    report.changed += 1
+                if not is_dir and old[3:] != (size, st.st_mtime, created_at(st)):
+                    self.db.execute("UPDATE entries SET size = ?, mtime = ?, created = ? WHERE id = ?",
+                                    (size, st.st_mtime, created_at(st), old[0]))
+                    report.changed += old[3:5] != (size, st.st_mtime)
                     self._dirty += 1
                 self.db.execute("DELETE FROM trouble WHERE path = ?", (path,))
                 if is_dir and (deep or (recurse_into and key in recurse_into)) and not (skip and key in skip):
@@ -827,6 +850,37 @@ class NameIndex:
             self._commit()
             if progress:
                 progress(report.added, current)
+
+    def dated(self) -> bool:
+        """만들어진 날을 담을 자리가 있는가. 앱을 새로 고친 직후에는 읽는 쪽이 먼저 열 수 있다."""
+        return any(row[1] == "created" for row in self.db.execute("PRAGMA table_info(entries)"))
+
+    def undated(self) -> list[str]:
+        """날짜를 모르는 파일이 있는 폴더들. MFT로 등록한 목록은 이름만 있고, 이 기능이 없던 때의 목록에는 만들어진 날이 없다."""
+        return [folder for (folder,) in self.db.execute(
+            "SELECT DISTINCT parent FROM entries WHERE is_dir = 0 AND (mtime IS NULL OR created IS NULL)")]
+
+    def fill_dates(self, folders: list[str] | None = None) -> None:
+        """그 폴더들의 직접 목록만 다시 읽어 날짜를 채운다. 파일은 열지 않는다."""
+        report = ScanReport()
+        for folder in self.undated() if folders is None else folders:
+            root = self._owner(folder)
+            if root is not None and self._root_usable(root, report):
+                self._sync(folder, root, recursive=False, report=report)
+        self._commit(force=True)
+
+    def refresh_written(self, paths) -> None:
+        """내용이 바뀐 파일의 크기와 날짜만 다시 읽는다. 목록에 없는 파일은 건드리지 않는다. 이름 결과는 그대로라 화면에 알리지 않는다:
+        드라이브 전체에서는 늘 어떤 기록 파일이 쓰이고 있다. 커밋은 부르는 쪽의 몫이다."""
+        for path in paths:
+            row = self.db.execute("SELECT id FROM entries WHERE path = ? AND is_dir = 0", (path,)).fetchone() if scope.storable(path) else None
+            if row is not None:
+                try:
+                    st = os.stat(path, follow_symlinks=False)
+                except OSError:
+                    continue        # 그 사이 지워졌거나 잠겼다
+                self.db.execute("UPDATE entries SET size = ?, mtime = ?, created = ? WHERE id = ?",
+                                (st.st_size, st.st_mtime, created_at(st), row[0]))
 
     def _remove(self, path: str) -> int:
         """행 하나와(폴더면) 그 아래 전체를 지운다."""
@@ -911,23 +965,18 @@ class NameIndex:
                 where.append(f"e.kind IN ({','.join('?' * len(kinds))})")
                 params += sorted(kinds)
             if roots is not None:
-                # 범위는 경로 범위 비교로 SQL 안에서 건다. 행마다 Python 함수를 부르면 흔한 글자 하나("a")로 찾을 때
-                # 1만 개에서 28ms였다(2026-10-14 측정). path 열은 NOCASE라 대소문자를 가리지 않는다.
-                inside = []
-                for root in outer_roots(roots):
-                    low, high = _prefix_range(root)
-                    inside.append("(e.path >= ? AND e.path < ?)")
-                    params += [low, high]
-                where.append(f"({' OR '.join(inside) or '0'})")
-                for excluded in exclusions or []:
-                    low, high = _prefix_range(os.path.abspath(excluded))
-                    where.append("NOT (e.path = ? OR (e.path >= ? AND e.path < ?))")
-                    params += [os.path.abspath(excluded), low, high]
+                clauses, more = inside(roots, exclusions or [])
+                where += clauses
+                params += more
             # CROSS JOIN: 좁은 표를 먼저 훑고 맞은 행만 entries에서 읽는다(경로 범위 색인부터 도는 계획을 막는다)
             rows = self.db.execute(
                 f"""SELECT e.path, e.name, e.is_dir, e.kind, e.size, e.mtime, {tier} AS tier
                     FROM search s CROSS JOIN entries e ON e.id = s.id WHERE {' AND '.join(where)} {order} LIMIT ?""",
                 [*tier_params, *params, limit]).fetchall()
+        return self.hits(rows)
+
+    def hits(self, rows) -> list[NameHit]:
+        """(경로, 이름, 폴더인가, 종류, 크기, 고친 날, 단계) 행을 결과로. 지금 열 수 없는 폴더의 것은 상태를 적는다."""
         unavailable = [p for (p,) in self.db.execute("SELECT path FROM roots WHERE state != 'ok'")]
         trouble = [p for (p,) in self.db.execute("SELECT path FROM trouble")]
         hits = []

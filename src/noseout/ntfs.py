@@ -54,10 +54,11 @@ USN_REASON_RENAME_NEW_NAME = 0x2000
 USN_REASON_BASIC_INFO_CHANGE = 0x8000
 USN_REASON_HARD_LINK_CHANGE = 0x10000
 USN_REASON_REPARSE_POINT_CHANGE = 0x100000
-# 이름 목록에 필요한 변경만(생성·삭제·이름 변경·이동·하드링크·숨김 등 속성·링크). 내용 쓰기는 이름이 그대로라 받지 않는다
-# (크기·수정 시각은 화면에 쓰지 않고, 그 폴더가 다시 읽힐 때 갱신된다).
+# 이름이 바뀌는 변경(생성·삭제·이름 변경·이동·하드링크·숨김 등 속성·링크): 그 폴더의 목록을 다시 읽는다.
 NAME_REASONS = (USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME | USN_REASON_RENAME_NEW_NAME
                 | USN_REASON_BASIC_INFO_CHANGE | USN_REASON_HARD_LINK_CHANGE | USN_REASON_REPARSE_POINT_CHANGE)
+# 내용 쓰기(덮어씀·늘어남·줄어듦): 목록에 있는 그 파일의 고친 날만 다시 읽는다("오늘 고친 문서"). 폴더는 읽지 않는다.
+WRITE_REASONS = 0x1 | 0x2 | 0x4
 STRUCTURE = USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME | USN_REASON_RENAME_NEW_NAME
 METHODS = ("auto", "ntfs", "walk")        # 설정: 자동 / 빠른 NTFS / 폴더 순회
 BATCH_SECONDS = 0.5
@@ -227,7 +228,7 @@ class Volume:
         journal_id, first, nxt = struct.unpack_from("<QqQ", out, 0)
         return JournalInfo(journal_id, first, nxt)
 
-    def read(self, start: int, journal_id: int, mask: int = NAME_REASONS) -> tuple[int, list[Record]]:
+    def read(self, start: int, journal_id: int, mask: int = NAME_REASONS | WRITE_REASONS) -> tuple[int, list[Record]]:
         """start부터 지금까지(한 번에 64KB). (다음 위치, 레코드). 기록이 지워졌거나 저널이 바뀌었으면 JournalGap."""
         inbuf = struct.pack("<qIIQQQHH4x", start, mask, 0, 0, 0, journal_id, 2, 3)
         ok, err, out = self._ioctl(FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, inbuf, 65536)
@@ -576,6 +577,7 @@ class NtfsNames:
         roots = list(self.index.roots)
         folders: dict[str, str] = {}
         whole: dict[str, str] = {}
+        written: set[str] = set()                # 내용만 바뀐 파일
         denied: dict[int, int] = {}              # 경로를 얻지 못한 부모 폴더 → 변경 수
         started = time.perf_counter()
         while True:
@@ -586,13 +588,19 @@ class NtfsNames:
             for record in records:
                 if record.is_dir and record.reason & STRUCTURE:
                     self._paths.clear()          # 폴더가 옮겨지거나 지워짐: 기억한 경로가 낡았다
+                renamed = bool(record.reason & NAME_REASONS)
                 try:
                     parent = self._resolve(volume, record.parent)
                 except PermissionError:
+                    if not renamed:
+                        continue
                     denied[record.parent] = denied.get(record.parent, 0) + 1
                     continue
                 if parent is None:
                     continue                     # 부모도 지워짐: 그 삭제 기록이 위 폴더에서 반영된다
+                if not renamed:
+                    written.add(os.path.join(parent, record.name))
+                    continue
                 key = os.path.normcase(parent)
                 if self.index.allowed(parent) or any(key == os.path.normcase(r) for r in roots):
                     folders[key] = parent
@@ -603,9 +611,10 @@ class NtfsNames:
             done = nxt == usn or not records
             usn = nxt
             if folders or whole or done or time.perf_counter() - started > BATCH_SECONDS:
+                self.index.refresh_written(written)
                 self.index.refresh_folders(list(folders.values()), report, whole=list(whole.values()))
                 self.index.set_checkpoint(volume_root, usn)     # 반영을 커밋한 뒤에만 위치를 옮긴다
-                folders, whole, started = {}, {}, time.perf_counter()
+                folders, whole, written, started = {}, {}, set(), time.perf_counter()
             if done:
                 break
         if denied:
