@@ -38,10 +38,20 @@ class Original:
 
     @contextmanager
     def open(self) -> Iterator[BinaryIO]:
+        """열 때와 다 읽었을 때 모두 본다: 읽는 사이 같은 파일에 덮어썼으면 읽은 것을 쓰지 않는다."""
         with _opened(self.path) as (file, now):
-            if (now.st_size, now.st_mtime, signed64(now.st_ino)) != (self.size, self.mtime, self.inode):
-                raise Changed("읽는 사이 파일이 바뀌었습니다")
+            self._same(now)
             yield file
+            self._same(os.fstat(file.fileno()))
+
+    def check(self) -> None:
+        """지금도 그대로인가. ffmpeg에 넘겨 읽은 파일은 그것이 끝난 뒤, 완료로 적기 직전에 본다."""
+        with self.open():
+            pass
+
+    def _same(self, now: os.stat_result) -> None:
+        if (now.st_size, now.st_mtime, signed64(now.st_ino)) != (self.size, self.mtime, self.inode):
+            raise Changed("읽는 사이 파일이 바뀌었습니다")
 
 
 def look(path: str) -> Original:

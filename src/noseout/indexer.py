@@ -449,16 +449,12 @@ class Indexer:
     def _scope(self) -> "Chosen | None":
         return self._chosen() if self._chosen else self._given
 
-    def _find(self, file_id: int, path: str, kind: str, last: bool) -> Original:
-        """지금 그 자리에 있는 파일(original.py). 색인의 기록과 달라졌으면 새로 적고 처음부터 읽는다. 맨 끝 차례면 적지도 읽지도 않는다:
-        앞 차례에서 끊긴 뒤에 바뀐 것이라 아직 저장하는 중일 수 있고, 다음 색인이 새 파일로 읽는다."""
+    def _find(self, file_id: int, path: str) -> Original:
+        """지금 그 자리에 있는 파일(original.py). 색인의 기록과 달라졌으면 읽지 않는다: 아직 저장하는 중일 수 있고, 계속 쓰이는 긴 파일을 이 색인에서
+        처음부터 되풀이하게 된다. 다음 색인이 새 파일로 읽는다."""
         now = original.look(path)
-        known = self.store.db.execute("SELECT size, mtime, inode FROM files WHERE id = ?", (file_id,)).fetchone()
-        if known != (now.size, now.mtime, now.inode):
-            if last:
-                raise original.Changed("읽는 사이 파일이 바뀌었습니다")
-            self.store.upsert_file(path, kind, now.size, now.mtime, now.inode, now.device)
-            self.store.commit()
+        if (now.size, now.mtime, now.inode) != self.store.db.execute("SELECT size, mtime, inode FROM files WHERE id = ?", (file_id,)).fetchone():
+            raise original.Changed("색인하는 사이 파일이 바뀌었습니다")
         return now
 
     def _next_step(self, file_id: int, kind: str) -> tuple[int, int] | None:
@@ -479,12 +475,12 @@ class Indexer:
 
     def _index(self, file_id: int, path: str, kind: str, last: bool = False) -> str | None:
         """한 파일(긴 파일은 한 단계)을 한 번 읽는다. 지금 고른 범위 밖이면 읽지 않고 None. 사용자 파일은 여기서 찾은 Original로만 연다:
-        읽는 함수마다 열 때 다시 확인하고, 그 사이 바뀌었으면 이번에 넣은 것을 되돌린다."""
+        읽는 함수마다 열 때와 다 읽었을 때 확인하고, 그 사이 바뀌었으면 이번에 넣은 것을 되돌린다."""
         chosen = self._scope()
         if chosen and not chosen.allows(path):
             return None
         try:
-            source = self._find(file_id, path, kind, last)
+            source = self._find(file_id, path)
         except OSError as error:
             return f"retry later: {error}"
         step = self._next_step(file_id, kind)
@@ -758,6 +754,7 @@ class Indexer:
                 self.store.finish(file_id, "skipped", "silent or shorter than 2 s")
                 return "skipped: silent or too short"
             duration = duration or end
+            source.check()
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}"})
             return f"done: {count} windows, {int(duration)} s"
 
@@ -772,6 +769,7 @@ class Indexer:
             if not frames and not sound:
                 self.store.finish(file_id, "skipped", "no frames or sound")
                 return "skipped: no frames or sound"
+            source.check()
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}", "frames": str(len(frames)),
                                                      "sound_windows": str(sound)})
             return f"done: {len(frames)} frames, {sound} sound windows, {int(duration)} s"

@@ -6,12 +6,13 @@ import os
 import subprocess
 import sys
 import wave
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from noseout import crawler, media, ocr, rules
+from noseout import crawler, media, ocr, original, rules
 from noseout.indexer import Indexer
 from noseout.reading import ReadingNote
 from noseout.store import IndexStore
@@ -167,6 +168,53 @@ def test_recording_that_changes_between_two_looks_at_it(tmp_path, tools, monkeyp
         Indexer(store, engine).sync([tmp_path / "chosen"])
         assert changed
         check(store, engine, file)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_file_saved_over_while_it_is_open_waits_for_the_next_index(tmp_path, tools, monkeypatch, kind):
+    """열어서 확인한 바로 뒤, 같은 파일에 바로 덮어쓴다: 새 내용을 옛 크기·시각으로 다 읽었다고 적지 않는다."""
+    if kind == "code" and git("init", "-q", cwd=tmp_path).returncode != 0:
+        pytest.skip("git init failed")
+    file = tmp_path / "chosen" / "sub" / (("Screenshot 1" if kind == "screenshot" else "plain") + KINDS[kind])
+    write(file, kind, "ORANGE")
+    changed, real = [], original.Original.open
+
+    @contextmanager
+    def opened(self):
+        with real(self) as handle:
+            if not changed:
+                changed.append(write(file, kind, "LEMON"))
+            yield handle
+
+    monkeypatch.setattr(original.Original, "open", opened)
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        report = Indexer(store, Engine(), code=kind == "code").sync([tmp_path / "chosen"])
+        assert changed and report.results[str(file)].startswith("retry later") and [Path(left.path) for left in report.left] == [file]
+        assert store.db.execute("SELECT state, (SELECT count(*) FROM segments WHERE kind != 'name') FROM files").fetchone() == ("pending", 0)
+        engine = Engine()
+        assert not Indexer(store, engine, code=kind == "code").sync([tmp_path / "chosen"]).left
+        check(store, engine, file)
+        assert store.db.execute("SELECT state FROM files").fetchone() == ("done",)
+
+
+def test_log_that_keeps_growing_is_read_once_per_index(tmp_path):
+    """읽을 때마다 뒤에 더 적히는 긴 글: 한 색인 안에서 처음부터 되풀이하지 않고 다음 색인에 맡긴다."""
+    file = tmp_path / "chosen" / "app.log.txt"
+    file.parent.mkdir()
+    file.write_text("\n\n".join(f"{n}. " + "pumps and valves were checked on site. " * 50 for n in range(100)), encoding="utf-8")
+    steps = []
+
+    def grow(done, total, path, result):
+        steps.append(result)
+        if len(steps) < 20:
+            with file.open("a", encoding="utf-8") as log:
+                log.write("one more line of the log\n" * 40)
+
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        report = Indexer(store, FakeEmbedder()).sync([file.parent], progress=grow)
+        assert [step.split(" of ")[0] for step in steps[:-1]] == ["partial: chunks 1-40"] and steps[-1].startswith("retry later") and report.left
+        assert not Indexer(store, FakeEmbedder()).sync([file.parent]).left
+        assert store.db.execute("SELECT state, detail, size FROM files").fetchone() == ("done", None, file.stat().st_size)
 
 
 def test_looking_for_videos_named_ts_follows_the_same_rules(tmp_path, monkeypatch):
