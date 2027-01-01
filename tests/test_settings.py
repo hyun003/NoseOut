@@ -16,7 +16,7 @@ from PySide6.QtCore import QCoreApplication  # noqa: E402
 from PySide6.QtGui import QKeySequence  # noqa: E402
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon  # noqa: E402
 
-from noseout import app, hotkey, prefs, services, stats  # noqa: E402
+from noseout import app, hotkey, prefs, retries, services, stats  # noqa: E402
 from noseout.store import IndexStore  # noqa: E402
 from test_review_fixes import FakeEmbedder  # noqa: E402
 
@@ -439,7 +439,7 @@ def test_stats_count_only_the_current_scope(tmp_path):
     ({"searchable": 0, "scope": False}, "내용 분석 범위가 없습니다"),
     ({"searchable": 0, "scope": True, "running": True, "remaining": None}, "아직 내용 분석 전입니다"),
     ({"searchable": 5, "scope": True, "running": True, "remaining": None}, "분석 중이며 완료된 5개만 검색했습니다"),
-    ({"searchable": 5, "scope": True, "remaining": 3}, "남은 3개는 아직 분석 전이라 검색 대상이 아닙니다"),
+    ({"searchable": 5, "scope": True, "remaining": 3}, "남은 3개는 아직 다 분석하지 못해 읽은 부분만 찾습니다"),
     ({"searchable": 5, "scope": True, "remaining": 0, "unchecked": 1}, "분석을 시작하지 않은 폴더"),
     ({"searchable": 5, "scope": True, "remaining": 0}, "분석을 마친 5개에서 찾았습니다."),
 ])
@@ -449,7 +449,7 @@ def test_content_note(info, expected):
     assert "일치할" not in note and "있을 수" not in note                 # 미분석 파일이 맞을 것처럼 말하지 않는다
 
 
-def test_job_states_and_empty_results(make_app, tmp_path):
+def test_job_states_and_empty_results(make_app, tmp_path, monkeypatch):
     folder = tmp_path / "docs"
     folder.mkdir()
     base = tmp_path / "home"
@@ -484,8 +484,16 @@ def test_job_states_and_empty_results(make_app, tmp_path):
     application._index_finished({"added": 0, "changed": 0, "removed": 0, "unchanged": 0, "done": 1, "skipped": 0,
                                  "failed": 1, "results": {}, "errors": []})
     assert wait_for(lambda: "내용 분석: 완료" in window.jobs.text() and "이름 등록: 완료" in window.jobs.text())
+    told = []
+    monkeypatch.setattr(application.tray, "showMessage", lambda title, *rest: told.append((title, rest[0])))
+    for left, stopped in (([], False), ([retries.Left("x", 0.0)], False), ([], True)):
+        application._show_finished({**services.IndexService._summary(), "left": left, "stopped": stopped})
+    assert [title for title, _ in told] == ["색인을 마쳤습니다", "색인을 마쳤지만 다 읽지 못한 파일이 있습니다", "색인을 중지했습니다"]
+    assert told[1][1].endswith("다 읽지 못함 1")
+    application._show_finished({**services.IndexService._summary(), "left": [retries.Left("x", 0.0)]})
+    assert "내용 분석: 완료 (다 읽지 못한 파일 1개)" in window.jobs.text()
     window.show_results(window.request, "없는말", [])
-    assert "남은 1개는 아직 분석 전이라 검색 대상이 아닙니다" in window.status.text()
+    assert "남은 1개는 아직 다 분석하지 못해 읽은 부분만 찾습니다" in window.status.text()
     application._index_failed("검색 엔진을 시작하지 못했습니다.")
     assert "내용 분석: 실패" in window.jobs.text()
     # 설정 > 색인 현황: 실패 이유와 저장 공간

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import requests
 
 from noseout import media, speech
 from noseout.extractors import ExtractError, Stopped
@@ -56,10 +57,19 @@ class _Engine:
     def __init__(self, owner, **calls):
         self.owner = owner
         owner.open += 1
+        self.closed = False
         for name, call in calls.items():
-            setattr(self, name, call)
+            setattr(self, name, call if name == "words" else self._unless_closed(call))
+
+    def _unless_closed(self, call):
+        def send(*args):
+            if self.closed:
+                raise requests.ConnectionError("closed")
+            return call(*args)
+        return send
 
     def close(self):
+        self.closed = True
         self.owner.open -= 1
 
 
@@ -79,16 +89,16 @@ def said(*lines):
 @pytest.fixture
 def lab(tmp_path, monkeypatch):
     """녹음 파일은 길이(초)만 적힌 글이다. media가 그만큼의 소리를 만든다."""
-    def probe(path, should_stop=None):
-        text = Path(path).read_text()
+    def probe(source, should_stop=None):
+        text = Path(source.path).read_text()
         if text == "broken":
             raise ExtractError("unreadable media")
         return float(text.split()[0]), "silent" not in text, False
 
-    def sound(path, duration, start=0.0, should_stop=None):
-        opened.append((Path(path).name, start))
+    def sound(source, duration, start=0.0, should_stop=None):
+        opened.append((Path(source.path).name, start))
         second = np.arange(int(start * RATE), int(duration * RATE)) // RATE
-        yield (1000 + second).astype(np.int16) if "quiet" not in Path(path).read_text() else np.zeros(len(second), np.int16)
+        yield (1000 + second).astype(np.int16) if "quiet" not in Path(source.path).read_text() else np.zeros(len(second), np.int16)
 
     opened: list = []
     monkeypatch.setattr(media, "probe", probe)

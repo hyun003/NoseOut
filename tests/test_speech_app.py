@@ -3,18 +3,22 @@
 import json
 import logging
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 
 import pytest
+import requests
 
 pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from noseout import app, media, parts, prefs, services, speech, stats, transcripts  # noqa: E402
+from noseout import app, engine, media, parts, prefs, services, speech, stats, transcripts  # noqa: E402
 from noseout.extractors import ExtractError  # noqa: E402
 from noseout.indexer import _write_versions  # noqa: E402
 from speech_lab import Voices, lab, said  # noqa: E402,F401
+from test_transcripts import StopDuringLookup  # noqa: E402
 
 SAID = said((3, "얼룩말은 아프리카에 산다."), (41, "다음 달 예산을 정합니다."), (70, "마지막 말입니다 여러분."))
 
@@ -197,6 +201,74 @@ def test_quit_and_start_again(home):
     home.start()
     assert wait_for(lambda: home.done() == [(1,)])
     assert home.voices.asked[0][0] == int(read_to) and len(home.texts()) == 3       # 처음부터 다시 하지 않는다
+
+
+SLOW_SERVER = """
+import http.server, pathlib, sys, time
+class Slow(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        pathlib.Path(sys.argv[1]).write_text("asked")
+        time.sleep(20)
+    def log_message(self, *args): pass
+server = http.server.HTTPServer(("127.0.0.1", 0), Slow)
+print(server.server_port, flush=True)
+server.serve_forever()
+"""
+
+
+class SlowEmbedder(engine.Embedder):
+    """답이 아주 늦는 글 엔진. 프로세스와 연결은 진짜이고, 닫는 코드도 앱의 것이다."""
+
+    def __init__(self, asked):
+        self._close_lock, self._job, self._log = threading.Lock(), None, None
+        self.http = requests.Session()
+        self.http.trust_env = False
+        self.process = subprocess.Popen([sys.executable, "-c", SLOW_SERVER, str(asked)], stdout=subprocess.PIPE,
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.url = f"http://127.0.0.1:{int(self.process.stdout.readline())}"
+
+    def embed_texts(self, texts):
+        return self._embed(texts)
+
+
+@pytest.mark.parametrize("how", ["quit", "stop", "off"])
+def test_waiting_for_sentence_vectors_does_not_hold_up_the_app(home, tmp_path, how):
+    home.lab.record()
+    asked, engines = tmp_path / "asked", []
+    home.voices.embedder = lambda: engines.append(SlowEmbedder(asked)) or engines[-1]
+    application = home.start()
+    assert wait_for(asked.exists)
+    started = time.monotonic()
+    if how == "quit":
+        application.quit()
+        assert not application.index_thread.isRunning()
+    elif how == "stop":
+        application.folders.stop_button.click()
+    else:
+        application.apply_preferences({"transcribe": False})
+    assert wait_for(lambda: not application.indexing.running, 25)
+    assert time.monotonic() - started < 3
+    assert engines[0].process.wait(5) is not None and len(engines) == 1          # 멈추는 중에 새로 띄우지 않는다
+    assert home.ask("SELECT state, read_to FROM transcripts") == [("partial", 0.0)] and not home.texts()
+
+
+def test_stop_that_meets_the_engine_being_picked_up_is_not_an_error(home, monkeypatch):
+    """받아쓰는 스레드가 글 엔진을 찾은 바로 그때 화면 스레드가 멈춘다: 오류로 알리지 않는다."""
+    home.lab.record()
+    ended, real = [], transcripts.Transcriber.__init__
+
+    def init(self, *args, **options):
+        real(self, *args, **options)
+        if not ended:
+            self._engines = StopDuringLookup(2, application.indexing.stop_transcripts, running=True)
+
+    monkeypatch.setattr(transcripts.Transcriber, "__init__", init)
+    application = home.start()
+    application.indexing.transcribed.connect(lambda report, problem: ended.append((report is not None and report.stopped, problem)))
+    assert wait_for(lambda: ended)
+    assert ended[0] == (True, "") and application.speech_job["state"] != "failed"
+    assert wait_for(lambda: home.done() == [(1,)]) and len(home.texts()) == 3        # 다시 시작하면 끝까지 받아쓴다
 
 
 def test_turned_off_or_without_parts_nothing_happens(home, monkeypatch):

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
 import tempfile
@@ -17,6 +18,10 @@ from . import hotkey
 def atomic_write(path: Path, text: str) -> None:
     """같은 폴더의 임시 파일에 다 쓴 뒤 한 번에 바꿔 넣는다. 쓰는 도중 실패·전원 차단에도 이전 settings.json이 반쯤 덮이지
     않는다. 실패하면 임시 파일만 지우고 OSError를 그대로 올린다(호출하는 쪽이 이전 설정을 유지하고 안내한다)."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as error:      # 짝 없는 서로게이트: 호출하는 쪽은 OSError만 저장 실패로 다룬다
+        raise OSError(errno.EILSEQ, "저장할 수 없는 글자가 들어 있음") from error
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, temp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
     try:
@@ -33,11 +38,11 @@ def atomic_write(path: Path, text: str) -> None:
         raise
 
 
-def read_settings(path: Path, tries: int = 3, wait: float = 0.2) -> str:
+def read_settings(path: Path, tries: int = 3, wait: float = 0.2) -> bytes:
     """백신·동기화 프로그램이 잠깐 잡고 있을 수 있어 열기는 몇 번 해 본다. 없는 파일은 기다리지 않는다."""
     for left in reversed(range(tries)):
         try:
-            return path.read_text(encoding="utf-8")
+            return path.read_bytes()
         except FileNotFoundError:
             raise
         except OSError:
@@ -47,9 +52,8 @@ def read_settings(path: Path, tries: int = 3, wait: float = 0.2) -> str:
     raise AssertionError("unreachable")
 
 
-def keep_copy(path: Path) -> Path:
-    """읽지 못한 설정 파일의 사본을 같은 폴더에 남긴다. 이미 있는 사본은 덮어쓰지 않고, 내용이 같은 사본이 있으면 그것을 쓴다."""
-    data = path.read_bytes()
+def keep_copy(path: Path, data: bytes) -> Path:
+    """깨진 설정 파일에서 읽은 내용을 같은 폴더에 남긴다. 이미 있는 사본은 덮어쓰지 않고, 내용이 같은 사본이 있으면 그것을 쓴다."""
     for old in sorted(path.parent.glob(path.name + ".bad*")):
         try:
             if old.read_bytes() == data:

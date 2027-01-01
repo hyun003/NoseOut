@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import requests
 
-from noseout import media, prompts, speech, transcripts
+from noseout import media, prompts, rules, speech, transcripts
 from noseout.engine import InputRejected
 from noseout.searcher import Moment, Searcher
 from noseout.store import DIM
@@ -49,6 +49,55 @@ def test_a_sentence_cut_between_two_pieces_is_joined(lab):
     assert lab.rows("lines_fts") == 1
 
 
+def everything(lab, file):
+    """그 파일에 대해 색인에 남은 것 모두 (번호 빼고)."""
+    db = lab.store.db
+    return (db.execute("SELECT start, stop, text, vec FROM lines WHERE file = ? ORDER BY start, id", (file,)).fetchall(),
+            db.execute("""SELECT body FROM lines_fts WHERE rowid IN (SELECT id FROM lines WHERE file = ?) ORDER BY body""", (file,)).fetchall(),
+            db.execute("SELECT state, read_to, duration, detail FROM transcripts WHERE file = ?", (file,)).fetchall())
+
+
+ACROSS = {     # 조각은 20초마다 잘린다
+    "이어지는 문장": [(18.5, 18.9, "내년"), (19.2, 19.8, "예산은"), (20.1, 20.5, "동결"), (20.6, 21.0, "합니다.")],
+    "세 조각에 걸친 문장": [(18.8 + n, 19.4 + n, f"낱말{n}") for n in range(24)],
+    "마침표로 끝난 문장": [(19.2, 19.8, "끝났습니다."), (20.1, 20.5, "다음"), (20.6, 21.0, "이야기")],
+    "쉬었다 시작한 문장": [(17.0, 17.8, "여기서"), (20.1, 20.5, "다시"), (20.6, 21.0, "시작")],
+    "걸러진 마지막 문장": [(10, 10.5, "멀쩡한"), (10.6, 11.0, "문장입니다."), *[(11.1 + n * 0.09, 11.15 + n * 0.09, "음") for n in range(98)],
+                   (20.1, 20.5, "그다음"), (20.6, 21.0, "말")],
+    "경계에서 되풀이한 문장": [(18.0, 18.5, "시청해"), (18.6, 19.0, "주셔서"), (19.1, 19.5, "감사합니다."), (20.1, 20.5, "시청해"),
+                     (20.6, 21.0, "주셔서"), (21.1, 21.5, "감사합니다.")],
+    "건너뛴 조각": [(19.2, 19.8, "앞의"), (40.1, 40.5, "뒤의"), (40.6, 41.0, "말")],
+}
+
+
+@pytest.mark.parametrize("name", ACROSS)
+def test_resumed_transcript_is_the_same_as_an_uninterrupted_one(lab, name):
+    """조각마다 멈췄다 잇는다. 문장, 벡터, 단어 색인이 한 번에 받아쓴 것과 같다."""
+    kills = lambda second: name == "건너뛴 조각" and second == 20        # noqa: E731
+    whole = lab.record("한 번에.m4a", "70")
+    assert lab.run(Voices(ACROSS[name], kills=kills)).done == 1
+    pieces = lab.record("나눠서.m4a", "70")
+    for _ in range(10):
+        voices = Voices(ACROSS[name], kills=kills)
+        if lab.run(voices, should_yield=lambda: bool(voices.asked)).done:
+            break
+    a, b = everything(lab, whole), everything(lab, pieces)
+    assert a[:2] == b[:2] and a[0] and lab.store.transcript(pieces)[0] == "done"
+    if name != "건너뛴 조각":        # 건너뛴 조각의 수는 이어서 할 때 다시 센다
+        assert a == b and a[2][0][3] is None
+
+
+def test_partial_transcript_of_an_older_version_continues_the_sentence(lab):
+    file = lab.record(content="50")
+    script = ACROSS["이어지는 문장"]
+    voices = Voices(script)
+    assert lab.run(voices, should_yield=lambda: bool(voices.asked)).stopped
+    lab.store.db.execute("UPDATE transcripts SET detail = NULL")       # 이전 버전은 적지 않았다
+    lab.store.commit()
+    assert lab.run(Voices(script)).done == 1
+    assert lab.store.lines(file) == [(18.5, 21.0, "내년 예산은 동결 합니다.")]
+
+
 @pytest.mark.parametrize("how", ["stop", "yield", "crash"])
 def test_interrupted_transcription_continues_where_it_was(lab, how):
     file = lab.record(content="100")
@@ -71,6 +120,56 @@ def test_interrupted_transcription_continues_where_it_was(lab, how):
     assert lab.run(second).done == 1
     assert second.asked[0][0] == 40 and lab.opened[-1] == ("강의.m4a", 40.0)
     assert [line[0] for line in lab.store.lines(file)] == [3, 23, 47, 90]
+
+
+class StopDuringLookup(dict):
+    """엔진 목록. 정한 번째로 글 엔진을 찾은 직후, 화면 스레드가 중지하고 interrupt까지 마친 것처럼 만든다.
+    `running`: 떠 있는 엔진을 찾은 것만 센다."""
+
+    def __init__(self, nth, stop, running=False):
+        super().__init__()
+        self.nth, self.stop, self.running = nth, stop, running
+
+    def _looked(self, name, found):
+        if name == "text" and (found or not self.running):
+            self.nth -= 1
+            if self.nth == 0:
+                self.stop()
+        return found
+
+    def __contains__(self, name):
+        return self._looked(name, super().__contains__(name))
+
+    def get(self, name, default=None):
+        return self._looked(name, super().get(name, default))
+
+
+@pytest.mark.parametrize("nth", range(1, 7))
+def test_stopping_at_any_moment_of_adding_sentences_is_a_normal_stop(lab, monkeypatch, nth):
+    """글 엔진을 찾는 순간마다 중지해 본다. 오류가 아니라 중지로 끝나고, 닫힌 엔진에 보내거나 새 엔진의 답을 기다리지 않는다."""
+    file, stopped, engines = lab.record(content="50"), [], []
+    voices = Voices(said((3, "첫 문장입니다."), (23, "둘째 문장입니다."), (43, "셋째 문장입니다.")))
+
+    class Text:
+        closed = False
+
+        def embed_texts(self, texts):
+            if self.closed:
+                raise requests.ConnectionError("closed")
+            assert not stopped, "멈춘 뒤에 띄운 엔진은 아무도 닫아 주지 않는다"
+            return [vector(len(text)) for text in texts]
+
+        def close(self):
+            self.closed = True
+
+    writer = Transcriber(lab.store, voices.recognizer, lambda: engines.append(Text()) or engines[-1], should_stop=lambda: bool(stopped))
+    writer._engines = StopDuringLookup(nth, lambda: (stopped.append(1), writer.interrupt()))
+    report = writer.run()
+    assert report.stopped == bool(stopped) and report.failed == 0 and all(e.closed for e in engines)
+    state, read_to, _ = lab.store.transcript(file)
+    assert state == ("partial" if stopped else "done") and len(lab.store.lines(file)) == {0: 0, 20: 1, 40: 2, 50: 3}[read_to]
+    assert lab.run(Voices(voices.script)).done == (1 if stopped else 0)
+    assert [line[0] for line in lab.store.lines(file)] == [3, 23, 43]
 
 
 def test_unfinished_file_comes_first(lab):
@@ -122,9 +221,39 @@ def test_file_that_changes_or_goes_away_midway(lab):
     assert lab.run(voices).later == 1 and lab.store.transcript(file) is None
 
 
+@pytest.mark.parametrize("how", ["deleted", "changed"])
+@pytest.mark.parametrize("during", ["speech", "text"])
+def test_file_that_goes_away_during_the_last_piece_is_not_finished(lab, how, during):
+    """마지막 조각을 엔진에 넘긴 뒤에 지우거나 바꾼다: 그 조각의 문장을 넣지 않고 다 했다고 적지도 않는다."""
+    file = lab.record(content="50")
+    path = lab.folder / "강의.m4a"
+    # 첫 조각의 마지막 문장이 둘째 조각으로 이어진다: 그만둘 때 앞 문장이 사라지면 안 된다
+    voices = Voices([(3, 3.4, "얼룩말입니다."), (19.2, 19.9, "내년"), (20.2, 20.6, "예산입니다."), (41, 41.4, "끝입니다.")])
+    calls = {"speech": "_words", "text": "_embed"}[during]
+    real = getattr(voices, calls)
+
+    def leave(*args):
+        if voices.asked and voices.asked[-1][0] == 20 or during == "speech" and int(args[0][0]) == 1020:
+            path.unlink(missing_ok=True) if how == "deleted" else path.write_text("50 changed")
+        return real(*args)
+    setattr(voices, calls, leave)
+    report = lab.run(voices)
+    assert (report.later, report.done, report.failed) == (1, 0, 0)
+    assert lab.store.transcript(file)[:2] == ("partial", 20.0)
+    assert [text for *_, text in lab.store.lines(file)] == ["얼룩말입니다.", "내년"] and lab.rows("lines_fts") == 2
+
+
+def test_file_deleted_right_after_the_last_piece_is_not_finished(lab):
+    file = lab.record(content="30")
+    path = lab.folder / "강의.m4a"
+    voices = Voices(said((1, "얼룩말 이야기입니다.")))
+    assert lab.run(voices, progress=lambda p: p.read_to == 30 and path.unlink()).later == 1
+    assert lab.store.transcript(file)[0] == "partial"
+
+
 def test_cloud_only_file_is_not_opened(lab, monkeypatch):
     lab.record()
-    monkeypatch.setattr(transcripts.rules, "is_placeholder", lambda st: True)
+    monkeypatch.setattr(rules, "is_placeholder", lambda st: True)
     assert lab.run(Voices([])).later == 1 and lab.opened == []
 
 

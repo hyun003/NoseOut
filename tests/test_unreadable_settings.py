@@ -76,46 +76,46 @@ def test_restarting_does_not_pile_up_copies_and_other_damage_gets_its_own(launch
     assert copies(path) == {"settings.json.bad": BROKEN, "settings.json.bad-2": b"{"}
 
 
-def test_locked_settings_are_not_overwritten_until_a_copy_exists(launch, tmp_path, monkeypatch):
-    """다른 프로그램이 잡고 있어 열 수 없는 정상 파일: 그대로 두고, 저장할 때 사본부터 남긴다."""
+def test_locked_settings_are_never_overwritten(launch, tmp_path, monkeypatch):
+    """다른 프로그램이 잡고 있어 열 수 없는 정상 파일: 잠겨 있을 때도, 막 풀렸을 때도 기본값으로 덮지 않는다."""
     path = tmp_path / "home" / "settings.json"
     app.Settings(["D:\\docs"], exclusions=["D:\\docs\\me"]).save(path)
     good = path.read_bytes()
-    locked, real_text, real_bytes = [True], Path.read_text, Path.read_bytes
+    locked, real = [True], Path.read_bytes
 
-    def guard(real):
-        def read(self, *args, **kwargs):
-            if locked[0] and self == path:
-                raise PermissionError(13, "사용 중")
-            return real(self, *args, **kwargs)
-        return read
+    def read(self):
+        if locked[0] and self == path:
+            raise PermissionError(13, "사용 중")
+        return real(self)
 
-    monkeypatch.setattr(Path, "read_text", guard(real_text))
-    monkeypatch.setattr(Path, "read_bytes", guard(real_bytes))
+    monkeypatch.setattr(Path, "read_bytes", read)
     application = launch()
     assert "다시 켜 보세요" in application.window.notice.text() and not copies(path)
     move_window(application)
-    assert application._persist() is False                # 사본을 남기지 못하면 저장하지 않는다
+    assert application._persist() is False
     assert "저장하지 못했습니다" in application.window.notice.text()
     locked[0] = False
     assert path.read_bytes() == good
-    assert application._persist() is True
-    assert copies(path) == {"settings.json.bad": good}
+    assert application._persist() is False                # 되살리지 않고 저장하려 하면 풀렸어도 거절한다
+    assert path.read_bytes() == good and not copies(path)
+    application._save_exclusions(["D:\\docs\\new"])
+    now = app.Settings.read(path)
+    assert now.folders == ["D:\\docs"] and now.exclusions == ["D:\\docs\\me", "D:\\docs\\new"] and not copies(path)
     application.quit()
 
 
 def test_short_lock_is_waited_out(tmp_path, monkeypatch):
     path = tmp_path / "settings.json"
     app.Settings(["D:\\docs"]).save(path)
-    real, failures = Path.read_text, [PermissionError(13, "사용 중")]
+    real, failures = Path.read_bytes, [PermissionError(13, "사용 중")]
 
-    def read(self, *args, **kwargs):
+    def read(self):
         if failures:
             raise failures.pop()
-        return real(self, *args, **kwargs)
+        return real(self)
 
-    monkeypatch.setattr(Path, "read_text", read)
-    assert app.Settings.read(path).folders == ["D:\\docs"]
+    monkeypatch.setattr(Path, "read_bytes", read)
+    assert app.Settings.read(path).folders == ["D:\\docs"] and not failures
 
 
 def test_failed_copy_leaves_nothing_behind(tmp_path, monkeypatch):
@@ -126,7 +126,7 @@ def test_failed_copy_leaves_nothing_behind(tmp_path, monkeypatch):
 
     monkeypatch.setattr(prefs.os, "fsync", full)
     with pytest.raises(OSError):
-        prefs.keep_copy(path)
+        prefs.keep_copy(path, BROKEN)
     assert not copies(path) and path.read_bytes() == BROKEN
 
 

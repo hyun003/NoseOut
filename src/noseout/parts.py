@@ -35,10 +35,12 @@ SPARE = 64 << 20           # 받는 동안 다른 프로그램이 쓸 공간까�
 PATIENCE = 20.0            # 백신이 방금 쓴 파일을 검사하느라 잡고 있는 동안 기다리는 시간(초)
 BLOCK = 1 << 20
 MISSING, DAMAGED, READY = "missing", "damaged", "ready"
-# 색인에 적히는 실패 이유의 끝부분(media._tool). 이것으로 끝나는 까닭으로 읽지 못한 파일은 쓸 수 있는 FFmpeg가 생기면 다시 읽는다(indexer).
+# 색인에 적히는 실패 이유의 끝부분(media._tool). 이것으로 끝나는 까닭(없음, 오래됨)으로 읽지 못한 파일은 쓸 수 있는 FFmpeg가 생기면 다시 읽는다(indexer).
 NEEDED = "(audio and video need it)"
 NO_TOOL = f"isn't installed {NEEDED}"
 NO_TOOL_SAID = "FFmpeg가 없어 분석하지 못했습니다. 설정 > 영상·녹음에서 받을 수 있습니다."
+OLD_TOOL = f"is older than version 6 {NEEDED}"
+OLD_TOOL_SAID = "FFmpeg가 6.0보다 오래되어 분석하지 못했습니다. 설정 > 영상·녹음에서 새것을 받을 수 있습니다."
 
 
 class Stopped(Exception):
