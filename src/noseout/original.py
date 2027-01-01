@@ -50,6 +50,12 @@ def look(path: str) -> Original:
         return Original(path, now.st_size, now.st_mtime, signed64(now.st_ino), signed64(now.st_dev))
 
 
+def head(path: str, length: int) -> bytes:
+    """파일의 앞부분. 색인하기 전에 무슨 파일인지 볼 때 쓴다."""
+    with _opened(path) as (file, _):
+        return file.read(length)
+
+
 @contextmanager
 def _opened(path: str) -> Iterator[tuple[BinaryIO, os.stat_result]]:
     with open(path, "rb", opener=_shared) as file:

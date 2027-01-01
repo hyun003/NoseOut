@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from noseout import media, ocr
+from noseout import crawler, media, ocr, rules
 from noseout.indexer import Indexer
 from noseout.reading import ReadingNote
 from noseout.store import IndexStore
@@ -167,3 +167,22 @@ def test_recording_that_changes_between_two_looks_at_it(tmp_path, tools, monkeyp
         Indexer(store, engine).sync([tmp_path / "chosen"])
         assert changed
         check(store, engine, file)
+
+
+def test_looking_for_videos_named_ts_follows_the_same_rules(tmp_path, monkeypatch):
+    """TypeScript인지 영상(MPEG-TS)인지 앞 600바이트로 가린다. 내용이 이 PC에 없는 파일(클라우드)은 열지 않고, 링크를 지나 다른 폴더의 파일을 읽지 않는다."""
+    import ctypes
+
+    root = tmp_path / "chosen"
+    (root / "code").mkdir(parents=True)
+    video = bytes([0x47] + [0] * 187) * 4
+    for name in ("here.ts", "cloud.ts"):
+        (root / "code" / name).write_bytes(video)
+    assert ctypes.windll.kernel32.SetFileAttributesW(str(root / "code" / "cloud.ts"), 0x1000)          # FILE_ATTRIBUTE_OFFLINE
+    looked, real = [], rules.is_mpeg_ts
+    monkeypatch.setattr(rules, "is_mpeg_ts", lambda path: looked.append(Path(path).name) or real(path))
+    found = crawler.crawl([root], code=True)
+    assert looked == ["here.ts"] and not found.files and found.skipped == {str(root / "code" / "cloud.ts"): "cloud-only file"}
+    assert not real(root / "code" / "cloud.ts") and real(root / "code" / "here.ts")
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(root / "link"), str(root / "code")], capture_output=True, check=True)
+    assert not real(root / "link" / "here.ts")

@@ -179,7 +179,7 @@ def _visit(path: Path, st: os.stat_result, root: Path, in_project: bool, result:
         return
     if verdict != "index":
         return
-    if code and rules.extension(path.name) in ("ts", "mts") and rules.is_mpeg_ts(path):
+    if code and rules.extension(path.name) in ("ts", "mts") and not rules.is_placeholder(st) and rules.is_mpeg_ts(path):
         return  # 영상(MPEG-TS)이지 TypeScript가 아니다
     if not code and in_project and detail != "screenshot":
         result.skipped[str(path)] = "inside a code project"
