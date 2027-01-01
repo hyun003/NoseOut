@@ -322,7 +322,7 @@ def test_an_index_made_before_reads_only_the_new_documents(tmp_path, monkeypatch
 
         read = []
         real = hangul.read
-        monkeypatch.setattr(hangul, "read", lambda path, stop: read.append(Path(path).name) or real(path, stop))
+        monkeypatch.setattr(hangul, "read", lambda file, stop: read.append(Path(extractors.name_of(file)).name) or real(file, stop))
         indexer = Indexer(store, FakeEmbedder())
         assert indexer.versions.changed_components == []
         report = indexer.sync([root], should_stop=lambda: len(read) >= 2)

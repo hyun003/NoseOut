@@ -63,7 +63,12 @@ CODE_SKIPPED_FOLDER_NAMES = {
 }
 # 일반 색인이 프로젝트 안에서 들어가지 않는 폴더(소문자): 위의 것과 실행 결과·임시 파일이 모이는 곳
 PROJECT_BUILT_FOLDER_NAMES = {name.lower() for name in CODE_SKIPPED_FOLDER_NAMES} | {
-    "bin", "_build", "debug", "release", "cmakefiles", "env", "cache", "tmp", "temp", "logs"}
+    "bin", "_build", "debug", "release", "cmakefiles", "env", "cache", "tmp", "temp", "logs", "vcpkg_installed", "__snapshots__"}
+# 이름을 정하기 나름인 폴더는 도구가 안에 두는 표지 파일로 가린다: 가상 환경, CMake의 빌드, 다시 만들 수 있는 캐시(cargo, pytest 등)
+BUILT_MARKERS = ("pyvenv.cfg", "CMakeCache.txt", "CACHEDIR.TAG")
+# 표지가 아직 없거나 지워졌어도 분명한 이름: CLion의 cmake-build-debug, build 뒤에 설정이나 CPU가 붙은 것(build-x64, build_app-Debug).
+# build-notes처럼 사람이 쓰는 이름은 걸리지 않는다
+_BUILT_NAME = re.compile(r"cmake-build-.+|build[-_](.+[-_])?(debug|release|relwithdebinfo|minsizerel|x64|x86|x86_64|amd64|arm64|win32|win64)")
 MAX_CODE_BYTES = 1 << 20        # 이보다 큰 소스는 프로그램이 만든 것으로 본다 (원본과 같음)
 MAX_NOTEBOOK_BYTES = 20 << 20   # 노트북 파일은 출력까지 들어 있어 따로 상한
 
@@ -184,13 +189,16 @@ def is_project_root(folder: Path) -> bool:
     return any(n in PROJECT_MARKERS for n in names) or any(extension(n) in PROJECT_BUNDLE_EXTENSIONS for n in names)
 
 
-_PROJECT_FILES = re.compile(r"(cmakelists|robots|requirements([-_.].*)?)\.txt|(licen[cs]e|copying|notice)([-.].*)?\.(txt|md|markdown)")
+_PROJECT_FILES = re.compile(r"(cmakelists|cmakecache|robots|requirements([-_.].*)?)\.txt|(licen[cs]e|copying|notice)([-.].*)?\.(txt|md|markdown)")
 
 
 def is_built_folder(folder: Path) -> bool:
-    """프로젝트 안에서 남의 것이나 프로그램이 만든 것이 모이는 폴더: 의존성, 빌드 결과, 이름이 다른 가상 환경, 캐시."""
+    """프로젝트 안에서 남의 것이나 프로그램이 만든 것이 모이는 폴더: 의존성, 빌드 결과, 가상 환경, 캐시."""
     name = folder.name.lower()
-    return name in PROJECT_BUILT_FOLDER_NAMES or name.endswith((".egg-info", ".dist-info")) or (folder / "pyvenv.cfg").is_file()
+    if name in PROJECT_BUILT_FOLDER_NAMES or name.endswith((".egg-info", ".dist-info")) or _BUILT_NAME.fullmatch(name):
+        return True
+    # 소스 폴더에서 바로 빌드하면 CMakeCache.txt가 CMakeLists.txt 옆에 생긴다: 그 폴더는 소스다
+    return any((folder / marker).is_file() for marker in BUILT_MARKERS) and not (folder / "CMakeLists.txt").is_file()
 
 
 def is_project_file(name: str) -> bool:

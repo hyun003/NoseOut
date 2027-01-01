@@ -5,6 +5,7 @@
 - 영상: 3초마다 프레임 하나(긴 영상은 최대 1,200장이 되게 간격을 늘림), 긴 변 1024px. 앞 프레임과 8×8 평균 해시가
   4비트 이내로 같으면 같은 장면으로 보고 버린다. 남은 프레임은 다음 프레임까지의 구간을 대표한다.
 ffmpeg는 vendor/ffmpeg/*/bin(프로젝트 안), $NOSEOUT_FFMPEG, PATH 순으로 찾는다. 사용자 파일은 읽기만 한다.
+아래 함수의 `source`는 경로이거나 `original.Original`이다. 색인과 받아쓰기는 Original을 주고, ffmpeg에는 이름이 아니라 연 파일이 넘어간다.
 """
 
 from __future__ import annotations
@@ -23,9 +24,10 @@ from typing import Callable, Iterator
 import numpy as np
 from PIL import Image
 
-from . import programs
+from . import programs, rules
 from .engine import _ServerJob
 from .extractors import ExtractError, Stopped
+from .original import Original
 
 ROOT = Path(__file__).resolve().parents[2]
 SAMPLE_RATE = 16_000
@@ -41,6 +43,7 @@ HASH_BITS_SAME = 4
 log = logging.getLogger("noseout")
 _job: _ServerJob | None = None      # 이 앱이 띄운 ffmpeg·ffprobe를 묶는 Windows 작업 개체
 _job_lock = threading.Lock()
+_recent_tools: set[str] = set()     # 연 파일을 받을 수 있다고 확인한 것
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # 시간 제한. 전체 시간으로 자르면 긴 정상 영상이 실패하므로 "새 결과가 나오지 않는 시간"으로 자른다: 길어도 나아가고 있으면 끝까지 읽는다.
 # - ffprobe는 파일 앞부분과 목차만 읽어 보통 1초 안에 끝난다. 2분은 잠든 디스크와 느린 네트워크 폴더까지 본 값이다.
@@ -52,6 +55,11 @@ STALL_SECONDS = 300.0
 SLOWEST_DECODING = 120.0
 SCAN_STALL_SECONDS = 20.0      # 캡처와 견줄 장면: 사용자가 기다리는 중이라 이보다 오래 새 장면이 없으면 그 영상은 그만둔다
 _TICK = 0.2      # 중지와 진행을 확인하는 간격
+# 내용의 머리가 깨져 알아볼 수 없을 때 ffmpeg는 확장자를 보고 형식을 정한다. 연 파일을 넘기면 이름을 모르므로 그때만 우리가 알려 준다.
+DEMUXERS = {"mp3": "mp3", "aac": "aac", "flac": "flac", "ogg": "ogg", "oga": "ogg", "opus": "ogg", "amr": "amr",
+            "mpg": "mpeg", "mpeg": "mpeg"}
+
+NEEDED = "audio and video need it"      # 도구가 없어 읽지 못한 까닭에 든다: 생기면 그 파일들을 다시 읽는다(Indexer._tools_came)
 
 
 @dataclass
@@ -76,8 +84,26 @@ def find(tool: str) -> str | None:
 def _tool(name: str) -> str:
     path = find(name)
     if not path:
-        raise ExtractError(f"{name} isn't installed (audio and video need it)")
+        raise ExtractError(f"{name} isn't installed ({NEEDED})")
     return path
+
+
+def _takes_open_files(tool: str) -> bool:
+    """연 파일을 표준 입력으로 받아 앞뒤로 옮겨 다니며 읽을 수 있는가 (fd 프로토콜, FFmpeg 6.0부터)."""
+    if tool not in _recent_tools:
+        try:
+            done = subprocess.run([tool, "-v", "error", "-protocols"], stdin=subprocess.DEVNULL, capture_output=True,
+                                  timeout=60, creationflags=_NO_WINDOW)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if b"fd" in done.stdout.split():
+            _recent_tools.add(tool)
+    return tool in _recent_tools
+
+
+def ready() -> bool:
+    """영상과 녹음을 색인할 도구가 있는가."""
+    return all(path and _takes_open_files(path) for path in map(find, ("ffmpeg", "ffprobe")))
 
 
 def _own_job() -> _ServerJob | None:
@@ -95,17 +121,25 @@ def _own_job() -> _ServerJob | None:
 
 class _Tool:
     """ffmpeg·ffprobe 하나. 지켜보는 스레드가 '중지'를 눌렀거나 `limit`초 동안 `progress()`가 그대로면 강제로 끝낸다(출력을 읽던 쪽은
-    파일 끝을 만나 풀려난다). with를 벗어나면 어떤 경우에도 프로세스가 남지 않는다."""
+    파일 끝을 만나 풀려난다). with를 벗어나면 어떤 경우에도 프로세스가 남지 않는다.
+    `source`가 Original이면 지금 열어 확인한 그 파일을 표준 입력으로 물려준다. 프로세스가 뜨면 이쪽은 바로 닫는다."""
 
     def __init__(self, args: list[str], limit: float, should_stop: Callable[[], bool],
-                 progress: Callable[[], object] = lambda: None, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL):
+                 progress: Callable[[], object] = lambda: None, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                 source: str | Original | None = None):
         self.name = Path(args[0]).stem
         self.limit, self.should_stop, self.progress = limit, should_stop, progress
         self.ended_by: str | None = None         # None | "stop" | "stall"
         self._done = threading.Event()
         job = _own_job()
-        self.process = subprocess.Popen(args, stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL,
-                                        creationflags=_NO_WINDOW)
+        if isinstance(source, Original):
+            if not _takes_open_files(args[0]):
+                raise ExtractError(f"{self.name} is older than version 6 ({NEEDED})")
+            with source.open() as file:
+                self.process = subprocess.Popen(args, stdout=stdout, stderr=stderr, stdin=file, creationflags=_NO_WINDOW)
+        else:
+            self.process = subprocess.Popen(args, stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL,
+                                            creationflags=_NO_WINDOW)
         try:
             if job is not None:
                 job.assign(self.process)
@@ -156,15 +190,28 @@ def _never() -> bool:
     return False
 
 
-def probe(path: str, should_stop: Callable[[], bool] = _never) -> tuple[float, bool, bool]:
+def _input(source: str | Original) -> list[str]:
+    """읽을 것을 가리키는 인자. Original이면 이름 대신 표준 입력으로 물려준 파일이다."""
+    if isinstance(source, str):
+        return ["-i", source]
+    return [*(["-f", source.demuxer] if source.demuxer else []), "-i", "fd:"]
+
+
+def probe(source: str | Original, should_stop: Callable[[], bool] = _never) -> tuple[float, bool, bool]:
     """(길이 초, 소리 있음, 영상 있음). 그림 한 장짜리 '영상'(앨범 표지)은 영상으로 치지 않는다."""
     with _Tool([_tool("ffprobe"), "-v", "error", "-show_entries",
                 "format=duration:stream=codec_type:stream_disposition=attached_pic",
-                "-of", "default=noprint_wrappers=1", path],
-               PROBE_SECONDS, should_stop, stderr=subprocess.PIPE) as tool:
+                "-of", "default=noprint_wrappers=1", *_input(source)],
+               PROBE_SECONDS, should_stop, stderr=subprocess.PIPE, source=source) as tool:
         # ffprobe는 경로를 UTF-8로 쓴다. 한국어 Windows의 기본 인코딩(cp949)으로 읽으면 한글 경로의 오류 문구를 잃는다.
         output, problem = (data.decode("utf-8", "replace") for data in tool.process.communicate())
         code = tool.finish()
+    if code != 0 and isinstance(source, Original):
+        name = os.path.basename(source.path)
+        if source.demuxer is None and rules.extension(name) in DEMUXERS:
+            source.demuxer = DEMUXERS[rules.extension(name)]
+            return probe(source, should_stop)
+        problem = problem.replace("fd::", f"{name}:")
     if code != 0:
         raise ExtractError(f"unreadable media: {problem.strip()[:200]}")
     duration, audio, video, attached = 0.0, False, False, False
@@ -183,7 +230,7 @@ def probe(path: str, should_stop: Callable[[], bool] = _never) -> tuple[float, b
     return (duration if np.isfinite(duration) and duration > 0 else 0.0), audio, video and not attached
 
 
-def sound(path: str, duration: float, start: float = 0.0,
+def sound(source: str | Original, duration: float, start: float = 0.0,
           should_stop: Callable[[], bool] = _never) -> Iterator[np.ndarray]:
     """`start`초부터 끝까지의 소리(16 kHz 모노 int16)를 SECTION초씩 준다. `duration`은 probe가 알려 준 길이(모르면 0).
 
@@ -191,18 +238,18 @@ def sound(path: str, duration: float, start: float = 0.0,
     지울 수 있고, 메모리에는 한 덩어리(약 19 MB)만 있다. 덩어리마다 그 자리로 옮겨 가 푼다. MP3·M4A·OGG·WMA 등 18가지로 재어 보니
     옮겨 간 자리는 처음부터 푼 것과 0.1초 안에서 같았다(2027-01-01)."""
     if duration <= 0:
-        yield from _stream(path, start, should_stop)      # 길이를 모르는 파일은 끝도 모른다: 한 번에 이어서 푼다
+        yield from _stream(source, start, should_stop)    # 길이를 모르는 파일은 끝도 모른다: 한 번에 이어서 푼다
         return
     full = int(SECTION * SAMPLE_RATE)
     at, empty = start, 0
-    head = _decode(path, 0.0, 10.0, should_stop) if start > 0 else None
+    head = _decode(source, 0.0, 10.0, should_stop) if start > 0 else None
     while True:
-        samples = _decode(path, at, SECTION, should_stop)
+        samples = _decode(source, at, SECTION, should_stop)
         if head is None:
             head = samples[:10 * SAMPLE_RATE]
         elif rms(head) > SILENCE_RMS and np.array_equal(samples[:len(head)], head):
             # 옮겨 가지 못해 처음부터 다시 나왔다(목차가 깨진 파일): 이어서 풀며 앞부분을 버린다
-            yield from _stream(path, at, should_stop)
+            yield from _stream(source, at, should_stop)
             return
         if len(samples) < full:
             empty = 0 if len(samples) else empty + 1
@@ -215,15 +262,15 @@ def sound(path: str, duration: float, start: float = 0.0,
         at += SECTION
 
 
-def _pcm(path: str, seek: list[str], length: list[str]) -> list[str]:
-    return [_tool("ffmpeg"), "-v", "error", "-nostdin", *seek, "-i", path, "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE),
+def _pcm(source: str | Original, seek: list[str], length: list[str]) -> list[str]:
+    return [_tool("ffmpeg"), "-v", "error", "-nostdin", *seek, *_input(source), "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE),
             *length, "-f", "s16le", "-"]
 
 
-def _decode(path: str, at: float, seconds: float, should_stop: Callable[[], bool]) -> np.ndarray:
+def _decode(source: str | Original, at: float, seconds: float, should_stop: Callable[[], bool]) -> np.ndarray:
     data = bytearray()
-    with _Tool(_pcm(path, ["-ss", f"{at:.3f}"] if at > 0 else [], ["-t", f"{seconds:.3f}"]), STALL_SECONDS, should_stop,
-               progress=lambda: len(data)) as tool:
+    with _Tool(_pcm(source, ["-ss", f"{at:.3f}"] if at > 0 else [], ["-t", f"{seconds:.3f}"]), STALL_SECONDS, should_stop,
+               progress=lambda: len(data), source=source) as tool:
         while chunk := tool.process.stdout.read(1 << 16):
             data += chunk
         code = tool.finish()
@@ -232,12 +279,12 @@ def _decode(path: str, at: float, seconds: float, should_stop: Callable[[], bool
     return np.frombuffer(bytes(data[: len(data) // 2 * 2]), "<i2")
 
 
-def _stream(path: str, start: float, should_stop: Callable[[], bool]) -> Iterator[np.ndarray]:
+def _stream(source: str | Original, start: float, should_stop: Callable[[], bool]) -> Iterator[np.ndarray]:
     size, skip = int(SECTION * SAMPLE_RATE) * 2, int(start * SAMPLE_RATE) * 2
     data, received, reading = bytearray(), 0, True
     # 받은 쪽이 앞 덩어리를 처리하는 동안은 ffmpeg가 기다리는 것이지 멈춘 것이 아니다
-    with _Tool(_pcm(path, [], []), STALL_SECONDS, should_stop,
-               progress=lambda: received if reading else time.monotonic()) as tool:
+    with _Tool(_pcm(source, [], []), STALL_SECONDS, should_stop,
+               progress=lambda: received if reading else time.monotonic(), source=source) as tool:
         while chunk := tool.process.stdout.read(1 << 16):
             received += len(chunk)
             data += chunk
@@ -257,7 +304,7 @@ def _stream(path: str, start: float, should_stop: Callable[[], bool]) -> Iterato
         yield np.frombuffer(bytes(data[: len(data) // 2 * 2]), "<i2")
 
 
-def audio_windows(path: str, folder: Path, duration: float, window: float = AUDIO_WINDOW, hop: float = AUDIO_HOP,
+def audio_windows(source: str | Original, folder: Path, duration: float, window: float = AUDIO_WINDOW, hop: float = AUDIO_HOP,
                   should_stop: Callable[[], bool] = _never) -> Iterator[Piece]:
     """소리가 있는 창을 WAV로 하나씩 준다. 다음 창을 달라고 하면 앞 창의 WAV는 지운다: 긴 녹음의 소리를 한꺼번에 디스크에 쓰지 않는다
     (한 시간이면 약 140 MB였다)."""
@@ -275,7 +322,7 @@ def audio_windows(path: str, folder: Path, duration: float, window: float = AUDI
         finally:
             out.unlink(missing_ok=True)
 
-    for section in sound(path, duration, should_stop=should_stop):
+    for section in sound(source, duration, should_stop=should_stop):
         buffer = np.concatenate([buffer, section])
         while len(buffer) >= window_n:
             yield from pieces(buffer[:window_n])
@@ -286,10 +333,10 @@ def audio_windows(path: str, folder: Path, duration: float, window: float = AUDI
         yield from pieces(buffer)
 
 
-def keyframes(path: str, folder: Path, interval: float = FRAME_INTERVAL,
+def keyframes(source: str | Original, folder: Path, interval: float = FRAME_INTERVAL,
               should_stop: Callable[[], bool] = _never) -> tuple[list[Piece], float, bool]:
     """(프레임 JPEG 조각들, 길이 초, 소리 있음)."""
-    duration, has_audio, has_video = probe(path, should_stop)
+    duration, has_audio, has_video = probe(source, should_stop)
     if duration <= 0 or not has_video:
         return [], duration, has_audio
     step = max(interval, duration / MAX_FRAMES)
@@ -306,9 +353,9 @@ def keyframes(path: str, folder: Path, interval: float = FRAME_INTERVAL,
         return written
 
     # 출력 쪽 -threads 1: 여러 스레드로 JPEG을 만들면 스레드 수만큼 모은 뒤에야 첫 장이 나와 진행이 보이지 않는다. 그림은 같다.
-    with _Tool([_tool("ffmpeg"), "-v", "error", "-nostdin", "-ss", str(first), "-i", path, "-an", "-vf", scale,
+    with _Tool([_tool("ffmpeg"), "-v", "error", "-nostdin", "-ss", str(first), *_input(source), "-an", "-vf", scale,
                 "-q:v", "3", "-threads", "1", "-f", "image2", str(folder / f"{prefix}%06d.jpg")],
-               max(STALL_SECONDS, step * SLOWEST_DECODING), should_stop, progress, stdout=subprocess.DEVNULL) as tool:
+               max(STALL_SECONDS, step * SLOWEST_DECODING), should_stop, progress, stdout=subprocess.DEVNULL, source=source) as tool:
         code = tool.finish()
     if code != 0:
         raise ExtractError(f"ffmpeg failed ({code}) on video frames")

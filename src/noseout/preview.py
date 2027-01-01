@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPl
 
 from . import look, rules, stats
 from .loading import Answer, FrameReader, Job, Loader
-from .results import clock, find_words, paint_strip, spans
+from .results import clock, find_words, held_enter, paint_strip, spans
 from .searcher import Moment, look_at, shown_at
 from .sentences import SentenceList, utf16
 
@@ -369,7 +369,8 @@ class MediaView(QWidget):
             self.reader.latest = self._number
         self.screen.show_image(QImage())
         if self.player is not None and not self.player.source().isEmpty():
-            self.player.stop()
+            # stop()을 따로 부르지 않는다: setSource가 먼저 멈춘다. PySide 6.12.0의 stop()은 GIL을 쥔 채 Qt의 연결 잠금을 기다리는데,
+            # 끝나는 소리 스레드는 그 잠금을 쥔 채 GIL을 기다려 화면이 영영 멈춘다(6.12.1에서 고침). setSource는 GIL을 놓는다.
             self.player.setSource(QUrl())
 
     # 재생기가 알려 주는 것
@@ -816,6 +817,8 @@ class Preview(QWidget):
     # 키보드
 
     def keyPressEvent(self, event):  # noqa: N802
+        if held_enter(event):
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and event.modifiers() in (
                 Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier):
             self.open_requested.emit()

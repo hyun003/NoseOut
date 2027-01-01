@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+from typing import BinaryIO
 
 from PIL import Image, ImageOps
 
@@ -44,19 +45,27 @@ def available() -> list[str]:
     return list(_load_engines())
 
 
-def text_of_image(path: str) -> str:
-    """그림 파일의 글자. 읽을 수 없으면 빈 문자열(OCR은 부가 기능이라 색인을 실패시키지 않는다)."""
-    engines = _load_engines()
-    if not engines:
-        return ""
+def readable(source: str | BinaryIO) -> bytes | None:
+    """그림(경로 또는 연 파일)을 인식기에 줄 모양으로. 글자를 읽는 동안 원본 파일을 열어 두지 않으려고 따로 뗐다. 읽을 수 없으면 None."""
+    if not _load_engines():
+        return None
     try:
-        with Image.open(path) as image:
+        with Image.open(source) as image:
             image = ImageOps.exif_transpose(image).convert("RGB")
             image.thumbnail((_max_side(), _max_side()))
             buffer = io.BytesIO()
             image.save(buffer, "PNG")
-        return asyncio.run(_read(buffer.getvalue(), engines))
-    except Exception:  # noqa: BLE001 (손상된 그림, OCR 내부 오류: 글자 없음으로)
+        return buffer.getvalue()
+    except Exception:  # noqa: BLE001 (손상된 그림: 글자 없음으로)
+        return None
+
+
+def text_of_image(source: str | BinaryIO | bytes | None) -> str:
+    """그림 파일이나 readable()이 준 것의 글자. 읽을 수 없으면 빈 문자열(OCR은 부가 기능이라 색인을 실패시키지 않는다)."""
+    picture = source if isinstance(source, bytes) or source is None else readable(source)
+    try:
+        return asyncio.run(_read(picture, _load_engines())) if picture else ""
+    except Exception:  # noqa: BLE001 (OCR 내부 오류: 글자 없음으로)
         return ""
 
 

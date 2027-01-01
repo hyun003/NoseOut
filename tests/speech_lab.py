@@ -89,16 +89,16 @@ def said(*lines):
 @pytest.fixture
 def lab(tmp_path, monkeypatch):
     """녹음 파일은 길이(초)만 적힌 글이다. media가 그만큼의 소리를 만든다."""
-    def probe(path, should_stop=None):
-        text = Path(path).read_text()
+    def probe(source, should_stop=None):
+        text = Path(source.path).read_text()
         if text == "broken":
             raise ExtractError("unreadable media")
         return float(text.split()[0]), "silent" not in text, False
 
-    def sound(path, duration, start=0.0, should_stop=None):
-        opened.append((Path(path).name, start))
+    def sound(source, duration, start=0.0, should_stop=None):
+        opened.append((Path(source.path).name, start))
         second = np.arange(int(start * RATE), int(duration * RATE)) // RATE
-        yield (1000 + second).astype(np.int16) if "quiet" not in Path(path).read_text() else np.zeros(len(second), np.int16)
+        yield (1000 + second).astype(np.int16) if "quiet" not in Path(source.path).read_text() else np.zeros(len(second), np.int16)
 
     opened: list = []
     monkeypatch.setattr(media, "probe", probe)

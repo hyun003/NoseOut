@@ -7,8 +7,8 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
-from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtGui import QColor, QImage, QInputMethodEvent  # noqa: E402
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
+from PySide6.QtGui import QColor, QImage, QInputMethodEvent, QKeyEvent, QShortcut  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from noseout import app as app_module  # noqa: E402
@@ -101,6 +101,17 @@ def test_a_syllable_typed_in_the_middle(window):
     assert window.box.text() == "서울역 시청" and len(window.sent) == 3
 
 
+@pytest.mark.parametrize("text, at, shown", [("😀AB", 3, "😀A역B"), ("😀AB", 2, "😀역AB"), ("👨‍👩‍👧 사진", 8, "👨‍👩‍👧역 사진"), ("A12B", 3, "A12역B")])
+def test_a_syllable_typed_in_the_middle_after_an_emoji(window, text, at, shown):
+    """Qt의 커서 자리는 UTF-16이라 그림 문자를 두 자리로 센다."""
+    window.box.setText(text)
+    window.box.setCursorPosition(at)
+    compose(window, "", "역")
+    assert window.box.visible_text() == window.box.query() == shown
+    compose(window, "역", "")
+    assert window.box.text() == shown
+
+
 def test_erasing_while_composing(window):
     """조합 중에 지우면 입력기가 글자를 한 획씩 되돌린다."""
     for commit, preedit in [*CAT, ("", "ㅇ"), ("", "")]:
@@ -184,3 +195,108 @@ def test_composing_replaces_a_pasted_capture(window):
     compose(window, "", "")
     settle(window)
     assert window.capture is not None and window.box.visible_text() == "" and len(captures) == 2 and window.sent == ["고"]
+
+
+WAYS = {
+    "enter": lambda w: press(w.box, Qt.Key.Key_Return),
+    "enter in the list": lambda w: press(w.list, Qt.Key.Key_Return),
+    "double click": lambda w: w.list.itemActivated.emit(w.list.currentItem()),
+    "tile": lambda w: w.grid.itemActivated.emit(w.grid.currentItem()),
+    "button": lambda w: w.open_button.click(),
+    "preview": lambda w: w.preview.open_requested.emit(),
+    "show in folder": lambda w: w.reveal_button.click(),
+    "ctrl+enter": lambda w: next(s for s in w.findChildren(QShortcut) if s.key().toString() == "Ctrl+Return").activated.emit(),
+    "analyze": lambda w: w._analyze_clicked(),
+}
+
+
+@pytest.fixture
+def used(window, monkeypatch):
+    """무엇으로든 쓰인 파일의 이름. 시간에 기대지 않게 기다리는 시계는 저절로 울리지 않는다."""
+    used = []
+    note = lambda path, *_: used.append(path.rsplit("\\", 1)[1])  # noqa: E731
+    monkeypatch.setattr(app_module.opener, "open_result", note)
+    monkeypatch.setattr(app_module.opener, "reveal", note)
+    window.analyzable = lambda hit: True
+    window.analyze.connect(note)
+    window.debounce.setInterval(10**6)
+    window._hold.setInterval(10**6)
+    window.box.setText("새벽")
+    window._send()
+    window.show_results(window.request, "새벽", files("옛것.txt", "옛것2.txt"))
+    window.sent.clear()
+    return used
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_only_files_found_for_the_words_on_screen_are_used(window, used, way):
+    """입력한 직후와 새 결과를 기다리는 동안: 이전 목록의 파일도, 왔지만 아직 보이지 않은 파일도 열리지 않는다."""
+    use = WAYS[way]
+    use(window)
+    assert used == ["옛것.txt"]                      # 지금 글로 찾은 것이면 연다
+    used.clear()
+    window.box.setText("늘푸른")
+    assert window.debounce.isActive() and shown(window) == ["옛것.txt", "옛것2.txt"]
+    use(window)                                      # 아직 보내지 않은 검색: 바로 보낸다
+    assert (window.sent, window.debounce.isActive(), used) == (["늘푸른"], False, [])
+    use(window)
+    window.show_name_results(window.request, "늘푸른", files("이름.txt"))
+    assert window._hold.isActive() and shown(window) == ["옛것.txt", "옛것2.txt"]       # 깜빡이지 않게 둔 이전 목록
+    use(window)
+    assert window.sent == ["늘푸른"] and not used
+    window.show_results(window.request, "늘푸른", files("새것.txt"))
+    assert not used                                  # 결과가 왔다고 저절로 열리지 않는다
+    use(window)
+    assert used == ["이름.txt"] and window.sent == ["늘푸른"]
+
+
+def test_late_results_for_the_previous_words_are_not_opened(window, used):
+    """보낸 검색의 결과가 그다음 글자를 친 뒤에 왔다."""
+    window.box.setText("늘")
+    window._send()
+    window.box.setText("늘푸")
+    window.show_results(window.request, "늘", files("늘.txt"))
+    press(window.box, Qt.Key.Key_Return)
+    assert not used and window.sent == ["늘", "늘푸"]
+
+
+def test_going_back_to_the_words_on_screen_opens_at_once(window, used):
+    window.box.setText("새벽빛")
+    window._send()
+    window.box.setText("새벽")
+    press(window.box, Qt.Key.Key_Return)
+    assert used == ["옛것.txt"] and window.sent == ["새벽빛"]
+
+
+def test_arrows_still_move_while_waiting(window, used):
+    window.box.setText("새벽빛")
+    window._send()
+    press(window.box, Qt.Key.Key_Down)
+    press(window.box, Qt.Key.Key_Down)
+    assert window.current_hit().path.endswith("옛것2.txt")
+    press(window.box, Qt.Key.Key_Return)
+    assert not used
+    window.show_results(window.request, "새벽빛", files("새것.txt", "옛것2.txt"))      # 고른 파일이 새 결과에도 있다
+    press(window.box, Qt.Key.Key_Return)
+    assert used == ["옛것2.txt"]
+
+
+def test_more_names_are_not_expanded_from_the_previous_list(window, used):
+    window.show_name_results(window.request, "새벽", files(*(f"{i}.txt" for i in range(20))))
+    window.list.setCurrentItem(next(item for item in window.nav if item.data(app_module.INDEX) == app_module.MORE))
+    window.box.setText("늘푸른")
+    press(window.box, Qt.Key.Key_Return)
+    assert window.sent == ["늘푸른"] and not window.names_expanded
+
+
+def test_holding_enter_does_not_open_what_just_arrived(window, used):
+    def held(widget):
+        QApplication.sendEvent(widget, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier, "\r", True))
+
+    window.box.setText("늘푸른")
+    press(window.box, Qt.Key.Key_Return)
+    window.show_results(window.request, "늘푸른", files("새것.txt"))
+    for widget in (window.box, window.list, window.grid, window.preview):
+        held(widget)
+    assert not used
+    assert not any(s.autoRepeat() for s in window.findChildren(QShortcut) if "Return" in s.key().toString() or "Enter" in s.key().toString())

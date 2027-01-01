@@ -22,7 +22,7 @@ from bisect import bisect_right
 from typing import BinaryIO, Callable
 from xml.parsers import expat
 
-from .extractors import MAX_DOCX_XML_BYTES, MAX_TABLE_CHARS, ExtractError, LeftOut, Stopped
+from .extractors import MAX_DOCX_XML_BYTES, MAX_TABLE_CHARS, ExtractError, LeftOut, Stopped, opened
 
 NOTICE = "본 제품은 한글과컴퓨터의 ᄒᆞᆫ글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다."
 
@@ -47,10 +47,10 @@ DEEP = "표나 글상자가 너무 여러 겹이라 가장 안쪽은 읽지 않�
 DAMAGED = "문서가 손상돼 읽을 수 있는 부분만 읽었습니다."
 
 
-def read(path: str, cancelled: Callable[[], bool] = lambda: False) -> tuple[str, str | None]:
+def read(source: str | BinaryIO, cancelled: Callable[[], bool] = lambda: False) -> tuple[str, str | None]:
     """(글, 다 읽지 못했으면 그 까닭). 읽을 수 없는 종류면 LeftOut. 확장자가 아니라 머리로 형식을 가린다: 확장자만 .hwp인 HWPX가 있다."""
     try:
-        with open(path, "rb") as file:
+        with opened(source) as file:
             head = file.read(32)
             if head.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
                 return _hwp(file, cancelled)

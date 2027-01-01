@@ -593,9 +593,11 @@ class WatchService(QObject):
 
     def _relevant(self, action: str, path: str) -> str | None:
         """색인과 관계없는 이벤트는 버린다: 로그·임시 파일, 폴더 자체의 '수정'(안의 파일이 바뀔 때마다 생기고, 파일은
-        자기 이벤트가 따로 온다), 색인에 없던 파일의 삭제. 프로젝트 표지가 바뀌면 그 폴더 전체를 다시 본다."""
+        자기 이벤트가 따로 온다), 색인에 없던 파일의 삭제. 프로젝트 표지나 Git의 무시 규칙이 바뀌면 그 폴더 전체를 다시 본다."""
         name = os.path.basename(path)
-        if name in rules.PROJECT_MARKERS or rules.extension(name) in rules.PROJECT_BUNDLE_EXTENSIONS:
+        if name == "exclude" and path.endswith(r"\.git\info\exclude"):
+            return path.removesuffix(r"\.git\info\exclude")
+        if name == ".gitignore" or name in rules.PROJECT_MARKERS or rules.extension(name) in rules.PROJECT_BUNDLE_EXTENSIONS:
             return os.path.dirname(path)
         try:
             st = os.lstat(path)

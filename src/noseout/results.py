@@ -253,6 +253,11 @@ class _TileDelegate(_Delegate):
         painter.restore()
 
 
+def held_enter(event) -> bool:
+    """Enter를 누르고 있어 되풀이되는 입력. 누르는 사이 새 결과가 오면 보지도 않은 파일이 열리므로 버린다."""
+    return event.isAutoRepeat() and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+
+
 class ResultList(QListWidget):
     """touched: 사용자가 이 결과에서 줄을 고른 적이 있다. 검색 결과가 저절로 뜬 것만으로는 고른 것이 아니다."""
 
@@ -295,6 +300,8 @@ class ResultList(QListWidget):
 
     def keyPressEvent(self, event):  # noqa: N802
         key = event.key()
+        if held_enter(event):
+            return
         if self.viewMode() == QListWidget.ViewMode.ListMode and key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
             self.stepped.emit(1 if key == Qt.Key.Key_Down else -1)
             return

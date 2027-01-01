@@ -1,16 +1,19 @@
 """파일에서 색인할 내용을 꺼낸다: 문서 텍스트 청크, PDF 페이지(텍스트 또는 렌더링한 그림), 이미지 정보.
-원본 Extractors.swift, PDF+Portable.swift, Images+Portable.swift의 동작을 따른다. 파일은 읽기만 한다."""
+원본 Extractors.swift, PDF+Portable.swift, Images+Portable.swift의 동작을 따른다. 파일은 읽기만 한다.
+아래 함수의 `source`는 경로이거나 이미 연 파일이다. 색인은 열어서 확인한 파일을 준다(original.py)."""
 
 from __future__ import annotations
 
+import os
 import re
 import threading
 import zipfile
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import BinaryIO, Callable, Iterable, Iterator
 
 from PIL import Image, ImageOps
 
@@ -58,6 +61,21 @@ class LeftOut(ExtractError):
     """읽을 수는 있지만 색인하지 않기로 한 파일(코드 색인: 바이너리, 생성·압축된 코드, 개인 키). failed가 아니라 skipped."""
 
 
+@contextmanager
+def opened(source: str | BinaryIO) -> Iterator[BinaryIO]:
+    """경로면 열고, 이미 연 파일이면 그 파일을 처음부터."""
+    if isinstance(source, (str, os.PathLike)):
+        with open(source, "rb") as file:
+            yield file
+    else:
+        source.seek(0)
+        yield source
+
+
+def name_of(source: str | BinaryIO) -> str:
+    return str(getattr(source, "name", source))
+
+
 # 문서
 
 
@@ -88,13 +106,13 @@ def chunks(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP, limi
     return out
 
 
-def read_text(path: str) -> str:
+def read_text(source: str | BinaryIO) -> str:
     """txt/md/html/docx의 본문."""
-    ext = rules.extension(path)
-    if ext == "docx":
-        return _docx_text(path)
-    with open(path, "rb") as f:
-        raw = f.read(MAX_TEXT_BYTES)
+    ext = rules.extension(name_of(source))
+    with opened(source) as file:
+        if ext == "docx":
+            return _docx_text(file)
+        raw = file.read(MAX_TEXT_BYTES)
     text = _decode(raw, cut=len(raw) == MAX_TEXT_BYTES)
     if ext in ("html", "htm"):
         text = _html_text(text)
@@ -124,28 +142,54 @@ class _HTMLText(HTMLParser):
     IN_HEAD = {"title", "noscript", "template", *SKIP}                   # head 안에서 내용을 갖는 것. 그 내용은 보이지 않는다
     HEAD = {"html", "head", "base", "link", "meta", *IN_HEAD}
     BREAK = {"p", "div", "li", "br", "tr", "h1", "h2", "h3", "h4", "h5", "h6"}
+    DRAWING = {"svg", "math"}                                            # 이 안에서만 `<style/>`가 정말 닫힌 태그다
 
-    def __init__(self):
+    def __init__(self, source: str):
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self.head = False
         self.hidden: str | None = None         # 내용을 버리는 태그 안
+        self.nested = 0                        # 버리는 template 안에 겹친 template
+        self.drawing = 0
+        last = {m[1].lower(): m.start() for m in _CLOSE.finditer(source)}
+        # 태그마다 마지막으로 닫는 자리 (getpos와 같은 줄 번호와 칸)
+        self.closes = {tag: (source.count("\n", 0, at) + 1, at - source.rfind("\n", 0, at) - 1) for tag, at in last.items()}
+        self.feed(source)
+        self.close()
+
+    def handle_startendtag(self, tag, attrs):
+        """`<script/>`는 브라우저에서 닫힌 태그가 아니라 여는 태그다: 닫는 태그까지가 코드다. 뒤에 닫는 태그가 없으면 닫힌 것으로 본다
+        (브라우저와 달리 나머지 본문을 모두 버리지 않는다)."""
+        if tag in self.IN_HEAD and not self.drawing and self.getpos() < self.closes.get(tag, (0, 0)):
+            self.handle_starttag(tag, attrs)
+            if tag in self.SKIP:
+                self.set_cdata_mode(tag)
+        else:
+            super().handle_startendtag(tag, attrs)
 
     def handle_starttag(self, tag, attrs):
         if self.head and (tag == "body" or tag not in self.HEAD and not self.hidden):
-            self.head, self.hidden = False, None
+            self._end_head()
+        self.drawing += tag in self.DRAWING
         if tag == "head":
             self.head = True
+        elif self.hidden == tag == "template":
+            self.nested += 1
         elif tag in (self.IN_HEAD if self.head else self.SKIP):
             self.hidden = self.hidden or tag
         elif tag in self.BREAK:
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
+        if tag in self.DRAWING:
+            self.drawing = max(0, self.drawing - 1)
         if tag == self.hidden:
-            self.hidden = None
+            if self.nested:
+                self.nested -= 1
+            else:
+                self.hidden = None
         elif tag == "head":
-            self.head, self.hidden = False, None
+            self._end_head()
         elif tag in self.BREAK:
             self.parts.append("\n")
 
@@ -157,32 +201,20 @@ class _HTMLText(HTMLParser):
         if not self.head:
             self.parts.append(data)
 
+    def _end_head(self) -> None:
+        self.head, self.hidden, self.nested = False, None, 0
 
-_RAW_TAG = re.compile(r"<(/?)(script|style)\b[^<>]*>", re.IGNORECASE)
 
-
-def _open_raw_tags(source: str) -> str:
-    """`<script/>`는 브라우저에서 닫힌 태그가 아니다: 닫는 태그가 바로 이어지면 사이의 코드가 글로 나오지 않게 여는 태그로 바꾼다.
-    닫는 태그가 없으면 그대로 둔다(뒤의 본문을 모두 버리지 않는다)."""
-    tags = list(_RAW_TAG.finditer(source))
-    out, at = [], 0
-    for tag, after in zip(tags, tags[1:]):
-        if not tag[1] and tag[0].endswith("/>") and after[1] and after[2].lower() == tag[2].lower():
-            out += [source[at:tag.end() - 2], ">"]
-            at = tag.end()
-    return "".join(out) + source[at:] if out else source
+_CLOSE = re.compile(r"</(script|style|title|noscript|template)\b", re.IGNORECASE)
 
 
 def _html_text(source: str) -> str:
-    parser = _HTMLText()
-    parser.feed(_open_raw_tags(source))
-    parser.close()
-    return " ".join(parser.parts)
+    return " ".join(_HTMLText(source).parts)
 
 
-def _check_docx_size(path: str) -> None:
+def _check_docx_size(file: BinaryIO) -> None:
     """머리에 적힌 크기를 믿어도 된다: zipfile은 거기 적힌 만큼만 풀고, 실제가 더 길면 CRC 오류를 낸다."""
-    with zipfile.ZipFile(path) as archive:
+    with zipfile.ZipFile(file) as archive:
         parts = archive.infolist()
     total = sum(part.file_size for part in parts)
     # 그림·글꼴·첨부 폴더가 아니면 XML로 해석된다고 본다
@@ -193,12 +225,12 @@ def _check_docx_size(path: str) -> None:
             raise ExtractError(f"{what} is too big when unpacked ({size >> 20} MB, limit {limit >> 20} MB)")
 
 
-def _docx_text(path: str) -> str:
+def _docx_text(file: BinaryIO) -> str:
     import docx  # python-docx
 
     try:
-        _check_docx_size(path)
-        document = docx.Document(path)
+        _check_docx_size(file)
+        document = docx.Document(file)
     except ExtractError:
         raise
     except Exception as error:  # 암호가 걸렸거나 깨진 파일
@@ -256,28 +288,37 @@ class Page:
     image_path: str | None   # 글자가 적어 렌더링했을 때
 
 
-def pdf_pages(path: str, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
+def pdf_pages(source: str | BinaryIO, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
               cancelled: Callable[[], bool] = lambda: False) -> tuple[list[Page], int, str | None]:
     """페이지 `start`..`stop`(0부터, stop 미포함)의 (페이지들, 전체 페이지 수, 문서 제목). 긴 PDF는 나눠 읽는다.
     `cancelled`가 참이면 다음 쪽 앞에서 Stopped."""
+    with _open_pdf(source) as pdf:
+        with PDFIUM:
+            total = len(pdf)
+            title = (pdf.get_metadata_dict().get("Title") or "").strip() or None
+        return list(_each_page(pdf, range(start, min(total, stop, MAX_PAGES)), cancelled,
+                               lambda page, index: _read_page(page, index, render_to))), total, title
+
+
+def pdf_repeated_lines(source: str | BinaryIO, cancelled: Callable[[], bool] = lambda: False) -> set[str]:
+    """PDF 전체에서 되풀이되는 줄(repeated_lines). 글자만 읽고 그리지 않는다."""
+    with _open_pdf(source) as pdf:
+        with PDFIUM:
+            total = len(pdf)
+        return repeated_lines(_each_page(pdf, range(min(total, MAX_PAGES)), cancelled, lambda page, _: _page_text(page)))
+
+
+@contextmanager
+def _open_pdf(source: str | BinaryIO) -> Iterator:
     import pypdfium2 as pdfium
 
     try:
         with PDFIUM:
-            pdf = pdfium.PdfDocument(path)
+            pdf = pdfium.PdfDocument(source)
     except pdfium.PdfiumError as error:
         raise ExtractError(f"unreadable pdf: {error}") from None
     try:
-        with PDFIUM:
-            total = len(pdf)
-            title = (pdf.get_metadata_dict().get("Title") or "").strip() or None
-        pages = []
-        for index in range(start, min(total, stop, MAX_PAGES)):
-            if cancelled():
-                raise Stopped
-            with PDFIUM:
-                pages.append(_read_page(pdf, index, render_to))
-        return pages, total, title
+        yield pdf
     except pdfium.PdfiumError as error:
         # 문서는 열렸지만 페이지가 깨진 경우: 이 파일만 실패로 두고 나머지 파일은 계속 (sync 전체를 멈추지 않게)
         raise ExtractError(f"unreadable pdf page: {error}") from None
@@ -286,38 +327,61 @@ def pdf_pages(path: str, render_to: Path, start: int = 0, stop: int = MAX_PAGES,
             pdf.close()
 
 
-def own_words(pages: list[Page]) -> dict[int, str]:
-    """그림으로 읽는 쪽(MIN_PAGE_TEXT보다 글자가 적은 쪽) 가운데 뜻으로도 찾을 글이 있는 것: 쪽 번호 → 글. 여러 쪽에 되풀이되는
-    머리글·바닥글(숫자는 달라도 같은 줄로 본다)을 빼고도 단어가 SHORT_PAGE_WORDS개는 있어야 한다: 쪽 번호나 머리글만인 쪽의
-    벡터는 아무 질문에나 걸린다."""
-    lines = {page.number: [" ".join(line.split()) for line in page.text.splitlines()] for page in pages}
-    seen = Counter(key for found in lines.values() for key in {_DIGITS.sub("0", line) for line in found})
+def _each_page(pdf, numbers: range, cancelled: Callable[[], bool], read: Callable) -> Iterator:
+    for index in numbers:
+        if cancelled():
+            raise Stopped
+        with PDFIUM:
+            page = pdf[index]
+            try:
+                found = read(page, index)
+            finally:
+                page.close()
+        yield found
+
+
+def _lines(text: str) -> list[str]:
+    return [" ".join(line.split()) for line in text.splitlines()]
+
+
+def repeated_lines(texts: Iterable[str]) -> set[str]:
+    """PDF의 쪽마다의 글에서 머리글·바닥글로 볼 줄: REPEATED_LINE쪽 이상에 나온다. 숫자는 달라도 같은 줄로 보고 0으로 적는다.
+    문서 전체를 보아야 한다: 나눠 읽는 묶음만 보면 마지막 몇 쪽의 머리글은 되풀이되지 않는 것처럼 보인다."""
+    seen = Counter(key for text in texts for key in {_DIGITS.sub("0", line) for line in _lines(text)})
+    return {line for line, count in seen.items() if count >= REPEATED_LINE}
+
+
+def own_words(pages: list[Page], repeated: set[str]) -> dict[int, str]:
+    """그림으로 읽는 쪽(MIN_PAGE_TEXT보다 글자가 적은 쪽) 가운데 뜻으로도 찾을 글이 있는 것: 쪽 번호 → 글. 머리글·바닥글(`repeated`)을
+    빼고도 단어가 SHORT_PAGE_WORDS개는 있어야 한다: 쪽 번호나 머리글만인 쪽의 벡터는 아무 질문에나 걸린다."""
     out = {}
     for page in pages:
         if page.image_path is not None:
-            text = "\n".join(line for line in lines[page.number] if line and seen[_DIGITS.sub("0", line)] < REPEATED_LINE)
+            text = "\n".join(line for line in _lines(page.text) if line and _DIGITS.sub("0", line) not in repeated)
             if sum(any(ch.isalpha() for ch in word) for word in search_text.words(text)) >= SHORT_PAGE_WORDS:
                 out[page.number] = text
     return out
 
 
-def _read_page(pdf, index: int, render_to: Path) -> Page:
-    page = pdf[index]
+def _page_text(page) -> str:
+    textpage = page.get_textpage()
     try:
-        textpage = page.get_textpage()
-        text = textpage.get_text_bounded().replace("\r\n", "\n").strip()
-        textpage.close()
-        image_path = None
-        if len(text) < MIN_PAGE_TEXT:
-            width, height = page.get_size()
-            bitmap = page.render(scale=RENDER_PIXELS / max(width, height))
-            render_to.mkdir(parents=True, exist_ok=True)
-            image_path = str(render_to / f"page-{index + 1}.png")
-            bitmap.to_pil().convert("RGB").save(image_path)
-            bitmap.close()
-        return Page(index + 1, text, image_path)
+        return textpage.get_text_bounded().replace("\r\n", "\n").strip()
     finally:
-        page.close()
+        textpage.close()
+
+
+def _read_page(page, index: int, render_to: Path) -> Page:
+    text = _page_text(page)
+    image_path = None
+    if len(text) < MIN_PAGE_TEXT:
+        width, height = page.get_size()
+        bitmap = page.render(scale=RENDER_PIXELS / max(width, height))
+        render_to.mkdir(parents=True, exist_ok=True)
+        image_path = str(render_to / f"page-{index + 1}.png")
+        bitmap.to_pil().convert("RGB").save(image_path)
+        bitmap.close()
+    return Page(index + 1, text, image_path)
 
 
 # 이미지
@@ -330,10 +394,10 @@ class ImageInfo:
     taken: str | None
 
 
-def image_info(path: str) -> ImageInfo:
+def image_info(source: str | BinaryIO) -> ImageInfo:
     """보이는 방향(EXIF 회전 적용) 크기와 촬영 시각. 너무 작은 그림(아이콘)은 ExtractError."""
     try:
-        with Image.open(path) as image:
+        with opened(source) as file, Image.open(file) as image:
             exif = image.getexif()
             taken = exif.get_ifd(0x8769).get(0x9003) or exif.get(0x0132)
             oriented = ImageOps.exif_transpose(image)

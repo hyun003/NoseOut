@@ -34,7 +34,7 @@ from . import code as code_files
 from . import hangul, hotkey, look, opener, paths, prefs, rules, runtime_setup, scope, speech, stats
 from .loading import TOO_LONG, Job, Loader
 from .preview import Preview, duration_of, start_thread
-from .results import HEAD, INDEX, MORE, ROW, ResultList, Row, badge, find_words, marked
+from .results import HEAD, INDEX, MORE, ROW, ResultList, Row, badge, find_words, held_enter, marked
 from .searcher import look_at, shown_at, terms
 from .services import (CaptureService, IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
                        check_folder, check_name_folder)
@@ -643,9 +643,10 @@ class QueryBox(QLineEdit):
             self.composed.emit()
 
     def visible_text(self) -> str:
-        """화면에 보이는 그대로: 조합 중인 글자까지."""
-        at = self.cursorPosition()
-        return self.text()[:at] + self._composing + self.text()[at:]
+        """화면에 보이는 그대로: 조합 중인 글자까지. Qt의 커서 자리는 UTF-16 기준이라 그림 문자 뒤에서는 파이썬의 자리와 다르다."""
+        text, composing = (t.encode("utf-16-le", "surrogatepass") for t in (self.text(), self._composing))
+        at = 2 * self.cursorPosition()
+        return (text[:at] + composing + text[at:]).decode("utf-16-le", "surrogatepass")
 
     def query(self) -> str:
         """찾을 말. 한글이 아닌 입력기의 조합(병음, 가나)은 전처럼 확정된 뒤에 찾는다."""
@@ -658,7 +659,8 @@ class QueryBox(QLineEdit):
             return
         if event.key() == Qt.Key.Key_Backspace and not self.visible_text():
             self.erased.emit()
-        super().keyPressEvent(event)
+        if not held_enter(event):
+            super().keyPressEvent(event)
 
     def paste_picture(self) -> bool:
         source = picture_in(QGuiApplication.clipboard().mimeData())
@@ -794,6 +796,7 @@ class SearchWindow(QWidget):
         self.text = ""
         self._asked: str | None = ""     # 마지막으로 찾은 말 (None: 그대로여도 다시 찾는다)
         self._typing = ""                # 입력이 멎기를 기다리는 말
+        self._listed: tuple = (None, "")      # 화면의 목록이 어느 (캡처, 말)로 찾은 것인가 (_render만 바꾼다)
         self.capture: QImage | str | None = None     # 찾는 캡처. 이것이 있는 동안 검색 칸은 비어 있다
         self.capture_note = ""           # 캡처를 찾는 동안 하는 일, 끝난 뒤에는 찾지 못한 종류의 안내
         self.words: list[str] = []       # 노란색으로 표시할 단어
@@ -957,7 +960,7 @@ class SearchWindow(QWidget):
                              ("Escape", self.escape), ("Ctrl+V", self.box.paste_picture), ("Ctrl+P", self.preview.media.toggle),
                              ("Alt+Right", lambda: self.preview.media.step(1)),
                              ("Alt+Left", lambda: self.preview.media.step(-1))):
-            QShortcut(QKeySequence(keys), self, action)
+            QShortcut(QKeySequence(keys), self, action).setAutoRepeat(action != self.reveal_selected)
         self.box.installEventFilter(self)
         self._thumb_timer = QTimer(self)
         self._thumb_timer.setSingleShot(True)
@@ -1169,6 +1172,7 @@ class SearchWindow(QWidget):
         keep = self.picked or (os.path.normcase(selected.path) if selected is not None and self.touched else None)
         names_shown, content, both, hidden = merge(self.name_hits, self.content_hits, self.names_expanded)
         self.hits = names_shown + content
+        self._listed = (self.capture, text)
         self.words = search_words(text)
         scrolled = [view.verticalScrollBar().value() for view in (self.list, self.grid)]
         self._drop_thumb_jobs()
@@ -1524,7 +1528,7 @@ class SearchWindow(QWidget):
 
     def _analyze_clicked(self) -> None:
         hit = self.current_hit()
-        if hit is not None and self.analyzable(hit):
+        if hit is not None and self.analyzable(hit) and self._list_is_current():
             self.analyze.emit(hit.path)
 
     def _set_buttons(self, hit) -> None:
@@ -1551,7 +1555,19 @@ class SearchWindow(QWidget):
 
     # 결과 열기
 
+    def _list_is_current(self) -> bool:
+        """화면의 목록이 지금 검색 칸의 말(이나 캡처)로 찾은 것인가. 파일에 무언가 하는 길은 모두 여기를 지난다. 입력한 직후나 새 결과를
+        기다리는 동안에는 아니다: 그때는 아무것도 열지 않고, 아직 보내지 않은 검색이면 기다리지 않고 바로 보낸다."""
+        capture, text = self._listed
+        if capture is self.capture and (capture is not None or text == self.box.query()):
+            return True
+        if self.capture is None and self.box.query() != self._asked:
+            self._send()
+        return False
+
     def open_selected(self) -> None:
+        if not self._list_is_current():
+            return
         if self.views.currentWidget() is self.list and self.list.currentItem() is not None \
                 and self._row(self.list.currentItem()) == MORE:
             self.names_expanded = True       # '이름 일치 더 보기' 줄
@@ -1593,7 +1609,7 @@ class SearchWindow(QWidget):
 
     def reveal_selected(self) -> None:
         hit = self.current_hit()
-        if hit is None:
+        if hit is None or not self._list_is_current():
             return
         try:
             opener.reveal(hit.path)
