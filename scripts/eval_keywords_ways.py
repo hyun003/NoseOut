@@ -136,9 +136,9 @@ class One:
 
     def counted(self, way: str, value: float) -> list[set[int]]:
         """키워드마다 나온 것으로 세는 파일."""
-        low = self.at(2.0)
         if way == "z":
             return [set(found.scored) for found in self.at(value)]
+        low = self.at(2.0)
         firm = [set(found.scored) for found in self.at(99.0)]         # 글자나 말이 맞은 것은 언제나 센다
         if way == "자":
             return [sure | {f for f, s in found.scored.items() if s >= value * max(found.scored.values())} for sure, found in zip(firm, low)]
