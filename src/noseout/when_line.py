@@ -153,7 +153,32 @@ class WhenLine(QWidget):
             self._show_split(find)
         if self.heard is not None:
             self._show_heard()
+        self._fit()
         self.setVisible(self.heard is not None or find is not None)
+
+    def _fit(self) -> None:
+        """자리가 모자라면 나눠 찾았다는 글부터 줄인다: 날짜와 종류를 무엇으로 알아들었는지가 먼저이고, 나눠 찾은 것은 옆의 단추로도 안다."""
+        find = self.find
+        if find is None:
+            return
+        words = (("따로 찾기", "따로") if find.sentence else ("한 문장으로 찾기", "한 문장"))
+        self.join.say(words[0])
+        self.join.setToolTip("")
+        self.split.show()
+        if self.heard is None:
+            return
+        gap = self.layout().spacing()
+        need = sum(widget.sizeHint().width() + gap for widget in (self.label, self.button, self.join))
+        if need + self.split.sizeHint().width() > self.width():
+            self.split.hide()
+            self.join.setToolTip(self.split.text())
+        if need > self.width():
+            self.join.say(words[1])
+            self.join.setAccessibleName(words[0])
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self._fit()
 
     def _show_split(self, find: keywords.Find) -> None:
         if find.sentence:
@@ -161,7 +186,6 @@ class WhenLine(QWidget):
         else:
             count = keywords.count(len(find.words or find.plain))
             self.split.setText(f"처음 {count}만 따로 찾았습니다" if find.more else f"{count}를 따로 찾았습니다")
-        self.join.say("따로 찾기" if find.sentence else "한 문장으로 찾기")
 
     def _show_heard(self) -> None:
         on = self.reading is not None

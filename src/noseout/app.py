@@ -966,7 +966,7 @@ class SearchWindow(QWidget):
         top_layout.addWidget(self.chip)
         top_layout.addWidget(self.box, 1)
         top_layout.addWidget(self.count)
-        self.when = when_line.WhenLine(FootButton("Ctrl+D", "끄기"), FootButton("", "한 문장으로 찾기"))      # 날짜와 종류로 알아들은 것, 나눠 찾았다는 것
+        self.when = when_line.WhenLine(FootButton("Ctrl+D", "끄기"), LineButton("", "한 문장으로 찾기"))      # 날짜와 종류로 알아들은 것, 나눠 찾았다는 것
         self.notice = Notice()
         self.notice.pressed.connect(self.go)
 

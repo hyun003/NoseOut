@@ -25,6 +25,7 @@ from .loading import Answer, FrameReader, Job, Loader
 from .results import clock, find_words, held_enter, paint_strip, spans
 from .searcher import TIMED, Moment, Part, Spot, look_at, shown_at, terms
 from .sentences import SentenceList, utf16
+from .when_line import OneLine
 
 log = logging.getLogger("noseout")
 
@@ -211,7 +212,7 @@ def found_in(part: Part) -> str:
         return f"{int(hit.loc)}쪽"
     if hit.segment == "chunk":
         return f"{int(hit.loc)}번째 부분" if hit.loc and hit.loc > 1 else "첫 부분"
-    return {"image": "그림에서", "ocr": "글자에서"}.get(hit.segment, "이름에서")
+    return {"image": "그림에서 찾음", "ocr": "글자에서 찾음"}.get(hit.segment, "이름에서 찾음")
 
 
 class KeywordBar(TimeBar):
@@ -462,7 +463,7 @@ class Places(QWidget):
         self.colors = look.LIGHT
         self.rows: list[Place] = []
         self.layout_ = QVBoxLayout(self)
-        self.layout_.setContentsMargins(0, look.GAP, 0, 0)
+        self.layout_.setContentsMargins(0, look.GAP, 0, 6)
         self.layout_.setSpacing(0)
         self.hide()
 
@@ -582,7 +583,8 @@ class MediaView(QWidget):
         self.play_button = PlayButton()
         self.time = QLabel()
         self.time.setAccessibleName("현재 시각과 전체 길이")
-        self.hint = QLabel("Ctrl+P 재생   Alt+← → 순간 이동")
+        self.hint = OneLine()
+        self.hint.setText("Ctrl+P 재생   Alt+← → 순간 이동")
         self.hint.setObjectName("sub")
         self.single, self.each = TimeBar(), KeywordBar()
         self.each.hide()
