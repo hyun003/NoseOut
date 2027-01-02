@@ -574,7 +574,8 @@ def test_dragging_moves_the_player_at_intervals_and_stops_where_let_go(window, t
     assert not view.following.isActive() and view._dragged is None
 
 
-def test_a_file_found_only_by_name_opens_where_it_was_moved_to(window, tmp_path):
+def test_a_file_found_only_by_name_opens_where_it_was_moved_to(window, tmp_path, monkeypatch):
+    monkeypatch.setattr(app.uses.opener, "starts_at", lambda *_: True)           # 시각부터 여는 프로그램이 이 PC에 있든 없든
     path = tone(tmp_path / "바다.wav", 30)
     type_in(window, "바다")
     for found in (name_hit(path, "audio"), hit(path, "audio", "name", info={"duration": "30"})):

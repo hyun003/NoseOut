@@ -277,8 +277,8 @@ class Few(Even):
             setattr(self, name, each[rows])
         self.hub, self.chosen = self.top[rows] if even else None, set(files)
 
-    def _rank(self, text, query_vector, kinds, z_gate, prefix_last, allowed_files, scores=None, every=False):
-        return super()._rank(text, query_vector, kinds, z_gate, prefix_last, self.chosen if allowed_files is None else allowed_files, scores, every)
+    def _rank(self, text, query_vector, kinds, z_gate, prefix_last, allowed_files, scores=None, known=None):
+        return super()._rank(text, query_vector, kinds, z_gate, prefix_last, self.chosen if allowed_files is None else allowed_files, scores, known)
 
 
 TRY_FEW = (60, 100, 200, 400)
@@ -562,7 +562,7 @@ def laid(value, depth: int = 0) -> str:
     """한 방법의 수는 한 줄에: 다시 잰 것을 전의 것과 나란히 볼 수 있다."""
     if not isinstance(value, dict) or not value or not all(isinstance(one, (dict, list)) for one in value.values()):
         return json.dumps(value, ensure_ascii=False)
-    body = ",\n".join(f"{' ' * (depth + 1)}{json.dumps(key, ensure_ascii=False)}: {laid(one, depth + 1)}" for key, one in value.items())
+    body = ",\n".join(f"{' ' * (depth + 1)}{json.dumps(str(key), ensure_ascii=False)}: {laid(one, depth + 1)}" for key, one in value.items())
     return f"{{\n{body}\n{' ' * depth}}}"
 
 

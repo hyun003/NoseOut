@@ -106,3 +106,14 @@ def test_how_many_questions_have_an_answer():
     """문서에 적는 수: 답이 있는 질문은 50개이고, 어디에도 없는 것만 찾는 네 개는 따로다."""
     evals = json.loads((ROOT / "evals" / "keywords-ways.json").read_text(encoding="utf-8"))
     assert len(evals["queries"]) == 50 and all(q["expect"] for q in evals["queries"]) and len(evals["nothing"]) == 4
+
+
+def test_results_are_kept_with_the_ones_before(tmp_path):
+    """한 방법의 수는 한 줄이고, 파일 수(숫자)를 이름으로 쓴 것도 다시 읽힌다."""
+    out = tmp_path / "results.json"
+    ways.keep(out, "small", {1: {"가": {"top1": "3/4"}}, 20: {"마": {"top1": "4/4"}}})
+    ways.keep(out, "final", {"ways": {"가": {"top1": 1, "first": "1/2"}}, "questions": {"가": [{"q": "바다", "rank": None}]}})
+    assert json.loads(out.read_text(encoding="utf-8")) == {
+        "small": {"1": {"가": {"top1": "3/4"}}, "20": {"마": {"top1": "4/4"}}},
+        "final": {"ways": {"가": {"top1": 1, "first": "1/2"}}, "questions": {"가": [{"q": "바다", "rank": None}]}}}
+    assert '   "가": {"top1": 1, "first": "1/2"}\n' in out.read_text(encoding="utf-8")
