@@ -196,7 +196,7 @@ def test_unreadable_folder_and_missing_root_are_kept_and_marked(tmp_path, tree, 
         monkeypatch.setattr(names.os, "scandir", real)
         index.scan([tree], [])
         assert index.search("청구서")[0].status is None
-        # 고른 폴더가 사라짐(외장 드라이브 분리 등): 지우지 않고 "접근 불가"
+        # 고른 폴더가 사라짐(외장 드라이브 분리 등): 지우지 않고 "열 수 없음"
         moved = tmp_path / "away"
         os.rename(tree, moved)
         for run in (lambda: index.scan([tree], []), lambda: index.apply([str(tree / "run.bat")], [str(tree)])):

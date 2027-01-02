@@ -52,18 +52,18 @@ from .engine import _pc_seconds
 
 log = logging.getLogger("noseout")
 
-KIND_LABELS = {"screenshot": "스크린샷", "image": "그림", "pdf": "PDF", "doc": "문서", "audio": "음성", "video": "영상"}
+KIND_LABELS = {"screenshot": "스크린샷", "image": "그림", "pdf": "PDF", "doc": "문서", "audio": "녹음", "video": "영상"}
 NAME_PREVIEW = 8          # 내용 결과가 있을 때 이름 일치는 이만큼만 보이고 '더 보기'로 펼친다
 LISTED_PREVIEW = 3        # 날짜와 상관없이 찾은 것이 있을 때, 그 위의 날짜와 종류가 맞는 것은 이만큼만 (arranged)
 REFRESH_MS = 3000         # AI 색인 중 의미 검색 벡터를 다시 읽는 간격 (다시 읽기 시간은 docs/progress.md)
 SPEECH_REFRESH_MS = 20_000   # 받아쓰는 중 새 문장을 검색에 반영하는 간격
 QUIT_SECONDS = 30.0          # 앱을 끌 때 누른 순간부터 프로세스가 끝날 때까지 모두 합친 시간. 창은 먼저 숨긴다. 보통은 1초 안에 끝난다
 SPEECH_AGAIN = (300, 900)     # 받아쓰기 엔진이 멈추면 이만큼(초) 지나 다시 해 본다. 한 조각도 받아쓰지 못한 채 이어서 한 번 더 멈추면 그만둔다
-SPEECH_GAVE_UP = "받아쓰기 엔진이 이 PC에서 자꾸 멈춰 그만두었습니다. 앱을 다시 켜거나 부품을 다시 받으면 다시 해 봅니다."
+SPEECH_GAVE_UP = "받아쓰기가 이 PC에서 자꾸 멈춰 그만두었습니다. 앱을 다시 켜거나 부품을 다시 받으면 다시 해 봅니다."
 SPEECH_LOOK_MS = 30_000      # 다시 할 때가 되었고 PC가 한가한지 보는 간격
 SPEECH_WAIT_MS = 5000        # 앱을 켠 뒤 놓친 변경 확인을 기다렸다 받아쓰기를 시작하는 시간
-STATUS_LABELS = {"unavailable": "접근 불가", "unknown": "상태 미확인"}
-READY = ("검색할 수 있는 파일", "아직 읽은 파일이 없습니다")       # 이것으로 시작하는 상태 글(SearchService._status)은 문제가 없다는 뜻이다
+STATUS_LABELS = {"unavailable": "열 수 없음", "unknown": "확인하지 못함"}
+READY = ("찾을 수 있는 파일", "아직 읽은 파일이 없습니다")       # 이것으로 시작하는 상태 글(SearchService._status)은 문제가 없다는 뜻이다
 PLACEHOLDER = "찾고 싶은 것을 설명하거나 캡처를 붙여 넣으세요"
 THEMES = {"system": "시스템 설정 따르기", "light": "밝게", "dark": "어둡게"}
 VIEWS = {"list": "목록", "grid": "그림 격자"}          # 검색 결과의 보기
@@ -485,7 +485,7 @@ def left_note(left: list, engine_trouble: bool = False) -> str:
         text += (f" 그중 {len(resting):,}개는" if len(resting) < len(left) else "") + (
             f" 읽을 때마다 앱이 꺼진 파일이라 {day.tm_mon}월 {day.tm_mday}일이 지나야 다시 읽습니다.")
     if engine_trouble:
-        text += " 파일을 읽는 엔진이 되풀이해서 멈췄습니다. GPU 메모리나 엔진 파일을 확인하세요."
+        text += " 파일을 읽는 프로그램이 되풀이해서 멈췄습니다. 그래픽카드를 많이 쓰는 다른 프로그램을 끄고 다시 해 보세요."
     return text
 
 
@@ -985,7 +985,7 @@ class SearchWindow(QWidget):
         tools_layout.setContentsMargins(look.PAD - 4, look.BESIDE, look.PAD - 4, look.BESIDE)
         tools_layout.setSpacing(4)
         tools_layout.addWidget(self.when, 1)
-        self.parts_button = FootButton("", "FFmpeg 받기…")      # FFmpeg가 없어 영상을 찾지 못했다는 안내가 있을 때만 보인다
+        self.parts_button = FootButton("", "영상·녹음 읽기 부품 받기…")      # FFmpeg가 없어 영상을 찾지 못했다는 안내가 있을 때만 보인다
         self.parts_button.hide()
         tools_layout.addWidget(self.parts_button, 0, Qt.AlignmentFlag.AlignTop)
         tools_layout.addStretch(0)
@@ -2107,8 +2107,8 @@ class SearchWindow(QWidget):
         page, seconds = open_target(hit)
         try:
             if getattr(hit, "status", None) == "unavailable":
-                self.status.setText("이 파일이 있는 폴더를 지금 열 수 없습니다(드라이브 분리·이름 변경 등). "
-                                    "다시 열리면 목록이 갱신됩니다.")
+                self.status.setText("이 파일이 있는 폴더를 지금 열 수 없습니다(드라이브를 뺐거나 이름이 바뀜). "
+                                    "다시 열리면 목록도 맞춰집니다.")
                 return
             if getattr(hit, "is_dir", False):
                 opener.open_folder(hit.path)
@@ -2442,7 +2442,7 @@ class FoldersDialog(QWidget):
         self.start_button, self.pause_button, self.stop_button = button("읽기 시작"), button("잠시 멈춤"), button("그만두기")
         self.pause_button.setEnabled(False)
         self.stop_button.setEnabled(False)
-        self.parts_button = button("영상·녹음 부품 받기")      # FFmpeg가 없어 읽지 못한 파일이 있을 때만 보인다
+        self.parts_button = button("영상·녹음 읽기 부품 받기")      # FFmpeg가 없어 읽지 못한 파일이 있을 때만 보인다
         self.parts_button.hide()
         layout = QVBoxLayout(self.working)
         layout.setContentsMargins(0, 0, 0, look.GAP)
@@ -3151,7 +3151,7 @@ class SettingsDialog(QDialog):
         layout.addWidget(heading("읽지 못한 파일"))
         self.failures = PathList("읽지 못한 파일", "없습니다")
         self.failure_reason = Copyable("읽지 못한 까닭")
-        self.parts_button = button("영상·녹음 부품 받기")      # 없어서 읽지 못한 파일이 있을 때만 보인다
+        self.parts_button = button("영상·녹음 읽기 부품 받기")      # 없어서 읽지 못한 파일이 있을 때만 보인다
         self.parts_button.hide()
         layout.addWidget(self.failures)
         layout.addWidget(self.failure_reason)
@@ -3162,7 +3162,7 @@ class SettingsDialog(QDialog):
         self.status_fold.inside.addWidget(heading("기록"))
         self.status_fold.inside.addWidget(self.folders.log)
         self.refresh_button, self.open_settings_button = button("다시 세기"), button("설정 폴더 열기")
-        self.open_logs_button = button("로그 폴더 열기")
+        self.open_logs_button = button("기록 폴더 열기")
         self.stats_state = words(sub=True)
         self.status_fold.inside.addLayout(buttons(self.refresh_button, self.open_settings_button, self.open_logs_button))
         self.status_fold.inside.addWidget(self.stats_state)
@@ -3310,8 +3310,8 @@ class SettingsDialog(QDialog):
         self._edited("hotkey")
 
     def _show_speech_state(self) -> None:
-        missing = self.speech_missing()
-        self.speech_row.say(f"아직 없는 것이 있어 받아쓰지 않습니다: {', '.join(missing)}. 아래에서 받을 수 있습니다." if missing else
+        missing = dict.fromkeys("영상·녹음 읽기" if name == "FFmpeg" else "말한 내용 찾기" for name in self.speech_missing())      # 아래에 보이는 부품의 이름
+        self.speech_row.say(f"아직 받지 않은 부품이 있어 받아쓰지 않습니다: {', '.join(missing)}. 아래에서 받을 수 있습니다." if missing else
                                  "이 PC 안에서 천천히 받아씁니다. 틀린 곳이 있을 수 있습니다. 꺼도 이미 받아쓴 문장은 찾을 수 있습니다.")
 
     def _show_startup_state(self, settings: Settings) -> None:
@@ -3322,11 +3322,11 @@ class SettingsDialog(QDialog):
         else:
             self.launch_box.setEnabled(True)
         if state == "other":
-            notes.append("이 앱이 만들지 않은 같은 이름의 시작 항목이 있어 바꾸지 않습니다.")
+            notes.append("Windows와 함께 켜지는 것 가운데 이름이 같은 다른 프로그램이 있어 바꾸지 않습니다.")
         elif settings.launch_at_login and state == "off":
-            notes.append("지금 시작 항목이 없습니다. 껐다가 다시 켜면 만듭니다.")
+            notes.append("지금은 Windows와 함께 켜지지 않습니다. 껐다가 다시 켜면 맞춥니다.")
         elif settings.launch_at_login and state == "moved":
-            notes.append("시작 항목이 지금 NoseOut과 다른 자리를 가리킵니다.")
+            notes.append("Windows가 켜는 것은 다른 자리에 있는 NoseOut입니다.")
         if settings.launch_at_login and self.startup.disabled_by_windows():
             notes.append("Windows 설정의 '시작 앱'에서 꺼져 있어 켜지지 않습니다.")
         self.launch_row.say(" ".join(notes))
@@ -3485,7 +3485,7 @@ class SettingsDialog(QDialog):
         storage = data.get("storage", {})
         self.stats_labels["storage"].setText(
             f"모두 {stats.size_text(storage.get('total', 0))} (내용 {stats.size_text(storage.get('index', 0))}, 코드 "
-            f"{stats.size_text(storage.get('code', 0))}, 파일 이름 {stats.size_text(storage.get('names', 0))}, 로그 "
+            f"{stats.size_text(storage.get('code', 0))}, 파일 이름 {stats.size_text(storage.get('names', 0))}, 기록 파일 "
             f"{stats.size_text(storage.get('logs', 0))})")
         failures = list(ai.get("failures", []))
         if failures != self._failure_rows:
@@ -4041,7 +4041,7 @@ class App(QObject):
         return saved
 
     def _hotkey_notice(self) -> None:
-        self.window.notice.say("hotkey", f"{self.hotkey.error} 트레이 아이콘을 눌러 검색 창을 열 수 있습니다.", "hotkey")
+        self.window.notice.say("hotkey", f"{self.hotkey.error} 작업 표시줄의 NoseOut 아이콘을 눌러 검색 창을 열 수 있습니다.", "hotkey")
 
     def start(self) -> None:
         if self._own_engines:
@@ -4089,8 +4089,8 @@ class App(QObject):
             self._start_speech()
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray.show()
-            hint = f"{self.settings.hotkey} 또는 트레이 아이콘으로 검색 창을 엽니다." if self.hotkey.registered \
-                else "트레이 아이콘으로 검색 창을 엽니다."
+            hint = f"{self.settings.hotkey} 또는 작업 표시줄의 NoseOut 아이콘으로 검색 창을 엽니다." if self.hotkey.registered \
+                else "작업 표시줄의 NoseOut 아이콘으로 검색 창을 엽니다."
             self.tray.showMessage("NoseOut이 실행 중입니다", hint, app_icon(), 4000)
         # 트레이에서 시작: 트레이를 쓸 수 없거나 첫 설정이면 창을 연다(창도 트레이도 없는 상태를 만들지 않는다)
         if not (self.settings.start_in_tray and QSystemTrayIcon.isSystemTrayAvailable()) or self.setup is not None:
@@ -4805,7 +4805,7 @@ class App(QObject):
             if self.hotkey.change(prefs.normalize_hotkey(values["hotkey"])):
                 self.window.notice.unsay("hotkey")
             elif set(values) == {"hotkey"}:
-                return f"{self.hotkey.error} 트레이 아이콘을 눌러 검색 창을 열 수 있습니다."
+                return f"{self.hotkey.error} 작업 표시줄의 NoseOut 아이콘을 눌러 검색 창을 열 수 있습니다."
             if set(values) == {"hotkey"} and placed is None:
                 return None
         self._remember_window()
@@ -5420,7 +5420,7 @@ class App(QObject):
             return f"잠시 멈춤 ({where})" if job["state"] == "paused" else f"받아쓰는 중 {where}"
         if not self.settings.transcribe:
             return "꺼짐"
-        return "부품이 없어 받아쓰지 않음" if self.speech_missing() else "대기"
+        return "부품이 없어 받아쓰지 않음" if self.speech_missing() else "기다림"
 
     def _show_speech(self) -> None:
         if self.quitting or self.erasing:
@@ -5432,7 +5432,7 @@ class App(QObject):
             self.folders.show_speech(job["state"], text, min(percent, 100))
         else:
             self.folders.show_speech("idle", text if job["state"] in ("failed", "stopped") else "받아쓰기를 마쳤습니다."
-                                     if self.settings.transcribe else "대기 중")
+                                     if self.settings.transcribe else "꺼짐")
         self._update_jobs()
         self._tell_parts()
 
@@ -5550,7 +5550,7 @@ def main() -> int:
     if not lock.tryLock(100):                # 로그보다 먼저: 두 번째 앱이 app.log를 열면 모두 지우기가 지우지 못한다
         _qt_app = QApplication(sys.argv[:1])
         install_korean(_qt_app)
-        QMessageBox.information(None, "NoseOut", "NoseOut이 이미 실행 중입니다. 트레이 아이콘이나 단축키로 검색 창을 여세요.")
+        QMessageBox.information(None, "NoseOut", "NoseOut이 이미 실행 중입니다. 작업 표시줄의 NoseOut 아이콘이나 단축키로 검색 창을 여세요.")
         return 0
     resumed = erase.resume(base)             # 지난번에 모두 지우다가 꺼졌으면 색인과 설정을 열기 전에 마저 지운다
     erase.temp_files_here(base)

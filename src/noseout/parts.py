@@ -43,11 +43,11 @@ MISSING, DAMAGED, READY = "missing", "damaged", "ready"
 # 색인에 적히는 실패 이유의 끝부분(media._tool). 이것으로 끝나는 까닭(없음, 오래됨)으로 읽지 못한 파일은 쓸 수 있는 FFmpeg가 생기면 다시 읽는다(indexer).
 NEEDED = "(audio and video need it)"
 NO_TOOL = f"isn't installed {NEEDED}"
-NO_TOOL_SAID = "FFmpeg가 없어 읽지 못했습니다."
+NO_TOOL_SAID = "영상·녹음 읽기 부품이 없어 읽지 못했습니다."
 BUSY_TOOL = f"is in use by another program {NEEDED}"
-BUSY_TOOL_SAID = "다른 프로그램이 FFmpeg를 쓰고 있어 읽지 못했습니다. 잠시 뒤에 다시 읽습니다."
+BUSY_TOOL_SAID = "다른 프로그램이 영상·녹음 읽기 부품을 쓰고 있어 읽지 못했습니다. 잠시 뒤에 다시 읽습니다."
 OLD_TOOL = f"is older than version 6 {NEEDED}"
-OLD_TOOL_SAID = "FFmpeg가 6.0보다 오래되어 읽지 못했습니다."
+OLD_TOOL_SAID = "영상·녹음 읽기 부품이 오래되어 읽지 못했습니다."
 
 
 class Stopped(Exception):
@@ -609,7 +609,7 @@ def _no_folder(folder: Path) -> Trouble:
 
 
 def _blocked(path: Path) -> Trouble:
-    return Trouble("blocked", "백신이 받은 파일을 위험한 것으로 보고 막았습니다(Windows가 그렇게 알렸습니다). 배포처가 올린 것과 같은 파일인지는 "
+    return Trouble("blocked", "백신이 받은 파일을 위험한 것으로 보고 막았습니다(Windows가 그렇게 알렸습니다). 원래 올라온 것과 같은 파일인지는 "
                    "확인했습니다. 백신의 검사 기록에서 이 파일을 허용한 뒤 다시 누르세요. "
                    f"파일이 있던 곳: {path.parent}", path.parent)
 

@@ -521,7 +521,7 @@ def old_folder(base: Path) -> Path | None:
     return old if folders or others or any(file.name != paths.LOCK and _size(file) for file in files) else None
 
 
-OLD_NAME = "예전 이름(DigUpWin)으로 쓰던 색인"
+OLD_NAME = "예전 이름(DigUpWin)으로 저장한 내용"
 _OLD_STORED = re.compile(_STORED.pattern + r"|settings\.json")
 _OLD = re.compile(_OLD_STORED.pattern + r"|app\.lock")
 

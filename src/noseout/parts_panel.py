@@ -448,7 +448,7 @@ class PartsPanel(QWidget):
         folder = bool(note) and key in self.folders
         if all(state == parts.READY for state in states):
             if own:
-                card.show_state("받음", f"환경 변수 {own}으로 정한 FFmpeg를 먼저 쓰고 있습니다. 받은 것을 쓰려면 그 환경 변수를 지우고 "
+                card.show_state("받음", f"환경 변수 {own}으로 정한 것을 먼저 쓰고 있습니다. 받은 것을 쓰려면 그 환경 변수를 지우고 "
                                 "NoseOut을 다시 켜세요.")
             elif key == "media" and parts.busy(chosen[0], self.root):
                 card.show_state("지금은 쓸 수 없음", "다른 프로그램이 이 파일을 쓰고 있습니다. 잠시 뒤에 다시 됩니다.")
@@ -457,8 +457,8 @@ class PartsPanel(QWidget):
             else:
                 card.show_state("받음", "'영상·녹음 읽기'도 받아야 시작합니다.")
         elif key == "media" and usable_ffmpeg():
-            card.show_state("사용 중", note or (f"환경 변수 {own}으로 정한 FFmpeg를 쓰고 있습니다. 받아도 그것을 먼저 씁니다." if own else
-                                            "이 PC에 따로 있는 FFmpeg를 쓰고 있습니다. 받으면 받은 것을 씁니다."), "받기", folder=folder)
+            card.show_state("사용 중", note or (f"환경 변수 {own}으로 정한 것을 쓰고 있습니다. 받아도 그것을 먼저 씁니다." if own else
+                                            "이 PC에 따로 있는 것을 쓰고 있습니다. 받으면 받은 것을 씁니다."), "받기", folder=folder)
         elif (received := sum(parts.part_received(p, self.root) for p, s in zip(chosen, states) if s != parts.READY)):
             share = int(100 * received / sum(p.size for p, s in zip(chosen, states) if s != parts.READY))
             card.show_state(f"받다가 멈춤 {share}%", note, "이어서 받기", cancel=True, percent=share, folder=folder)
@@ -470,9 +470,9 @@ class PartsPanel(QWidget):
         elif parts.READY in states:
             card.show_state("일부만 있음", note, "받기", folder=folder)
         elif key == "media" and media.too_old():
-            card.show_state("오래됨", note or (f"환경 변수 {own}으로 정한 FFmpeg가 6.0보다 오래되어 쓸 수 없습니다. 받은 것을 쓰려면 그 환경 변수를 "
+            card.show_state("오래됨", note or (f"환경 변수 {own}으로 정한 것이 오래되어 쓸 수 없습니다. 받은 것을 쓰려면 그 환경 변수를 "
                                           "지우고 NoseOut을 다시 켜세요." if own else
-                                          "이 PC에 있는 FFmpeg가 6.0보다 오래되어 쓸 수 없습니다. 받으면 받은 것을 씁니다."), "받기", folder=folder)
+                                          "이 PC에 따로 있는 것이 오래되어 쓸 수 없습니다. 받으면 받은 것을 씁니다."), "받기", folder=folder)
         else:
             card.show_state("없음", note, "받기", folder=folder)
 

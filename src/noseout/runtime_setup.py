@@ -91,7 +91,7 @@ def system_directory() -> Path:
     # 환경 변수(SystemRoot)가 아니라 Windows가 알려 주는 실제 System32. 64비트 EXE라 WOW64 경로 바꿈도 없다.
     buffer = ctypes.create_unicode_buffer(260)
     if not ctypes.windll.kernel32.GetSystemDirectoryW(buffer, len(buffer)):
-        raise OSError("System32 경로를 알 수 없습니다.")
+        raise OSError("Windows의 시스템 폴더를 찾지 못했습니다.")
     return Path(buffer.value)
 
 
@@ -109,7 +109,7 @@ def _copy_new(source: Path, target: Path) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         if temporary.read_bytes() != data:
-            raise OSError(f"복사본 검증 실패: {target.name}")
+            raise OSError(f"복사한 파일이 원래와 다릅니다: {target.name}")
         os.rename(temporary, target)        # Windows의 rename은 대상이 있으면 실패한다
     finally:
         try:
@@ -131,10 +131,10 @@ def read_aliases(app_root: Path) -> list[tuple[str, Path]]:
         system_name = str(entry.get("system_name", "")) if isinstance(entry, dict) else ""
         relative = str(entry.get("relative_path", "")) if isinstance(entry, dict) else ""
         if system_name.lower() != ALIAS_SYSTEM_NAME or not ALIAS_PATH.fullmatch(relative):
-            raise SetupRejected(f"허용한 런타임 별칭이 아닙니다: {system_name} → {relative}")
+            raise SetupRejected(f"NoseOut에 들어 있어야 하는 파일이 아닙니다: {system_name} → {relative}")
         target = (root / relative).resolve()
         if not target.is_relative_to(root) or not target.parent.is_dir():
-            raise SetupRejected(f"앱 내부 런타임 경로가 아닙니다: {relative}")
+            raise SetupRejected(f"NoseOut 폴더 안의 파일이 아닙니다: {relative}")
         aliases.append((ALIAS_SYSTEM_NAME, target))
     return aliases
 
@@ -189,7 +189,7 @@ def prepare(app_root: Path, system_dir: Path, fallback_dir: Path,
                 except FileExistsError:
                     pass
         except OSError as error:
-            raise SetupRejected(f"런타임 별칭을 준비하지 못했습니다: {error}") from None
+            raise SetupRejected(f"켜는 데 필요한 파일을 준비하지 못했습니다: {error}") from None
         use_fallback = True
     if use_fallback:
         _added.append(add_dll_directory(str(fallback_dir)))
@@ -214,7 +214,7 @@ def ensure_for_frozen_app(home: Path, notify: Callable[[str], None] = show_error
     if not (app_root / MANIFEST).is_file():
         return
     installed = (app_root / INSTALLED).is_file()
-    again = "NoseOut 설치 파일을 다시 실행해 덮어 설치하세요. 설정과 색인은 그대로 남습니다."
+    again = "NoseOut 설치 파일을 다시 실행해 덮어 설치하세요. 설정과 읽어 둔 내용은 그대로 남습니다."
     try:
         NOTES.extend(prepare(app_root, system_directory(), home / "runtime"))
         return
@@ -228,7 +228,7 @@ def ensure_for_frozen_app(home: Path, notify: Callable[[str], None] = show_error
     except (SetupRejected, OSError) as error:
         reason = f"runtime setup failed: {error}"
         text = (f"NoseOut 실행 준비에 실패했습니다.\n\n{error}\n\n"
-                + (again if installed else "받은 ZIP을 새 폴더에 모두 다시 압축 해제한 뒤 그 폴더의 NoseOut.exe를 실행하세요.") + "\n"
+                + (again if installed else "받은 ZIP을 새 폴더에 모두 다시 푼 뒤 그 폴더의 NoseOut.exe를 실행하세요.") + "\n"
                 "그래도 그대로이면 Microsoft Visual C++ v14 Redistributable (x64)를 다시 받아 설치하거나 복구하세요.\n"
                 f"{REDIST_URL}\n\n지금 안내 페이지를 열까요?")
     try:

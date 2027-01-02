@@ -133,7 +133,7 @@ def test_executables_folders_and_unreachable_hits_are_not_run(qt, monkeypatch, t
         window.open_selected()
     assert calls == [("reveal", r"C:\d\setup.exe"), ("reveal", r"C:\d\run.bat"), ("reveal", r"C:\d\tool.py"),
                      ("reveal", r"C:\d\바로 가기.lnk"), ("folder", r"C:\d\사진"), ("open", r"C:\d\memo.txt")]
-    assert window.items[5].data(ROW).right == "접근 불가"
+    assert window.items[5].data(ROW).right == "열 수 없음"
     assert opener.is_executable("a.MSI") and opener.is_executable("b.ps1") and not opener.is_executable("c.pdf")
     window.close()
 
@@ -250,7 +250,7 @@ def test_name_search_works_while_ai_indexing_runs_and_with_a_failed_engine(named
         shutil.copy2(test_data / "documents" / "tokyo_trip.md", root / f"trip_{i}.md")
 
     def failing(self):
-        self.failed.emit(-1, "검색 엔진을 시작하지 못했습니다. GPU 메모리나 엔진 파일을 확인한 뒤 다시 시도하세요.")
+        self.failed.emit(-1, "검색 엔진을 시작하지 못했습니다. 그래픽카드를 많이 쓰는 다른 프로그램을 끈 뒤 다시 시도하세요.")
 
     gate = threading.Event()
     application, base = named_app(start=failing, folders=[str(root)], factory=lambda: GatedEmbedder(gate))
@@ -299,7 +299,7 @@ def test_restart_uses_the_saved_list_and_marks_a_missing_folder(named_app, tmp_p
     application, _ = named_app(folders=[str(root)])
     assert ask(application, "tokyo") == ["tokyo_trip.md"]     # 지우지 않는다
     assert wait_for(lambda: ask(application, "tokyo", 1) and application.window.items
-                    and application.window.items[0].data(ROW).right == "접근 불가", 10)
+                    and application.window.items[0].data(ROW).right == "열 수 없음", 10)
     os.rename(moved, root)
 
 

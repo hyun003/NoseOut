@@ -180,7 +180,7 @@ def test_friendly_messages_hide_internals():
     ]
     assert "그대로 두었습니다" in messages[0]
     assert "연결이 끊겼습니다" in messages[1]
-    assert "엔진 파일" in messages[2]
+    assert "다시 설치" in messages[2]
     assert "시작하지 못했습니다" in messages[3]
     assert "app.log" in messages[4]
     assert not any(word in m for m in messages for word in ("Traceback", "HTTPConnectionPool", "KeyError", "boom"))
@@ -197,7 +197,7 @@ def test_search_window_shows_results_and_ignores_stale_ones(qt):
     window = app_module.SearchWindow()
     sent = []
     window.query.connect(lambda r, t: sent.append((r, t)))
-    window.engine_is_ready("검색할 수 있는 파일 3개")
+    window.engine_is_ready("찾을 수 있는 파일 3개")
     window.box.setText("해변 사진")
     assert wait_for(lambda: sent, 2)
     request = sent[-1][0]
@@ -422,7 +422,7 @@ def test_app_indexes_searches_and_quits_cleanly(qt, tmp_path, test_data):
         assert wait_for(lambda: "다 읽었습니다" in application.folders.state.text(), 120), \
             application.folders.state.text()
         assert "새 파일 4" in application.folders.state.text()
-        assert wait_for(lambda: "검색할 수 있는 파일 4개" in application.window.status.text(), 30)
+        assert wait_for(lambda: "찾을 수 있는 파일 4개" in application.window.status.text(), 30)
         application.window.box.setText("a red stop sign")
         assert wait_for(lambda: application.window.hits, 30), application.window.status.text()
         assert Path(application.window.hits[0].path).name == "stop_sign.jpg"

@@ -355,10 +355,10 @@ def test_name_registration_note_does_not_hide_engine_problems(named_app, tmp_pat
     touch(root / "a.txt")
 
     def failing(self):
-        self.failed.emit(-1, "검색 엔진 파일(llama.cpp 또는 모델)을 찾지 못했습니다.")
+        self.failed.emit(-1, "내용으로 찾는 데 쓰는 파일이 없습니다. NoseOut을 다시 설치하거나, 받은 ZIP을 새 폴더에 모두 풀어 주세요.")
 
     application, _ = named_app(start=failing, folders=[str(root)])
     assert wait_for(lambda: application.name_job["state"] == "done", 10)
-    assert "검색 엔진 파일" in application.window.status.text()
+    assert "내용으로 찾는 데 쓰는 파일이 없습니다" in application.window.status.text()
     application._names_finished({"added": 1, "files": 2, "folders": 0})
-    assert "검색 엔진 파일" in application.window.status.text()
+    assert "내용으로 찾는 데 쓰는 파일이 없습니다" in application.window.status.text()

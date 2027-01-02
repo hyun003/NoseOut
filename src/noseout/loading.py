@@ -132,7 +132,7 @@ def video_still(path: str, second: float, size: QSize, should_stop: Callable[[],
     """영상의 한 장면. 목록의 작은 그림에만 쓴다(미리보기는 재생기가 그린다)."""
     tool = media.ready("ffmpeg")
     if tool is None:
-        raise CannotShow("ffmpeg가 없습니다.")
+        raise CannotShow("영상·녹음 읽기 부품이 없습니다.")
     data = b""
     scale = f"scale={size.width()}:{size.height()}:force_original_aspect_ratio=increase"
     with media._Tool([tool, "-v", "error", "-nostdin", "-threads", "2", "-ss", f"{second:.2f}", "-i", path, "-an", "-frames:v", "1",

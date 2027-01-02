@@ -799,7 +799,7 @@ def test_an_update_does_not_make_a_search_the_user_is_waiting_for_an_automatic_o
     assert wait_for(lambda: it.app.search.resting)
     it.window.box.setText("harbour")
     it.window._send()
-    it.window.engine_is_ready("검색할 수 있는 파일 1개")              # 그 순간 색인이 바뀌어 저절로 다시 찾는다
+    it.window.engine_is_ready("찾을 수 있는 파일 1개")              # 그 순간 색인이 바뀌어 저절로 다시 찾는다
     assert wait_for(lambda: it.window.content_state == "done") and lab.launches == 2
 
 

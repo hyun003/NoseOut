@@ -167,7 +167,7 @@ def test_startup_entry_only_for_the_exe_and_only_ours_is_removed():
     run = prefs.MemoryRun()
     source = prefs.Startup(run, exe="")
     assert not source.supported
-    with pytest.raises(prefs.StartupError, match="소스"):
+    with pytest.raises(prefs.StartupError, match="NoseOut.exe로 켰을 때만"):
         source.enable()
     startup = prefs.Startup(run, exe=EXE)
     assert startup.state() == "off"
@@ -313,7 +313,7 @@ def test_startup_failure_rolls_back_hotkey(make_app):
     application.hotkey.register()
     error = application.apply_preferences({"hotkey": "Ctrl+Alt+J", "launch_at_login": True, "start_in_tray": False,
                                            "theme": "system", "result_view": "list"})
-    assert error and "시작 프로그램" in error
+    assert error and "Windows와 함께" in error
     assert application.keys.combos() == {hotkey.parse("Ctrl+Shift+Space")}
     assert saved(base)["hotkey"] == "Ctrl+Shift+Space" and saved(base)["launch_at_login"] is False
 
@@ -327,7 +327,7 @@ def test_turning_off_removes_only_our_entry_and_source_run_cannot_turn_on(make_a
     assert run.values == {"Other": r'"C:\Other\other.exe"'} and saved(base)["launch_at_login"] is False
     source, _ = make_app(None, run=prefs.MemoryRun(), exe="")
     assert not source.preferences.launch_box.isEnabled() and "설치한 NoseOut" in source.preferences.launch_note.text()
-    assert "소스" in source.apply_preferences({"launch_at_login": True})
+    assert "NoseOut.exe로 켰을 때만" in source.apply_preferences({"launch_at_login": True})
 
 
 def test_restore_defaults_can_be_undone_and_leaves_scope(make_app, tmp_path):

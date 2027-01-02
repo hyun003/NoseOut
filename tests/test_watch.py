@@ -374,7 +374,7 @@ def test_no_index_means_no_automatic_jobs_and_noop_keeps_status(qt, tmp_path):
     dialog.indexing_finished({**services.IndexService._summary(), **left})
     assert told() == 2                               # 사용자가 시킨 색인은 모두 적는다
     dialog.indexing_finished({**services.IndexService._summary(), "left": left["left"][1:], "engine_trouble": True})
-    assert "'읽기 시작'" not in dialog.state.text() and "엔진이 되풀이해서 멈췄습니다" in dialog.state.text()
+    assert "'읽기 시작'" not in dialog.state.text() and "프로그램이 되풀이해서 멈췄습니다" in dialog.state.text()
     # 부모 없는 대화상자가 Python 종료 단계까지 남으면 QApplication보다 늦게 정리되며 프로세스가 간헐적으로 죽는다
     # (0xC0000005/0xC0000409, docs/progress.md). 테스트 안에서 지운다.
     dialog.deleteLater()
@@ -518,7 +518,7 @@ def test_app_reflects_changes_automatically(watched_app):
     finally:
         release()
     assert wait_for(lambda: db_state(db, "locked.txt") == "done", 15), application.watch.state
-    assert wait_for(lambda: application.watch.state.startswith("감시 중"), 5), application.watch.state
+    assert wait_for(lambda: application.watch.state.startswith("바뀌는 것을 보고 있습니다"), 5), application.watch.state
     # 자기 설정 폴더(색인·로그)의 쓰기로는 작업이 생기지 않는다: 감시 대상 밖이다
     assert not application.watch.running_job and len(application.watch.batcher) == 0
 

@@ -30,10 +30,10 @@ log = logging.getLogger("noseout")
 SETTLE_MS = 90            # 화살표를 누르고 있는 동안에는 파일을 열지 않는다
 PICTURE_MS, PICTURE_MS_AV1 = 6000, 2500      # 영상을 열고 이 안에 그림이 하나도 나오지 않으면 풀지 못하는 것으로 본다 (나중에 나오면 다시 보여 준다)
 AUTOMATIC = "자동으로 받아쓴 글이라 틀린 곳이 있을 수 있습니다."
-NO_PLAYER = "재생에 필요한 구성 요소를 불러오지 못해 여기서 재생할 수 없습니다."
+NO_PLAYER = "재생에 필요한 파일을 불러오지 못해 여기서 재생할 수 없습니다."
 BROKEN = "이 파일을 재생할 수 없습니다. 손상됐거나 지원하지 않는 형식일 수 있습니다."
-NO_PICTURE = "이 PC에서는 이 영상의 그림을 풀 수 없습니다."
-NO_PICTURE_AV1 = "AV1 형식의 영상입니다. 여기서는 그래픽 카드가 AV1을 지원해야 볼 수 있습니다."
+NO_PICTURE = "이 PC에서는 이 영상의 화면을 보여 줄 수 없습니다."
+NO_PICTURE_AV1 = "AV1 형식의 영상입니다. 여기서는 그래픽카드가 AV1을 지원해야 볼 수 있습니다."
 
 
 def moment_label(moment: Moment, duration: float) -> str:
@@ -289,7 +289,7 @@ class MediaView(QWidget):
         self.play_button = PlayButton()
         self.time = QLabel()
         self.time.setAccessibleName("현재 시각과 전체 길이")
-        self.hint = QLabel("Ctrl+P 재생   Alt+← → 순간 이동")
+        self.hint = QLabel("Ctrl+P 재생   Alt+← → 찾은 곳 이동")
         self.hint.setObjectName("sub")
         self.bar = TimeBar()
         self.layout_ = QVBoxLayout(self)
@@ -384,7 +384,7 @@ class MediaView(QWidget):
 
     def _show_moments(self, moments: list[Moment], duration: float) -> None:
         self.bar.show_moments(moments, duration)
-        self.hint.setText("Ctrl+P 재생   Alt+← → 순간 이동" if moments else "Ctrl+P 재생")
+        self.hint.setText("Ctrl+P 재생   Alt+← → 찾은 곳 이동" if moments else "Ctrl+P 재생")
 
     def refresh(self, moments: list[Moment], lines: list, words: list[str], read_to: float | None) -> None:
         """열어 둔 파일의 순간과 문장만 바꾼다. 재생과 재생 위치는 그대로다."""
@@ -729,7 +729,7 @@ class Preview(QWidget):
         self._show_place()
         body = getattr(hit, "body", None)
         if getattr(hit, "status", None) == "unavailable":
-            self._say("이 파일이 있는 폴더를 지금 열 수 없습니다. 드라이브가 분리됐거나 이름이 바뀌었을 수 있습니다.")
+            self._say("이 파일이 있는 폴더를 지금 열 수 없습니다. 드라이브를 뺐거나 이름이 바뀌었을 수 있습니다.")
         elif hit.kind == "code" and body:
             self._show_code(hit, body)
         elif hit.kind == "doc" and body:

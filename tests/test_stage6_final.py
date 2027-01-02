@@ -92,9 +92,9 @@ def test_search_service_refuses_other_engine_and_explains(qt, tmp_path, test_dat
     service.embedder = FakeEmbedder()
     service.embedder.close = lambda: None
     service._open()
-    assert service.searcher is None and "다른 모델이나 엔진" in ready[-1] and "index.sqlite" in ready[-1]
+    assert service.searcher is None and "버전이 다른 NoseOut" in ready[-1] and "index.sqlite" in ready[-1]
     service.search(1, "Tokyo trip")
-    assert not results and "다른 모델이나 엔진" in failed[-1]          # 맞지 않는 벡터로 결과를 내지 않는다
+    assert not results and "버전이 다른 NoseOut" in failed[-1]          # 맞지 않는 벡터로 결과를 내지 않는다
     service.shutdown()
     assert digest(db) == before
 
@@ -135,7 +135,7 @@ def test_failed_automatic_update_holds_watching(qt, tmp_path, test_data, monkeyp
     try:
         # 앱 시작의 놓친 변경 확인이 자동 갱신으로 돌다가 버전 불일치로 실패한다
         assert wait_for(lambda: application.watch.held, 10), application.watch.state
-        assert "다른 모델이나 엔진" in application.folders.state.text()
+        assert "버전이 다른 NoseOut" in application.folders.state.text()
         assert "멈췄습니다" in application.watch.state
         (root / "late.md").write_text("Written after the failure.", encoding="utf-8")
         wait_for(lambda: False, 1.0)
@@ -199,4 +199,4 @@ def test_missing_engine_folder_gets_a_specific_message(tmp_path):
     with pytest.raises(FileNotFoundError) as caught:
         engine.Embedder(config)
     assert caught.value.filename.endswith("llama-server.exe")
-    assert "검색 엔진 파일" in services.friendly(caught.value)
+    assert "내용으로 찾는 데 쓰는 파일이 없습니다" in services.friendly(caught.value)

@@ -217,7 +217,7 @@ def test_what_dictation_does_is_said(narrow, monkeypatch):
     """받아쓰기의 설명은 부품이 있든 없든 보인다."""
     one = narrow("media")
     dialog = one.preferences
-    for missing, said in ((["받아쓰기 엔진"], "아직 없는 것이 있어"), ([], "이 PC 안에서 천천히")):
+    for missing, said in ((["받아쓰기 엔진"], "아직 받지 않은 부품이 있어"), ([], "이 PC 안에서 천천히")):
         monkeypatch.setattr(one, "speech_missing", lambda missing=missing: missing)
         dialog.load(one.settings)
         settle()
