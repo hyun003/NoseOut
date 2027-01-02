@@ -100,7 +100,7 @@ class Check(QCheckBox):
 
     def sizeHint(self) -> QSize:  # noqa: N802
         metrics = QFontMetrics(look.font())
-        return QSize(self._mark_width() + self._gap() + metrics.horizontalAdvance(self.text()) + 8, max(self._side(), metrics.height()) + 8)
+        return QSize(self._mark_width() + self._gap() + metrics.horizontalAdvance(self.text()) + 8, max(look.px(look.BUTTON), metrics.height() + 8))
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         return QSize(min(self.sizeHint().width(), look.px(Words.LEAST)), self.sizeHint().height())
@@ -169,7 +169,7 @@ class Switch(Check):
 
     def sizeHint(self) -> QSize:  # noqa: N802
         metrics = QFontMetrics(look.font())
-        return QSize(self._mark_width() + 9 + metrics.horizontalAdvance("켬") + 12, max(self._side(), metrics.height()) + 8)
+        return QSize(self._mark_width() + 9 + metrics.horizontalAdvance("켬") + 12, max(look.px(look.BUTTON), metrics.height() + 8))
 
     minimumSizeHint = sizeHint
 
@@ -521,7 +521,7 @@ class GoLine(QWidget):
         super().__init__()
         self.text = words()
         layout = self.row = QVBoxLayout(self)
-        layout.setContentsMargins(look.PAD, 5, look.PAD - 4, 5)
+        layout.setContentsMargins(look.PAD, look.BESIDE, look.PAD - 4, look.BESIDE)
         layout.addLayout(Flow(self.text, *buttons, lead=230))
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
 
@@ -569,7 +569,7 @@ class Pick(QComboBox):
     def sizeHint(self) -> QSize:  # noqa: N802
         metrics = QFontMetrics(look.font())
         widest = max((metrics.horizontalAdvance(self.itemText(i)) for i in range(self.count())), default=0)
-        return QSize(widest + look.px(8) + 34, metrics.height() + 12)
+        return QSize(widest + look.px(8) + 34, max(look.px(look.BUTTON), metrics.height() + 12))
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         return QSize(min(self.sizeHint().width(), look.px(Words.LEAST)), self.sizeHint().height())

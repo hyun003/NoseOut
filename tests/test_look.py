@@ -9,9 +9,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 
 pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
-from PySide6.QtCore import QRect, Qt  # noqa: E402
+from PySide6.QtCore import QPoint, QRect, Qt  # noqa: E402
 from PySide6.QtGui import QFontMetrics, QPalette  # noqa: E402
-from PySide6.QtWidgets import QAbstractButton, QApplication  # noqa: E402
+from PySide6.QtWidgets import QAbstractButton, QApplication, QComboBox, QToolButton  # noqa: E402
 
 from noseout import app, controls, look, start, updates  # noqa: E402
 from test_settings import make_app, qt, wait_for  # noqa: E402,F401
@@ -231,3 +231,44 @@ def test_windows_cannot_be_made_too_small_to_use(opened):
         area = window.screen().availableGeometry()
         window.resize(1, 1)
         assert window.width() >= min(least[0], area.width() - 40) and window.height() >= min(least[1], area.height() - 60)
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.5, 2.25])
+def test_buttons_are_tall_enough_to_press(opened, monkeypatch, scale):
+    """누르는 것은 모두 높이가 28px 이상이고 글자 크기를 따라 커진다. 아래의 줄과 도구 줄은 그래도 전처럼 낮다."""
+    monkeypatch.setattr(look, "read_text_scale", lambda: scale)
+    opened._came_back(Qt.ApplicationState.ApplicationActive)
+    window = opened.window
+    window.show_name_results(window.request, "", [])
+    for line in window.lines:
+        line.show()
+    for fold in opened.preferences.findChildren(controls.Fold):
+        fold.unfold()
+    for tab in opened.preferences.TABS:
+        opened.preferences.show_tab(tab)
+        for _ in range(6):
+            QApplication.processEvents()
+        for top in (window, opened.preferences, opened.preferences.licenses, opened.setup):
+            for one in [*top.findChildren(QAbstractButton), *top.findChildren(QComboBox)]:
+                if one.isVisible() and not isinstance(one, QToolButton) and one is not window.chip:       # ×는 Qt가 검색 칸 안에 그린다
+                    assert one.height() >= look.px(28), (type(one).__name__, one.accessibleName(), one.height())
+    assert window.preview.media.play_button.sizeHint().height() == look.px(28)
+    assert window.open_button.parentWidget().height() == look.px(28) + 2 * look.BESIDE
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.5, 2.25])
+def test_the_search_window_holds_every_button_when_small(opened, monkeypatch, scale):
+    monkeypatch.setattr(look, "read_text_scale", lambda: scale)
+    opened._came_back(Qt.ApplicationState.ApplicationActive)
+    window = opened.window
+    window.box.setText("지난달 PDF")
+    window._send()
+    window.close_button.show()
+    window.analyze_button.show()
+    window.resize(window.minimumSizeHint())
+    for _ in range(6):
+        QApplication.processEvents()
+    for one in [*window.findChildren(app.FootButton), window.kind_filter, window.view_mode]:
+        if one.isVisible():
+            place = QRect(one.mapTo(window, QPoint()), one.size())
+            assert window.rect().contains(place) and one.width() >= one.sizeHint().width(), one.accessibleName()

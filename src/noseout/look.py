@@ -25,6 +25,8 @@ THUMB = (60, 40)          # 목록의 작은 그림
 TILE = (184, 168)         # 격자 한 칸
 TILE_PICTURE = (160, 107)
 PREVIEW_LEAST = 380       # 미리보기를 열 때 창이 적어도 이만큼 넓어진다
+BUTTON = 28               # 글자 단추와 고르기 칸의 높이
+BESIDE = 2                # 단추가 든 줄의 위아래 빈 곳
 CHIP = (46, 24)           # 검색 칸 앞의 캡처: 검색 칸보다 높지 않아 넣고 지워도 아래가 밀리지 않는다
 STRIP, STRIP_WIDE = 10, 18    # 시간 막대 높이: 목록, 미리보기
 MARK = 4                  # 찾은 곳 표시의 가장 좁은 폭
@@ -191,9 +193,9 @@ def sheet(look: Look) -> str:
     selection-color: {look.chosen_ink}; }}
 #page QPlainTextEdit#path {{ border-top: 1px solid {look.line}; color: {look.sub}; padding: 9px {PAD}px; }}
 #page QPushButton#plain, #page QPushButton#link {{ font-size: {px(TEXT)}px; }}
-#page QPushButton#plain {{ border: 1px solid {look.edge}; background: {look.ground}; padding: 6px 12px; }}
+#page QPushButton#plain {{ border: 1px solid {look.edge}; background: {look.ground}; min-height: {px(BUTTON) - 14}px; padding: 6px 12px; }}
 #page QPushButton#plain:hover, #page QPushButton#plain:focus {{ background: {look.chosen}; color: {look.chosen_ink}; }}
-#page QPushButton#link {{ border: 1px solid transparent; background: transparent; padding: 3px 4px; text-align: left; text-decoration: underline; }}
+#page QPushButton#link {{ border: 1px solid transparent; background: transparent; min-height: {px(BUTTON) - 8}px; padding: 3px 4px; text-align: left; text-decoration: underline; }}
 #page QPushButton#link:hover {{ background: {look.hover}; }}
 #page QPushButton#link:focus {{ border-color: {look.ink}; }}
 #page QPushButton#plain:disabled {{ color: {look.off}; border-color: {look.off}; background: {look.ground}; }}
@@ -211,7 +213,7 @@ def form_sheet(look: Look) -> str:
 #form QLabel#large {{ font-size: {px(QUERY)}px; }}
 #form #line {{ background: {look.line}; }}
 #form #edge {{ background: {look.edge}; }}
-#form QPushButton {{ border: 1px solid {look.edge}; background: {look.ground}; padding: 5px 12px; }}
+#form QPushButton {{ border: 1px solid {look.edge}; background: {look.ground}; min-height: {px(BUTTON) - 12}px; padding: 5px 12px; }}
 #form QPushButton:hover {{ background: {look.hover}; }}
 #form QPushButton:pressed {{ background: {look.press}; }}
 #form QPushButton:focus {{ border: 2px solid {look.ink}; padding: 4px 11px; }}
@@ -220,7 +222,7 @@ def form_sheet(look: Look) -> str:
 #form QPushButton#main:hover, #form QPushButton#main:pressed {{ background: {look.chosen_hover}; }}
 #form QPushButton#main:focus {{ border-color: {look.ink}; background: {look.chosen_hover}; }}
 #form QPushButton#main:disabled {{ background: {look.ground}; color: {look.off}; border-color: {look.off}; }}
-#form QPushButton#link, #form QPushButton#fold {{ border: 1px solid transparent; background: transparent; padding: 3px 4px; text-align: left; }}
+#form QPushButton#link, #form QPushButton#fold {{ border: 1px solid transparent; background: transparent; min-height: {px(BUTTON) - 8}px; padding: 3px 4px; text-align: left; }}
 #form QPushButton#link {{ text-decoration: underline; }}
 #form QPushButton#link:hover, #form QPushButton#fold:hover {{ background: {look.hover}; }}
 #form QPushButton#link:focus, #form QPushButton#fold:focus {{ border: 1px solid {look.ink}; padding: 3px 4px; }}

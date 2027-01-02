@@ -200,9 +200,12 @@ class PlayButton(QAbstractButton):
         super().__init__()
         self.colors = look.LIGHT
         self.playing = False
-        self.setFixedSize(22, 22)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.show_playing(False)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(look.px(look.BUTTON), look.px(look.BUTTON))
 
     def show_playing(self, playing: bool) -> None:
         self.playing = playing
@@ -216,14 +219,17 @@ class PlayButton(QAbstractButton):
         if self.hasFocus():
             painter.setPen(ink)
             look.frame(painter, self.rect())
+        # 그림은 단추 가운데에 글자 크기만큼
+        painter.translate(self.rect().center() + QPoint(1, 1))
+        painter.scale(look.text_scale(), look.text_scale())
         if self.playing:
-            painter.fillRect(QRect(6, 5, 4, 12), ink)
-            painter.fillRect(QRect(12, 5, 4, 12), ink)
+            painter.fillRect(QRect(-5, -6, 4, 12), ink)
+            painter.fillRect(QRect(1, -6, 4, 12), ink)
             return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(ink)
-        painter.drawPolygon(QPolygon([QPoint(6, 5), QPoint(17, 11), QPoint(6, 17)]))
+        painter.drawPolygon(QPolygon([QPoint(-5, -6), QPoint(6, 0), QPoint(-5, 6)]))
 
 
 class Screen(QWidget):
@@ -291,8 +297,8 @@ class MediaView(QWidget):
         self.layout_.setSpacing(0)
         below = QWidget()
         inside = QVBoxLayout(below)
-        inside.setContentsMargins(look.PAD, look.GAP, look.PAD, look.GAP)
-        inside.setSpacing(6)
+        inside.setContentsMargins(look.PAD, look.GAP - 3, look.PAD, look.GAP)
+        inside.setSpacing(3)               # 재생 단추의 빈 곳까지 더하면 시간 막대는 전과 같은 자리다
         row = QHBoxLayout()
         row.setSpacing(6)
         row.addWidget(self.play_button)
@@ -514,6 +520,7 @@ class MediaView(QWidget):
 
     def paint_with(self, colors: look.Look) -> None:
         self.play_button.colors = colors
+        self.play_button.updateGeometry()
         self.bar.paint_with(colors)
         self.sentences.paint_with(colors)
         self.play_button.update()

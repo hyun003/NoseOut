@@ -556,7 +556,7 @@ class FootButton(Button):
     def sizeHint(self) -> QSize:  # noqa: N802
         parts = self._parts()
         width = sum(QFontMetrics(font).horizontalAdvance(text) for text, font in parts) + 5 * (len(parts) - 1)
-        return QSize(width + 9 + (10 if self.menu() else 0), look.px(22))
+        return QSize(width + 9 + (10 if self.menu() else 0), look.px(look.BUTTON))
 
     minimumSizeHint = sizeHint
 
@@ -617,7 +617,7 @@ class Choice(QComboBox):
         super().showPopup()
 
     def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(QFontMetrics(look.font(look.SMALL)).horizontalAdvance(self.currentText()) + 24, look.px(22))
+        return QSize(QFontMetrics(look.font(look.SMALL)).horizontalAdvance(self.currentText()) + 24, look.px(look.BUTTON))
 
     minimumSizeHint = sizeHint
 
@@ -835,8 +835,8 @@ class Notice(QWidget):
         self.setObjectName("notice")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(look.PAD, 7, look.PAD - 4, 7)
-        layout.setSpacing(6)
+        layout.setContentsMargins(look.PAD, 4, look.PAD - 4, 4)
+        layout.setSpacing(0)
         self.rows: dict[str, tuple[QWidget, QLabel, LineButton]] = {}
         self._where: dict[str, str] = {}
         for kind in self.KINDS:
@@ -979,7 +979,7 @@ class SearchWindow(QWidget):
         tools = QWidget()
         tools.setObjectName("tools")
         tools_layout = QHBoxLayout(tools)
-        tools_layout.setContentsMargins(look.PAD, 5, look.PAD - 4, 5)
+        tools_layout.setContentsMargins(look.PAD, look.BESIDE, look.PAD - 4, look.BESIDE)
         tools_layout.setSpacing(4)
         tools_layout.addWidget(self.when, 1)
         self.parts_button = FootButton("", "FFmpeg 받기…")      # FFmpeg가 없어 영상을 찾지 못했다는 안내가 있을 때만 보인다
@@ -1033,7 +1033,7 @@ class SearchWindow(QWidget):
         foot = QWidget()
         foot.setObjectName("foot")
         foot_layout = QHBoxLayout(foot)
-        foot_layout.setContentsMargins(look.PAD - 4, 5, look.PAD - 4, 5)
+        foot_layout.setContentsMargins(look.PAD - 4, look.BESIDE, look.PAD - 4, look.BESIDE)
         foot_layout.setSpacing(8)
         for button in (self.open_button, self.reveal_button, self.analyze_button):
             foot_layout.addWidget(button)
