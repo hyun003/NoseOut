@@ -43,6 +43,17 @@ def plain(path: str | os.PathLike) -> str:
     return path
 
 
+def misread(path: str | os.PathLike) -> bool:
+    """Windows가 이 경로를 다른 경로로 바꿔 읽는가. 그러면 이 경로를 받은 프로그램은 다른 파일을 열거나 없다고 한다. 이름 끝의 점과 빈칸은 떼고
+    ("보고서." → "보고서"), 장치 이름(NUL)은 장치로 본다. 어떤 이름이 그런지는 적어 두지 않고 이 Windows에 묻는다: Windows 11은 "con.txt"나
+    "aux.c"를 보통 파일로 읽는다."""
+    path = plain(path)
+    if path.startswith(_VERBATIM):
+        return path[5:7] == ":\\" or path[4:8].upper() == "UNC\\"        # 떼면 달라지는 이름이라 plain이 그대로 두었다
+    path = os.path.normpath(path)
+    return os.path.isabs(path) and os.path.abspath(path).rstrip("\\") != path.rstrip("\\")
+
+
 def key(path: str | os.PathLike) -> str:
     """같은 파일을 가리키는 두 표기는 같은 키가 된다."""
     path = plain(path)
