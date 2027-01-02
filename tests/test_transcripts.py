@@ -977,6 +977,7 @@ def test_the_word_for_what_is_asked_need_not_be_said(tmp_path):
             return [Path(hit.path).stem for hit in Searcher(store).search(query, None)]
     assert found("a", "토요일에 만나는 곳", "이번 주 토요일에는 인천공항에서 만나요.", "토요일에는 쉽니다.") == ["0"]
     assert found("b", "토요일에 만나는 곳", "토요일에는 공항에서 만나요.", "토요일에 만나는 곳은 공항입니다.")[0] == "1"      # 그대로 말한 것이 먼저다
+    assert found("e", "주방에서 쓰는 칼 날", "주방에서 쓰는 칼을 샀습니다.") == []      # 앞말이 꾸미지 않으면 그 말까지 찾는다
     assert found("c", "좋은 곳", "좋은 아침입니다.") == []                    # 남는 말이 하나뿐이면 흔한 말 하나로 끼어들지 않는다
     assert found("d", "곳 이름 목록", "이름 목록을 봅시다.") == []              # 맨 끝에서만이다
 
@@ -1052,3 +1053,27 @@ def test_background_sentences_are_embedded_like_documents(lab):
     lab.run(voices)
     assert voices.texts[: len(transcripts.BACKGROUND)] == [prompts.document(t) for t in transcripts.BACKGROUND]
     assert prompts.document("얼룩말 이야기입니다.") in voices.texts
+
+
+@pytest.mark.parametrize("word, modifies", [
+    *((word, True) for word in """만나는 맡기는 타는 있는 없는 살던 가던 먹던 예약한 주차한 선물한 조용한 필요한 취소된 
+        시작될 취소할 여행할 숨긴 맡긴 남긴 생긴 보낸 끝낸 보낼 찍힌 막힌 바뀐 바쁜 예쁜 맡은 
+        받은 먹은 높은 좋은 같은 먹을 찾을 없을 있을 만난 끝난 떠난 태어난 지난 만날 떠날 끝날 
+        다녀간 들어간 나간 간 온 본 준 돌아온 찾아온 나온 가본 먹어본 해준 알려준 도와준 세워둔 
+        놔둔 넣어둔 갈 올 볼 나갈 돌아올 해줄 떨어진 헤어진 사라진 정해진 헤어질 열린 내린 
+        잃어버린 기다린 어린 어릴 내릴 버릴 맡길 숨길 모인 보인 모일 세운 배운 태운 가까운 추운 
+        더운 아름다운 추울 무거운 어두운 고마운 마친 다친 고친 마칠 시킨 지킨 만든 힘든 잠든 
+        만들 힘들 멈춘 맞춘 빠른 다른 부른 그런 이런 어떤 모든 아픈 아플 슬플 계신 하신 비싼 싼 
+        산 탄 쓴 쉴 큰 머물 들른 지은 지을 사는 노는""".split()),
+    *((word, False) for word in """톱 칼 전기톱 면도기 면도칼 커터칼 드릴 그릴 사진 시간 기간 공간 주간 서울 겨울 거울 가을 
+        마을 노을 고을 생일 휴일 평일 과일 파일 메일 내일 매일 오늘 병원 공원 주인 애인 할인 확인 
+        기온 체온 고온 일본 기본 기준 수준 북한 기한 제한 권한 최소한 최대한 신한 역할 분할 관할 
+        장난 재난 가난 피난 도난 기린 그린 크린 스크린 클린 바이올린 치킨 냅킨 화장실 사무실 
+        교실 지하철 호텔 터미널 커플 애플 오픈 가든 어른 통신 배신 교체 잔디깎이 회전 행운 기운 
+        퇴근길 지름길 봄날 옛날 톱날 줄 둘 대패 은 을 한 설 추석 명절 결혼 졸업 방학 회의 월급 이사""".split())])
+def test_the_last_word_may_be_left_out_only_after_a_word_that_describes_it(word, modifies):
+    """"만나는 곳"의 "곳"은 말하지 않았을 수 있지만, "톱 날"의 "날"과 "생일 때"의 "때"는 찾는 말이다."""
+    from noseout.saying import query_words
+    for asked in ("곳", "때", "날"):
+        last = query_words(f"회의실에서 어머니가 {word} {asked}", set(), lambda word: word)[-1]
+        assert (last.forms, last.article, last.counts) == ((asked,), modifies, not modifies)
