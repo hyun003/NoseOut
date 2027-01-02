@@ -1677,6 +1677,14 @@ class SearchWindow(QWidget):
         if self.page.minimumHeight() != need:
             self.page.setMinimumHeight(need)
 
+    def _stay_on_screen(self, before: int) -> None:
+        """아래 줄이 나와 창이 `before`에서 더 높아졌다. 그래서 화면 아래로 나가게 됐으면 그만큼 위로 옮긴다. 이미 화면 밖에 걸쳐 둔 창은 사용자가 그렇게
+        둔 것이라 옮기지 않는다."""
+        rect = [*self.x_y(), self.width()]
+        was, now = ([*rect, height] for height in (before, self.height()))
+        if list(prefs.fit_rect(was, screen_rects(), SMALL_SIZE)) == was and (to := list(prefs.fit_rect(now, screen_rects(), SMALL_SIZE))) != now:
+            self._place(to)
+
     def open_preview(self) -> None:
         if self.expanded:
             return
@@ -1790,8 +1798,13 @@ class SearchWindow(QWidget):
 
     def resizeEvent(self, event):  # noqa: N802
         super().resizeEvent(event)
-        self._remember_geometry(changed=True)
+        # 내용이 다 들어갈 가장 작은 높이까지 커졌다: 사용자가 끈 것이 아니라 아래에 줄이 나와 밀린 것이다
+        pushed = self.isVisible() and not self._placing and self.windowState() == Qt.WindowState.WindowNoState \
+            and event.oldSize().height() < self.height() <= self.minimumHeight()
+        self._remember_geometry(changed=not pushed)
         self._make_room()
+        if pushed:
+            self._stay_on_screen(event.oldSize().height())
         self._thumb_timer.start()
 
     def showEvent(self, event):  # noqa: N802

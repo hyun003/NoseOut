@@ -183,6 +183,49 @@ def test_a_line_that_asks_is_not_cut_when_narrow(opened, monkeypatch, scale):
         assert len(taken) >= 3
 
 
+@pytest.mark.parametrize("scale", [1.0, 2.25])
+def test_the_search_window_stays_on_the_screen_when_a_line_comes(opened, monkeypatch, scale):
+    """가장 작은 창을 화면 맨 아래에 붙여 두었을 때 새 버전 줄이 나와도 아래가 화면 밖으로 나가지 않는다."""
+    monkeypatch.setattr(look, "read_text_scale", lambda: scale)
+    monkeypatch.setattr(app, "screen_rects", lambda: [(0, 0, 1280, 688)])
+    opened._came_back(Qt.ApplicationState.ApplicationActive)
+    window, line = opened.window, opened.window.update_line
+    for other in (window.ask, window.jobs, line):
+        other.hide()
+
+    def settle():
+        for _ in range(6):
+            QApplication.processEvents()
+
+    settle()
+    window.resize(window.minimumSizeHint())
+    settle()
+    window._settled_at = 0.0
+    window.setGeometry(300, 688 - window.height(), window.width(), window.height())
+    settle()
+    small, before = window.geometry(), set(window.adjusted)
+    assert small.y() + small.height() == 688
+    with line.changing():
+        line.text.setText(updates.QUESTION)
+        for one in (line.yes, line.no):
+            one.show()
+        line.show()
+    settle()
+    now = window.geometry()
+    assert now.height() > small.height() and now.y() + now.height() <= 688 and (now.x(), now.width()) == (small.x(), small.width())
+    assert window.adjusted == before                 # 사용자가 옮긴 것이 아니다
+    with line.changing():
+        line.hide()
+    settle()
+    window.setGeometry(300, 688 - 100, window.width(), small.height())       # 일부러 화면 밖에 걸쳐 둔 창은 그대로 둔다
+    settle()
+    top = window.geometry().y()
+    with line.changing():
+        line.show()
+    settle()
+    assert window.geometry().y() == top
+
+
 def test_windows_cannot_be_made_too_small_to_use(opened):
     for window, least in ((opened.preferences, (480, 380)), (opened.setup, (420, 360))):
         area = window.screen().availableGeometry()
