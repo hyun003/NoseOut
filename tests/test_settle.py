@@ -16,6 +16,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
+from PySide6.QtCore import QPoint  # noqa: E402
 
 from erase_lab import traces, write  # noqa: E402
 from noseout import app, erase, places, prefs, scope, services, start  # noqa: E402
@@ -568,9 +569,21 @@ def test_erasing_everything_takes_the_undo_away_and_starts_over(home, monkeypatc
     controls = [folders.start_button, folders.watch_box, folders.editor_box, folders.method_box, folders.walk_check_button, folders.name_pause_button,
                 folders.name_cancel_button, folders.name_rescan_button, window.refresh_button, window.erase_button,
                 *(section.add_button for section in folders.sections if section.add_button)]
+    window.resize(window.minimumSize())
+    window.status_fold.unfold()
+    page = window.pages.currentWidget()
+
+    def told() -> bool:
+        """결과가 창 안에 보이는가. 지우는 동안 위의 내용이 길어진다."""
+        top = window.erase_note.mapTo(page.viewport(), QPoint(0, 0)).y()
+        return 0 <= top and top + window.erase_note.height() <= page.viewport().height()
+
+    assert wait_for(lambda: page.verticalScrollBar().maximum() > 0, 5)
+    page.ensureWidgetVisible(window.erase_button)
     with open(home.base / "names.sqlite", "rb"):
         home.erase(made)
         for _ in range(2):
+            assert wait_for(told, 2)
             assert not any(one.isEnabled() for one in controls)
             assert not any(section.paths() or section.undo.done or section.undo.isVisible() for section in folders.sections)
             assert not window.general_undo.done and not made._ask.key and not made.examples.wanted
@@ -582,6 +595,8 @@ def test_erasing_everything_takes_the_undo_away_and_starts_over(home, monkeypatc
     assert wait_for(lambda: not made.erasing, 10)
     assert all(one.isEnabled() for one in controls) and window.erase_note.text() == "저장된 내용을 모두 지웠습니다."
     assert made.setup is None and window.isVisible()                     # 결과를 읽는 동안에는 가리지 않는다
+    wait_for(lambda: False, 1.2)                                         # 다시 센 수까지 들어왔다
+    assert told()
     window.close_button.click()
     assert made.setup is not None and made.setup.isVisible() and not made.setup.chosen()
     assert made.settings.searches == 0 == json.loads((home.base / "settings.json").read_text(encoding="utf-8"))["searches"]

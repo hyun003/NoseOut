@@ -74,13 +74,24 @@ def test_what_a_press_says_below_the_button_is_in_view(narrow, tmp_path, scale):
     settle()
     page = one.preferences.pages.currentWidget()
     page.verticalScrollBar().setValue(page.verticalScrollBar().maximum())
-    one.preferences.show_erasing("저장된 내용을 모두 지웠습니다. " * 3)
+    window = one.preferences
+    window.follow_erase()
+    window.forget()
+    window.show_erasing("저장된 내용을 지우는 중입니다…", busy=True)
     settle()
-    assert seen(one.preferences.erase_note)
+    assert seen(window.erase_note)
+    window.failure_reason.setText("위의 내용이 길어진다 " * 60)
+    window.failure_reason.show()
+    settle()
+    assert seen(window.erase_note)
+    window.show_erasing("저장된 내용을 모두 지웠습니다. " * 3)
+    settle()
+    assert seen(window.erase_note)
+    window._unfollow()
     page.verticalScrollBar().setValue(0)
-    one.preferences.show_erasing("저장된 내용을 모두 지웠습니다.")
+    window.show_erasing("디스크에 빈 자리가 모자랍니다.")                    # 저절로 바뀐 안내는 읽던 곳을 움직이지 않는다
     settle()
-    assert page.verticalScrollBar().value() == 0                         # 다른 곳을 읽는 중이면 그대로 둔다
+    assert page.verticalScrollBar().value() == 0
 
 
 @pytest.mark.parametrize("scale", SCALES)

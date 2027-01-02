@@ -2786,6 +2786,7 @@ class SettingsDialog(QDialog):
         self.speech_missing = speech.missing        # App이 자기 것으로 바꾼다
         self.hotkey_idle = lambda: False            # App이 정한다: 단축키가 지금 등록되어 있지 않은가
         self._failure_rows: list[tuple[str, str]] = []
+        self._follow = False                   # 모두 지우기를 눌렀다: 그 결과가 창 밖으로 밀려나지 않게 따라간다
 
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
@@ -2798,7 +2799,9 @@ class SettingsDialog(QDialog):
             layout = QVBoxLayout(page)
             layout.setContentsMargins(look.PAD, look.PAD, look.PAD, look.PAD)
             layout.addWidget(make(), 1)
-            self.pages.addWidget(scrolling(page))
+            area = scrolling(page)
+            area.verticalScrollBar().rangeChanged.connect(self._show_erase_note)
+            self.pages.addWidget(area)
         side = QFrame()
         side.setObjectName("edge")
         side.setFixedWidth(1)
@@ -3182,11 +3185,25 @@ class SettingsDialog(QDialog):
         """모두 지우기를 시작하지 못한 까닭. 단추가 있는 자리에 쓴다."""
         self.show_erasing(f"{title}. {text}")
 
+    def follow_erase(self) -> None:
+        """모두 지우기를 눌렀다. 지우는 동안 위의 내용이 길어져도 결과가 보이게 한다. 저절로 바뀐 안내 때문에 읽던 곳이 움직이지는 않는다."""
+        self._follow = True
+
+    def _show_erase_note(self, *_range) -> None:
+        if self._follow:
+            into_view(self.erase_note)
+
+    def _unfollow(self) -> None:
+        self._follow = self._follow and not self.erase_button.isEnabled()
+
     def show_erasing(self, text: str, busy: bool = False) -> None:
+        changed = text != self.erase_note.text()
         self.erase_note.setText(text)
         self.erase_note.setVisible(bool(text))
-        if not self.erase_button.visibleRegion().isEmpty():     # 단추를 보고 있다. 저절로 바뀐 안내 때문에 읽던 곳이 움직이지는 않는다
-            into_view(self.erase_note)
+        if changed:
+            self._show_erase_note()
+        if self._follow and not busy:
+            QTimer.singleShot(1000, self, self._unfollow)       # 다시 센 수가 들어오면서 한 번 더 밀린다
         self.erase_button.setEnabled(not busy)
         self.refresh_button.setEnabled(not busy)
 
@@ -4125,6 +4142,7 @@ class App(QObject):
         yes, with_old = self.preferences.confirm_erase(old)
         if not yes or self.quitting or self.erasing:
             return
+        self.preferences.follow_erase()
         self._regain_settings()
         try:
             erase.begin(self.base, with_old)
