@@ -216,6 +216,10 @@ def sheet(look: Look) -> str:
 #page QPushButton#link {{ border: 1px solid transparent; background: transparent; min-height: {px(BUTTON) - 8}px; padding: 3px 4px; text-align: left; text-decoration: underline; }}
 #page QPushButton#link:hover {{ background: {look.hover}; }}
 #page QPushButton#link:focus {{ border-color: {look.ink}; }}
+#page QPushButton#recent {{ border: 0; background: transparent; min-height: {px(BUTTON) - 4}px; padding: 2px {PAD}px; text-align: left; font-size: {px(TEXT)}px; }}
+#page QPushButton#recent:hover {{ background: {look.hover}; }}
+#page QPushButton#recent:checked {{ background: {look.chosen}; color: {look.chosen_ink}; }}
+#page #line {{ background: {look.line}; }}
 #page QPushButton#plain:disabled {{ color: {look.off}; border-color: {look.off}; background: {look.ground}; }}
 """ + _scroll_bars("#page", look)
 

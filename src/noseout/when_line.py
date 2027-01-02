@@ -127,7 +127,7 @@ class WhenLine(QWidget):
         self.label.setObjectName("sub")
         self.parts = {"date": Part("날짜"), "kind": Part("종류")}
         row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
+        row.setContentsMargins(4, 0, 0, 0)
         row.setSpacing(4)
         row.addWidget(self.label)
         for name, part in self.parts.items():
@@ -203,6 +203,7 @@ class WhenLine(QWidget):
             self.button.setFocus()
         for part in self.parts.values():
             part.setVisible(apart)
+        self.layout().setContentsMargins(0 if apart else 4, 0, 0, 0)         # 단추 안의 빈 곳까지 더하면 글은 같은 자리에서 시작한다
         self.label.setText(self.heard.label if on else f"좁히지 않고 찾음: {self.heard.label}")
         self.button.word = "끄기" if on else "켜기"
         self.button.setAccessibleName(f"{self.heard.label}로 좁히기 {self.button.word}")

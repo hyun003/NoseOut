@@ -8,11 +8,17 @@ from dataclasses import dataclass
 from typing import Callable, Iterable
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAccessible, QAccessibleEvent, QColor, QFontMetrics, QKeySequence, QPainter, QPen, QTextLayout, QTextOption
+from PySide6.QtGui import QAccessible, QAccessibleAnnouncementEvent, QAccessibleEvent, QColor, QFontMetrics, QKeySequence, QPainter, QPen, QTextLayout, QTextOption
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QKeySequenceEdit, QLabel, QLayout, QLayoutItem, QListWidget, QPushButton, QScrollArea, QSizePolicy,
                                QStyle, QStyleOptionButton, QStylePainter, QTextEdit, QVBoxLayout, QWidget)
 
 from . import look
+
+
+def announce(widget: QWidget, text: str) -> None:
+    """화면 읽기 프로그램에 `text`를 읽게 한다. 초점은 옮기지 않고, 읽던 것을 끊지 않는다. 그런 프로그램이 없으면 아무 일도 없다."""
+    if text:
+        QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(widget, text))
 
 
 # 화면이 낮거나 배율이 높아도 창이 화면 안에 들어가게 한다: 내용은 스크롤하고 아래 단추는 늘 보인다

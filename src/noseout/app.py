@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QStyledItemDelegate, QSystemTrayIcon, QVBoxLayout, QWidget, QToolButton)
 
 from . import captures, code as code_files, devices, engine
-from . import (erase, firstrun, hangul, hotkey, logs, look, narrowing, opener, pace, parts, paths, places, prefs, rules, runtime_setup, scope,
+from . import (erase, firstrun, hangul, hotkey, logs, look, narrowing, opener, pace, parts, paths, places, prefs, recent, rules, runtime_setup, scope,
                speech, start, stats, updates, when_line, when_what)
 from .controls import (Button, Copyable, Facts, Flow, Fold, Keys, Link, Page, PathList, Pick, Row as SettingRow, Switch, UndoLine, Words, button, buttons,
                        fit_to_screen, heading, into_view, line, on_press, scrolling, tab_order, words)
@@ -979,7 +979,7 @@ class SearchWindow(QWidget):
         tools = QWidget()
         tools.setObjectName("tools")
         tools_layout = QHBoxLayout(tools)
-        tools_layout.setContentsMargins(look.PAD, look.BESIDE, look.PAD - 4, look.BESIDE)
+        tools_layout.setContentsMargins(look.PAD - 4, look.BESIDE, look.PAD - 4, look.BESIDE)
         tools_layout.setSpacing(4)
         tools_layout.addWidget(self.when, 1)
         self.parts_button = FootButton("", "FFmpeg 받기…")      # FFmpeg가 없어 영상을 찾지 못했다는 안내가 있을 때만 보인다
@@ -1006,6 +1006,16 @@ class SearchWindow(QWidget):
         self.empty.chosen.connect(self.fill)
         body.addWidget(self.views, 2)
         body.addWidget(self.empty, 2)
+        self.recent = recent.Recent()            # 최근 검색어: 메모리에만 있다
+        self.recents = recent.RecentView()
+        self.recents.chosen.connect(self.fill)
+        self.recents.erase.connect(self.forget_recent)
+        body.addWidget(self.recents.area, 2)
+        self._dwell = QTimer(self)               # 결과를 이만큼 두고 보면 찾은 말이다
+        self._dwell.setSingleShot(True)
+        self._dwell.setInterval(round(recent.SECONDS * 1000))
+        self._dwell.timeout.connect(partial(self._note_searched, False))
+        self._dwelling = self._rendered = ""     # 두고 보는 말과, 지금 목록을 그린 말
         body.addWidget(self.preview, 3)
 
         # 안내 문구: 목록이 비었으면 그 자리에, 아니면 목록 아래에 (_place_status)
@@ -1157,14 +1167,46 @@ class SearchWindow(QWidget):
                 self.box.setFocus()
         for view in (self.list, self.grid):
             view.say(text if empty and not helping else "")
-        self.views.setVisible(not helping)
-        self.empty.setVisible(helping)
+        if self.recents.rows and not self.idle():
+            self.recents.empty()
+        recalling = bool(self.recents.rows)
+        self.views.setVisible(not helping and not recalling)
+        self.empty.setVisible(helping and not recalling)
+        self.recents.area.setVisible(recalling)
         self.status.setVisible(self.status.loud and not empty)
         self._make_room()
 
     def idle(self) -> bool:
         """찾을 것이 아직 없다: 예시를 보이는 자리다."""
         return self.capture is None and not self.box.visible_text().strip()
+
+    # 최근 검색어 (recent.py)
+
+    def open_recent(self) -> bool:
+        """빈 검색 칸에서 ↓. 찾은 말이 아직 없으면 아무 일도 없다."""
+        if not self.idle() or not len(self.recent):
+            return False
+        self.recents.open(self.recent.texts())
+        self._place_status()
+        return True
+
+    def close_recent(self) -> bool:
+        if not self.recents.rows:
+            return False
+        self.recents.empty()
+        self._place_status()
+        return True
+
+    def forget_recent(self) -> None:
+        self._dwell.stop()
+        self._dwelling = ""
+        self.recent.clear()
+        self.close_recent()
+
+    def _note_searched(self, used: bool = True) -> None:
+        """지금 말이 찾은 말이 되었다: 결과를 골랐거나 열었거나(`used`) 한동안 보고 있다. 저절로 다시 찾은 것과 아직 답이 없는 말은 세지 않는다."""
+        if self.capture is None and self.hits and self.text and self.text == self._rendered == self.box.query() and (used or self.isVisible()):
+            self.recent.add(self.text, used)
 
     def offer_examples(self, examples: list[str]) -> None:
         self.examples = examples
@@ -1188,6 +1230,8 @@ class SearchWindow(QWidget):
             if not self.box.visible_text():
                 return
             self._drop_capture()       # 글로 찾기 시작했다
+        if self.recents.rows:
+            self._place_status()       # 다른 말을 치기 시작했다: 최근 검색어를 닫는다
         query = self.box.query()
         if query != self._typing or not self.debounce.isActive():
             self._typing = query
@@ -1453,6 +1497,13 @@ class SearchWindow(QWidget):
                 return
             self.touched, self.picked = False, None      # 고른 파일이 결과에서 빠졌거나, 이전 검색의 목록에서 고른 것이다
         self.hits = [hit for group in groups for hit in group.hits]
+        self._rendered = text
+        if not self.hits or self.capture is not None or text != self._dwelling:
+            self._dwell.stop()
+            self._dwelling = ""
+            if self.hits and self.capture is None and text and self.by_user:
+                self._dwelling = text
+                self._dwell.start()
         names = {id(hit) for hit in self.name_hits}
         self._found_for = {i: self._names_for if id(hit) in names else self._content_for for i, hit in enumerate(self.hits)}
         self._found_for.update({group.more: self._names_for for group in groups if group.hidden})
@@ -1602,6 +1653,7 @@ class SearchWindow(QWidget):
         if hit is None:
             return
         self.touched, self.picked = True, _key(hit)
+        self._note_searched()
         self._repaint_rows()
         self.open_preview()
         self.preview.show_hit(hit, self._preview_words(hit))
@@ -1731,7 +1783,8 @@ class SearchWindow(QWidget):
         self._wide_from = None
 
     def escape(self) -> None:
-        self.close_preview() if self.expanded else self.hide()
+        if not self.close_recent():
+            self.close_preview() if self.expanded else self.hide()
 
     # 창 크기·위치: 작을 때와 넓을 때를 따로 저장한다. 모니터 구성이 바뀌어 저장한 자리가 화면 밖이면 보이는 곳으로 옮긴다.
 
@@ -1823,6 +1876,7 @@ class SearchWindow(QWidget):
             self.close_preview()        # 재생을 멈추고 파일을 놓는다. 다음에는 작게 열린다
             self._drop_thumb_jobs()
             self.update_line.put_away()
+            self.close_recent()
         super().hideEvent(event)
         self.hidden.emit()
 
@@ -1965,7 +2019,7 @@ class SearchWindow(QWidget):
         self.view_mode.setCurrentIndex(max(0, self.view_mode.findData(view)))
 
     def forget(self) -> None:
-        """저장된 내용을 모두 지운다: 찾은 말, 결과, 작은 그림, 미리보기(재생 중인 영상도)를 비운다."""
+        """저장된 내용을 모두 지운다: 찾은 말과 최근 검색어, 결과, 작은 그림, 미리보기(재생 중인 영상도)를 비운다."""
         self.close_preview()
         self.preview.clear()
         self._drop_capture()
@@ -1973,6 +2027,7 @@ class SearchWindow(QWidget):
         self._thumbs.clear()
         self.box.clear()
         self._send()
+        self.forget_recent()
 
     def shutdown(self, until: float | None = None) -> bool:
         """앱을 끝낼 때: 미리보기와 작은 그림을 읽던 스레드를 끝낸다. `until`(time.monotonic, 없으면 5초 뒤)까지 모두 끝나면 True."""
@@ -2014,6 +2069,7 @@ class SearchWindow(QWidget):
             return
         if row is None:
             return
+        self._note_searched()
         hit = self.hits[row]
         page, seconds = open_target(hit)
         try:
@@ -2050,6 +2106,7 @@ class SearchWindow(QWidget):
         row = self._usable_row()
         if row is None or row < 0:
             return
+        self._note_searched()
         hit = self.hits[row]
         try:
             opener.reveal(hit.path)
@@ -2062,6 +2119,8 @@ class SearchWindow(QWidget):
     # 키보드: 검색 칸에서 ↑↓로 결과를 고른다 (원본 패널과 같음)
 
     def eventFilter(self, watched, event):  # noqa: N802
+        if watched is self.box and event.type() == QEvent.Type.KeyPress and not self.hits and self._recent_key(event):
+            return True
         if watched is self.box and event.type() == QEvent.Type.KeyPress and self.hits \
                 and event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up) and not event.modifiers() & Qt.KeyboardModifier.AltModifier:
             self.move_selection(1 if event.key() == Qt.Key.Key_Down else -1)
@@ -2069,6 +2128,24 @@ class SearchWindow(QWidget):
         if watched is self.page and event.type() == QEvent.Type.LayoutRequest:
             self._make_room()
         return super().eventFilter(watched, event)
+
+    def _recent_key(self, event) -> bool:
+        """최근 검색어를 열고, 고르고, 찾는 키. 첫 줄에서 ↑를 누르면 닫는다."""
+        key, held = event.key(), event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if held:
+            return False
+        if not self.recents.rows:
+            return key == Qt.Key.Key_Down and self.open_recent()
+        if key == Qt.Key.Key_Up and self.recents.at == 0:
+            return self.close_recent()
+        if key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+            self.recents.move(self.recents.at + (1 if key == Qt.Key.Key_Down else -1))
+            return True
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if not event.isAutoRepeat():
+                self.recents.press()
+            return True
+        return False
 
     def summon(self) -> None:
         self.show()
@@ -4278,6 +4355,8 @@ class App(QObject):
     def _removed_in_settings(self) -> None:
         """범위에서 무언가를 뺐다(_tell_scope보다 먼저). 설정 창에서 뺀 것은 창을 닫을 때까지 되돌릴 수 있다. 창이 닫혀 있으면 바로 지운다."""
         self._undoable = self._undoable or self.preferences.isVisible()
+        if not self._undoable:
+            self.window.forget_recent()
 
     def _settle_scope(self) -> None:
         """설정 창을 닫았다: 지금 목록에 없는 것을 색인과 이름 목록에서 지운다. 여러 번 빼고 되돌렸어도 마지막으로 저장된 목록만 본다. 그 전에 앱이
@@ -4285,6 +4364,7 @@ class App(QObject):
         if not self._undoable or self.quitting or self.erasing:
             return
         self._undoable = False
+        self.window.forget_recent()          # 뺀 폴더의 파일 이름이 찾은 말에 남아 있을 수 있다
         self._narrow()
         self._erase_leftovers()
         self._scan_names()
