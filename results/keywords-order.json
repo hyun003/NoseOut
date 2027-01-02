@@ -1,0 +1,4844 @@
+{
+ "tune": {
+  "rows": [
+   {
+    "q": "바다, 강아지, 생일 케이크",
+    "tag": [
+     "video"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       7,
+       7
+      ],
+      "top": [
+       "VID_0501.mp4",
+       "clip_2026-08-30.mp4",
+       "lec_1104.mp4"
+      ]
+     },
+     "나": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       7,
+       7
+      ],
+      "top": [
+       "0618.txt",
+       "VID_0501.mp4",
+       "스크린샷 2026-10-19 184522.png"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       7,
+       7
+      ],
+      "top": [
+       "VID_0501.mp4",
+       "0618.txt",
+       "clip_2026-08-30.mp4"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       7,
+       7
+      ],
+      "top": [
+       "VID_0501.mp4",
+       "clip_2026-08-30.mp4",
+       "lec_1104.mp4"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       7,
+       7
+      ],
+      "top": [
+       "VID_0501.mp4",
+       "0618.txt",
+       "clip_2026-08-30.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       7,
+       7
+      ],
+      "top": [
+       "VID_0501.mp4",
+       "clip_2026-08-30.mp4",
+       "lec_1104.mp4"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       7,
+       7
+      ],
+      "top": [
+       "VID_0501.mp4",
+       "clip_2026-08-30.mp4",
+       "lec_1104.mp4"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       7,
+       7
+      ],
+      "top": [
+       "VID_0501.mp4",
+       "clip_2026-08-30.mp4",
+       "lec_1104.mp4"
+      ]
+     }
+    }
+   },
+   {
+    "q": "기차, 강 위의 다리, 불꽃놀이",
+    "tag": [
+     "video"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3004.jpg",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "나": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "IMG_3005.jpg",
+       "IMG_3004.jpg",
+       "VID_0505.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3004.jpg",
+       "IMG_3005.jpg"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3004.jpg",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3004.jpg",
+       "IMG_3005.jpg"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3004.jpg",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3004.jpg",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3004.jpg",
+       "새로운 녹음 35.m4a"
+      ]
+     }
+    }
+   },
+   {
+    "q": "기차, 눈 덮인 산, 텐트",
+    "tag": [
+     "video"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0506.mp4",
+       "VID_0516.mp4",
+       "VID_0505.mp4"
+      ]
+     },
+     "나": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0516.mp4",
+       "VID_0506.mp4",
+       "VID_0511.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0506.mp4",
+       "VID_0516.mp4",
+       "VID_0511.mp4"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0506.mp4",
+       "VID_0516.mp4",
+       "VID_0505.mp4"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0506.mp4",
+       "VID_0516.mp4",
+       "VID_0511.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0506.mp4",
+       "VID_0516.mp4",
+       "VID_0505.mp4"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0506.mp4",
+       "VID_0516.mp4",
+       "VID_0505.mp4"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0506.mp4",
+       "VID_0516.mp4",
+       "VID_0505.mp4"
+      ]
+     }
+    }
+   },
+   {
+    "q": "해바라기, 자전거, 바다",
+    "tag": [
+     "video"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0507.mp4",
+       "최종.docx",
+       "lec_1104.mp4"
+      ]
+     },
+     "나": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IMG_3003.jpg",
+       "VID_0515.mp4",
+       "VID_0507.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0507.mp4",
+       "VID_0515.mp4",
+       "IMG_3003.jpg"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0507.mp4",
+       "최종.docx",
+       "lec_1104.mp4"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0507.mp4",
+       "VID_0515.mp4",
+       "제주.md"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0507.mp4",
+       "최종.docx",
+       "lec_1104.mp4"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0507.mp4",
+       "최종.docx",
+       "lec_1104.mp4"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0507.mp4",
+       "최종.docx",
+       "lec_1104.mp4"
+      ]
+     }
+    }
+   },
+   {
+    "q": "피아노, 통기타, 풍선",
+    "tag": [
+     "video"
+    ],
+    "ways": {
+     "가": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "VID_0508.mp4",
+       "lec_1104.mp4"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0508.mp4",
+       "VID_0514.mp4",
+       "VID_0503.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0508.mp4",
+       "IT_안내서.txt",
+       "VID_0514.mp4"
+      ]
+     },
+     "라12": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "VID_0508.mp4",
+       "lec_1104.mp4"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0508.mp4",
+       "IT_안내서.txt",
+       "VID_0514.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "VID_0508.mp4",
+       "lec_1104.mp4"
+      ]
+     },
+     "라30": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "VID_0508.mp4",
+       "lec_1104.mp4"
+      ]
+     },
+     "라40": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "VID_0508.mp4",
+       "lec_1104.mp4"
+      ]
+     }
+    }
+   },
+   {
+    "q": "축구장, 우산",
+    "tag": [
+     "video"
+    ],
+    "ways": {
+     "가": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "VID_0509.mp4",
+       "VID_0513.mp4"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0509.mp4",
+       "IMG_3301.jpg",
+       "VID_0513.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0509.mp4",
+       "IT_안내서.txt",
+       "IMG_3301.jpg"
+      ]
+     },
+     "라12": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "VID_0509.mp4",
+       "VID_0513.mp4"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0509.mp4",
+       "IT_안내서.txt",
+       "IMG_3301.jpg"
+      ]
+     },
+     "라20": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "VID_0509.mp4",
+       "VID_0513.mp4"
+      ]
+     },
+     "라30": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "VID_0509.mp4",
+       "VID_0513.mp4"
+      ]
+     },
+     "라40": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "VID_0509.mp4",
+       "VID_0513.mp4"
+      ]
+     }
+    }
+   },
+   {
+    "q": "자는 고양이, 피아노",
+    "tag": [
+     "video"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0510.mp4",
+       "VID_0517.mp4",
+       "VID_0508.mp4"
+      ]
+     },
+     "나": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       1,
+       2
+      ],
+      "top": [
+       "VID_0508.mp4",
+       "IMG_2011.jpg",
+       "VID_0510.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0510.mp4",
+       "VID_0508.mp4",
+       "VID_0517.mp4"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0510.mp4",
+       "VID_0517.mp4",
+       "VID_0508.mp4"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0510.mp4",
+       "VID_0508.mp4",
+       "VID_0517.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0510.mp4",
+       "VID_0517.mp4",
+       "VID_0508.mp4"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0510.mp4",
+       "VID_0517.mp4",
+       "VID_0508.mp4"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0510.mp4",
+       "VID_0517.mp4",
+       "VID_0508.mp4"
+      ]
+     }
+    }
+   },
+   {
+    "q": "등대, 오로라, 텐트",
+    "tag": [
+     "video"
+    ],
+    "ways": {
+     "가": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       5,
+       5
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "VID_0511.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       5,
+       5
+      ],
+      "top": [
+       "VID_0511.mp4",
+       "VID_0516.mp4",
+       "lec_1104.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       5,
+       5
+      ],
+      "top": [
+       "VID_0511.mp4",
+       "lec_1104.mp4",
+       "VID_0516.mp4"
+      ]
+     },
+     "라12": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       5,
+       5
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "VID_0511.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       5,
+       5
+      ],
+      "top": [
+       "VID_0511.mp4",
+       "lec_1104.mp4",
+       "VID_0516.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       5,
+       5
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "VID_0511.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "라30": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       5,
+       5
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "VID_0511.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "라40": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       5,
+       5
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "VID_0511.mp4",
+       "IT_안내서.txt"
+      ]
+     }
+    }
+   },
+   {
+    "q": "눈사람, 강아지",
+    "tag": [
+     "video"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0512.mp4",
+       "lec_1104.mp4",
+       "VID_0501.mp4"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0512.mp4",
+       "VID_0501.mp4",
+       "IMG_3002.jpg"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0512.mp4",
+       "VID_0501.mp4",
+       "lec_1104.mp4"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0512.mp4",
+       "lec_1104.mp4",
+       "VID_0501.mp4"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0512.mp4",
+       "VID_0501.mp4",
+       "lec_1104.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0512.mp4",
+       "lec_1104.mp4",
+       "VID_0501.mp4"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0512.mp4",
+       "lec_1104.mp4",
+       "VID_0501.mp4"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0512.mp4",
+       "lec_1104.mp4",
+       "VID_0501.mp4"
+      ]
+     }
+    }
+   },
+   {
+    "q": "과일 가게, 자전거, 우산, 강 위의 다리",
+    "tag": [
+     "video"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0513.mp4",
+       "VID_0515.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "나": {
+      "rank": 3,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "river_city_guide.pdf",
+       "VID_0515.mp4",
+       "VID_0513.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0513.mp4",
+       "VID_0515.mp4",
+       "river_city_guide.pdf"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0513.mp4",
+       "VID_0515.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0513.mp4",
+       "VID_0515.mp4",
+       "river_city_guide.pdf"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0513.mp4",
+       "VID_0515.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0513.mp4",
+       "VID_0515.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0513.mp4",
+       "VID_0515.mp4",
+       "IT_안내서.txt"
+      ]
+     }
+    }
+   },
+   {
+    "q": "단풍, 들판의 말, 통기타",
+    "tag": [
+     "video"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0514.mp4",
+       "기록.md",
+       "lec_1104.mp4"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0514.mp4",
+       "기록.md",
+       "VID_0508.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0514.mp4",
+       "기록.md",
+       "IT_안내서.txt"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0514.mp4",
+       "기록.md",
+       "lec_1104.mp4"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0514.mp4",
+       "기록.md",
+       "IT_안내서.txt"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0514.mp4",
+       "기록.md",
+       "lec_1104.mp4"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0514.mp4",
+       "기록.md",
+       "lec_1104.mp4"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0514.mp4",
+       "기록.md",
+       "lec_1104.mp4"
+      ]
+     }
+    }
+   },
+   {
+    "q": "등대, 자전거",
+    "tag": [
+     "video"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "VID_0515.mp4",
+       "VID_0511.mp4",
+       "VID_0513.mp4"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "VID_0515.mp4",
+       "VID_0511.mp4",
+       "VID_0502.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "VID_0515.mp4",
+       "VID_0511.mp4",
+       "VID_0502.mp4"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "VID_0515.mp4",
+       "VID_0511.mp4",
+       "VID_0513.mp4"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "VID_0515.mp4",
+       "VID_0511.mp4",
+       "VID_0502.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "VID_0515.mp4",
+       "VID_0511.mp4",
+       "VID_0513.mp4"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "VID_0515.mp4",
+       "VID_0511.mp4",
+       "VID_0513.mp4"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "VID_0515.mp4",
+       "VID_0511.mp4",
+       "VID_0513.mp4"
+      ]
+     }
+    }
+   },
+   {
+    "q": "단풍, 강아지",
+    "tag": [
+     "video"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       3,
+       3
+      ],
+      "top": [
+       "VID_0504.mp4",
+       "lec_1104.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "나": {
+      "rank": 7,
+      "long_above": 0,
+      "pairs": [
+       2,
+       3
+      ],
+      "top": [
+       "기록.md",
+       "VID_0501.mp4",
+       "IMG_3012.jpg"
+      ]
+     },
+     "다10": {
+      "rank": 4,
+      "long_above": 0,
+      "pairs": [
+       2,
+       3
+      ],
+      "top": [
+       "기록.md",
+       "lec_1104.mp4",
+       "VID_0501.mp4"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       3,
+       3
+      ],
+      "top": [
+       "VID_0504.mp4",
+       "lec_1104.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "다60": {
+      "rank": 4,
+      "long_above": 0,
+      "pairs": [
+       2,
+       3
+      ],
+      "top": [
+       "기록.md",
+       "lec_1104.mp4",
+       "VID_0501.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       3,
+       3
+      ],
+      "top": [
+       "VID_0504.mp4",
+       "lec_1104.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       3,
+       3
+      ],
+      "top": [
+       "VID_0504.mp4",
+       "lec_1104.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       3,
+       3
+      ],
+      "top": [
+       "VID_0504.mp4",
+       "lec_1104.mp4",
+       "IT_안내서.txt"
+      ]
+     }
+    }
+   },
+   {
+    "q": "풍선, 생일 케이크",
+    "tag": [
+     "video"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0503.mp4",
+       "0618.txt",
+       "VID_0508.mp4"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0503.mp4",
+       "VID_0501.mp4",
+       "VID_0508.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0503.mp4",
+       "0618.txt",
+       "VID_0501.mp4"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0503.mp4",
+       "0618.txt",
+       "VID_0508.mp4"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0503.mp4",
+       "0618.txt",
+       "VID_0501.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0503.mp4",
+       "0618.txt",
+       "VID_0508.mp4"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0503.mp4",
+       "0618.txt",
+       "VID_0508.mp4"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0503.mp4",
+       "0618.txt",
+       "VID_0508.mp4"
+      ]
+     }
+    }
+   },
+   {
+    "q": "텐트, 보조 배터리",
+    "tag": [
+     "video",
+     "speech"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0516.mp4",
+       "IT_안내서.txt",
+       "lec_1104.mp4"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0516.mp4",
+       "lec_1111.mp4",
+       "IMG_2203.jpg"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0516.mp4",
+       "lec_1104.mp4",
+       "IMG_2203.jpg"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0516.mp4",
+       "IT_안내서.txt",
+       "lec_1104.mp4"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0516.mp4",
+       "lec_1104.mp4",
+       "IMG_2203.jpg"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0516.mp4",
+       "IT_안내서.txt",
+       "lec_1104.mp4"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0516.mp4",
+       "IT_안내서.txt",
+       "lec_1104.mp4"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0516.mp4",
+       "IT_안내서.txt",
+       "lec_1104.mp4"
+      ]
+     }
+    }
+   },
+   {
+    "q": "피아노, 조율 비용",
+    "tag": [
+     "video",
+     "speech"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0517.mp4",
+       "IT_안내서.txt",
+       "VID_0508.mp4"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0517.mp4",
+       "VID_0508.mp4",
+       "VID_0510.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0517.mp4",
+       "VID_0508.mp4",
+       "VID_0510.mp4"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0517.mp4",
+       "VID_0508.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0517.mp4",
+       "VID_0508.mp4",
+       "VID_0510.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0517.mp4",
+       "VID_0508.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0517.mp4",
+       "VID_0508.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0517.mp4",
+       "VID_0508.mp4",
+       "IT_안내서.txt"
+      ]
+     }
+    }
+   },
+   {
+    "q": "자전거, 브레이크 패드, 교회 종소리",
+    "tag": [
+     "video",
+     "speech",
+     "sound"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       5,
+       5
+      ],
+      "top": [
+       "VID_0518.mp4",
+       "IT_안내서.txt",
+       "VID_0513.mp4"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       5,
+       5
+      ],
+      "top": [
+       "VID_0518.mp4",
+       "VID_0515.mp4",
+       "VID_0513.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       5,
+       5
+      ],
+      "top": [
+       "VID_0518.mp4",
+       "VID_0513.mp4",
+       "VID_0515.mp4"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       5,
+       5
+      ],
+      "top": [
+       "VID_0518.mp4",
+       "IT_안내서.txt",
+       "VID_0513.mp4"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       5,
+       5
+      ],
+      "top": [
+       "VID_0518.mp4",
+       "VID_0513.mp4",
+       "VID_0515.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       5,
+       5
+      ],
+      "top": [
+       "VID_0518.mp4",
+       "IT_안내서.txt",
+       "VID_0513.mp4"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       5,
+       5
+      ],
+      "top": [
+       "VID_0518.mp4",
+       "IT_안내서.txt",
+       "VID_0513.mp4"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       5,
+       5
+      ],
+      "top": [
+       "VID_0518.mp4",
+       "IT_안내서.txt",
+       "VID_0513.mp4"
+      ]
+     }
+    }
+   },
+   {
+    "q": "교회 종소리, 치과 예약",
+    "tag": [
+     "audio",
+     "speech",
+     "sound"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "새로운 녹음 31.m4a",
+       "IT_안내서.txt",
+       "음성메모_0917.m4a"
+      ]
+     },
+     "나": {
+      "rank": 9,
+      "long_above": 1,
+      "pairs": [
+       0,
+       1
+      ],
+      "top": [
+       "음성메모_0917.m4a",
+       "VID_0518.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "다10": {
+      "rank": 3,
+      "long_above": 1,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "음성메모_0917.m4a",
+       "IT_안내서.txt",
+       "새로운 녹음 31.m4a"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "새로운 녹음 31.m4a",
+       "IT_안내서.txt",
+       "음성메모_0917.m4a"
+      ]
+     },
+     "다60": {
+      "rank": 6,
+      "long_above": 1,
+      "pairs": [
+       0,
+       1
+      ],
+      "top": [
+       "음성메모_0917.m4a",
+       "IT_안내서.txt",
+       "VID_0518.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "새로운 녹음 31.m4a",
+       "IT_안내서.txt",
+       "음성메모_0917.m4a"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "새로운 녹음 31.m4a",
+       "IT_안내서.txt",
+       "음성메모_0917.m4a"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "새로운 녹음 31.m4a",
+       "IT_안내서.txt",
+       "음성메모_0917.m4a"
+      ]
+     }
+    }
+   },
+   {
+    "q": "보증금, 에어컨 수리, 이사 날짜",
+    "tag": [
+     "audio",
+     "speech"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 32.m4a",
+       "이사견적.pdf",
+       "정비.txt"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 32.m4a",
+       "이사견적.pdf",
+       "세탁기.pdf"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 32.m4a",
+       "이사견적.pdf",
+       "정비.txt"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 32.m4a",
+       "이사견적.pdf",
+       "정비.txt"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 32.m4a",
+       "이사견적.pdf",
+       "정비.txt"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 32.m4a",
+       "이사견적.pdf",
+       "정비.txt"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 32.m4a",
+       "이사견적.pdf",
+       "정비.txt"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 32.m4a",
+       "이사견적.pdf",
+       "정비.txt"
+      ]
+     }
+    }
+   },
+   {
+    "q": "시험 범위, 장학금, 기숙사 신청",
+    "tag": [
+     "audio",
+     "speech"
+    ],
+    "ways": {
+     "가": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "notice_1107.html",
+       "새로운 녹음 33.m4a",
+       "IT_안내서.txt"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 33.m4a",
+       "notice_1107.html",
+       "시험범위.txt"
+      ]
+     },
+     "다10": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "notice_1107.html",
+       "새로운 녹음 33.m4a",
+       "IT_안내서.txt"
+      ]
+     },
+     "라12": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "notice_1107.html",
+       "새로운 녹음 33.m4a",
+       "IT_안내서.txt"
+      ]
+     },
+     "다60": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "notice_1107.html",
+       "새로운 녹음 33.m4a",
+       "IT_안내서.txt"
+      ]
+     },
+     "라20": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "notice_1107.html",
+       "새로운 녹음 33.m4a",
+       "IT_안내서.txt"
+      ]
+     },
+     "라30": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "notice_1107.html",
+       "새로운 녹음 33.m4a",
+       "IT_안내서.txt"
+      ]
+     },
+     "라40": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "notice_1107.html",
+       "새로운 녹음 33.m4a",
+       "IT_안내서.txt"
+      ]
+     }
+    }
+   },
+   {
+    "q": "호랑이, 백신",
+    "tag": [
+     "audio",
+     "speech",
+     "real"
+    ],
+    "ways": {
+     "가": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "새로운 녹음 35.m4a",
+       "0618.txt"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 35.m4a",
+       "lec_1104.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 35.m4a",
+       "IT_안내서.txt",
+       "lec_1104.mp4"
+      ]
+     },
+     "라12": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "새로운 녹음 35.m4a",
+       "0618.txt"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 35.m4a",
+       "IT_안내서.txt",
+       "lec_1104.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "새로운 녹음 35.m4a",
+       "0618.txt"
+      ]
+     },
+     "라30": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "새로운 녹음 35.m4a",
+       "0618.txt"
+      ]
+     },
+     "라40": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "새로운 녹음 35.m4a",
+       "0618.txt"
+      ]
+     }
+    }
+   },
+   {
+    "q": "오로라, 홍콩",
+    "tag": [
+     "audio",
+     "speech",
+     "real"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 35.m4a",
+       "VID_0511.mp4",
+       "lec_1104.mp4"
+      ]
+     },
+     "나": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0511.mp4",
+       "새로운 녹음 35.m4a",
+       "lec_1104.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 35.m4a",
+       "VID_0511.mp4",
+       "lec_1104.mp4"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 35.m4a",
+       "VID_0511.mp4",
+       "lec_1104.mp4"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 35.m4a",
+       "VID_0511.mp4",
+       "lec_1104.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 35.m4a",
+       "VID_0511.mp4",
+       "lec_1104.mp4"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 35.m4a",
+       "VID_0511.mp4",
+       "lec_1104.mp4"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 35.m4a",
+       "VID_0511.mp4",
+       "lec_1104.mp4"
+      ]
+     }
+    }
+   },
+   {
+    "q": "보물 지도, 바티칸",
+    "tag": [
+     "audio",
+     "speech",
+     "real"
+    ],
+    "ways": {
+     "가": {
+      "rank": 3,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "guide.docx",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 35.m4a",
+       "IT_안내서.txt",
+       "0618.txt"
+      ]
+     },
+     "다10": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "새로운 녹음 35.m4a",
+       "guide.docx"
+      ]
+     },
+     "라12": {
+      "rank": 3,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "guide.docx",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "다60": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "새로운 녹음 35.m4a",
+       "guide.docx"
+      ]
+     },
+     "라20": {
+      "rank": 3,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "guide.docx",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "라30": {
+      "rank": 3,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "guide.docx",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "라40": {
+      "rank": 3,
+      "long_above": 1,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IT_안내서.txt",
+       "guide.docx",
+       "새로운 녹음 35.m4a"
+      ]
+     }
+    }
+   },
+   {
+    "q": "강아지, 바다",
+    "tag": [
+     "photo"
+    ],
+    "ways": {
+     "가": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "제주.md",
+       "VID_0501.mp4"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       4,
+       6
+      ],
+      "top": [
+       "IMG_3001.jpg",
+       "제주.md",
+       "VID_0502.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       5,
+       6
+      ],
+      "top": [
+       "제주.md",
+       "VID_0502.mp4",
+       "VID_0501.mp4"
+      ]
+     },
+     "라12": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "제주.md",
+       "VID_0501.mp4"
+      ]
+     },
+     "다60": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       5,
+       6
+      ],
+      "top": [
+       "제주.md",
+       "VID_0502.mp4",
+       "VID_0501.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "제주.md",
+       "VID_0501.mp4"
+      ]
+     },
+     "라30": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "제주.md",
+       "VID_0501.mp4"
+      ]
+     },
+     "라40": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "제주.md",
+       "VID_0501.mp4"
+      ]
+     }
+    }
+   },
+   {
+    "q": "강아지, 눈 덮인 산",
+    "tag": [
+     "photo"
+    ],
+    "ways": {
+     "가": {
+      "rank": 11,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0512.mp4",
+       "lec_1104.mp4",
+       "IMG_3017.jpg"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "IMG_3002.jpg",
+       "VID_0501.mp4",
+       "VID_0506.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 6,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0512.mp4",
+       "VID_0501.mp4",
+       "IMG_3017.jpg"
+      ]
+     },
+     "라12": {
+      "rank": 11,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0512.mp4",
+       "lec_1104.mp4",
+       "IMG_3017.jpg"
+      ]
+     },
+     "다60": {
+      "rank": 6,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0512.mp4",
+       "VID_0501.mp4",
+       "IMG_3017.jpg"
+      ]
+     },
+     "라20": {
+      "rank": 11,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0512.mp4",
+       "lec_1104.mp4",
+       "IMG_3017.jpg"
+      ]
+     },
+     "라30": {
+      "rank": 11,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0512.mp4",
+       "lec_1104.mp4",
+       "IMG_3017.jpg"
+      ]
+     },
+     "라40": {
+      "rank": 11,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "VID_0512.mp4",
+       "lec_1104.mp4",
+       "IMG_3017.jpg"
+      ]
+     }
+    }
+   },
+   {
+    "q": "자전거, 바다",
+    "tag": [
+     "photo"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       7,
+       8
+      ],
+      "top": [
+       "VID_0507.mp4",
+       "제주.md",
+       "VID_0513.mp4"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       8,
+       8
+      ],
+      "top": [
+       "IMG_3003.jpg",
+       "제주.md",
+       "VID_0515.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       8,
+       8
+      ],
+      "top": [
+       "제주.md",
+       "VID_0507.mp4",
+       "IMG_3003.jpg"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       7,
+       8
+      ],
+      "top": [
+       "VID_0507.mp4",
+       "제주.md",
+       "VID_0513.mp4"
+      ]
+     },
+     "다60": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       8,
+       8
+      ],
+      "top": [
+       "제주.md",
+       "VID_0507.mp4",
+       "VID_0515.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       7,
+       8
+      ],
+      "top": [
+       "VID_0507.mp4",
+       "제주.md",
+       "VID_0513.mp4"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       7,
+       8
+      ],
+      "top": [
+       "VID_0507.mp4",
+       "제주.md",
+       "VID_0513.mp4"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       7,
+       8
+      ],
+      "top": [
+       "VID_0507.mp4",
+       "제주.md",
+       "VID_0513.mp4"
+      ]
+     }
+    }
+   },
+   {
+    "q": "기차, 강 위의 다리",
+    "tag": [
+     "photo"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3004.jpg",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "IMG_3004.jpg",
+       "river_city_guide.pdf",
+       "VID_0505.mp4"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "IMG_3004.jpg",
+       "VID_0505.mp4",
+       "river_city_guide.pdf"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3004.jpg",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "IMG_3004.jpg",
+       "VID_0505.mp4",
+       "river_city_guide.pdf"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3004.jpg",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3004.jpg",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3004.jpg",
+       "새로운 녹음 35.m4a"
+      ]
+     }
+    }
+   },
+   {
+    "q": "불꽃놀이, 강 위의 다리",
+    "tag": [
+     "photo"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3016.jpg",
+       "river_city_guide.pdf"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "IMG_3005.jpg",
+       "VID_0505.mp4",
+       "river_city_guide.pdf"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3005.jpg",
+       "river_city_guide.pdf"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3016.jpg",
+       "river_city_guide.pdf"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3005.jpg",
+       "river_city_guide.pdf"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3016.jpg",
+       "river_city_guide.pdf"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3016.jpg",
+       "river_city_guide.pdf"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3016.jpg",
+       "river_city_guide.pdf"
+      ]
+     }
+    }
+   },
+   {
+    "q": "숙소 체크인, 렌터카 반납, 우도 배편",
+    "tag": [
+     "doc"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0412.md",
+       "0618.txt",
+       "제주.md"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0412.md",
+       "0502.txt",
+       "스크린샷 2026-10-27 091103.png"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0412.md",
+       "스크린샷 2026-10-27 091103.png",
+       "0618.txt"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0412.md",
+       "0618.txt",
+       "제주.md"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0412.md",
+       "스크린샷 2026-10-27 091103.png",
+       "0618.txt"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0412.md",
+       "0618.txt",
+       "제주.md"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0412.md",
+       "0618.txt",
+       "제주.md"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0412.md",
+       "0618.txt",
+       "제주.md"
+      ]
+     }
+    }
+   },
+   {
+    "q": "필터 청소, 오류 코드, 보증 기간",
+    "tag": [
+     "doc",
+     "pdf"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "HX-200.pdf",
+       "memo_3.txt",
+       "용역_최종.pdf"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "HX-200.pdf",
+       "memo_3.txt",
+       "정비.txt"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "HX-200.pdf",
+       "memo_3.txt",
+       "세탁기.pdf"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "HX-200.pdf",
+       "memo_3.txt",
+       "용역_최종.pdf"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "HX-200.pdf",
+       "memo_3.txt",
+       "세탁기.pdf"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "HX-200.pdf",
+       "memo_3.txt",
+       "용역_최종.pdf"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "HX-200.pdf",
+       "memo_3.txt",
+       "용역_최종.pdf"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "HX-200.pdf",
+       "memo_3.txt",
+       "용역_최종.pdf"
+      ]
+     }
+    }
+   },
+   {
+    "q": "청첩장, 축가, 하객 식사",
+    "tag": [
+     "doc"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "준비_0530.docx",
+       "견적_0611.docx",
+       "0618.txt"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "준비_0530.docx",
+       "견적_0611.docx",
+       "0618.txt"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "준비_0530.docx",
+       "견적_0611.docx",
+       "0618.txt"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "준비_0530.docx",
+       "견적_0611.docx",
+       "0618.txt"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "준비_0530.docx",
+       "견적_0611.docx",
+       "0618.txt"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "준비_0530.docx",
+       "견적_0611.docx",
+       "0618.txt"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "준비_0530.docx",
+       "견적_0611.docx",
+       "0618.txt"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "준비_0530.docx",
+       "견적_0611.docx",
+       "0618.txt"
+      ]
+     }
+    }
+   },
+   {
+    "q": "김밥, 돗자리",
+    "tag": [
+     "photo",
+     "doc"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "스크린샷 2026-04-25 113002.png",
+       "guide.docx",
+       "스크린샷 2026-05-02 080911.png"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "스크린샷 2026-04-25 113002.png",
+       "스크린샷 2026-05-02 080911.png",
+       "0618.txt"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "스크린샷 2026-04-25 113002.png",
+       "스크린샷 2026-05-02 080911.png",
+       "guide.docx"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "스크린샷 2026-04-25 113002.png",
+       "guide.docx",
+       "스크린샷 2026-05-02 080911.png"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "스크린샷 2026-04-25 113002.png",
+       "스크린샷 2026-05-02 080911.png",
+       "guide.docx"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "스크린샷 2026-04-25 113002.png",
+       "guide.docx",
+       "스크린샷 2026-05-02 080911.png"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "스크린샷 2026-04-25 113002.png",
+       "guide.docx",
+       "스크린샷 2026-05-02 080911.png"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "스크린샷 2026-04-25 113002.png",
+       "guide.docx",
+       "스크린샷 2026-05-02 080911.png"
+      ]
+     }
+    }
+   },
+   {
+    "q": "회식 장소, 법인 카드",
+    "tag": [
+     "doc"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0618.txt",
+       "IT_안내서.txt",
+       "0625.txt"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0618.txt",
+       "0625.txt",
+       "scan_0031.pdf"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0618.txt",
+       "0625.txt",
+       "IT_안내서.txt"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0618.txt",
+       "IT_안내서.txt",
+       "0625.txt"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0618.txt",
+       "0625.txt",
+       "IT_안내서.txt"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0618.txt",
+       "IT_안내서.txt",
+       "0625.txt"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0618.txt",
+       "IT_안내서.txt",
+       "0625.txt"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0618.txt",
+       "IT_안내서.txt",
+       "0625.txt"
+      ]
+     }
+    }
+   },
+   {
+    "q": "바다, 강아지, 코끼리",
+    "tag": [
+     "one-missing"
+    ],
+    "ways": {
+     "가": {
+      "rank": 4,
+      "long_above": 1,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "IT_안내서.txt",
+       "제주.md"
+      ]
+     },
+     "나": {
+      "rank": 2,
+      "long_above": 1,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "새로운 녹음 35.m4a",
+       "IMG_3001.jpg",
+       "제주.md"
+      ]
+     },
+     "다10": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "제주.md",
+       "VID_0501.mp4",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "라12": {
+      "rank": 4,
+      "long_above": 1,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "IT_안내서.txt",
+       "제주.md"
+      ]
+     },
+     "다60": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "제주.md",
+       "VID_0501.mp4",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "라20": {
+      "rank": 4,
+      "long_above": 1,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "IT_안내서.txt",
+       "제주.md"
+      ]
+     },
+     "라30": {
+      "rank": 4,
+      "long_above": 1,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "IT_안내서.txt",
+       "제주.md"
+      ]
+     },
+     "라40": {
+      "rank": 4,
+      "long_above": 1,
+      "pairs": [
+       6,
+       6
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "IT_안내서.txt",
+       "제주.md"
+      ]
+     }
+    }
+   },
+   {
+    "q": "기차, 불꽃놀이, 잠수함",
+    "tag": [
+     "one-missing"
+    ],
+    "ways": {
+     "가": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "IMG_2140.jpg",
+       "0618.txt",
+       "VID_0505.mp4"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_3005.jpg",
+       "IMG_2260.jpg"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_2140.jpg",
+       "IMG_3005.jpg"
+      ]
+     },
+     "라12": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "IMG_2140.jpg",
+       "0618.txt",
+       "VID_0505.mp4"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "VID_0505.mp4",
+       "IMG_2140.jpg",
+       "IMG_3005.jpg"
+      ]
+     },
+     "라20": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "IMG_2140.jpg",
+       "0618.txt",
+       "VID_0505.mp4"
+      ]
+     },
+     "라30": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "IMG_2140.jpg",
+       "0618.txt",
+       "VID_0505.mp4"
+      ]
+     },
+     "라40": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       1,
+       1
+      ],
+      "top": [
+       "IMG_2140.jpg",
+       "0618.txt",
+       "VID_0505.mp4"
+      ]
+     }
+    }
+   },
+   {
+    "q": "피아노, 자는 고양이, 낙하산",
+    "tag": [
+     "one-missing"
+    ],
+    "ways": {
+     "가": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0510.mp4",
+       "VID_0517.mp4",
+       "IT_안내서.txt"
+      ]
+     },
+     "나": {
+      "rank": 7,
+      "long_above": 1,
+      "pairs": [
+       0,
+       2
+      ],
+      "top": [
+       "VID_0508.mp4",
+       "제주.md",
+       "allergy_note.txt"
+      ]
+     },
+     "다10": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       0,
+       2
+      ],
+      "top": [
+       "VID_0508.mp4",
+       "VID_0517.mp4",
+       "VID_0510.mp4"
+      ]
+     },
+     "라12": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0510.mp4",
+       "VID_0517.mp4",
+       "VID_0508.mp4"
+      ]
+     },
+     "다60": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       0,
+       2
+      ],
+      "top": [
+       "VID_0508.mp4",
+       "VID_0517.mp4",
+       "VID_0510.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0510.mp4",
+       "VID_0517.mp4",
+       "VID_0508.mp4"
+      ]
+     },
+     "라30": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0510.mp4",
+       "VID_0517.mp4",
+       "VID_0508.mp4"
+      ]
+     },
+     "라40": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       2,
+       2
+      ],
+      "top": [
+       "VID_0510.mp4",
+       "VID_0517.mp4",
+       "VID_0508.mp4"
+      ]
+     }
+    }
+   },
+   {
+    "q": "등대, 오로라, 선인장",
+    "tag": [
+     "one-missing"
+    ],
+    "ways": {
+     "가": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       3,
+       3
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "VID_0511.mp4",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       3,
+       3
+      ],
+      "top": [
+       "VID_0511.mp4",
+       "lec_1104.mp4",
+       "note_a.md"
+      ]
+     },
+     "다10": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       3,
+       3
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "VID_0511.mp4",
+       "note_a.md"
+      ]
+     },
+     "라12": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       3,
+       3
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "VID_0511.mp4",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "다60": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       3,
+       3
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "VID_0511.mp4",
+       "note_a.md"
+      ]
+     },
+     "라20": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       3,
+       3
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "VID_0511.mp4",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "라30": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       3,
+       3
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "VID_0511.mp4",
+       "새로운 녹음 35.m4a"
+      ]
+     },
+     "라40": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       3,
+       3
+      ],
+      "top": [
+       "lec_1104.mp4",
+       "VID_0511.mp4",
+       "새로운 녹음 35.m4a"
+      ]
+     }
+    }
+   },
+   {
+    "q": "보증금, 이사 날짜, 수영 강습",
+    "tag": [
+     "one-missing"
+    ],
+    "ways": {
+     "가": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "guide.docx",
+       "새로운 녹음 32.m4a",
+       "세탁기.pdf"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 32.m4a",
+       "HX-200.pdf",
+       "guide.docx"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 32.m4a",
+       "guide.docx",
+       "lec_1111.mp4"
+      ]
+     },
+     "라12": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "guide.docx",
+       "새로운 녹음 32.m4a",
+       "세탁기.pdf"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "새로운 녹음 32.m4a",
+       "guide.docx",
+       "lec_1111.mp4"
+      ]
+     },
+     "라20": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "guide.docx",
+       "새로운 녹음 32.m4a",
+       "세탁기.pdf"
+      ]
+     },
+     "라30": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "guide.docx",
+       "새로운 녹음 32.m4a",
+       "세탁기.pdf"
+      ]
+     },
+     "라40": {
+      "rank": 2,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "guide.docx",
+       "새로운 녹음 32.m4a",
+       "세탁기.pdf"
+      ]
+     }
+    }
+   },
+   {
+    "q": "청첩장, 축가, 특허 출원",
+    "tag": [
+     "one-missing"
+    ],
+    "ways": {
+     "가": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0618.txt",
+       "스크린샷 2026-10-27 091103.png",
+       "준비_0530.docx"
+      ]
+     },
+     "나": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "준비_0530.docx",
+       "견적_0611.docx",
+       "스크린샷 2026-10-27 091103.png"
+      ]
+     },
+     "다10": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "준비_0530.docx",
+       "0618.txt",
+       "스크린샷 2026-10-27 091103.png"
+      ]
+     },
+     "라12": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0618.txt",
+       "스크린샷 2026-10-27 091103.png",
+       "준비_0530.docx"
+      ]
+     },
+     "다60": {
+      "rank": 1,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "준비_0530.docx",
+       "0618.txt",
+       "스크린샷 2026-10-27 091103.png"
+      ]
+     },
+     "라20": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0618.txt",
+       "스크린샷 2026-10-27 091103.png",
+       "준비_0530.docx"
+      ]
+     },
+     "라30": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0618.txt",
+       "스크린샷 2026-10-27 091103.png",
+       "준비_0530.docx"
+      ]
+     },
+     "라40": {
+      "rank": 3,
+      "long_above": 0,
+      "pairs": [
+       0,
+       0
+      ],
+      "top": [
+       "0618.txt",
+       "스크린샷 2026-10-27 091103.png",
+       "준비_0530.docx"
+      ]
+     }
+    }
+   }
+  ],
+  "ways": {
+   "가": {
+    "n": 39,
+    "top1": 26,
+    "top3": 37,
+    "missing_top1": "1/6",
+    "long_above": 5,
+    "pairs": "69/70",
+    "pair_rate": 0.986
+   },
+   "나": {
+    "n": 39,
+    "top1": 28,
+    "top3": 36,
+    "missing_top1": "4/6",
+    "long_above": 4,
+    "pairs": "63/70",
+    "pair_rate": 0.9
+   },
+   "다10": {
+    "n": 39,
+    "top1": 29,
+    "top3": 37,
+    "missing_top1": "3/6",
+    "long_above": 2,
+    "pairs": "66/70",
+    "pair_rate": 0.943
+   },
+   "라12": {
+    "n": 39,
+    "top1": 26,
+    "top3": 37,
+    "missing_top1": "1/6",
+    "long_above": 5,
+    "pairs": "69/70",
+    "pair_rate": 0.986
+   },
+   "다60": {
+    "n": 39,
+    "top1": 29,
+    "top3": 36,
+    "missing_top1": "3/6",
+    "long_above": 2,
+    "pairs": "65/70",
+    "pair_rate": 0.929
+   },
+   "라20": {
+    "n": 39,
+    "top1": 26,
+    "top3": 37,
+    "missing_top1": "1/6",
+    "long_above": 5,
+    "pairs": "69/70",
+    "pair_rate": 0.986
+   },
+   "라30": {
+    "n": 39,
+    "top1": 26,
+    "top3": 37,
+    "missing_top1": "1/6",
+    "long_above": 5,
+    "pairs": "69/70",
+    "pair_rate": 0.986
+   },
+   "라40": {
+    "n": 39,
+    "top1": 26,
+    "top3": 37,
+    "missing_top1": "1/6",
+    "long_above": 5,
+    "pairs": "69/70",
+    "pair_rate": 0.986
+   }
+  },
+  "by_tag": {
+   "audio": {
+    "가": {
+     "n": 6,
+     "top1": 3,
+     "top3": 6
+    },
+    "나": {
+     "n": 6,
+     "top1": 4,
+     "top3": 5
+    },
+    "다10": {
+     "n": 6,
+     "top1": 3,
+     "top3": 6
+    },
+    "라12": {
+     "n": 6,
+     "top1": 3,
+     "top3": 6
+    },
+    "다60": {
+     "n": 6,
+     "top1": 3,
+     "top3": 5
+    },
+    "라20": {
+     "n": 6,
+     "top1": 3,
+     "top3": 6
+    },
+    "라30": {
+     "n": 6,
+     "top1": 3,
+     "top3": 6
+    },
+    "라40": {
+     "n": 6,
+     "top1": 3,
+     "top3": 6
+    }
+   },
+   "doc": {
+    "가": {
+     "n": 5,
+     "top1": 5,
+     "top3": 5
+    },
+    "나": {
+     "n": 5,
+     "top1": 5,
+     "top3": 5
+    },
+    "다10": {
+     "n": 5,
+     "top1": 5,
+     "top3": 5
+    },
+    "라12": {
+     "n": 5,
+     "top1": 5,
+     "top3": 5
+    },
+    "다60": {
+     "n": 5,
+     "top1": 5,
+     "top3": 5
+    },
+    "라20": {
+     "n": 5,
+     "top1": 5,
+     "top3": 5
+    },
+    "라30": {
+     "n": 5,
+     "top1": 5,
+     "top3": 5
+    },
+    "라40": {
+     "n": 5,
+     "top1": 5,
+     "top3": 5
+    }
+   },
+   "one-missing": {
+    "가": {
+     "n": 6,
+     "top1": 1,
+     "top3": 5
+    },
+    "나": {
+     "n": 6,
+     "top1": 4,
+     "top3": 5
+    },
+    "다10": {
+     "n": 6,
+     "top1": 3,
+     "top3": 6
+    },
+    "라12": {
+     "n": 6,
+     "top1": 1,
+     "top3": 5
+    },
+    "다60": {
+     "n": 6,
+     "top1": 3,
+     "top3": 6
+    },
+    "라20": {
+     "n": 6,
+     "top1": 1,
+     "top3": 5
+    },
+    "라30": {
+     "n": 6,
+     "top1": 1,
+     "top3": 5
+    },
+    "라40": {
+     "n": 6,
+     "top1": 1,
+     "top3": 5
+    }
+   },
+   "pdf": {
+    "가": {
+     "n": 1,
+     "top1": 1,
+     "top3": 1
+    },
+    "나": {
+     "n": 1,
+     "top1": 1,
+     "top3": 1
+    },
+    "다10": {
+     "n": 1,
+     "top1": 1,
+     "top3": 1
+    },
+    "라12": {
+     "n": 1,
+     "top1": 1,
+     "top3": 1
+    },
+    "다60": {
+     "n": 1,
+     "top1": 1,
+     "top3": 1
+    },
+    "라20": {
+     "n": 1,
+     "top1": 1,
+     "top3": 1
+    },
+    "라30": {
+     "n": 1,
+     "top1": 1,
+     "top3": 1
+    },
+    "라40": {
+     "n": 1,
+     "top1": 1,
+     "top3": 1
+    }
+   },
+   "photo": {
+    "가": {
+     "n": 6,
+     "top1": 4,
+     "top3": 5
+    },
+    "나": {
+     "n": 6,
+     "top1": 6,
+     "top3": 6
+    },
+    "다10": {
+     "n": 6,
+     "top1": 3,
+     "top3": 5
+    },
+    "라12": {
+     "n": 6,
+     "top1": 4,
+     "top3": 5
+    },
+    "다60": {
+     "n": 6,
+     "top1": 3,
+     "top3": 5
+    },
+    "라20": {
+     "n": 6,
+     "top1": 4,
+     "top3": 5
+    },
+    "라30": {
+     "n": 6,
+     "top1": 4,
+     "top3": 5
+    },
+    "라40": {
+     "n": 6,
+     "top1": 4,
+     "top3": 5
+    }
+   },
+   "real": {
+    "가": {
+     "n": 3,
+     "top1": 1,
+     "top3": 3
+    },
+    "나": {
+     "n": 3,
+     "top1": 2,
+     "top3": 3
+    },
+    "다10": {
+     "n": 3,
+     "top1": 2,
+     "top3": 3
+    },
+    "라12": {
+     "n": 3,
+     "top1": 1,
+     "top3": 3
+    },
+    "다60": {
+     "n": 3,
+     "top1": 2,
+     "top3": 3
+    },
+    "라20": {
+     "n": 3,
+     "top1": 1,
+     "top3": 3
+    },
+    "라30": {
+     "n": 3,
+     "top1": 1,
+     "top3": 3
+    },
+    "라40": {
+     "n": 3,
+     "top1": 1,
+     "top3": 3
+    }
+   },
+   "sound": {
+    "가": {
+     "n": 2,
+     "top1": 2,
+     "top3": 2
+    },
+    "나": {
+     "n": 2,
+     "top1": 1,
+     "top3": 1
+    },
+    "다10": {
+     "n": 2,
+     "top1": 1,
+     "top3": 2
+    },
+    "라12": {
+     "n": 2,
+     "top1": 2,
+     "top3": 2
+    },
+    "다60": {
+     "n": 2,
+     "top1": 1,
+     "top3": 1
+    },
+    "라20": {
+     "n": 2,
+     "top1": 2,
+     "top3": 2
+    },
+    "라30": {
+     "n": 2,
+     "top1": 2,
+     "top3": 2
+    },
+    "라40": {
+     "n": 2,
+     "top1": 2,
+     "top3": 2
+    }
+   },
+   "speech": {
+    "가": {
+     "n": 9,
+     "top1": 6,
+     "top3": 9
+    },
+    "나": {
+     "n": 9,
+     "top1": 7,
+     "top3": 8
+    },
+    "다10": {
+     "n": 9,
+     "top1": 6,
+     "top3": 9
+    },
+    "라12": {
+     "n": 9,
+     "top1": 6,
+     "top3": 9
+    },
+    "다60": {
+     "n": 9,
+     "top1": 6,
+     "top3": 8
+    },
+    "라20": {
+     "n": 9,
+     "top1": 6,
+     "top3": 9
+    },
+    "라30": {
+     "n": 9,
+     "top1": 6,
+     "top3": 9
+    },
+    "라40": {
+     "n": 9,
+     "top1": 6,
+     "top3": 9
+    }
+   },
+   "video": {
+    "가": {
+     "n": 17,
+     "top1": 14,
+     "top3": 17
+    },
+    "나": {
+     "n": 17,
+     "top1": 10,
+     "top3": 16
+    },
+    "다10": {
+     "n": 17,
+     "top1": 16,
+     "top3": 16
+    },
+    "라12": {
+     "n": 17,
+     "top1": 14,
+     "top3": 17
+    },
+    "다60": {
+     "n": 17,
+     "top1": 16,
+     "top3": 16
+    },
+    "라20": {
+     "n": 17,
+     "top1": 14,
+     "top3": 17
+    },
+    "라30": {
+     "n": 17,
+     "top1": 14,
+     "top3": 17
+    },
+    "라40": {
+     "n": 17,
+     "top1": 14,
+     "top3": 17
+    }
+   }
+  }
+ }
+}
