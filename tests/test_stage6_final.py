@@ -161,7 +161,7 @@ def test_log_file_is_size_limited(tmp_path, monkeypatch):
 
 
 def test_the_log_does_not_tell_whose_pc_it_is(tmp_path, monkeypatch):
-    """오류에는 파일 경로가 섞여 나온다. 사용자 폴더는 계정 이름이 드러나지 않게 바꿔 적는다. 안쪽의 이름과 오류 내용은 그대로 둔다."""
+    """오류에는 파일 경로가 섞여 나온다. 계정 이름도 파일 이름도 남지 않게 경로를 통째로 빼고(logs.py) 오류의 종류는 그대로 둔다."""
     home = tmp_path / "김 철수"
     local, roaming = home / "AppData" / "Local", home / "AppData" / "Roaming"
     for folder in (local, roaming):
@@ -173,8 +173,9 @@ def test_the_log_does_not_tell_whose_pc_it_is(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "excepthook", sys.excepthook)
     try:
         app.setup_logging(tmp_path / "set")
+        lost = local / "없는 것.txt"
         try:
-            (local / "없는 것.txt").read_text()
+            lost.read_text()
         except OSError:
             logger.exception("could not read")
         for path in (home / "사진" / "a.jpg", str(roaming).upper() + "\\x", home.as_posix() + "/b", "\\\\?\\" + str(home) + "\\c", (home / "글.txt").as_uri(),
@@ -186,9 +187,8 @@ def test_the_log_does_not_tell_whose_pc_it_is(tmp_path, monkeypatch):
             logger.removeHandler(handler)
             handler.close()
     text = (tmp_path / "set" / "app.log").read_text(encoding="utf-8")
-    assert "FileNotFoundError" in text and "%LOCALAPPDATA%\\\\없는 것.txt" in text and "%USERPROFILE%\\사진\\a.jpg" in text
-    assert "%APPDATA%\\x" in text and "%USERPROFILE%/b" in text and "odd: %USERPROFILE%\\c" in text and "%USERPROFILE%/%EA%B8%80.txt" in text
-    assert "김 철수네" in text and not re.search("김 철수(?!네)|%EA%B9%80", text), text
+    assert "FileNotFoundError (errno 2" in text and text.count("odd: ") == 7 and "other: …" in text, text
+    assert not re.search("김 철수|%EA%B9%80|없는 것|사진|글.txt|%EA%B8%80|AppData", text, re.I), text
 
 
 def test_missing_engine_folder_gets_a_specific_message(tmp_path):

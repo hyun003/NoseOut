@@ -262,16 +262,20 @@ class FakeWatcher:
     made: list = []
 
     def __init__(self, root, sink):
-        self.root, self.sink, self.stopped = root, sink, False
+        self.root, self.sink, self._stop = root, sink, threading.Event()
         FakeWatcher.made.append(self)
 
     def start(self):
         pass
 
     def stop(self, timeout=5.0):
-        self.stopped = True
+        self._stop.set()
 
-    _stop = threading.Event()
+    @property
+    def stopped(self):
+        return self._stop.is_set()
+
+    alive = False
 
 
 def service(tmp_path, roots, exclusions=(), busy=lambda: False, index=None, ignore=()):
@@ -596,3 +600,19 @@ def test_app_scope_changes_and_restart_catch_missed_changes(watched_app):
     assert db_state(db, "while_off.md") is None
     second.folders.watch_box.setChecked(True)                     # 다시 켜면 꺼져 있던 동안의 변경을 확인한다
     assert wait_for(lambda: db_state(db, "while_off.md") == "done", 10)
+
+
+def test_screen_does_not_wait_for_a_watcher_to_end(tmp_path, monkeypatch):
+    """폴더를 빼면 감시를 멈추라고만 한다. 끝나기를 기다리면 화면이 0.5초쯤 멈춘다. 앱을 끌 때는 모두 끝난 것을 확인한다."""
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+    waited = []
+    monkeypatch.setattr(FakeWatcher, "stop", lambda self, timeout=5.0: waited.append(self))
+    monkeypatch.setattr(FakeWatcher, "alive", True)
+    svc, _ = service(tmp_path, [tmp_path / "a", tmp_path / "b"])[:2]
+    svc.start()
+    gone = next(w for w in FakeWatcher.made if w.root.endswith("a"))
+    svc.set_scope([str(tmp_path / "b")], [])
+    assert gone.stopped and not waited and len(svc.watchers) == 1
+    svc.shutdown()
+    assert gone in waited and len(waited) == 2

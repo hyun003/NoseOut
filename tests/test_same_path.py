@@ -550,8 +550,8 @@ def test_a_folder_chosen_inside_another_keeps_its_names_when_respelled(tmp_path,
     options = {"code_roots": [outer / before]} if inner == "code" else {}
     roots, name_roots = [outer / before] if inner == "search" else [], [outer, *([outer / before] if inner == "name" else [])]
     if outer_first:
-        real = names.outer_roots
-        monkeypatch.setattr(names, "outer_roots", lambda paths: [str(outer)] if [*paths] == roots + options.get("code_roots", []) and paths else real(paths))
+        real, chosen = names._outer, [scope.key(path) for path in roots + options.get("code_roots", [])]
+        monkeypatch.setattr(names, "_outer", lambda paths: [str(outer)] if chosen and [scope.key(path) for path in paths] == chosen else real(paths))
     with names.NameIndex(tmp_path / "names.sqlite") as index:
         index.scan(roots, [], name_roots=name_roots, **options)
         ids = {id_ for (id_,) in index.db.execute("SELECT id FROM entries")}

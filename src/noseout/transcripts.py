@@ -418,12 +418,14 @@ class Transcriber:
 
     def _lines(self, file: _File, words: list) -> list[speech.Line]:
         """이 조각의 문장들. 앞 조각의 마지막 문장이 이어지면 그 문장을 빼고 이어진 문장으로 바꾼다(같은 트랜잭션)."""
-        before = file.before
-        if file.tail and words and not speech.ends_here(file.tail, words[0][0]):
+        joined = bool(file.tail and words and not speech.ends_here(file.tail, words[0][0]))
+        if joined:
             words[:0] = file.tail
-            self.store.remove_line(file.tail_line)
-            before = []
-        return speech.trusted([speech.to_line(group) for group in speech.sentences(words)], before)
+        lines = speech.trusted([speech.to_line(group) for group in speech.sentences(words)], [] if joined else file.before)
+        if joined:
+            said = "".join(file.tail[0][2].split())
+            self.store.remove_line(file.tail_line, lost=not any("".join(line.text.split()).startswith(said) for line in lines))
+        return lines
 
     @staticmethod
     def _has_meaning(text: str) -> bool:

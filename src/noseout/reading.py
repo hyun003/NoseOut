@@ -67,6 +67,14 @@ class ReadingNote:
             log.warning("could not remove the reading note", exc_info=True)
 
 
+def now(index: Path) -> str | None:
+    """앞 실행이 남긴 쪽지의 파일 경로. 지우지 않는다."""
+    try:
+        return str(json.loads(location(index).read_text(encoding="utf-8"))["path"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def take(index: Path) -> dict | None:
     """앞 실행이 남긴 쪽지. 읽으면서 지운다."""
     file = location(index)

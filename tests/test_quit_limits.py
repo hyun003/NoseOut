@@ -141,7 +141,7 @@ def test_the_process_ends_even_if_a_thread_does_not(monkeypatch, tmp_path, left)
     ended = []
 
     class Fake:
-        def __init__(self, *a):
+        def __init__(self, *a, **_options):
             self.left = []
 
         def start(self):

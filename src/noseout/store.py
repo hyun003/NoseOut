@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import pathkey, scope, search_text, spelling
+from . import erase, pathkey, scope, search_text, spelling
 
 SCHEMA_VERSION = 1
 DIM = 768
@@ -52,6 +52,7 @@ SPEECH_GAPS = """CREATE TABLE IF NOT EXISTS speech_gaps(
     start REAL NOT NULL, stop REAL NOT NULL, tries INTEGER NOT NULL, after REAL NOT NULL, PRIMARY KEY(file, start))"""
 CURRENT_TRANSCRIPTS = """transcripts t JOIN files f ON f.id = t.file AND f.size = t.size AND f.mtime = t.mtime
                          AND f.inode = t.inode"""
+FINE = 20        # 1분 동안 낱말까지 바로 지울 파일 수
 FTS_COLUMNS = f"name, body, original UNINDEXED, tokenize = \"{TOKENIZER}\""
 
 
@@ -66,13 +67,21 @@ class IndexStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(self.path)
         self._transcripts = self._gaps = False
         self._keyed = pathkey.NONE
-        self.db.execute("PRAGMA foreign_keys = ON")
-        self.db.execute("PRAGMA journal_mode = WAL")
-        if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
-            self._create()
+        self.erased = False       # 지운 것이 아직 -wal에 남아 있을 수 있다
+        self.bulk = False         # 한꺼번에 많이 지우는 중: 낱말은 뒤이은 erase.wipe가 지운다
+        self._fine = [0.0, 0]     # 낱말까지 바로 지운 것을 세기 시작한 때와 그 수
+        self.db = sqlite3.connect(self.path)
+        try:
+            self.db.execute("PRAGMA foreign_keys = ON")
+            self.db.execute("PRAGMA journal_mode = WAL")
+            self.db.execute("PRAGMA secure_delete = ON")       # 지운 행의 자리를 0으로 덮는다 (erase.py)
+            if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                self._create()
+        except BaseException:
+            self.db.close()           # 열린 채 두면 깨진 색인을 지울 수 없다
+            raise
 
     def close(self) -> None:
         self.db.close()
@@ -117,6 +126,7 @@ class IndexStore:
             PRAGMA user_version = {SCHEMA_VERSION};
         """)
         pathkey.ensure(self.db, "files")
+        erase.watch(self.db, fresh=True)
         self.db.commit()
 
     def ensure_path_index(self) -> None:
@@ -181,6 +191,7 @@ class IndexStore:
                 count = f"SELECT COUNT(*) FROM segments WHERE file = ? AND kind IN ({marks})"
                 mine, more = (self.db.execute(count, (file, *kinds)).fetchone()[0] for file in (keep, other[0]))
                 if more > mine and (not mine or same[0][4] != "done"):        # 다 읽은 것을 덜 읽은 것으로 바꾸지 않는다
+                    self._erasing()
                     self.db.execute(f"DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file = ? AND kind IN ({marks}))", (keep, *kinds))
                     self.db.execute(f"DELETE FROM segments WHERE file = ? AND kind IN ({marks})", (keep, *kinds))
                     self.db.execute(f"UPDATE segments SET file = ? WHERE file = ? AND kind IN ({marks})", (keep, other[0], *kinds))
@@ -207,6 +218,7 @@ class IndexStore:
             return ({"done": 3, "partial": 2, "failed": 1}.get(row[0], 0), -len(self.gaps(file)) if self.has_gaps() else 0, row[1], len(self.lines(file)))
 
         if worth(other) > worth(keep):
+            self._erasing()
             self.drop_transcript(keep)
             for table in ("transcripts", "lines", *(["speech_gaps"] if self.has_gaps() else [])):
                 self.db.execute(f"UPDATE {table} SET file = ? WHERE file = ?", (keep, other))
@@ -217,6 +229,11 @@ class IndexStore:
             self._keyed = pathkey.filled(self.db, "files")
         return self._keyed
 
+    def ensure_erasing(self) -> None:
+        """지우면 표시가 남게 한다(erase.watch). 이 버전 전에 만든 색인에도 더하고, ensure_path_index처럼 쓰는 쪽이 부른다."""
+        erase.watch(self.db)
+        self.db.commit()
+
     def ensure_transcripts(self) -> None:
         """받아쓴 문장을 담을 표를 더한다. 이미 있는 것은 그대로다. 한 트랜잭션이라 도중에 앱이 꺼져도 반쯤 생긴 표가 남지 않는다."""
         if self.has_transcripts():
@@ -225,6 +242,7 @@ class IndexStore:
         try:
             for statement in TRANSCRIPT_TABLES:
                 self.db.execute(statement)
+            erase.watch(self.db)
             self.db.commit()
         except BaseException:
             self.db.rollback()
@@ -290,10 +308,18 @@ class IndexStore:
         return file_id
 
     def respell(self, file_id: int, path: str) -> None:
-        """이름의 대소문자만 바뀐 파일: 경로만 고쳐 적는다. 단어 색인은 대소문자를 가리지 않는다."""
-        path = pathkey.plain(path)
+        """이름의 대소문자만 바뀐 파일: 적힌 경로와 이름만 지금 표기로 고친다. 읽은 내용은 그대로 둔다. 바로 그 표기의 행이 따로 있으면(대소문자를
+        구별하는 폴더의 다른 파일) 아무것도 바꾸지 않는다."""
+        path, names = pathkey.plain(path), "file = ? AND kind = 'name'"
+        old = self.db.execute("SELECT path FROM files WHERE id = ?", (file_id,)).fetchone()[0]
+        if old == path or self.db.execute("SELECT 1 FROM files WHERE path = ?", (path,)).fetchone():
+            return
         keyed = ", path_key = ?" if self._filled() else ""
-        self.db.execute(f"UPDATE OR IGNORE files SET path = ?{keyed} WHERE id = ?", (path, *([pathkey.stored(path)] if keyed else []), file_id))
+        self._erasing()
+        self.db.execute(f"UPDATE files SET path = ?{keyed} WHERE id = ?", (path, *([pathkey.stored(path)] if keyed else []), file_id))
+        self.db.execute(f"DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE {names})", (file_id,))
+        self.db.execute(f"DELETE FROM segments WHERE {names}", (file_id,))
+        self._add_name_row(file_id, path)
 
     def remove_file(self, file_id: int) -> None:
         self._delete_segments(file_id)
@@ -343,10 +369,33 @@ class IndexStore:
         새로 읽은 자리(쪽·청크 번호, 둘 다 포함). `last`가 없으면 끝까지."""
         where = "file = ? AND kind != 'name' AND (loc IS NULL OR loc >= ?)" + ("" if last is None else " AND loc <= ?")
         which = (file_id, first) if last is None else (file_id, first, last)
+        if not self.db.execute(f"SELECT 1 FROM segments WHERE {where} LIMIT 1", which).fetchone():
+            return
+        self._erasing()
         self.db.execute(f"DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE {where})", which)
         self.db.execute(f"DELETE FROM segments WHERE {where}", which)
 
+    def _erasing(self) -> None:
+        """지우기 바로 앞에 부른다. 낱말까지 바로 지우려면 큰 색인에서 파일마다 0.1초가 걸린다(구간 9만 개, 900MB에서 잰 것).
+        그래서 1분에 FINE개까지만 그렇게 하고, 넘으면 글과 벡터만 바로 지운다: 남은 낱말은 차례 없이 흩어져 있고 erase.wipe가 지운다.
+        되돌린 트랜잭션에서는 설정도 되돌아가므로 지울 때마다 적는다."""
+        now = time.monotonic()
+        if now - self._fine[0] > 60:
+            self._fine = [now, 0]
+        self._fine[1] += 1
+        fine = int(not self.bulk and self._fine[1] <= FINE)
+        for table in ("fts", "lines_fts") if self.has_transcripts() else ("fts",):
+            self.db.execute(f"INSERT INTO {table}({table}, rank) VALUES('secure-delete', ?)", (fine,))
+        self.erased = True
+
+    def empty_log(self) -> bool:
+        """지운 것이 커밋된 뒤 -wal에 남지 않게 한다. 다른 연결이 읽는 중이면 False: 나중에 다시 부른다."""
+        if self.erased and erase.empty_log(self.db):
+            self.erased = False
+        return not self.erased
+
     def _delete_segments(self, file_id: int) -> None:
+        self._erasing()
         self.db.execute("DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file = ?)", (file_id,))
         self.db.execute("DELETE FROM segments WHERE file = ?", (file_id,))
         self.drop_transcript(file_id)      # 파일이 바뀌었거나 색인에서 빠진다: 말한 내용도 함께
@@ -390,7 +439,11 @@ class IndexStore:
                                   JOIN transcripts t ON t.file = l.file WHERE l.file = ? ORDER BY l.start DESC, l.id DESC LIMIT 1""",
                                (file_id,)).fetchone()
 
-    def remove_line(self, line: int) -> None:
+    def remove_line(self, line: int, lost: bool = False) -> None:
+        """다음 조각과 이어 붙여 다시 넣으려고 뺀다. `lost`: 이어 붙인 것에 그 글이 없다: 지우는 것이므로 흔적도 정리한다."""
+        if lost:
+            self._erasing()
+            self.db.execute("DELETE FROM meta WHERE key = ?", (erase.WIPED,))
         self.db.execute("DELETE FROM lines WHERE id = ?", (line,))
 
     def lines(self, file_id: int) -> list[tuple[float, float, str]]:
