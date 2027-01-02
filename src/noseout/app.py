@@ -13,6 +13,7 @@ from __future__ import annotations
 import errno
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -23,20 +24,22 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import unquote_to_bytes
 
-from PySide6.QtCore import QEvent, QLockFile, QObject, QRect, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import (QAction, QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QImage, QKeySequence, QPainter,
+from PySide6.QtCore import QEvent, QLockFile, QObject, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QIcon, QImage, QKeySequence, QPainter,
                            QPixmap, QShortcut)
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
-                               QKeySequenceEdit, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
-                               QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QStackedWidget, QStyledItemDelegate,
-                               QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget,
+                               QStyledItemDelegate, QSystemTrayIcon, QVBoxLayout, QWidget, QToolButton)
 
 from . import captures, code as code_files, devices, engine
-from . import (hangul, hotkey, look, narrowing, opener, parts, paths, prefs, rules, runtime_setup, scope, speech, stats, when_line,
-               when_what)
+from . import (erase, firstrun, hangul, hotkey, logs, look, narrowing, opener, pace, parts, paths, places, prefs, rules, runtime_setup, scope,
+               speech, start, stats, updates, when_line, when_what)
+from .controls import (Button, Copyable, Flow, Fold, Keys, Link, Page, PathList, Pick, Row as SettingRow, Switch, UndoLine, Words, button, buttons,
+                       fit_to_screen, heading, into_view, line, on_press, scrolling, tab_order, words)
+from .examples import Examples
 from .loading import TOO_LONG, Job, Loader
-from .parts_panel import PartsPanel, usable_ffmpeg
+from .parts_panel import BUNDLES, PartsPanel, usable_ffmpeg
 from .preview import Preview, duration_of, start_thread
 from .results import HEAD, INDEX, MORE, MORE_LISTED, ROW, ResultList, Row, badge, find_words, held_enter, marked, numbers, whole_numbers
 from .searcher import doubtful, look_at, shown_at, terms
@@ -53,18 +56,23 @@ REFRESH_MS = 3000         # AI 색인 중 의미 검색 벡터를 다시 읽는 
 SPEECH_REFRESH_MS = 20_000   # 받아쓰는 중 새 문장을 검색에 반영하는 간격
 SPEECH_WAIT_MS = 5000        # 앱을 켠 뒤 놓친 변경 확인을 기다렸다 받아쓰기를 시작하는 시간
 STATUS_LABELS = {"unavailable": "접근 불가", "unknown": "상태 미확인"}
+READY = ("검색할 수 있는 파일", "아직 읽은 파일이 없습니다")       # 이것으로 시작하는 상태 글(SearchService._status)은 문제가 없다는 뜻이다
 PLACEHOLDER = "찾고 싶은 것을 설명하거나 캡처를 붙여 넣으세요"
 THEMES = {"system": "시스템 설정 따르기", "light": "밝게", "dark": "어둡게"}
 VIEWS = {"list": "목록", "grid": "그림 격자"}          # 검색 결과의 보기
 SMALL_SIZE, LARGE_SIZE = (560, 460), (960, 640)      # 검색 창의 기본 크기: 처음, 미리보기를 열었을 때
 OLD_SIZES = ([820, 540], [1180, 760])                # 창이 둘이던 때의 기본 크기: 사용자가 정한 크기가 아니다
+DRESS_MS = 300            # 검색 창을 띄우고 이만큼 뒤에 설정 창의 색을 입혀 둔다 (SettingsDialog.dress)
+SOON_SECONDS = 30.0       # 곧 읽을 파일이 있으면 이만큼까지 더 기다렸다 묻는다 (App._reading_soon)
+QUIET_SECONDS = 3.0       # 일이 끝나고 이만큼 조용해야 검색 창 아래에서 묻거나 알린다 (App._one_line)
 SETTLE_SECONDS = 0.5      # 창을 띄우거나 놓은 뒤 Windows가 자리를 다듬는 시간
 HOLD_MS = 150             # 새 결과를 기다리며 이전 결과를 그대로 두는 시간
-STATS_MS = 3000           # 분석·등록 중 색인 현황을 다시 세는 간격
+STATS_MS = 3000           # 읽는 중에 설정의 '상태'를 다시 세는 간격
 REST_CHECK_MS = 30_000    # 검색 엔진을 끌 때가 됐는지 보는 간격 (services.REST_SECONDS)
+TIDY_MS = 60_000          # 읽기가 끝난 뒤 지운 것의 흔적을 정리할 때까지 쉬는 시간 (erase.py)
+ERASE_AGAIN_MS = 2000     # 모두 지우기에서 다른 프로그램이 잡고 있는 파일을 다시 지워 보는 간격
 POLL_MS = 1000            # USN 변경 기록을 읽는 간격 (이름 목록, ntfs.py)
-NAME_METHODS = {"auto": "자동 (변경 기록 사용, 권한 요청 없음)", "ntfs": "빠른 NTFS (처음 등록에 관리자 권한)",
-                "walk": "폴더 순회 (기존 방식)"}
+NAME_METHODS = {"auto": "자동", "ntfs": "빠르게 (관리자 권한을 물음)", "walk": "폴더를 하나씩 훑기"}
 
 
 # 설정
@@ -108,6 +116,16 @@ class Settings:
     # 영상·녹음에서 말한 내용 받아쓰기 (2단계, transcripts.py). 부품이 없으면 켜져 있어도 아무 일도 하지 않는다
     transcribe: bool = True
     device: str = "auto"      # 파일을 읽는 장치 (devices.MODES): auto(그래픽카드가 나으면 그것) | cpu
+    # 새 버전 알림 (updates.py). "ask"(아직 묻지 않음) | "on" | "off". "on"이 아니면 저절로 접속하지 않는다
+    update_check: str = "ask"
+    update_tried: float = 0.0    # 마지막으로 시도한 때. 접속하기 전에 적는다
+    update_checked: float = 0.0  # 마지막으로 확인한 때
+    update_latest: str = ""      # 그때의 최신 릴리스 태그
+    update_skipped: str = ""     # '이 버전은 건너뛰기'
+    update_asks: int = 0         # 검색 창에서 물은 횟수
+    first_day: str = ""          # 처음 쓴 날 (이 기능이 생기기 전부터 쓰던 사람은 빈 채로 둔다)
+    searches: int = 0            # 찾아 본 횟수. start.EXAMPLES_UNTIL까지만 세고, 그때까지 예시를 보인다
+    parts_later: list[str] = field(default_factory=list)   # 검색 창에서 [나중에]를 누른 부품 묶음: 다시 묻지 않는다
 
     @staticmethod
     def load(path: Path) -> "Settings":
@@ -131,7 +149,7 @@ class Settings:
     @staticmethod
     def parse(raw: bytes) -> "Settings":
         try:
-            data = json.loads(raw.decode("utf-8"))
+            data = json.loads(raw.decode("utf-8"), object_pairs_hook=updates.doubted)
             return Settings(folders=_texts(data, "folders"),
                             hotkey=str(data.get("hotkey", hotkey.DEFAULT)),
                             exclusions=_texts(data, "exclusions"),
@@ -148,7 +166,10 @@ class Settings:
                             window_large=_rect(data.get("window_large")),
                             name_method=data.get("name_method") if data.get("name_method") in NAME_METHODS else "auto",
                             transcribe=data.get("transcribe", True) is not False,
-                            device="cpu" if data.get("device") == "cpu" else "auto")
+                            device="cpu" if data.get("device") == "cpu" else "auto",
+                            searches=_count(data.get("searches", start.EXAMPLES_UNTIL)),     # 이 값이 없으면 이미 쓰던 사람이다
+                            parts_later=[key for key in _listed(data.get("parts_later")) if key in BUNDLES],
+                            **updates.stored(data))
         except (ValueError, AttributeError, TypeError) as error:
             raise SettingsUnreadable("내용이 깨짐", raw) from error
 
@@ -162,6 +183,14 @@ def _texts(data: dict, key: str) -> list[str]:
     if not isinstance(value, list):      # 문자열이면 글자 하나하나가 폴더가 된다
         raise TypeError(f"{key} is not a list")
     return [str(item) for item in value]
+
+
+def _listed(value) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _count(value) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else start.EXAMPLES_UNTIL
 
 
 def _rect(value) -> list[int]:
@@ -189,10 +218,9 @@ def screen_rects() -> list[tuple[int, int, int, int]]:
 # 첫 설정: 고를 만한 폴더 (경로만 확인하고 안을 열지 않는다)
 
 KNOWN_FOLDERS = {   # SHGetKnownFolderPath: OneDrive 등으로 옮긴 위치도 따른다
-    "문서": "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}", "바탕 화면": "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}",
-    "다운로드": "{374DE290-123F-4565-9164-39C4925E467B}", "사진": "{33E28130-4E1E-4676-835A-98395C3BC3BB}",
+    "문서": "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}", "사진": "{33E28130-4E1E-4676-835A-98395C3BC3BB}",
+    "다운로드": "{374DE290-123F-4565-9164-39C4925E467B}", "바탕 화면": "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}",
 }
-WORK_FOLDER_NAMES = ("Projects", "projects", "source\\repos", "repos", "dev", "work", "workspace", "code", "GitHub")
 
 
 def known_folder(guid: str) -> str | None:
@@ -220,16 +248,13 @@ def known_folder(guid: str) -> str | None:
 
 
 def setup_candidates() -> list[tuple[str, str]]:
-    """(이름, 경로): 문서·바탕 화면·다운로드·사진, 그리고 사용자 폴더 바로 아래의 작업 폴더(있는지만 본다). 폴더 안의
-    파일은 열지 않는다(사용자가 고르기 전에는 내용을 읽지 않는다). 색인 금지 규칙(check_folder)에 걸리는 것은 뺀다."""
-    out, seen = [], set()
-    candidates = [(label, known_folder(guid)) for label, guid in KNOWN_FOLDERS.items()]
-    candidates += [(f"작업 폴더 ({name})", str(Path.home() / name)) for name in WORK_FOLDER_NAMES]
-    for label, path in candidates:
-        if not path or not os.path.isdir(path) or os.path.normcase(path) in seen or check_folder(path):
-            continue
-        seen.add(os.path.normcase(path))
-        out.append((label, os.path.normpath(path)))
+    """첫 실행 창에 보일 (이름, 경로): 문서, 사진, 다운로드, 바탕 화면. 있는지만 보고 안을 열지 않는다. 없거나, 고를 수 없는 곳(check_folder)이거나,
+    앞의 것과 같은 곳이면 뺀다."""
+    out: list[tuple[str, str]] = []
+    for label, guid in KNOWN_FOLDERS.items():
+        path = known_folder(guid)
+        if path and os.path.isdir(path) and not any(scope.same(path, other) for _, other in out) and not check_folder(path):
+            out.append((label, os.path.normpath(path)))
     return out
 
 
@@ -241,122 +266,12 @@ def pick_folder(parent: QWidget, title: str) -> str:
     return url.toLocalFile() if scope.storable(address) else address.removeprefix("file:").lstrip("/")
 
 
-# 화면이 낮거나 배율이 높아도 창이 화면 안에 들어가게 한다: 내용은 스크롤하고 아래 단추는 늘 보인다
-
-
-class Page(QWidget):
-    """스크롤 안의 내용. 자리가 모자랄 때만 스크롤하도록 가장 작은 높이를 알린다(기본값은 목록을 다 펼친 높이다)."""
-
-    def heightForWidth(self, width: int) -> int:
-        return self.layout().minimumHeightForWidth(width) if self.layout().hasHeightForWidth() else -1
-
-    def guard_wheel(self) -> None:
-        """스크롤하다가 고르기 상자 위를 지나도 값이 바뀌지 않게 한다."""
-        for box in self.findChildren(QComboBox):
-            box.installEventFilter(self)
-
-    def eventFilter(self, watched, event) -> bool:
-        if event.type() == QEvent.Type.Wheel:
-            event.ignore()      # 스크롤이 받는다
-            return True
-        return super().eventFilter(watched, event)
-
-
-def scrolling(page: Page) -> QScrollArea:
-    area = QScrollArea()
-    area.setFrameShape(QScrollArea.Shape.NoFrame)
-    area.setWidgetResizable(True)
-    area.setWidget(page)
-    area.viewport().setAutoFillBackground(False)
-    page.setAutoFillBackground(False)       # setWidget이 켠다: 탭 바탕이 그대로 보이게
-    page.guard_wheel()
-    return area
-
-
-def fit_to_screen(window: QWidget) -> None:
-    """이미 띄운 창을 제목 표시줄과 테두리까지 작업 영역 안에 넣는다."""
-    handle = window.windowHandle()
-    if handle is None or window.windowState() != Qt.WindowState.WindowNoState:
-        return
-    area = window.screen().availableGeometry().marginsRemoved(handle.frameMargins())
-    now = window.geometry()
-    width, height = min(now.width(), area.width()), min(now.height(), area.height())
-    x = min(max(now.x(), area.x()), area.x() + area.width() - width)
-    y = min(max(now.y(), area.y()), area.y() + area.height() - height)
-    if QRect(x, y, width, height) != now:
-        window.setGeometry(x, y, width, height)
-
-
-class SetupDialog(QDialog):
-    """첫 실행: 검색할 폴더를 한 번에 고른다. 고르기 전에는 어떤 폴더의 내용도 읽지 않는다."""
+class SetupDialog(firstrun.SetupDialog):
+    """첫 실행 창. 고르는 창과 검사는 설정과 같은 것을 쓴다."""
 
     def __init__(self, candidates: list[tuple[str, str]], drive: str, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("NoseOut 처음 설정")
+        super().__init__(candidates, drive, lambda window, title: pick_folder(window, title), lambda path: check_folder(path), parent)
         self.setWindowIcon(app_icon())
-        intro = QLabel("내용까지 찾을 폴더를 고르세요(AI가 이 폴더 안의 문서·그림·음성·영상을 읽습니다). 고르기 전에는 "
-                       "폴더 안을 열지 않습니다. 최근 파일·작은 문서부터 분석하고 큰 영상·음성은 나중에 읽습니다.")
-        intro.setWordWrap(True)
-        page = Page()
-        layout = self.choices = QVBoxLayout(page)
-        layout.addWidget(intro)
-        self.boxes: list[tuple[QCheckBox, str]] = []
-        for label, path in candidates:
-            box = QCheckBox(f"{label}  —  {path}")
-            box.setChecked(True)
-            layout.addWidget(box)
-            self.boxes.append((box, path))
-        self.extra: list[str] = []
-        self.add_button = QPushButton("다른 폴더 추가…")
-        layout.addWidget(self.add_button)
-        self.drive = drive
-        self.drive_box = QCheckBox(f"{drive} 드라이브 전체를 이름으로 검색 (파일 이름·경로만, 내용은 읽지 않음. "
-                                   "Windows·프로그램·앱 데이터·숨김·개발 폴더·비밀 파일 제외)")
-        self.drive_box.setChecked(True)
-        layout.addWidget(self.drive_box)
-        self.start_box = QCheckBox("확인을 누르면 고른 폴더의 내용 분석을 바로 시작")
-        self.start_box.setChecked(True)
-        layout.addWidget(self.start_box)
-        if not usable_ffmpeg():
-            parts_note = QLabel("영상과 녹음은 설정 > 영상·녹음에서 부품을 받아야 분석합니다.")
-            parts_note.setWordWrap(True)
-            layout.addWidget(parts_note)
-        layout.addStretch(1)
-        outer = QVBoxLayout(self)
-        outer.addWidget(scrolling(page), 1)
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        self.later_button = QPushButton("나중에")
-        self.ok_button = QPushButton("확인")
-        buttons.addWidget(self.later_button)
-        buttons.addWidget(self.ok_button)
-        outer.addLayout(buttons)
-        self.resize(max(640, page.minimumSizeHint().width() + 40), 420)
-        self.ok_button.clicked.connect(self.accept)
-        self.later_button.clicked.connect(self.reject)
-        self.add_button.clicked.connect(lambda: self.add_folder())
-
-    def add_folder(self, path: str | None = None) -> bool:
-        path = path or pick_folder(self, "검색할 폴더 고르기")
-        if not path:
-            return False
-        problem = check_folder(os.path.normpath(path))
-        if problem:
-            QMessageBox.warning(self, "이 폴더는 고를 수 없습니다", problem)
-            return False
-        self.extra.append(os.path.normpath(path))
-        box = QCheckBox(f"추가한 폴더  —  {os.path.normpath(path)}")
-        box.setChecked(True)
-        self.choices.insertWidget(1 + len(self.boxes), box)
-        self.boxes.append((box, os.path.normpath(path)))
-        return True
-
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        fit_to_screen(self)
-
-    def chosen(self) -> list[str]:
-        return [path for box, path in self.boxes if box.isChecked()]
 
 
 # 결과 표시 (UI 없이 테스트할 수 있게 함수로)
@@ -508,25 +423,23 @@ def arranged(reading: when_what.Reading, name_hits: list, content_hits: list, op
 
 
 def content_note(info: dict) -> str:
-    """내용 결과가 없을 때 지금 색인·작업 상태로 이유를 안내한다(info: App._update_jobs). 숫자는 색인을 센 값만 쓰고, 세는
-    중이면 말하지 않는다. 아직 분석하지 않은 파일이 이 검색어에 맞을 것이라고 말하지 않는다."""
+    """내용 결과가 없을 때 지금 상태로 까닭을 알린다(info: App._update_jobs). 숫자는 색인을 센 값만 쓰고, 세는 중이면 말하지 않는다.
+    아직 읽지 않은 파일이 이 검색어에 맞을 것이라고 말하지 않는다."""
     searchable = info.get("searchable")
     if searchable is None:
         return ""
     remaining, unchecked, running = info.get("remaining"), info.get("unchecked", 0), info.get("running", False)
-    if searchable == 0:
-        if not info.get("scope"):
-            return "내용 분석 범위가 없습니다. 설정 > 검색 범위에서 폴더를 고르면 내용으로도 찾습니다."
-        if running or remaining or unchecked:
-            return "아직 내용 분석 전입니다. 분석을 마친 파일만 내용으로 찾습니다."
-        return "내용 분석을 마친 파일이 없습니다."
+    if searchable == 0 and not info.get("scope"):
+        return "지금은 파일 이름으로만 찾습니다. 폴더를 고르면 내용으로도 찾습니다."
     if running:
-        return f"분석 중이며 완료된 {searchable:,}개만 검색했습니다. 아직 분석하지 않은 파일은 검색 대상이 아닙니다."
+        return "아직 읽는 중이라 나오지 않았을 수 있습니다."
+    if searchable == 0:
+        return "아직 읽은 파일이 없습니다."
     if remaining:
-        return f"분석을 마친 {searchable:,}개에서 찾았습니다. 남은 {remaining:,}개는 아직 다 분석하지 못해 읽은 부분만 찾습니다."
+        return f"다 읽지 못한 파일이 {remaining:,}개 있습니다."
     if unchecked:
-        return f"분석을 마친 {searchable:,}개에서 찾았습니다. 아직 분석을 시작하지 않은 폴더는 검색 대상이 아닙니다."
-    return f"분석을 마친 {searchable:,}개에서 찾았습니다."
+        return "아직 읽지 않은 폴더가 있습니다."
+    return ""
 
 
 def left_note(left: list, engine_trouble: bool = False) -> str:
@@ -536,13 +449,13 @@ def left_note(left: list, engine_trouble: bool = False) -> str:
         return ""
     text = f"다 읽지 못한 파일이 {len(left):,}개 있습니다."
     if len(resting) < len(left):
-        text += " '색인 시작'을 누르면 다시 읽습니다."
+        text += " '읽기 시작'을 누르면 다시 읽습니다."
     if resting:
         day = time.localtime(min(file.until for file in resting))
         text += (f" 그중 {len(resting):,}개는" if len(resting) < len(left) else "") + (
             f" 읽을 때마다 앱이 꺼진 파일이라 {day.tm_mon}월 {day.tm_mday}일이 지나야 다시 읽습니다.")
     if engine_trouble:
-        text += " 분석 엔진이 되풀이해서 멈췄습니다. GPU 메모리나 엔진 파일을 확인하세요."
+        text += " 파일을 읽는 엔진이 되풀이해서 멈췄습니다. GPU 메모리나 엔진 파일을 확인하세요."
     return text
 
 
@@ -556,16 +469,6 @@ def thumb_key(hit, grid: bool = True) -> tuple[str, float] | None:
     if hit.kind == "video" and getattr(hit, "moments", None):
         return hit.path, look_at(hit, duration_of(hit)) if hit.segment == "capture" else shown_at(hit.moments[0], duration_of(hit))
     return None
-
-
-def square_corners(window: QWidget) -> None:
-    """Windows 11이 창 모서리를 둥글게 깎지 않게 한다(DWMWA_WINDOW_CORNER_PREFERENCE = DONOTROUND). 다른 Windows에서는 하는 일이 없다."""
-    if sys.platform != "win32" or QGuiApplication.platformName() != "windows":
-        return
-    import ctypes
-
-    value = ctypes.c_int(1)
-    ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(int(window.winId())), 33, ctypes.byref(value), ctypes.sizeof(value))
 
 
 # EXE·창·트레이가 같은 벡터 원본을 사용한다.
@@ -584,7 +487,7 @@ def app_icon() -> QIcon:
 # 검색 창
 
 
-class StatusLine(QLabel):
+class StatusLine(Words):
     """안내 문구. 결과 수처럼 오른쪽 위나 묶음 제목에 이미 보이는 말은 화면에 두지 않는다(quiet). 어디에 보일지는 창이 정한다
     (SearchWindow._place_status)."""
 
@@ -593,17 +496,18 @@ class StatusLine(QLabel):
     def __init__(self):
         super().__init__()
         self.loud = False
+        self.go = ""             # 글 옆에 둘 단추 (start.GO). 목록이 비었을 때만 보인다
 
-    def setText(self, text: str, loud: bool = True) -> None:  # noqa: N802
+    def setText(self, text: str, loud: bool = True, go: str = "") -> None:  # noqa: N802
         super().setText(text)
-        self.loud = loud and bool(text)
+        self.loud, self.go = loud and bool(text), go
         self.said.emit()
 
     def quiet(self, text: str) -> None:
         self.setText(text, loud=False)
 
 
-class FootButton(QPushButton):
+class FootButton(Button):
     """아래 줄의 글자 단추: 단축키는 진하게, 하는 일은 보조 글자로."""
 
     def __init__(self, key: str, text: str):
@@ -612,13 +516,19 @@ class FootButton(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(text)
 
+    def say(self, text: str) -> None:
+        self.word = text
+        self.setText(text)
+        self.setAccessibleName(text)
+        self.updateGeometry()
+
     def _parts(self) -> list[tuple[str, QFont]]:
         return [(part, look.font(look.SMALL, bold)) for part, bold in ((self.key, True), (self.word, False)) if part]
 
     def sizeHint(self) -> QSize:  # noqa: N802
         parts = self._parts()
         width = sum(QFontMetrics(font).horizontalAdvance(text) for text, font in parts) + 5 * (len(parts) - 1)
-        return QSize(width + 9 + (10 if self.menu() else 0), 22)
+        return QSize(width + 9 + (10 if self.menu() else 0), look.px(22))
 
     minimumSizeHint = sizeHint
 
@@ -630,7 +540,7 @@ class FootButton(QPushButton):
             ink = sub
         if self.hasFocus():
             painter.setPen(ink)
-            painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+            look.frame(painter, self.rect())
         x = 4
         for text, font in self._parts():
             painter.setFont(font)
@@ -639,6 +549,19 @@ class FootButton(QPushButton):
             x += QFontMetrics(font).horizontalAdvance(text) + 5
         if self.menu():
             paint_arrow(painter, x - 1, self.height() // 2, sub)
+
+
+class LineButton(FootButton):
+    """안내 줄의 단추: 밑줄로 누를 수 있다는 것을 알린다."""
+
+    def _parts(self) -> list[tuple[str, QFont]]:
+        font = look.font(look.SMALL)
+        font.setUnderline(True)
+        return [(self.word, font)] if self.word else []
+
+    def paintEvent(self, event):  # noqa: N802
+        self.key = self.word                # 글자색으로 그린다
+        super().paintEvent(event)
 
 
 def paint_arrow(painter: QPainter, x: int, middle: int, color: QColor) -> None:
@@ -666,7 +589,7 @@ class Choice(QComboBox):
         super().showPopup()
 
     def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(QFontMetrics(look.font(look.SMALL)).horizontalAdvance(self.currentText()) + 24, 22)
+        return QSize(QFontMetrics(look.font(look.SMALL)).horizontalAdvance(self.currentText()) + 24, look.px(22))
 
     minimumSizeHint = sizeHint
 
@@ -675,7 +598,7 @@ class Choice(QComboBox):
         ink = QColor(self.colors.ink if self.underMouse() or self.hasFocus() else self.colors.sub)
         if self.hasFocus():
             painter.setPen(ink)
-            painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+            look.frame(painter, self.rect())
         painter.setFont(look.font(look.SMALL))
         painter.setPen(ink)
         painter.drawText(self.rect().adjusted(5, 0, -16, 0), Qt.AlignmentFlag.AlignVCenter, self.currentText())
@@ -809,7 +732,7 @@ class QueryBox(QLineEdit):
         self.picture.emit(source)
 
 
-class CaptureChip(QPushButton):
+class CaptureChip(Button):
     """검색 칸 앞의 캡처: 작은 그림과 ×. 누르면 지운다."""
 
     def __init__(self):
@@ -842,13 +765,13 @@ class CaptureChip(QPushButton):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.drawPixmap(frame, self.image)
         painter.setPen(QColor(self.colors.line))
-        painter.drawRect(frame.adjusted(0, 0, -1, -1))
+        look.frame(painter, frame)
         painter.setPen(QColor(self.colors.ink if self.underMouse() or self.hasFocus() else self.colors.sub))
         x, y = frame.right() + 9, self.height() // 2
         for up in (1, -1):
             painter.drawLine(x, y - 4 * up, x + 8, y + 4 * up)
         if self.hasFocus():
-            painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+            look.frame(painter, self.rect())
 
 
 def result_row(hit, both: bool, words: list[str]) -> Row:
@@ -873,19 +796,68 @@ def result_row(hit, both: bool, words: list[str]) -> Row:
                at=location(hit) if hit.segment == "speech" and detail else "")
 
 
+class Notice(QWidget):
+    """검색 칸 아래의 알림. 단축키를 쓸 수 없거나, 설정 파일을 읽지 못했거나 저장하지 못했을 때만 나온다. 까닭마다 한 줄이고 단추는 자기 줄에 붙는다:
+    저장하지 못했다는 글 옆에 '단축키 바꾸기'가 놓이지 않는다."""
+    KINDS = ("erase", "settings", "save", "hotkey")
+    pressed = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("notice")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(look.PAD, 7, look.PAD - 4, 7)
+        layout.setSpacing(6)
+        self.rows: dict[str, tuple[QWidget, QLabel, LineButton]] = {}
+        self._where: dict[str, str] = {}
+        for kind in self.KINDS:
+            row, text, go = QWidget(), words(), LineButton("", "")
+            inside = QHBoxLayout(row)
+            inside.setContentsMargins(0, 0, 0, 0)
+            inside.setSpacing(8)
+            inside.addWidget(text, 1)
+            inside.addWidget(go, 0, Qt.AlignmentFlag.AlignTop)
+            on_press(go, partial(self._where.get, kind, ""), self.pressed.emit)
+            row.hide()
+            layout.addWidget(row)
+            self.rows[kind] = row, text, go
+        self.hide()
+
+    def say(self, kind: str, text: str, where: str = "") -> None:
+        """`where`: 그 일을 하러 갈 곳(start.GO). 빈 글이면 단추가 없다."""
+        row, line_, go = self.rows[kind]
+        line_.setText(text)
+        self._where[kind] = where
+        go.say(start.GO.get(where, ""))
+        go.setVisible(bool(where))
+        row.show()
+        self.show()
+
+    def unsay(self, kind: str) -> None:
+        self.rows[kind][0].hide()
+        self.setVisible(any(not row.isHidden() for row, _, _ in self.rows.values()))
+
+    def text(self) -> str:
+        return "\n".join(text.text() for row, text, _ in self.rows.values() if not row.isHidden())
+
+
 class SearchWindow(QWidget):
     """창 하나. 작게 시작하고, 사용자가 결과를 고르면 오른쪽에 미리보기를 붙여 넓어진다(expanded)."""
 
     query = Signal(int, str)          # 검색 서비스로 (AI 내용 검색)
     capture_query = Signal(int, object)      # 캡처로 찾기: 붙여 넣은 그림(QImage)이나 그림 파일의 경로
-    superseded = Signal(int)          # 이 번호보다 앞선 요청은 화면에 쓰지 않는다: 오래 걸리는 캡처 찾기를 그만두게 한다
+    superseded = Signal(int)          # 이 번호보다 앞선 요청은 화면에 쓰지 않는다: 오래 걸리는 캡처 찾기와 엔진을 기다리는 검색을 그만두게 한다
+    dated = Signal()                  # 사용자가 내용 검색 없이 찾았다(날짜와 종류뿐): 곧 또 찾을 것이다
     name_query = Signal(int, str)     # 이름 검색 서비스로 (엔진과 무관하게 늘 보낸다)
+    typing = Signal()                 # 검색 칸이 바뀌었다 (아직 찾기 전이다)
     analyze = Signal(str)             # 이름 결과의 '내용 분석' (그 파일만)
-    open_folders = Signal()
+    go = Signal(str)                  # 안내 옆의 단추를 눌렀다 (start.GO)
     open_settings = Signal()
     open_parts = Signal()
-    opened = Signal()                 # 창이 나타났다: 꺼 둔 검색 엔진을 미리 켠다
     hidden = Signal()                 # 창 크기·위치를 저장할 때
+    shown = Signal()
+    searched = Signal()               # 빈 칸에서 시작해 한 번 찾아 보았다
     _thumb_jobs = Signal(object)
 
     def __init__(self):
@@ -909,11 +881,13 @@ class SearchWindow(QWidget):
         self.nav: list = []              # ↑↓로 움직이는 줄: 결과 줄과 '더 보기' 줄
         self.text = ""                   # 결과를 받는 말: 보낸 검색의 말. 검색 칸은 그 뒤에 바뀌었을 수 있다
         self._asked: str | None = ""     # 마지막으로 찾은 말 (None: 그대로여도 다시 찾는다)
+        self.by_user = True              # 마지막으로 보낸 검색을 사용자가 시켰는가 (_send)
         self._typing = ""                # 입력이 멎기를 기다리는 말
         self._read_as: when_what.Reading | None = None      # 보낸 검색의 말에서 알아들은 날짜와 종류
         # 무엇으로 찾은 결과인가: (캡처, 말, 알아들은 것). 결과와 함께 받아 두고, 그릴 때 줄마다(INDEX 번호) 적는다
         self._names_for: tuple = (None, "", None)
         self._content_for: tuple = (None, "", None)
+        self._more_to_come = 0           # 내용의 답을 일부만 받은 요청. 같은 번호로 이어서 온다(show_early, show_capture_results)
         self._found_for: dict[int, tuple] = {}
         self.capture: QImage | str | None = None     # 찾는 캡처. 이것이 있는 동안 검색 칸은 비어 있다
         self.capture_note = ""           # 캡처를 찾는 동안 하는 일, 끝난 뒤에는 찾지 못한 종류의 안내
@@ -931,6 +905,10 @@ class SearchWindow(QWidget):
         self.adjusted: set[str] = set()  # 사용자가 옮기거나 크기를 바꾼 것 (small | large)
         self._restored: set[str] = set() # 나중에 되살린 자리(restore_geometry). 사용자가 옮기기 전에는 저장값을 그대로 둔다
         self.code_editor = ""            # 코드 결과를 열 편집기 (설정)
+        self.examples: list[str] = []    # 검색 칸이 비었을 때 보일 예시 (App이 정한다)
+        self.page = QWidget()            # 창에 보이는 모든 것. 아래에서 다 만든 뒤에 늘어놓는다
+        self._least = 0                  # 아래에 줄이 있는 동안 보고 있던 결과를 지킬 목록의 높이 (_keep_chosen)
+        self._using = False              # 빈 칸에서 시작한 이번 검색을 세었다
         self.index_info: dict = {}       # 색인·작업 상태 (결과 없음 안내, App._update_jobs)
         self.geometries: dict[str, list[int]] = {"small": [], "large": []}   # 창을 닫을 때 저장, 다음 실행 때 복원
         self._thumbs: dict[tuple, QPixmap | None] = {}      # 읽은 작은 그림 (None: 읽지 못했거나 읽는 중)
@@ -945,6 +923,8 @@ class SearchWindow(QWidget):
         self.box.setToolTip("예: 해변의 강아지 사진, INV-4821, code: 재시도 대기\n화면 캡처를 붙여 넣으면(Ctrl+V) 그 장면이 나온 영상, PDF, 사진을 찾습니다.")
         self.box.setAccessibleName("검색어")
         self.box.setClearButtonEnabled(True)
+        for clear in self.box.findChildren(QToolButton):        # Qt가 만든 ×에는 이름이 없다
+            clear.setAccessibleName("검색어 지우기")
         self.count = QLabel()
         self.count.setObjectName("sub")
         top = QWidget()
@@ -956,11 +936,8 @@ class SearchWindow(QWidget):
         top_layout.addWidget(self.box, 1)
         top_layout.addWidget(self.count)
         self.when = when_line.WhenLine(FootButton("Ctrl+D", "끄기"))      # 날짜와 종류로 알아들은 것
-        self.notice = QLabel()
-        self.notice.setObjectName("notice")
-        self.notice.setWordWrap(True)
-        self.notice.setContentsMargins(look.PAD, 8, look.PAD, 8)
-        self.notice.hide()
+        self.notice = Notice()
+        self.notice.pressed.connect(self.go)
 
         # 알아들은 날짜와 종류, 종류 필터, 보기. 이 줄은 늘 같은 높이라 목록은 늘 같은 자리에서 시작한다
         self.kind_filter = Choice("파일 종류")
@@ -996,30 +973,31 @@ class SearchWindow(QWidget):
         self.preview.hide()
         body = QHBoxLayout()
         body.setSpacing(0)
+        self.empty = start.EmptyView(Link)       # 결과가 없을 때의 안내와 단추, 예시
+        self.empty.pressed.connect(self.go)
+        self.empty.chosen.connect(self.fill)
         body.addWidget(self.views, 2)
+        body.addWidget(self.empty, 2)
         body.addWidget(self.preview, 3)
 
         # 안내 문구: 목록이 비었으면 그 자리에, 아니면 목록 아래에 (_place_status)
         self.status = StatusLine()
         self.status.setObjectName("status")
-        self.status.setWordWrap(True)
         self.status.setContentsMargins(look.PAD, 6, look.PAD, 6)
-        self.status.said.connect(self._place_status)
-        self.status.setText("검색 엔진을 준비하는 중…")
 
-        # 이름 등록과 내용(AI) 분석의 진행·일시정지·완료를 따로 보여 준다
-        self.jobs = QLabel()
-        self.jobs.setObjectName("jobs")
-        self.jobs.setWordWrap(True)
-        self.jobs.setContentsMargins(look.PAD, 6, look.PAD, 6)
-        self.jobs.hide()
+        # 지금 읽는 진행과, 부품을 받을지 묻는 줄
+        self.jobs = start.JobsLine(LineButton("", ""))
+        self.jobs.pressed.connect(self.go)
+        self.ask = start.AskLine(LineButton("", "출처와 라이선스"), LineButton("", "나중에"), LineButton("", "받기"))
+        self.update_line = updates.UpdateLine(LineButton)      # 새 버전 알림
 
         # 아래: 할 수 있는 일
         self.open_button = FootButton("Enter", "열기")
         self.reveal_button = FootButton("Ctrl+Enter", "폴더에서 보기")
-        self.analyze_button = FootButton("", "내용 분석")
-        self.analyze_button.setToolTip("분석 범위 밖의 이 파일만 내용 분석에 추가합니다(폴더 전체는 추가하지 않음).")
+        self.analyze_button = FootButton("", "내용도 읽기")
+        self.analyze_button.setToolTip("이 파일 하나만 내용까지 읽습니다. 폴더의 다른 파일은 읽지 않습니다.")
         self.analyzable = lambda hit: False      # 앱이 정한다: 분석 범위 밖이고 분석할 수 있는 이름 결과인가
+        self.indexed = lambda hit: False         # 앱이 정한다: 내용 색인에 아직 있는 파일인가
         self.settings_button = FootButton("", "설정…")
         self.menu_button = FootButton("", "메뉴")
         self.close_button = FootButton("Esc", "미리보기 닫기")
@@ -1038,7 +1016,6 @@ class SearchWindow(QWidget):
                              self.menu_button, self.close_button)
 
         # 색은 page 안에만 건다: 설정 창은 이 창을 부모로 두지만 page 밖이라 바뀌지 않는다
-        self.page = QWidget()
         self.page.setObjectName("page")
         layout = QVBoxLayout(self.page)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -1049,11 +1026,15 @@ class SearchWindow(QWidget):
         layout.addLayout(body, 1)
         layout.addWidget(self.status)
         layout.addWidget(self.jobs)
+        layout.addWidget(self.ask)
+        layout.addWidget(self.update_line)
         layout.addWidget(foot)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.page)
         self._set_buttons(None)
+        self.status.said.connect(self._place_status)              # 모두 제자리에 붙은 뒤에: 그 전에 보이라고 하면 저 혼자 창이 된다
+        self.status.quiet("검색 엔진을 준비하는 중…")
 
         self.debounce = QTimer(self)
         self.debounce.setSingleShot(True)
@@ -1069,6 +1050,8 @@ class SearchWindow(QWidget):
         self.box.picture.connect(self.set_capture)
         self.box.erased.connect(self.clear_capture)
         self.chip.clicked.connect(self.clear_capture)
+        for changed in (self.box.textChanged, self.box.composed, self.box.picture, self.box.erased, self.chip.clicked):
+            changed.connect(lambda *_: self.typing.emit())
         self.setAcceptDrops(True)
         self.box.returnPressed.connect(self.open_selected)
         for view in (self.list, self.grid):
@@ -1087,6 +1070,12 @@ class SearchWindow(QWidget):
         self.settings_button.clicked.connect(self.open_settings)
         self.parts_button.clicked.connect(self.open_parts)
         self.close_button.clicked.connect(self.close_preview)
+        self.update_line.left.connect(self.box.setFocus)
+        self.lines = (self.jobs, self.ask, self.update_line)
+        self._chosen_was = (0, False)        # 아래의 줄이 바뀌기 전: 고른 결과가 보였으면 그때의 목록 높이, 통째로 보일 자리를 지킬 것인가
+        for line in self.lines:
+            line.moving.connect(self._note_chosen)
+            line.moved.connect(self._keep_chosen)
         self.when.switched.connect(self._send)
         for keys, action in (("Ctrl+D", self.when.switch), ("Ctrl+Return", self.reveal_selected), ("Ctrl+Enter", self.reveal_selected),
                              ("Escape", self.escape), ("Ctrl+V", self.box.paste_picture), ("Ctrl+P", self.preview.media.toggle),
@@ -1094,6 +1083,7 @@ class SearchWindow(QWidget):
                              ("Alt+Left", lambda: self.preview.media.step(-1))):
             QShortcut(QKeySequence(keys), self, action).setAutoRepeat(action != self.reveal_selected)
         self.box.installEventFilter(self)
+        self.page.installEventFilter(self)
         self._thumb_timer = QTimer(self)
         self._thumb_timer.setSingleShot(True)
         self._thumb_timer.setInterval(60)
@@ -1111,23 +1101,51 @@ class SearchWindow(QWidget):
         """밝게·어둡게·고대비가 바뀔 때."""
         self.colors = look.current()
         self.page.setFont(look.font())
+        self.status.setFont(look.font(look.SMALL))
         self.page.setStyleSheet(look.sheet(self.colors))
-        for widget in (*self.foot_buttons, self.parts_button, self.when.button, self.kind_filter, self.view_mode, self.chip):
+        for widget in (*self.page.findChildren(FootButton), self.kind_filter, self.view_mode, self.chip):
             widget.colors = self.colors
             widget.update()
         self.preview.paint_with(self.colors)
         self._repaint_rows()
+        self._make_room()
 
     def _repaint_rows(self) -> None:
         for view in (self.list, self.grid):
             view.paint_with(self.colors, self.touched)
 
     def _place_status(self) -> None:
-        """안내 문구를 둘 곳. 목록 위에는 두지 않는다: 글이 길어지거나 없어질 때마다 목록이 움직인다."""
-        empty = not self.list.count()
+        """안내 문구를 둘 곳. 목록 위에는 두지 않는다: 글이 길어지거나 없어질 때마다 목록이 움직인다. 누를 것이 있으면 목록 대신 EmptyView를 보인다."""
+        empty, idle = not self.list.count(), not self.text and self.capture is None
+        text, go = (self.status.text(), self.status.go) if self.status.loud else ("", "")
+        if idle and not text and self.index_info.get("nothing"):
+            text, go = "찾을 폴더를 아직 고르지 않았습니다.", "folders"
+        examples = self.examples if idle else []
+        helping = empty and bool(go or examples)
+        if helping:
+            self.empty.say(text, go, examples)
+            if any(view.hasFocus() for view in (self.list, self.grid)):
+                self.box.setFocus()
         for view in (self.list, self.grid):
-            view.say(self.status.text() if empty and self.status.loud else "")
+            view.say(text if empty and not helping else "")
+        self.views.setVisible(not helping)
+        self.empty.setVisible(helping)
         self.status.setVisible(self.status.loud and not empty)
+        self._make_room()
+
+    def idle(self) -> bool:
+        """찾을 것이 아직 없다: 예시를 보이는 자리다."""
+        return self.capture is None and not self.box.visible_text().strip()
+
+    def offer_examples(self, examples: list[str]) -> None:
+        self.examples = examples
+        self._place_status()
+
+    def fill(self, example: str) -> None:
+        """예시를 눌렀다: 검색 칸에 넣고 바로 찾는다."""
+        self.box.setText(example)
+        self.box.setFocus()
+        self._send()
 
     # 검색
 
@@ -1191,7 +1209,7 @@ class SearchWindow(QWidget):
         self.capture_note = note
         self.content_state = "done" if done else "waiting"
         if done or hits != self.content_hits:
-            self.content_hits, self._content_for = list(hits), (self.capture, "", None)
+            self._take_content(request, hits, (self.capture, "", None), partial=not done)
             self._render()
         else:
             self._say_capture()
@@ -1231,7 +1249,10 @@ class SearchWindow(QWidget):
             event.acceptProposedAction()
             self.set_capture(source)
 
-    def _send(self) -> None:
+    def _send(self, asked: bool = True) -> None:
+        """`asked`: 사용자가 찾았다. 아니면 색인이나 범위가 바뀌어 창에 있는 말로 저절로 다시 찾는 것이다(SearchService.search). 사용자가 찾은 것의
+        답을 아직 기다리고 있었으면 이것이 그 답이 된다."""
+        self.by_user = asked or self.debounce.isActive() or self.by_user and self.content_state == "waiting"
         text = self.box.query()
         self._next_request()
         self.debounce.stop()
@@ -1246,6 +1267,9 @@ class SearchWindow(QWidget):
             self._render()
             self.capture_query.emit(self.request, self.capture)
             return
+        if text and not self._using:
+            self.searched.emit()
+        self._using = bool(text)
         self.content_error, self._names_due = "", bool(text) and (text, self._read_as) == self._drawn
         if text != self.text or not as_before:       # 새 검색: 처음 상태로 돌아간다. 같은 검색을 다시 보내면 새 답이 올 때까지 결과와 고른 줄을 지킨다
             self.names_expanded = self.listed_expanded = False
@@ -1260,6 +1284,8 @@ class SearchWindow(QWidget):
         self.name_query.emit(self.request, text)
         if self.when.reading is not None and not self.when.reading.rest:
             self.content_state, self.waking = "done", False      # 날짜와 종류뿐이다: 내용으로 찾을 말이 없어 엔진을 기다리지 않는다
+            if self.by_user:
+                self.dated.emit()
             if not self.hits:
                 self.status.setText("찾는 중…")
             return
@@ -1283,21 +1309,34 @@ class SearchWindow(QWidget):
             self.status.setText("찾는 중…")
 
     def engine_is_ready(self, message: str) -> None:
-        self.engine_ready = True
-        self.engine_problem, self.waking, self.content_error = None, False, ""
-        if self.capture is not None:       # 캡처 찾기는 이 엔진을 기다리지 않는다
+        """처음 켜졌거나 색인이 바뀌었다: 창에 있는 말로 다시 찾는다."""
+        self.engine_ready, self.engine_problem = True, None
+        if self.capture is not None:       # 캡처 찾기는 이 엔진을 기다리지 않는다. 캡처의 안내와 오류도 그대로다
             return
-        self.status.setText(message)
+        self.waking, self.content_error = False, ""
+        self.say_ready(message)
         if self.box.query():
-            self._send()
+            self._send(asked=False)
+
+    def engine_is_awake(self) -> None:
+        """꺼 둔 엔진이 켜졌다. 켜지 못했다는 안내로 끝난 검색이 화면에 있으면 다시 찾는다. 답을 이미 보이고 있으면 아무 일도 없다."""
+        if self.capture is None and self.box.query() and self.content_state == "error":
+            self._send(asked=False)
+
+    def say_ready(self, message: str) -> None:
+        """찾을 준비가 됐다. 찾을 수 있는 파일의 수는 말하지 않아도 된다: 문제가 있을 때만 보인다."""
+        if message.startswith(READY):
+            self.status.quiet(message)
+        else:
+            self.status.setText(message)
 
     def show_results(self, request: int, text: str, hits: list) -> None:
         """내용(AI) 결과. 순서·위치(쪽·시점·줄)는 받은 그대로 보인다."""
         if request < self.request:          # 더 최근 검색이 있다
             return
         self._hold.stop()
-        self.shown_request, self.waking = request, False
-        self.content_hits, self._content_for = list(hits), (None, text, self._read_as)
+        self.shown_request, self.waking, self.content_error = request, False, ""
+        self._take_content(request, hits, (None, text, self._read_as))
         self.content_state = "done" if text else "idle"
         self.text = text
         self._render()
@@ -1308,8 +1347,33 @@ class SearchWindow(QWidget):
             return
         self._hold.stop()
         self.waking, self.content_state = True, "waiting"
-        self.content_hits, self._content_for = list(hits), (None, text, self._read_as)
+        self._take_content(request, hits, (None, text, self._read_as), partial=True)
         self._render()
+
+    def _take_content(self, request: int, hits: list, found_for: tuple, partial: bool = False) -> None:
+        """내용의 답을 받는다. 보고 있는 줄은 답이 이어서 와도 잃지 않는다: 글자로 먼저 찾은 것이 뜻까지 찾은 답의 순위 밖이어도, 분석이 끝나
+        저절로 다시 찾은 답에서 밀려났어도(색인에서 지워진 것은 놓는다) 고른 줄은 같은 묶음의 그 차례에 남는다. 다른 줄의 차례는 받은 그대로다."""
+        shown = next((hit for hit in self.hits if _key(hit) == self.picked), None) if self.picked else None
+        at = next((i for i, hit in enumerate(self.content_hits) if hit is shown), None)
+        hits = list(hits)
+        if at is not None and found_for == self._content_for:
+            listed = getattr(shown, "listed", False)        # 날짜와 종류가 맞는 것과 아닌 것은 따로 보인다
+
+            def beside(some: list) -> list[int]:
+                return [i for i, hit in enumerate(some) if getattr(hit, "listed", False) == listed]
+
+            now = [i for i, hit in enumerate(hits) if _key(hit) == self.picked]
+            same = next((i for i in now if i in beside(hits)), None)
+            stays = None
+            if same is not None:
+                stays = hits.pop(same)
+            elif not now and (request == self._more_to_come or self.indexed(shown)):
+                stays = shown
+            if stays is not None:
+                places = beside(hits)
+                places.append(places[-1] + 1 if places else 0 if listed else len(hits))
+                hits.insert(places[min(len(beside(self.content_hits[:at])), len(places) - 1)], stays)
+        self.content_hits, self._content_for, self._more_to_come = hits, found_for, request if partial else 0
 
     def show_name_results(self, request: int, text: str, hits: list) -> None:
         if request < self.request or text != self.text:
@@ -1324,6 +1388,13 @@ class SearchWindow(QWidget):
         그 뒤에 입력한 말은 여기서 찾지 않는다: 아직 보내지 않은 검색이라 곧 새 번호로 나간다."""
         if self.text and code_files.query_text(self.text) is None:
             self.name_query.emit(self.request, self.text)
+
+    def refresh_contents(self) -> None:
+        """새로 읽은 것이 찾을 수 있게 됐다. 내용으로 찾은 것이 없던 검색이면 다시 찾는다: 시작하자마자 친 말의 결과가 저절로 나온다.
+        이미 나온 결과는 보는 사이에 바꾸지 않는다."""
+        if self.text and self.engine_ready and self.capture is None and self.content_state == "done" and not self.content_hits \
+                and not (self.when.reading is not None and not self.when.reading.rest):
+            self.query.emit(self.request, self.text)
 
     def _render(self) -> None:
         text, selected = self.text, self.current_hit()
@@ -1358,9 +1429,10 @@ class SearchWindow(QWidget):
         self._found_for.update({group.more: self._names_for for group in groups if group.hidden})
         self.words = search_words(text)
         self.narrow_words = search_words(reading.rest) if reading is not None else self.words
-        again, self._drawn = self._drawn == (text, reading), (text, reading)
         view = self.views.currentWidget()
         in_sight = self._in_sight(view)
+        top = view.visualItemRect(view.currentItem()).top() if in_sight and self.touched and self._drawn == (text, reading) else None
+        again, self._drawn = self._drawn == (text, reading), (text, reading)
         on_more = self.list.currentItem().data(INDEX) if self.list.currentItem() is not None else None
         scrolled = [view.verticalScrollBar().value() for view in (self.list, self.grid)]
         self._drop_thumb_jobs()
@@ -1407,15 +1479,15 @@ class SearchWindow(QWidget):
             self.status.setText("'code:' 뒤에 찾을 코드를 이름이나 설명으로 쓰세요. (예: code: retry with backoff)")
         elif code is not None:
             if self.content_state == "done":
-                self.status.setText("찾은 코드가 없습니다. 코드 폴더를 추가하고 색인했는지 확인하세요.")
+                self.status.setText("찾은 코드가 없습니다.", go="" if self.index_info.get("code") else "code")
         elif name_count:
             tail = {"waiting": "내용은 찾는 중…" if self.engine_ready else "내용은 검색 엔진 준비 중",
                     "error": self.content_error or "내용 검색을 쓸 수 없습니다"}.get(self.content_state, "내용 결과 없음")
             if self.content_state == "done" and self.index_info.get("running"):
-                tail += " (분석 중: 완료된 파일만 검색)"
+                tail += " (아직 읽는 중)"
             self.status.setText(f"이름 일치 {name_count}개 · {tail}", loud=self.content_state != "waiting")       # 기다리는 중인 것은 제목 줄에도 있다
         elif self.content_state == "done" or not text:
-            self.status.setText(self.empty_text() if text else "")
+            self.status.setText(self.empty_text() if text else "", go=self.empty_go() if text else "")
         # 이름 결과를 보다가 내용 결과가 도착해도 고른 줄과 보던 자리를 유지한다
         if self.hits:
             self._select(max(found, 0))
@@ -1423,13 +1495,16 @@ class SearchWindow(QWidget):
             for item in self.nav:
                 if item.data(INDEX) == on_more:
                     self.list.setCurrentItem(item)
+                    found = max(found, 0)
         self._repaint_rows()
         self._place_status()
         self._set_buttons(self.current_hit())
         for bar, value in zip((self.list.verticalScrollBar(), self.grid.verticalScrollBar()), scrolled):
             bar.setValue(value if found >= 0 or again else 0)
-        if found >= 0 and in_sight and not self._in_sight(view):
-            view.scrollToItem(view.currentItem())           # 위에 줄이 늘어 보던 줄이 밀려났다
+        if found >= 0 and top is not None:
+            view.keep_at(view.currentItem(), top)           # 위에 줄이 늘거나 줄어도 보던 줄은 화면의 그 자리에 있다
+        elif found >= 0 and in_sight and not self._in_sight(view):
+            view.scrollToItem(view.currentItem())
         if self.expanded:
             if self.picked is None:
                 self.preview.clear()
@@ -1471,17 +1546,17 @@ class SearchWindow(QWidget):
     def empty_text(self) -> str:
         note = content_note(self.index_info) if self.engine_ready else ""
         if self.index_info.get("names_busy"):
-            note += (" " if note else "") + "이름 등록이 진행 중이라 이름 결과도 아직 일부입니다."
+            note += (" " if note else "") + "파일 이름을 아직 모으는 중입니다."
         partial = "파일 날짜를 확인하는 중이라 아직 일부입니다." if self.when.partial() else ""
         if self.when.reading is not None and not self.when.reading.rest:
             note = self.when.nothing()
         note = " ".join(t for t in (note, partial) if t)
-        return f"일치하는 파일 없음 · {note}" if note else "일치하는 파일 없음"
+        return f"맞는 파일이 없습니다. {note}" if note else "맞는 파일이 없습니다."
 
-    def set_jobs(self, text: str, busy: bool = True) -> None:
-        """이름 등록과 내용 분석의 상태. 할 일이 남았거나 문제가 있을 때만 줄을 차지한다(끝난 상태는 설정 > 색인 현황에 있다)."""
-        self.jobs.setText(text)
-        self.jobs.setVisible(bool(text) and busy)
+    def empty_go(self) -> str:
+        """결과가 없을 때 옆에 둘 단추: 내용으로 찾을 폴더를 고르지 않았으면 그것이 까닭이다."""
+        only_listed = self.when.reading is not None and not self.when.reading.rest
+        return "" if only_listed or self.index_info.get("scope", True) or self.index_info.get("searchable") is None else "folders"
 
     # 고르기와 미리보기
 
@@ -1528,6 +1603,52 @@ class SearchWindow(QWidget):
         self.list.setCurrentItem(self.items[row])
         self.grid.setCurrentRow(row)
 
+    def _chosen_place(self) -> tuple[QRect, QRect]:
+        """고른 결과의 자리와 목록에서 보이는 자리."""
+        view = self.views.currentWidget()
+        return view.visualItemRect(view.currentItem()) if view.currentItem() else QRect(), view.viewport().rect()
+
+    def _note_chosen(self) -> None:
+        place, shown = self._chosen_place()
+        seen = place.intersects(shown)
+        self._chosen_was = shown.height() if seen else 0, shown.contains(place) or seen and self.views.currentWidget() is self.list
+
+    def _keep_chosen(self) -> None:
+        """아래의 줄 때문에 목록이 짧아져도 보고 있던 결과가 가려지지 않게 한다. 화면 밖에 있던 것은 따라가지 않는다."""
+        if not self.isVisible():
+            return
+        (height, keep), (place, _) = self._chosen_was, self._chosen_place()
+        self._least = place.height() if keep and self._line_shown() else 0
+        for _ in range(2):                   # 줄이 자기 폭을 알아야 높이를 정한다
+            for line in self.lines:
+                line.layout().activate()
+            self._make_room()
+            self.layout().activate()
+            self.page.layout().activate()
+        place, shown = self._chosen_place()
+        if shown.height() < height and place.bottom() > shown.bottom():
+            view = self.views.currentWidget()
+            view.scrollTo(view.currentIndex())
+
+    def _line_shown(self) -> bool:
+        return any(not line.isHidden() for line in self.lines)
+
+    def _first_height(self) -> int:
+        """첫 결과가 이름까지 온전히 보일 높이. 목록은 묶음의 제목 줄까지 더한다(제목이 있고 없고에 따라 창이 커지지 않게 늘 같은 높이다)."""
+        if self.views.currentWidget() is self.grid:
+            return look.tile()[1]
+        said = bool(self.hits) and bool(self.items[0].data(ROW).at)
+        return look.row_height(look.HEAD) + look.row_height(look.ROW_SAID if said else look.ROW)
+
+    def _make_room(self) -> None:
+        """첫 결과 하나가 온전히 보이고 아래 줄의 글이 잘리지 않을 만큼의 높이를 지킨다. 창이 그보다 작으면 모자란 만큼 커진다."""
+        if not self.isVisible():             # 보일 때 한 번 한다 (showEvent)
+            return
+        self.views.setMinimumHeight(max(self._least, self._first_height()))
+        need = max(self.page.layout().totalMinimumHeightForWidth(self.page.width()), 0)
+        if self.page.minimumHeight() != need:
+            self.page.setMinimumHeight(need)
+
     def open_preview(self) -> None:
         if self.expanded:
             return
@@ -1557,6 +1678,8 @@ class SearchWindow(QWidget):
         for widget in (self.close_button.parentWidget(), self.page, self):
             widget.layout().invalidate()       # 미리보기가 있을 때의 최소 크기를 버려야 원래 크기까지 작아진다
             widget.layout().activate()
+            if widget is self.page:
+                self._make_room()
         self.expanded = False
         if self.windowState() == Qt.WindowState.WindowNoState and self._wide_from is not None:
             small, placed = self._wide_from
@@ -1613,12 +1736,12 @@ class SearchWindow(QWidget):
             elif self._wide_from is not None:      # 미리보기를 닫을 때 돌아갈 자리
                 self._wide_from = (list(self.geometries["small"]), self._wide_from[1])
 
-    def reset_geometry(self) -> None:
-        """설정 > 화면의 기본값: 저장한 크기·위치를 지우고 기본 크기로 화면 가운데에 둔다."""
+    def put_geometry(self, small: list[int], large: list[int]) -> None:
+        """설정에서 크기와 자리를 정했다. 비었으면 기본 크기로 화면 가운데에 둔다."""
         self.close_preview()
-        self.geometries = {"small": [], "large": []}
+        self.geometries = {"small": small, "large": large}
         self._restored = set()
-        self._place(prefs.fit_rect([], screen_rects(), SMALL_SIZE))
+        self._place(prefs.fit_rect(small, screen_rects(), SMALL_SIZE))
 
     def _remember_geometry(self, hiding: bool = False, changed: bool = False) -> None:
         # 숨기는 중(hideEvent)에는 isVisible이 이미 거짓이다: 옮기지 않고 닫아도 지금 자리를 남긴다
@@ -1640,31 +1763,36 @@ class SearchWindow(QWidget):
     def resizeEvent(self, event):  # noqa: N802
         super().resizeEvent(event)
         self._remember_geometry(changed=True)
+        self._make_room()
         self._thumb_timer.start()
 
     def showEvent(self, event):  # noqa: N802
         self._settled_at = time.monotonic() + SETTLE_SECONDS
+        self._make_room()
         super().showEvent(event)
         if "small" not in self.adjusted:
             self._note_placed()
-        square_corners(self)
-        self.opened.emit()
+        self.update_line.refresh()
+        self.shown.emit()
 
     def hideEvent(self, event):  # noqa: N802
         if not event.spontaneous():     # 최소화(시스템이 숨김)는 크기·위치를 바꾸지 않는다
             self._remember_geometry(hiding=True)
             self.close_preview()        # 재생을 멈추고 파일을 놓는다. 다음에는 작게 열린다
             self._drop_thumb_jobs()
+            self.update_line.put_away()
         super().hideEvent(event)
         self.hidden.emit()
 
     def _view_changed(self, *_args) -> None:
         row = self._current_row()
         self.views.setCurrentWidget(self.grid if self.view_mode.currentData() == "grid" else self.list)
+        self._least = 0
         if 0 <= row < len(self.hits):
             self._select(row)
         if self.when.reading is not None and not self._hold.isActive():
             self._render()               # 격자에서는 날짜가 맞는 것을 접지 않는다
+        self._make_room()
         self._thumb_timer.start()
 
     def set_dating(self, dating: bool) -> None:
@@ -1675,7 +1803,7 @@ class SearchWindow(QWidget):
         if filled:
             self._asked = None
             if not self.debounce.isActive():         # 입력하는 중이면 곧 새로 찾는다
-                self._send()
+                self._send(asked=False)
         elif not self._hold.isActive():
             self._render()
 
@@ -1739,10 +1867,13 @@ class SearchWindow(QWidget):
             view.viewport().update()        # 같은 Row를 다시 넣은 것이라 목록은 바뀐 줄 모른다
 
     def show_error(self, request: int, message: str) -> None:
-        """내용 검색의 문제(엔진 시작 실패 -1, 버전이 다른 색인 등). 이름 결과는 그대로 둔다."""
+        """내용 검색의 문제(엔진 시작 실패 -1, 버전이 다른 색인 등). 이름 결과는 그대로 둔다. 지금 화면의 검색에 대한 것만 보인다: 켜 둔 적이 있는
+        엔진을 다시 켜다 난 일(-1)은, 그것을 기다리는 검색이 화면에 있을 때만이다."""
         if request == -1 and not self.engine_ready:
             self.engine_problem = message
         if self.capture is not None:
+            return
+        if request == -1 and self.engine_ready and not (self.box.query() and (self.waking or self.content_state == "waiting")):
             return
         self.waking = self.waking and request == -1      # -1: 켜지 못해 다시 해 보는 중이다
         if request == -1 or request >= self.request:
@@ -1790,6 +1921,16 @@ class SearchWindow(QWidget):
 
     def set_view(self, view: str) -> None:
         self.view_mode.setCurrentIndex(max(0, self.view_mode.findData(view)))
+
+    def forget(self) -> None:
+        """저장된 내용을 모두 지운다: 찾은 말, 결과, 작은 그림, 미리보기(재생 중인 영상도)를 비운다."""
+        self.close_preview()
+        self.preview.clear()
+        self._drop_capture()
+        self._drop_thumb_jobs()
+        self._thumbs.clear()
+        self.box.clear()
+        self._send()
 
     def shutdown(self) -> None:
         """앱을 끝낼 때: 미리보기와 작은 그림을 읽던 스레드를 끝낸다."""
@@ -1857,7 +1998,7 @@ class SearchWindow(QWidget):
             self.status.setText(note or f"열었습니다: {Path(hit.path).name}")
         except FileNotFoundError:
             self.status.setText(TOO_LONG if scope.too_long(hit.path) else
-                                "파일이 더 이상 없습니다(옮겨졌거나 지워짐). 다시 색인하면 목록에서 빠집니다.")
+                                "파일이 더 이상 없습니다(옮겨졌거나 지워짐). 다시 읽으면 목록에서 빠집니다.")
         except OSError as error:
             log.exception("open failed")
             self.status.setText(f"파일을 열지 못했습니다: {error.strerror or '알 수 없는 오류'}")
@@ -1882,6 +2023,8 @@ class SearchWindow(QWidget):
                 and event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up) and not event.modifiers() & Qt.KeyboardModifier.AltModifier:
             self.move_selection(1 if event.key() == Qt.Key.Key_Down else -1)
             return True
+        if watched is self.page and event.type() == QEvent.Type.LayoutRequest:
+            self._make_room()
         return super().eventFilter(watched, event)
 
     def summon(self) -> None:
@@ -1902,12 +2045,119 @@ class SearchWindow(QWidget):
         self.hide()
 
 
-# 검색 폴더와 색인
+# 설정 창의 묶음 넷: 폴더, 영상·녹음, 일반, 상태. 바꾸면 바로 저장하고, 가끔 쓰는 것은 묶음마다 '고급'에 접어 둔다.
+
+
+WILL_ERASE = "설정 창을 닫으면 읽어 둔 내용도 지웁니다."
+WILL_ERASE_NAMES = "설정 창을 닫으면 모아 둔 이름도 지웁니다."
+
+
+class PathSection(QWidget):
+    """폴더(나 파일) 목록 하나: 제목, 한 줄 설명, 목록, 넣고 빼는 단추, 안 된 까닭, 되돌리기.
+
+    뺀 것은 설정 창을 닫을 때까지 마지막 것부터 하나씩 되돌릴 수 있다. 그동안은 찾은 것에만 나오지 않고, 저장된 이름과 내용은 창을 닫을 때
+    지운다(App._settle_scope). 그래서 되돌려도 다시 읽지 않는다."""
+
+    changed = Signal(list)
+
+    def __init__(self, title: str, note: str, nothing: str, add: QPushButton | None, remove: QPushButton, paths: list[str], what: str = "폴더"):
+        """`what`: 목록에 든 것을 부르는 말 (뺐다고 알릴 때)."""
+        super().__init__()
+        self.what = what
+        self.fate: Callable[[str], str] = lambda path: ""        # 뺀(제외 목록이면 넣은) 것의 저장된 내용이 어떻게 되는지 알리는 말
+        self.list = PathList(title, nothing)
+        self.list.show_paths(paths)
+        self.add_button, self.remove_button, self.busy = add, remove, False
+        self.problem = words()
+        self.problem.hide()
+        self.undo = UndoLine()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, look.GAP)
+        layout.setSpacing(6)
+        layout.addWidget(heading(title))
+        if note:
+            layout.addWidget(words(note, sub=True))
+        layout.addWidget(self.list)
+        layout.addLayout(buttons(*(b for b in (add, remove) if b is not None)))
+        layout.addWidget(self.problem)
+        layout.addWidget(self.undo)
+        self.list.itemSelectionChanged.connect(self.enable)
+        self.list.remove.connect(remove.click)
+        remove.clicked.connect(self.take)
+        self.enable()
+
+    def paths(self) -> list[str]:
+        return self.list.paths()
+
+    def enable(self, busy: bool | None = None) -> None:
+        """busy: 파일을 읽는 동안에는 넣고 빼지 못한다."""
+        self.busy = self.busy if busy is None else busy
+        if self.add_button is not None:
+            self.add_button.setEnabled(not self.busy)
+        self.remove_button.setEnabled(not self.busy and bool(self.list.selectedItems()))
+
+    def show_paths(self, paths: list[str]) -> None:
+        self.list.show_paths(paths)
+        self._tell()
+        self.enable()
+
+    def _has(self, path: str) -> bool:
+        return any(scope.same(path, one) for one in self.paths())
+
+    def put(self, path: str) -> bool:
+        self.trouble(None)
+        self.list.add(path)
+        self.changed.emit(self.paths())
+        self._tell()
+        return self._has(path)                 # 저장하지 못했으면 App이 목록을 되돌렸다
+
+    def take(self) -> None:
+        chosen = self.list.selectedItems()
+        if not chosen or self.busy:
+            return
+        self.trouble(None)
+        path, row = chosen[0].text(), self.list.row(chosen[0])
+        self.list.takeItem(row)
+        # 알리기 전에 적어 둔다: 듣는 쪽이 되돌릴 수 있는 것을 묻는다(FoldersDialog.removed). 저장하지 못했으면 App이 목록을 되돌리고, 목록에 다시
+        # 있는 것은 되돌릴 것에서 빠진다(_tell)
+        self.undo.offer(self._removed_text(path), partial(self._bring_back, path, row), self.list, path, self.fate(path))
+        self.changed.emit(self.paths())
+        self._tell()
+        if self.list.count():
+            self.list.setCurrentRow(min(row, self.list.count() - 1))
+
+    def _removed_text(self, path: str) -> str:
+        path = path.rstrip("\\/")
+        drive = not os.path.basename(path)
+        name = f"{path.rstrip(':')} 드라이브" if drive else f"{os.path.basename(path)} {self.what}"
+        return f"{name}{'를' if drive or self.what == '폴더' else '을'} 뺐습니다."
+
+    def gone(self) -> list[str]:
+        """빼서 되돌릴 수 있는 것."""
+        return [one.what for one in self.undo.done if not self._has(one.what)]
+
+    def _tell(self) -> None:
+        self.undo.keep(lambda one: not self._has(one.what))
+
+    def _bring_back(self, path: str, row: int) -> bool:
+        """`path` 하나만 있던 자리에 다시 넣는다. 그 사이에 더하거나 뺀 것은 그대로다."""
+        now = self.paths()
+        self.trouble(None)
+        self.changed.emit([*now[:row], path, *now[row:]])
+        return self._has(path)
+
+    def trouble(self, text: str | None) -> None:
+        """넣거나 빼지 못한 까닭."""
+        self.problem.setText(text or "")
+        self.problem.setVisible(bool(text))
+
+    def forget(self) -> None:
+        self.undo.drop()
+        self.trouble(None)
 
 
 class FoldersDialog(QWidget):
-    """검색 범위 관리. 설정창의 '검색 범위' 탭에 그대로 들어간다(2026-10-14: 따로 뜨던 '검색 폴더' 창과 같은 화면·같은 저장).
-    여기서 바꾼 범위는 누르는 즉시 settings.json에 저장된다(설정창의 적용·취소·기본값 복원과 무관)."""
+    """설정의 '폴더'와, '상태'에 들어가는 읽기 단추(working). 바꾸면 바로 저장한다."""
 
     start_indexing = Signal(list)
     stop_indexing = Signal()
@@ -1930,14 +2180,12 @@ class FoldersDialog(QWidget):
     resume_speech = Signal()
     stop_speech = Signal()
     open_parts = Signal()
+    settled = Signal()                # 설정 창을 닫았다: 뺀 것을 더는 되돌릴 수 없다
 
     def __init__(self, folders: list[str], parent=None, exclusions: list[str] | None = None, watch: bool = True,
                  code_folders: list[str] | None = None, code_editor: str = "", name_folders: list[str] | None = None,
                  extra_files: list[str] | None = None, name_method: str = "auto"):
         super().__init__(parent)
-        self.setWindowTitle("검색 폴더")
-        self.setWindowIcon(app_icon())
-        self.resize(760, 580)
         self.stop_requested = False
         self.paused = False
         self.auto = False
@@ -1946,225 +2194,142 @@ class FoldersDialog(QWidget):
         self._noticed = ""                       # 그렇게 쓴 글
         self._left: list | None = None           # 그때의 남은 파일
         self._unread: set[str] = set()           # 마지막으로 마친 색인이 다 읽지 못한 파일
-        intro = QLabel("<b>이 탭의 변경은 누르는 즉시 저장됩니다</b>(아래 적용·취소·기본값 복원과 무관). "
-                       "<b>이름 검색 범위</b>는 파일 이름·경로만 등록하고, <b>AI 분석</b> 폴더·개별 파일은 내용까지 읽습니다. "
-                       "파일은 바꾸지 않습니다. AI 분석 폴더로 드라이브 전체·사용자 폴더 전체·Windows와 프로그램 폴더는 "
-                       "고를 수 없습니다.")
-        intro.setWordWrap(True)
-        self.list = QListWidget()
-        self.list.addItems(folders)
-        self.excluded_list = QListWidget()
-        self.excluded_list.addItems(exclusions or [])
-        self.code_list = QListWidget()
-        self.code_list.addItems(code_folders or [])
-        self.add_code_button = QPushButton("코드 폴더 추가…")
-        self.remove_code_button = QPushButton("목록에서 빼기")
-        self.editor_box = QComboBox()
-        self.editor_box.addItem("자동 (설치된 편집기)", "")
-        installed = opener.installed_editors()
-        for editor in opener.EDITORS:
-            if editor.id in installed:
-                self.editor_box.addItem(editor.name, editor.id)
-        self.editor_box.addItem("메모장 (줄 위치로 열지 못함)", "notepad")
-        self.editor_box.setCurrentIndex(max(0, self.editor_box.findData(code_editor)))
-        found = ", ".join(e.name for e in opener.EDITORS if e.id in installed)
-        self.editor_note = QLabel(f"줄 위치로 여는 편집기: {found}" if found else
-                                  f"줄 위치로 여는 편집기({opener.SUPPORTED})를 찾지 못했습니다. 코드는 메모장으로 "
-                                  "처음부터 열립니다.")
-        self.editor_note.setWordWrap(True)
-        self.add_button = QPushButton("폴더 추가…")
-        self.remove_button = QPushButton("목록에서 빼기")
-        self.exclude_button = QPushButton("제외 폴더 추가…")
-        self.unexclude_button = QPushButton("제외 해제")
-        self.start_button = QPushButton("색인 시작")
-        self.stop_button = QPushButton("중지")
-        self.stop_button.setEnabled(False)
-        self.pause_button = QPushButton("일시정지")
-        self.pause_button.setEnabled(False)
-        self.progress = QProgressBar()
-        self.progress.setTextVisible(True)
-        self.progress.setRange(0, 1)
-        self.progress.setValue(0)
-        self.state = QLabel("대기 중")
-        self.state.setWordWrap(True)
         self.indexing = False
         self.speech = "idle"         # 받아쓰기: running | paused | idle (show_speech)
-        self.log = QPlainTextEdit()
-        self.log.setReadOnly(True)
-        self.log.setMaximumBlockCount(500)
-        self.log.setPlaceholderText("색인 결과와 문제가 있는 파일이 여기 표시됩니다.")
-
-        row = QHBoxLayout()
-        for button in (self.add_button, self.remove_button):
-            row.addWidget(button)
-        row.addStretch(1)
-        actions = QHBoxLayout()
-        self.parts_button = QPushButton("영상·녹음 부품 받기…")      # FFmpeg가 없어 분석하지 못한 파일이 있을 때만 보인다
-        self.parts_button.hide()
-        self.parts_button.clicked.connect(self.open_parts)
-        actions.addWidget(self.parts_button)
-        actions.addStretch(1)
-        actions.addWidget(self.pause_button)
-        actions.addWidget(self.start_button)
-        actions.addWidget(self.stop_button)
-        included = QWidget()
-        included_layout = QVBoxLayout(included)
-        included_layout.addWidget(self.list)
-        included_layout.addLayout(row)
-        excluded = QWidget()
-        excluded_layout = QVBoxLayout(excluded)
-        excluded_layout.addWidget(self.excluded_list)
-        excluded_buttons = QHBoxLayout()
-        excluded_buttons.addWidget(self.exclude_button)
-        excluded_buttons.addWidget(self.unexclude_button)
-        excluded_buttons.addStretch(1)
-        excluded_layout.addLayout(excluded_buttons)
-        coding = QWidget()
-        coding_layout = QVBoxLayout(coding)
-        code_intro = QLabel("코드 폴더의 소스 파일·저장소 문서만 별도 코드 색인에 넣습니다. 검색어를 'code:'로 시작하면 "
-                            "코드만 찾습니다(예: code: retry with backoff). 의존성·빌드 폴더(node_modules, vendor, build, "
-                            "dist 등), git이 무시하는 파일, 데이터·비밀·1MB 넘는 파일은 읽지 않습니다.")
-        code_intro.setWordWrap(True)
-        coding_layout.addWidget(code_intro)
-        coding_layout.addWidget(self.code_list)
-        code_buttons = QHBoxLayout()
-        code_buttons.addWidget(self.add_code_button)
-        code_buttons.addWidget(self.remove_code_button)
-        code_buttons.addStretch(1)
-        code_buttons.addWidget(QLabel("코드 열기"))
-        code_buttons.addWidget(self.editor_box)
-        coding_layout.addLayout(code_buttons)
-        coding_layout.addWidget(self.editor_note)
-        self.tabs = QTabWidget()
-        self.tabs.addTab(included, "AI 분석 폴더")
-        self.tabs.addTab(coding, "코드 폴더")
-        self.tabs.addTab(excluded, "제외 폴더(공통)")
-        # 이름 검색 범위 (드라이브 전체 가능)
-        self.name_list = QListWidget()
-        self.name_list.addItems(name_folders or [])
-        self.add_name_button = QPushButton("드라이브·폴더 추가…")
-        self.remove_name_button = QPushButton("목록에서 빼기")
-        self.name_pause_button = QPushButton("이름 등록 일시정지")
-        self.name_cancel_button = QPushButton("중지")
-        self.name_rescan_button = QPushButton("다시 등록")
-        self.name_state = QLabel("이름 목록: 대기 중")
-        self.name_state.setWordWrap(True)
         self.name_paused = False
-        naming = QWidget()
-        naming_layout = QVBoxLayout(naming)
-        name_intro = QLabel("여기 고른 범위는 파일 이름·경로만 등록해 이름으로 찾습니다(내용은 읽지 않음, AI 엔진 없이 동작). "
-                            "드라이브 전체도 고를 수 있습니다. Windows·프로그램·ProgramData·앱 데이터(AppData) 폴더, 숨김·시스템 "
-                            "파일, node_modules·.venv 같은 개발 폴더, 키·인증서 같은 비밀 파일, 링크·정션은 넣지 않습니다. "
-                            "내용 분석은 'AI 분석 폴더'와 이름 결과에서 '내용 분석'으로 고른 파일만 합니다. "
-                            "외장 드라이브 전체를 고르면 감시 중에는 안전하게 제거되지 않을 수 있으니 자동 반영을 끄고 빼세요.")
-        name_intro.setWordWrap(True)
-        naming_layout.addWidget(name_intro)
-        naming_layout.addWidget(self.name_list)
-        name_buttons = QHBoxLayout()
-        for button in (self.add_name_button, self.remove_name_button):
-            name_buttons.addWidget(button)
-        name_buttons.addStretch(1)
-        for button in (self.name_pause_button, self.name_cancel_button, self.name_rescan_button):
-            name_buttons.addWidget(button)
-        naming_layout.addLayout(name_buttons)
-        method_row = QHBoxLayout()
-        method_row.addWidget(QLabel("등록 방식"))
-        self.method_box = QComboBox()
-        for key, label in NAME_METHODS.items():
-            self.method_box.addItem(label, key)
-        self.method_box.setCurrentIndex(max(0, self.method_box.findData(name_method)))
-        method_row.addWidget(self.method_box, 1)
-        self.walk_check_button = QPushButton("폴더 순회로 전체 확인")
-        self.walk_check_button.setToolTip("하드링크의 다른 이름 등 MFT 목록에 없는 항목까지 폴더를 걸어 다시 맞춥니다.")
-        method_row.addWidget(self.walk_check_button)
-        naming_layout.addLayout(method_row)
-        method_note = QLabel("NTFS 드라이브는 볼륨 단위 메타데이터(MFT 목록·변경 기록)를 읽지만, 등록·검색은 고른 범위와 제외 "
-                             "규칙 안만 합니다. 파일 내용은 읽지 않습니다. 빠른 NTFS는 '다시 등록'을 누를 때만 관리자 권한을 "
-                             "요청하고, 자동 실행 때는 요청하지 않습니다. 네트워크·NTFS가 아닌 드라이브는 폴더 순회로 합니다.")
-        method_note.setWordWrap(True)
-        naming_layout.addWidget(method_note)
-        self.method_state = QLabel("현재 방식: 확인 중")
-        self.method_state.setWordWrap(True)
-        naming_layout.addWidget(self.method_state)
-        naming_layout.addWidget(self.name_state)
-        self.tabs.addTab(naming, "이름 검색 범위")
-        # 이름 결과에서 하나씩 '내용 분석'에 추가한 파일
-        self.extra_list = QListWidget()
-        self.extra_list.addItems(extra_files or [])
-        self.remove_extra_button = QPushButton("목록에서 빼기")
-        chosen = QWidget()
-        chosen_layout = QVBoxLayout(chosen)
-        chosen_note = QLabel("검색 창의 이름 결과에서 '내용 분석'을 누른 파일입니다. 그 파일만 읽고, 들어 있는 폴더는 분석 범위에 "
-                             "넣지 않습니다. 빼면 내용 결과에서 바로 숨깁니다(색인은 보존).")
-        chosen_note.setWordWrap(True)
-        chosen_layout.addWidget(chosen_note)
-        chosen_layout.addWidget(self.extra_list)
-        extra_buttons = QHBoxLayout()
-        extra_buttons.addWidget(self.remove_extra_button)
-        extra_buttons.addStretch(1)
-        chosen_layout.addLayout(extra_buttons)
-        self.tabs.addTab(chosen, "AI 분석 개별 파일")
-        scope_note = QLabel("폴더 제거·제외는 기존 색인을 보존하며 즉시 검색에서 숨깁니다. 다시 추가하거나 제외를 해제하면 "
-                            "보존된 결과가 다시 보입니다. 자동 반영이 켜져 있으면 이미 색인한 폴더의 변경을 바로 확인하고, "
-                            "처음 고른 폴더는 '색인 시작'으로 읽습니다.")
-        scope_note.setWordWrap(True)
-        pause_note = QLabel("일시정지: 현재 파일/단계 완료 뒤 같은 작업에서 대기 · 이어하기: 남은 작업 계속 · "
-                            "중지: 작업과 색인 엔진 종료, 다음 색인 때 목록을 다시 확인")
-        pause_note.setWordWrap(True)
-        self.watch_box = QCheckBox("폴더 변경 자동 반영 (파일 추가·수정·삭제·이름 변경 감시)")
-        self.watch_box.setChecked(watch)
-        self.watch_state = QLabel("")
-        self.watch_state.setWordWrap(True)
-        watch_row = QHBoxLayout()
-        watch_row.addWidget(self.watch_box)
-        watch_row.addWidget(self.watch_state, 1)
-        # Windows 폴더 감시 핸들이 열려 있으면 상위 폴더의 이동·이름 변경이 거부된다(실측). 감시를 끄면 핸들이 닫힌다.
-        self.watch_note = QLabel("감시 중에는 검색 폴더의 상위 폴더를 옮기거나 이름을 바꿀 수 없습니다. "
-                                 "그런 작업 전에는 자동 반영을 잠시 끄세요.")
-        self.watch_note.setWordWrap(True)
-        page = Page()
-        layout = QVBoxLayout(page)
-        layout.addWidget(intro)
-        layout.addWidget(self.tabs, 1)
-        layout.addWidget(scope_note)
-        layout.addWidget(pause_note)
-        layout.addLayout(watch_row)
-        layout.addWidget(self.watch_note)
-        layout.addLayout(actions)
-        layout.addWidget(self.progress)
-        layout.addWidget(self.state)
-        layout.addWidget(self.log, 1)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(scrolling(page))
+        self.locked = False                      # 저장된 내용을 모두 지우는 중이다 (lock)
 
-        self.add_button.clicked.connect(self.add_folder)
-        self.remove_button.clicked.connect(self.remove_folder)
-        self.start_button.clicked.connect(lambda: self.start_indexing.emit(self.folders()))
-        self.stop_button.clicked.connect(self._stop_clicked)
-        self.pause_button.clicked.connect(self._pause_clicked)
-        self.exclude_button.clicked.connect(self.add_exclusion)
-        self.unexclude_button.clicked.connect(self.remove_exclusion)
-        self.watch_box.toggled.connect(self.watch_toggled)
+        self.add_button, self.remove_button = button("폴더 추가"), button("빼기", "내용으로 찾는 폴더에서 빼기")
+        self.add_name_button, self.remove_name_button = button("드라이브나 폴더 추가"), button("빼기", "이름으로만 찾는 곳에서 빼기")
+        self.exclude_button, self.unexclude_button = button("폴더 추가", "찾지 않을 폴더 추가"), button("빼기", "찾지 않는 폴더에서 빼기")
+        self.add_code_button, self.remove_code_button = button("코드 폴더 추가"), button("빼기", "코드 폴더에서 빼기")
+        self.remove_extra_button = button("빼기", "하나씩 고른 파일에서 빼기")
+        self.included = PathSection("내용으로 찾는 폴더", "이 폴더의 문서, 사진, PDF, 영상을 읽어 내용으로도 찾습니다.",
+                                    "고른 폴더가 없습니다", self.add_button, self.remove_button, folders)
+        self.naming = PathSection("이름으로만 찾는 곳", "파일 이름만 모으고 내용은 열지 않습니다. 드라이브 전체도 고를 수 있습니다.",
+                                  "고른 곳이 없습니다", self.add_name_button, self.remove_name_button, name_folders or [])
+        self.excluded = PathSection("찾지 않는 폴더", "위에서 고른 곳 안에서 빼고 싶은 폴더입니다.", "없습니다", self.exclude_button,
+                                    self.unexclude_button, exclusions or [])
+        self.coding = PathSection("코드 폴더", "'code:'로 시작하는 말로 찾습니다. 소스 파일과 저장소의 문서만 읽습니다.", "고른 폴더가 없습니다",
+                                  self.add_code_button, self.remove_code_button, code_folders or [])
+        self.picked = PathSection("하나씩 고른 파일", "찾은 결과에서 '내용도 읽기'를 누른 파일입니다.", "없습니다", None, self.remove_extra_button,
+                                  extra_files or [], "파일")
+        self.sections = (self.included, self.naming, self.excluded, self.coding, self.picked)
+        self.list, self.name_list, self.excluded_list, self.code_list, self.extra_list = (section.list for section in self.sections)
+        for section in self.sections:
+            if section is not self.excluded:         # 제외를 푸는 것은 지우는 일이 아니다
+                section.fate = partial(self._fate, section)
+        self._asked = self.included              # 안 된 까닭을 쓸 곳
+
+        self.watch_box = Switch("바뀐 파일 저절로 읽기")
+        self.watch_box.setChecked(watch)
+        # Windows 폴더 감시 핸들이 열려 있으면 상위 폴더의 이동·이름 변경이 거부된다(실측). 감시를 끄면 핸들이 닫힌다.
+        self.watch_row = SettingRow("바뀐 파일 저절로 읽기", self.watch_box,
+                             note="고른 폴더가 든 폴더를 옮기거나 이름을 바꾸거나, 외장 드라이브를 뺄 때는 잠시 끄세요.")
+        self.watch_note = self.watch_row.note
+        self.watch_state = words(sub=True)
+
+        installed = opener.installed_editors()
+        found = [editor for editor in opener.EDITORS if editor.id in installed]
+        self.editor_box = Pick("코드를 열 편집기", [("자동", ""), *((editor.name, editor.id) for editor in found), ("메모장 (줄 위치로 열지 못함)", "notepad")])
+        self.editor_box.setCurrentIndex(max(0, self.editor_box.findData(code_editor)))
+        self.editor_note = words(f"찾은 줄에서 여는 편집기: {', '.join(e.name for e in found)}" if found else
+                                 f"찾은 줄에서 여는 편집기({opener.SUPPORTED})가 없어 메모장으로 처음부터 엽니다.", sub=True)
+        self.method_box = Pick("파일 이름을 모으는 방법", [(label, key) for key, label in NAME_METHODS.items()])
+        self.method_box.setCurrentIndex(max(0, self.method_box.findData(name_method)))
+        self.walk_check_button = button("빠진 이름 찾기")
+        self.walk_check_button.setToolTip("폴더를 하나씩 훑어 다시 맞춥니다. 오래 걸릴 수 있습니다.")
+        self.method_state = words(sub=True)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        for section in (self.included, self.naming, self.excluded):
+            layout.addWidget(section)
+        layout.addWidget(line())
+        layout.addWidget(self.watch_row)
+        layout.addWidget(self.watch_state)
+        self.fold = Fold()
+        self.fold.inside.addWidget(self.coding)
+        self.editor_row = SettingRow("코드를 열 편집기", self.editor_box, note=self.editor_note)
+        self.fold.inside.addWidget(self.editor_row)
+        self.fold.inside.addWidget(line())
+        self.fold.inside.addWidget(self.picked)
+        self.fold.inside.addWidget(line())
+        self.method_row = SettingRow("파일 이름을 모으는 방법", self.method_box, self.walk_check_button, note=self.method_state)
+        self.fold.inside.addWidget(self.method_row)
+        self.places = {"folders": self.included, "name_folders": self.naming, "exclusions": self.excluded, "code_folders": self.coding,
+                       "extra_files": self.picked, "watch": self.watch_row, "code_editor": self.editor_row, "name_method": self.method_row}
+        layout.addWidget(self.fold)
+        layout.addStretch(1)
+        self._make_working()
+
+        self.add_button.clicked.connect(self._add_and_read)
+        self.exclude_button.clicked.connect(lambda: self.add_exclusion())
         self.add_code_button.clicked.connect(lambda: self.add_code_folder())
-        self.remove_code_button.clicked.connect(self.remove_code_folder)
-        self.editor_box.currentIndexChanged.connect(lambda _: self.editor_changed.emit(self.editor_box.currentData()))
         self.add_name_button.clicked.connect(lambda: self.add_name_folder())
-        self.remove_name_button.clicked.connect(self.remove_name_folder)
-        self.remove_extra_button.clicked.connect(self.remove_extra)
-        self.name_pause_button.clicked.connect(self._name_pause_clicked)
-        self.name_cancel_button.clicked.connect(self.name_cancel)
-        self.name_rescan_button.clicked.connect(self.name_rescan)
+        for section, tell in ((self.included, self.changed), (self.naming, self.name_folders_changed), (self.excluded, self.exclusions_changed),
+                              (self.coding, self.code_changed), (self.picked, self.extra_changed)):
+            section.changed.connect(tell)
+        self.watch_box.toggled.connect(self.watch_toggled)
+        self.editor_box.currentIndexChanged.connect(lambda _: self.editor_changed.emit(self.editor_box.currentData()))
         self.method_box.currentIndexChanged.connect(lambda _: self.name_method_changed.emit(self.method_box.currentData()))
         self.walk_check_button.clicked.connect(self.name_walk_check)
 
+    def _make_working(self) -> None:
+        """'상태' 묶음의 위쪽: 지금 하는 일과 멈추고 다시 시작하는 단추."""
+        self.working = QWidget()
+        self.state = words("할 일이 없습니다.")
+        self.state.setMinimumHeight(QFontMetrics(look.font()).height())
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setAccessibleName("읽은 만큼")
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        self.start_button, self.pause_button, self.stop_button = button("읽기 시작"), button("잠시 멈춤"), button("그만두기")
+        self.pause_button.setEnabled(False)
+        self.stop_button.setEnabled(False)
+        self.parts_button = button("영상·녹음 부품 받기")      # FFmpeg가 없어 읽지 못한 파일이 있을 때만 보인다
+        self.parts_button.hide()
+        layout = QVBoxLayout(self.working)
+        layout.setContentsMargins(0, 0, 0, look.GAP)
+        layout.setSpacing(8)
+        layout.addWidget(heading("지금 하는 일"))
+        layout.addWidget(self.state)
+        layout.addWidget(self.progress)
+        layout.addLayout(buttons(self.start_button, self.pause_button, self.stop_button, self.parts_button))
+        # 파일 이름 모으기
+        self.names_work = QWidget()
+        self.name_state = words("아직 모으지 않았습니다.")
+        self.name_pause_button, self.name_cancel_button = button("잠시 멈춤", "이름 모으기 잠시 멈춤"), button("그만두기", "이름 모으기 그만두기")
+        self.name_rescan_button = button("다시 모으기", "이름 다시 모으기")
+        names = QVBoxLayout(self.names_work)
+        names.setContentsMargins(0, 0, 0, 0)
+        names.setSpacing(6)
+        names.addWidget(heading("파일 이름 모으기"))
+        names.addWidget(self.name_state)
+        names.addLayout(buttons(self.name_pause_button, self.name_cancel_button, self.name_rescan_button))
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(500)
+        self.log.setAccessibleName("기록")
+        self.log.setPlaceholderText("읽은 결과와 문제가 있는 파일이 여기 보입니다.")
+        self.log.setFixedHeight(look.px(140))
+        self.log.setTabChangesFocus(True)
+        self.start_button.clicked.connect(lambda: self.start_indexing.emit(self.folders()))
+        on_press(self.stop_button, lambda: self.speech != "idle", self._stop_clicked)
+        on_press(self.pause_button, lambda: (self.speech != "idle", self.paused), self._pause_clicked)
+        self.parts_button.clicked.connect(self.open_parts)
+        on_press(self.name_pause_button, lambda: self.name_paused, self._name_pause_clicked)
+        self.name_cancel_button.clicked.connect(self.name_cancel)
+        self.name_rescan_button.clicked.connect(self.name_rescan)
+
     def show_scope(self, settings: Settings) -> None:
         """목록과 고른 값을 지금 설정과 같게 한다(저장하지 못한 변경을 되돌릴 때 등). 신호는 보내지 않는다."""
-        for widget, paths in ((self.list, settings.folders), (self.code_list, settings.code_folders),
-                              (self.excluded_list, settings.exclusions), (self.name_list, settings.name_folders),
-                              (self.extra_list, settings.extra_files)):
-            widget.clear()
-            widget.addItems(paths)
+        for section, paths in ((self.included, settings.folders), (self.coding, settings.code_folders), (self.excluded, settings.exclusions),
+                               (self.naming, settings.name_folders), (self.picked, settings.extra_files)):
+            if section.paths() != paths:
+                section.show_paths(paths)
         for box in (self.method_box, self.editor_box, self.watch_box):
             box.blockSignals(True)
         self.method_box.setCurrentIndex(max(0, self.method_box.findData(settings.name_method)))
@@ -2173,159 +2338,167 @@ class FoldersDialog(QWidget):
         for box in (self.method_box, self.editor_box, self.watch_box):
             box.blockSignals(False)
 
-    def name_folders(self) -> list[str]:
-        return [self.name_list.item(i).text() for i in range(self.name_list.count())]
+    def trouble(self, name: str, text: str | None) -> None:
+        """그 설정을 저장하지 못했다. 값은 이미 되돌렸고, 까닭을 그 설정이 있는 자리에 쓴다."""
+        if name in self.places:
+            self.places[name].trouble(text)
 
-    def add_name_folder(self, path: str | None = None) -> bool:
-        """이름 검색 범위: 드라이브 루트·사용자 폴더 전체 허용(이름·경로만), 시스템 폴더·링크·정션은 거부."""
-        path = path or pick_folder(self, "이름으로 찾을 드라이브·폴더 고르기")
+    def removed(self) -> dict[str, list[str]]:
+        """빼서 아직 되돌릴 수 있는 것."""
+        return {"folders": self.included.gone(), "code_folders": self.coding.gone(), "name_folders": self.naming.gone(),
+                "extra_files": self.picked.gone()}
+
+    def forget_removed(self) -> None:
+        """설정 창을 닫았다: 뺀 것을 더는 되돌리지 않는다. 저장된 것을 이때 지운다(App._settle_scope)."""
+        for section in self.sections:
+            section.forget()
+        self.settled.emit()
+
+    def _fate(self, section: PathSection, path: str) -> str:
+        """빼거나 제외한 것의 저장된 내용이 어떻게 되는가. 남은 폴더에 여전히 들어 있으면 지우지 않으므로 말하지 않는다."""
+        read = self.included.paths() + self.coding.paths()
+        if section is self.excluded:
+            return WILL_ERASE if scope.excluded(path, read) else WILL_ERASE_NAMES
+        if section is self.naming:
+            left, says = read + self.naming.paths(), WILL_ERASE_NAMES
+        else:
+            left, says = (self.coding if section is self.coding else self.included).paths(), WILL_ERASE
+        return "" if any(scope.reaches(folder, path) for folder in left) else says
+
+    # 넣기
+
+    def name_folders(self) -> list[str]:
+        return self.naming.paths()
+
+    def extra_files(self) -> list[str]:
+        return self.picked.paths()
+
+    def folders(self) -> list[str]:
+        return self.included.paths()
+
+    def code_folders(self) -> list[str]:
+        return self.coding.paths()
+
+    def exclusions(self) -> list[str]:
+        return self.excluded.paths()
+
+    def _add(self, section: PathSection, path: str | None, title: str, check: Callable[[str], str | None]) -> bool:
+        self._asked = section
+        path = path or pick_folder(self, title)
         if not path:
             return False
         path = os.path.normpath(path)
-        if len(path) == 2 and path[1] == ":":
-            path += "\\"
-        problem = check_name_folder(path)
+        problem = check(path)
         if problem:
             self.warn_folder(problem)
             return False
-        if os.path.normcase(path) in {os.path.normcase(f) for f in self.name_folders()}:
+        if any(scope.same(path, one) for one in section.paths()):
             return False
-        self.name_list.addItem(path)
-        self.name_folders_changed.emit(self.name_folders())
-        return path in self.name_folders()
+        return section.put(path)
+
+    def _add_and_read(self) -> None:
+        """폴더를 골라 넣으면 바로 읽기 시작한다."""
+        if self.add_folder():
+            self.start_indexing.emit(self.folders())
+
+    def add_folder(self, path: str | None = None) -> bool:
+        return self._add(self.included, path, "내용으로 찾을 폴더 고르기", lambda path: check_folder(path))
+
+    def add_name_folder(self, path: str | None = None) -> bool:
+        """드라이브 루트·사용자 폴더 전체 허용(이름·경로만), 시스템 폴더·링크·정션은 거부."""
+        if path and len(path) == 2 and path[1] == ":":
+            path += "\\"
+        return self._add(self.naming, path, "이름으로 찾을 드라이브나 폴더 고르기", lambda path: check_name_folder(path))
+
+    def add_code_folder(self, path: str | None = None) -> bool:
+        """검색 폴더와 같은 검사(드라이브 전체·사용자 폴더 전체·시스템 폴더·링크·정션 거부)."""
+        return self._add(self.coding, path, "코드 폴더 고르기", lambda path: check_folder(path))
+
+    def add_exclusion(self, path: str | None = None) -> bool:
+        def check(path: str) -> str | None:
+            if scope.excluded(path, self.name_folders()):        # 이름으로 찾는 드라이브 안의 사용자 폴더 등은 뺄 수 있다
+                return check_folder(path) and check_name_folder(path)
+            if problem := check_folder(path):
+                return problem
+            chosen = self.folders() + self.code_folders() + self.name_folders()
+            inside = scope.excluded(path, chosen)
+            if not inside:          # 드라이브 문자로 고른 폴더를 \\서버\공유로 들어가 골랐거나 그 반대일 수 있다
+                forms = places.Range(chosen).folder_forms
+                inside = any(scope.excluded(place, forms) for place in (path, places.look(path)) if place)
+            return None if inside else "위에서 고른 폴더 안에 있는 폴더만 뺄 수 있습니다."
+
+        added = self._add(self.excluded, path, "찾지 않을 폴더 고르기", check)
+        if added:
+            self.excluded.undo.tell(self._fate(self.excluded, self.exclusions()[-1]))
+        return added
+
+    def warn_folder(self, problem: str) -> None:
+        """고를 수 없는 폴더: 까닭을 그 자리에 쓴다."""
+        self._asked.trouble(problem)
+
+    # 빼기
+
+    def remove_folder(self) -> None:
+        self.included.take()
 
     def remove_name_folder(self) -> None:
-        for item in self.name_list.selectedItems():
-            self.name_list.takeItem(self.name_list.row(item))
-        self.name_folders_changed.emit(self.name_folders())
+        self.naming.take()
 
-    def extra_files(self) -> list[str]:
-        return [self.extra_list.item(i).text() for i in range(self.extra_list.count())]
+    def remove_code_folder(self) -> None:
+        self.coding.take()
+
+    def remove_exclusion(self) -> None:
+        self.excluded.take()
 
     def remove_extra(self) -> None:
-        for item in self.extra_list.selectedItems():
-            self.extra_list.takeItem(self.extra_list.row(item))
-        self.extra_changed.emit(self.extra_files())
+        self.picked.take()
 
-    def _name_pause_clicked(self) -> None:
-        if self.name_paused:
+    # 파일 이름 모으기
+
+    def _name_pause_clicked(self, paused: bool) -> None:
+        if paused:
             self.name_resume.emit()
         else:
             self.name_pause.emit()
 
     def names_paused(self, paused: bool) -> None:
         self.name_paused = paused
-        self.name_pause_button.setText("이름 등록 이어하기" if paused else "이름 등록 일시정지")
+        self.name_pause_button.setText("이어서 모으기" if paused else "잠시 멈춤")
+        self.name_pause_button.setAccessibleName("이름 이어서 모으기" if paused else "이름 모으기 잠시 멈춤")
         if paused:
-            self.name_state.setText("이름 목록: 일시정지 — 이미 등록한 이름은 검색됩니다. '이름 등록 이어하기'로 계속")
+            self.name_state.setText("잠시 멈췄습니다. 이미 모은 이름은 찾을 수 있습니다.")
 
     def show_method_state(self, state: dict) -> None:
         """NameService.method_state: 방식과 볼륨별 상태(관리자 권한 사용 여부, 대체 방식의 이유)."""
         method = state.get("method", "auto")
-        lines = [f"현재 방식: {NAME_METHODS.get(method, method)}"]
-        if method == "walk":
-            lines.append("모든 범위를 폴더 순회와 폴더 감시로 맞춥니다.")
+        lines = []
         for root, info in sorted(state.get("roots", {}).items()):
             if info["method"] == "usn":
-                by = {"mft": "MFT 목록(관리자 도우미)", "walk": "폴더 순회"}.get(info["registered_by"], "이전 등록")
-                text = f"{root}: 변경 기록(USN)으로 갱신 · 등록: {by}"
+                by = {"mft": ", 처음에는 드라이브의 파일 목록에서 한 번에 모음(관리자 권한)",
+                      "walk": ", 처음에는 폴더를 하나씩 훑어 모음"}.get(info["registered_by"], "")
+                text = f"{root} 바뀐 것만 다시 확인{by}"
             else:
-                text = f"{root}: 폴더 순회" + (f" ({info['detail']})" if info["detail"] else "")
+                text = f"{root} 폴더를 하나씩 훑어 확인" + (f" ({info['detail']})" if info["detail"] else "")
                 info = dict(info, detail="")
             if info.get("detail"):
-                text += f" · {info['detail']}"
+                text += f", {info['detail']}"
             if info.get("unresolved"):
                 # 범위 안의 열 수 없는 폴더에서 온 변경만 (범위 밖 기록은 세어 두기만 하고 여기 보이지 않는다)
-                text += f" · 열 수 없는 폴더의 변경 {info['unresolved']}건은 확인하지 못함(그 폴더는 '상태 미확인')"
+                text += f", 열 수 없는 폴더에서 바뀐 {info['unresolved']:,}건은 확인하지 못함"
             lines.append(text)
-        lines.append("권한: 앱은 일반 사용자 권한으로 실행 중" + (" · MFT 등록 때만 관리자 도우미 사용" if method == "ntfs" else ""))
+        if method == "ntfs":
+            lines.append("관리자 권한은 이 방법을 고를 때와 '다시 모으기'를 누를 때, 필요하면 묻습니다.")
         self.method_state.setText("\n".join(lines))
+        self.method_state.setVisible(bool(lines))
 
     def names_progress(self, added: int, folder: str) -> None:
         if not self.name_paused:
-            self.name_state.setText(f"이름 목록: 등록 중 — 새 이름 {added:,}개 · {folder}")
+            self.name_state.setText(f"모으는 중입니다. 새 이름 {added:,}개 · {folder}")
 
     def names_finished(self, summary: dict) -> None:
-        head = "중지함(다음 '다시 등록'·앱 시작 때 이어서 맞춤)" if summary.get("stopped") else "완료"
-        self.name_state.setText(f"이름 목록: {head} — 파일 {summary.get('files', 0):,}개, 폴더 {summary.get('folders', 0):,}개 · "
-                                f"{summary.get('seconds', 0):.1f}초"
-                                + (f" · 읽지 못한 경로 {summary['trouble']}개(지우지 않음)" if summary.get("trouble") else ""))
-
-    def folders(self) -> list[str]:
-        return [self.list.item(i).text() for i in range(self.list.count())]
-
-    def code_folders(self) -> list[str]:
-        return [self.code_list.item(i).text() for i in range(self.code_list.count())]
-
-    def add_code_folder(self, path: str | None = None) -> bool:
-        """코드 폴더: 검색 폴더와 같은 검사(드라이브 전체·사용자 폴더 전체·시스템 폴더·링크·정션 거부)."""
-        path = path or pick_folder(self, "코드 폴더 고르기")
-        if not path:
-            return False
-        path = os.path.normpath(path)
-        problem = check_folder(path)
-        if problem:
-            self.warn_folder(problem)
-            return False
-        if os.path.normcase(path) in {os.path.normcase(f) for f in self.code_folders()}:
-            return False
-        self.code_list.addItem(path)
-        self.code_changed.emit(self.code_folders())
-        return path in self.code_folders()      # 저장하지 못했으면 App이 목록을 되돌렸다
-
-    def remove_code_folder(self) -> None:
-        for item in self.code_list.selectedItems():
-            self.code_list.takeItem(self.code_list.row(item))
-        self.code_changed.emit(self.code_folders())
-
-    def exclusions(self) -> list[str]:
-        return [self.excluded_list.item(i).text() for i in range(self.excluded_list.count())]
-
-    def add_exclusion(self, path: str | None = None) -> bool:
-        path = path or pick_folder(self, "제외할 폴더 고르기")
-        if not path:
-            return False
-        path = os.path.normpath(path)
-        problem = check_folder(path)
-        inside = scope.excluded(path, self.folders() + self.code_folders() + self.name_folders())
-        if problem and scope.excluded(path, self.name_folders()):
-            problem = check_name_folder(path)   # 드라이브 이름 범위 안의 사용자 폴더 등은 이름 검색에서 뺄 수 있다
-        if problem or not inside:
-            self.warn_folder(problem or "AI 분석 폴더·코드 폴더·이름 검색 범위로 고른 폴더의 하위 폴더만 제외할 수 있습니다.")
-            return False
-        if any(os.path.normcase(path) == os.path.normcase(p) for p in self.exclusions()):
-            return False
-        self.excluded_list.addItem(path)
-        self.exclusions_changed.emit(self.exclusions())
-        return path in self.exclusions()
-
-    def remove_exclusion(self) -> None:
-        for item in self.excluded_list.selectedItems():
-            self.excluded_list.takeItem(self.excluded_list.row(item))
-        self.exclusions_changed.emit(self.exclusions())
-
-    def add_folder(self, path: str | None = None) -> bool:
-        path = path or pick_folder(self, "검색할 폴더 고르기")
-        if not path:
-            return False
-        path = os.path.normpath(path)
-        problem = check_folder(path)
-        if problem:
-            self.warn_folder(problem)
-            return False
-        if os.path.normcase(path) in {os.path.normcase(f) for f in self.folders()}:
-            return False
-        self.list.addItem(path)
-        self.changed.emit(self.folders())
-        return path in self.folders()
-
-    def warn_folder(self, problem: str) -> None:
-        QMessageBox.warning(self, "이 폴더는 고를 수 없습니다", problem)
-
-    def remove_folder(self) -> None:
-        for item in self.list.selectedItems():
-            self.list.takeItem(self.list.row(item))
-        self.changed.emit(self.folders())
+        head = "그만두었습니다. 다음에 켤 때 이어서 모읍니다." if summary.get("stopped") else "모두 모았습니다."
+        self.name_state.setText(f"{head} 파일 {summary.get('files', 0):,}개, 폴더 {summary.get('folders', 0):,}개"
+                                + (f", 열지 못한 곳 {summary['trouble']}개" if summary.get("trouble") else ""))
 
     # 받아쓰기도 같은 자리에서 보이고 같은 단추로 멈춘다. 색인이 시작되면 받아쓰기가 물러나므로 둘이 겹치지 않는다.
 
@@ -2336,7 +2509,7 @@ class FoldersDialog(QWidget):
         shown = self.speech != "idle"
         self.speech = state
         self.paused = state == "paused"
-        self.pause_button.setText("이어하기" if self.paused else "일시정지")
+        self.pause_button.setText("이어서 하기" if self.paused else "잠시 멈춤")
         self.pause_button.setEnabled(state != "idle")
         self.stop_button.setEnabled(state != "idle")
         if state != "idle":
@@ -2348,17 +2521,23 @@ class FoldersDialog(QWidget):
             self.progress.setValue(1)
             self.state.setText(text)
 
-    def _stop_clicked(self) -> None:
-        if self.speech != "idle":
+    # 읽기
+
+    def _stop_clicked(self, speech: bool = False) -> None:
+        if speech != (self.speech != "idle"):
+            return                           # 누르는 사이에 다른 일로 바뀌었다
+        if speech:
             self.stop_speech.emit()
             return
         self.stop_requested = True
         self.pause_button.setEnabled(False)
         self.stop_button.setEnabled(False)
-        self.state.setText("지금 파일이 끝나면 멈춥니다…")
+        self.state.setText("읽던 파일까지 읽고 그만둡니다…")
         self.stop_indexing.emit()
 
-    def _pause_clicked(self) -> None:
+    def _pause_clicked(self, pressed: tuple[bool, bool]) -> None:
+        if pressed != (self.speech != "idle", self.paused):
+            return                           # 누르는 사이에 다른 일로 바뀌었다
         if self.speech != "idle":
             (self.resume_speech if self.paused else self.pause_speech).emit()
             return
@@ -2366,31 +2545,31 @@ class FoldersDialog(QWidget):
         if self.paused:
             self.resume_indexing.emit()
         else:
-            self.state.setText("현재 파일/단계가 끝나면 일시정지합니다…")
+            self.state.setText("읽던 파일까지 읽고 멈춥니다…")
             self.pause_indexing.emit()
 
     def indexing_paused(self, paused: bool) -> None:
         self.paused = paused
-        self.pause_button.setText("이어하기" if paused else "일시정지")
+        self.pause_button.setText("이어서 읽기" if paused else "잠시 멈춤")
         if not self.stop_requested:
             self.pause_button.setEnabled(True)
-            self.state.setText("일시정지 중 — 이어하기를 누르면 남은 작업을 계속합니다." if paused else "이어서 색인합니다…")
+            self.state.setText("잠시 멈췄습니다." if paused else "이어서 읽습니다…")
 
     def indexing_started(self, auto: bool = False) -> None:
-        """auto: 감시가 시작한 자동 갱신. 같은 일시정지·중지 버튼을 쓰고, 그동안 폴더 범위 편집은 막는다."""
+        """auto: 감시가 시작한 자동 갱신. 같은 단추로 멈추고, 그동안 폴더를 넣고 빼지 못한다."""
         self.stop_requested = False
         self.paused = False
         self.auto = auto
-        self._before_auto = "대기 중" if self.speech != "idle" else self.state.text()
+        self._before_auto = "할 일이 없습니다." if self.speech != "idle" else self.state.text()
         self.indexing, self.speech = True, "idle"
-        self.pause_button.setText("일시정지")
+        self.pause_button.setText("잠시 멈춤")
         if not auto:
             self.log.clear()
         self.progress.setRange(0, 0)       # 전체 수를 알기 전까지는 움직이는 막대
-        self.state.setText("자동 반영: 바뀐 파일을 확인하는 중…" if auto else "색인을 시작합니다…")
-        for widget in (self.start_button, self.add_button, self.remove_button, self.exclude_button, self.unexclude_button,
-                       self.add_code_button, self.remove_code_button):
-            widget.setEnabled(False)
+        self.state.setText("바뀐 파일을 확인하는 중입니다…" if auto else "읽을 파일을 살피는 중입니다…")
+        self.start_button.setEnabled(False)
+        for section in self.sections:
+            section.enable(busy=section is not self.picked and section is not self.naming)
         self.stop_button.setEnabled(True)
         self.pause_button.setEnabled(True)
 
@@ -2398,10 +2577,10 @@ class FoldersDialog(QWidget):
         self.progress.setRange(0, max(total, 1))
         self.progress.setValue(done)
         if self.pause_button.isEnabled() and not self.stop_requested:
-            self.state.setText(f"{done}/{total}  {Path(path).name}")
+            self.state.setText(f"{total:,}개 중 {done:,}개를 읽었습니다 · {Path(path).name}")
         if result.startswith(("failed", "retry")):
             self.log.appendPlainText(f"문제: {Path(path).name} — {said(result)}")
-            if said(result) != result and not usable_ffmpeg():      # 그 사이에 받았으면 이 색인이 끝에서 다시 읽는다
+            if result.endswith((parts.NO_TOOL, parts.OLD_TOOL)) and not usable_ffmpeg():      # 그 사이에 받았으면 이 색인이 끝에서 다시 읽는다
                 self.parts_button.show()
 
     def indexing_status(self, message: str) -> None:
@@ -2424,6 +2603,32 @@ class FoldersDialog(QWidget):
         self._notice, self._left, self._noticed = notice, left, notice(left)
         self.state.setText(self._noticed)
 
+    def lock(self, locked: bool) -> None:
+        """저장된 내용을 모두 지우는 동안에는 이 설정들을 바꾸거나 읽기를 시작할 수 없다."""
+        self.locked = locked
+        for widget in (self.start_button, self.watch_box, self.editor_box, self.method_box, self.walk_check_button, self.name_pause_button,
+                       self.name_cancel_button, self.name_rescan_button):
+            widget.setEnabled(not locked)
+        for section in self.sections:
+            section.enable(busy=locked)
+
+    def forget(self) -> None:
+        """저장된 내용을 모두 지웠다: 지난 작업의 안내에는 파일과 폴더의 이름이 있다."""
+        self._notice, self._left, self._noticed = None, [], ""
+        self.speech = "idle"           # 남겨 두면 다음에 "받아쓰기를 마쳤습니다"라고 한다
+        for section in self.sections:
+            section.forget()           # 되돌릴 것도 없다
+        self.log.clear()
+        self.parts_button.hide()
+        self.state.setText("할 일이 없습니다.")
+        self.names_paused(False)
+        self.name_state.setText("아직 모으지 않았습니다.")
+        self.method_state.clear()
+        self.method_state.hide()
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        self._idle()
+
     def show_left(self, left: list) -> None:
         """남은 파일을 새로 셌다. 마지막 안내가 아직 보이면 그 수로 고친다. 모두 없어졌으면(읽었거나, 지웠거나, 범위에서 뺐거나) 옛 안내도 없앤다."""
         if self._notice is None or self.indexing or self.state.text() != self._noticed:
@@ -2435,16 +2640,16 @@ class FoldersDialog(QWidget):
     def _finished_text(summary: dict, left: list | None) -> str:
         note = left_note(left or [], summary.get("engine_trouble", False))
         if summary.get("stopped"):
-            head = "색인을 중지했습니다." + (" 남은 파일은 다음 색인 때 이어집니다." if left or left is None else "")
+            head = "읽기를 그만두었습니다." + (" 남은 파일은 이어서 읽을 수 있습니다." if left or left is None else "")
         else:
-            head = f"색인을 마쳤지만 {note}" if note else "색인을 마쳤습니다."
-        return (f"{head}  새 파일 {summary['added']}, 바뀐 파일 {summary['changed']}, 지운 파일 {summary['removed']}, 그대로 "
-                f"{summary['unchanged']} · 읽음 {summary['done']}, 건너뜀 {summary['skipped']}, 실패 {summary['failed']}"
-                + (f" (코드 파일 {summary['code_done']})" if "code_done" in summary else ""))
+            head = f"읽기를 마쳤지만 {note}" if note else "다 읽었습니다."
+        return (f"{head}\n새 파일 {summary['added']:,}, 바뀐 파일 {summary['changed']:,}, 지운 파일 {summary['removed']:,} · 읽음 {summary['done']:,}, "
+                f"건너뜀 {summary['skipped']:,}, 읽지 못함 {summary['failed']:,}"
+                + (f" (코드 파일 {summary['code_done']:,})" if "code_done" in summary else ""))
 
     def _log_problems(self, summary: dict) -> None:
         for line in summary.get("errors", [])[:50]:
-            self.log.appendPlainText(f"실패: {line}")
+            self.log.appendPlainText(f"읽지 못함: {line}")
         if summary.get("stopped"):
             return
         left = [file.path for file in summary.get("left") or []]
@@ -2463,20 +2668,20 @@ class FoldersDialog(QWidget):
             self.state.setText(self._before_auto)   # 바뀐 것도 읽은 것도 없는 확인: 이전 안내를 그대로 둔다
             self.show_left([])
         for root in summary.get("unavailable", []):
-            self.log.appendPlainText(f"열 수 없는 폴더(색인은 그대로 둠): {root}")
+            self.log.appendPlainText(f"열 수 없는 폴더(읽은 내용은 그대로 둡니다): {root}")
 
     @staticmethod
     def _auto_text(summary: dict, left: list | None) -> str:
         note = left_note(left or [], summary.get("engine_trouble", False))
         if summary.get("stopped"):
-            return "자동 반영을 중지했습니다. '색인 시작'을 누르면 놓친 변경까지 확인합니다."
+            return "저절로 읽기를 멈췄습니다. '읽기 시작'을 누르면 그동안 바뀐 것까지 읽습니다."
         if summary["added"] or summary["changed"] or summary["removed"] or summary["failed"]:
-            text = (f"자동 반영 완료: 새 파일 {summary['added']}, 바뀐 파일 {summary['changed']}, 지운 파일 {summary['removed']}"
-                    + (f" · 실패 {summary['failed']}" if summary["failed"] else ""))
+            text = (f"바뀐 파일을 읽었습니다. 새 파일 {summary['added']:,}, 바뀐 파일 {summary['changed']:,}, 지운 파일 {summary['removed']:,}"
+                    + (f", 읽지 못함 {summary['failed']:,}" if summary["failed"] else ""))
         elif summary["done"]:
-            text = f"자동 반영 완료: 남아 있던 파일 {summary['done']:,}개를 읽었습니다."
+            text = f"남아 있던 파일 {summary['done']:,}개를 읽었습니다."
         else:
-            return f"자동 반영을 마쳤지만 {note}" if note else "자동 반영을 마쳤습니다."
+            return f"바뀐 파일을 확인했지만 {note}" if note else "바뀐 파일을 확인했습니다."
         return f"{text} · {note}" if note else text
 
     def show_watch_state(self, text: str) -> None:
@@ -2490,411 +2695,665 @@ class FoldersDialog(QWidget):
         self.log.appendPlainText(f"오류: {message}")
 
     def _idle(self) -> None:
-        for widget in (self.start_button, self.add_button, self.remove_button, self.exclude_button, self.unexclude_button,
-                       self.add_code_button, self.remove_code_button):
-            widget.setEnabled(True)
+        self.start_button.setEnabled(not self.locked)
+        for section in self.sections:
+            section.enable(busy=self.locked)
         self.stop_button.setEnabled(False)
-        self.pause_button.setText("일시정지")
+        self.pause_button.setText("잠시 멈춤")
         self.pause_button.setEnabled(False)
         self.paused = False
         self.indexing = False
         self.auto = False
 
 
-# 설정창 (2026-10-14): 일반·화면은 적용·확인·취소, 검색 범위는 위 FoldersDialog를 그대로(즉시 저장), 색인 현황은 읽기만
+GENERAL_DEFAULTS = {"hotkey": hotkey.DEFAULT, "launch_at_login": False, "start_in_tray": False, "transcribe": True,
+                    "device": "auto", "update_check": "off", "theme": "system", "result_view": "list"}
+FIELD_LABELS = {"hotkey": "단축키", "launch_at_login": "Windows와 함께 켜기", "start_in_tray": "켤 때", "transcribe": "말한 내용 받아쓰기",
+                "device": "파일을 읽는 장치", "update_check": "새 버전 알리기", "theme": "밝기", "result_view": "찾은 것 보기"}
+ISSUES = "https://github.com/hyun003/NoseOut/issues"
 
 
-GENERAL_DEFAULTS = {"hotkey": hotkey.DEFAULT, "launch_at_login": False, "start_in_tray": False, "transcribe": True, "device": "auto"}
-DISPLAY_DEFAULTS = {"theme": "system", "result_view": "list", "reset_window": False}
-FIELD_LABELS = {"hotkey": "검색 창 단축키", "launch_at_login": "Windows 로그인 시 실행", "start_in_tray": "앱 시작 시",
-                "transcribe": "말한 내용 받아쓰기", "device": "파일을 읽는 장치",
-                "theme": "테마", "result_view": "검색 결과 기본 보기", "reset_window": "검색창 크기·위치"}
+# 설정 파일을 통째로 쓰지 않고 그 칸만 쓰는 것 (App._save_updates)
+OWN_FIELDS = (*updates.FIELDS, "searches", "parts_later")
 
 
-def field_text(key: str, value) -> str:
-    if key in ("launch_at_login", "transcribe"):
-        return "켬" if value else "끔"
-    if key == "start_in_tray":
-        return "트레이에서 시작" if value else "검색 창 표시"
-    if key == "device":
-        return devices.MODES.get(value, value)
-    if key == "theme":
-        return THEMES.get(value, value)
-    if key == "result_view":
-        return VIEWS.get(value, value)
-    if key == "reset_window":
-        return "기본 크기·화면 가운데로 초기화" if value else "저장한 크기·위치 유지"
-    return str(value)
+class UpdateRow(SettingRow):
+    """설정 > 일반의 '새 버전'. 켬·끔은 다른 설정처럼 바로 저장하고(SettingsDialog), [지금 확인]은 켜지 않아도 한 번 확인한다."""
+
+    def __init__(self):
+        self.box, self.button = Switch("새 버전이 나오면 알리기"), button("지금 확인", "새 버전 지금 확인")
+        super().__init__("새 버전이 나오면 알리기", self.button, self.box, note="하루 한 번 GitHub에서 버전 번호만 확인합니다. 저절로 받지 않습니다.")
+        self.updates: updates.Updates | None = None
+        self._problem = ("", "")                 # 브라우저를 열지 못한 태그와 알릴 말. 다른 결과가 나오면 보이지 않는다
+        self.result = words()
+        self.go = Link("받으러 가기")
+        self.checked = words(sub=True)
+        below = QHBoxLayout()
+        below.addWidget(self.result, 1)
+        below.addWidget(self.go)
+        self.layout().addLayout(below)
+        self.layout().addWidget(self.checked)
+        self.button.clicked.connect(self._check)
+        on_press(self.go, lambda: self.updates.found, self._go)
+
+    def attach(self, source: updates.Updates) -> None:
+        self.updates = source
+        source.changed.connect(self.refresh)
+        self.refresh()
+
+    def opened(self) -> None:
+        """설정 창을 열었다: 지난번 [지금 확인]의 결과는 지운다."""
+        self._problem = ("", "")
+        if self.updates is not None and not self.updates.checking():
+            self.updates.result = self.updates.found = ""
+        self.refresh()
+
+    def refresh(self) -> None:
+        if self.updates is None:
+            return
+        on = self.updates.state() == "on"
+        if self.box.isChecked() != on:           # 검색 창의 줄에서 정했다
+            self.box.blockSignals(True)
+            self.box.setChecked(on)
+            self.box.blockSignals(False)
+            self.trouble(None)
+        self.button.setEnabled(not self.updates.checking())
+        found = self.updates.found
+        problem = self._problem[1] if found and self._problem[0] == found else ""
+        self.result.setText("\n".join(text for text in (self.updates.result, problem) if text))
+        # 브라우저를 열지 못했을 때 주소를 복사할 수 있게
+        self.result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
+                                            if problem else Qt.TextInteractionFlag.NoTextInteraction)
+        self.result.setVisible(bool(self.updates.result))
+        self.go.setVisible(bool(found))
+        at = self.updates.settings().update_checked
+        self.checked.setText(f"마지막으로 확인한 때: {stats.time_text(at)}" if at else "")
+        self.checked.setVisible(bool(at))
+
+    def _check(self) -> None:
+        self.trouble(None)                       # 저장하지 못했다는 글이 확인한 결과와 섞이지 않게
+        if self.updates is not None:
+            self.updates.check_now()
+
+    def _go(self, tag: str) -> None:
+        self._problem = (tag, self.updates.open_page(tag))
+        self.refresh()
 
 
-def describe_changes(before: dict, after: dict) -> list[str]:
-    """기본값 복원 전에 보여 줄 변경 목록(일반·화면 항목만)."""
-    return [f"{FIELD_LABELS[k]}: {field_text(k, before.get(k))} → {field_text(k, after[k])}"
-            for k in FIELD_LABELS if k in after and before.get(k) != after[k]]
+class LicenseDialog(QDialog):
+    """NoseOut과 함께 든 프로그램들의 라이선스. 앱 폴더에 든 글을 그대로 보인다."""
 
-
-def device_box() -> QComboBox:
-    """파일을 읽는 장치를 고르는 상자. 저절로 고르는 것이 기본이다. `note`: 아래에 둘 설명."""
-    box = QComboBox()
-    for key, label in devices.MODES.items():
-        box.addItem(label, key)
-    box.note = QLabel("'CPU만'은 그래픽카드를 쓰지 않는다는 뜻입니다. 파일을 읽는 데 더 오래 걸릴 수 있지만 찾는 결과는 같습니다.")
-    box.note.setWordWrap(True)
-    return box
-
-
-class SettingsDialog(QDialog):
-    """apply(values) → 오류 문구 또는 None. 실패하면 App이 이전 설정·단축키·시작 항목을 되돌리고, 여기의 입력은 남겨 고칠 수 있게
-    한다. 취소는 적용하지 않은 입력만 버린다(이미 적용한 설정은 되돌리지 않는다)."""
-
-    TABS = ("general", "scope", "display", "status", "parts")
-
-    def __init__(self, folders: QWidget, current, apply, startup: prefs.Startup, parent=None):
+    def __init__(self, parent=None, root: Path = parts.ROOT):
         super().__init__(parent)
-        self.setWindowTitle("NoseOut 설정")
+        self.setObjectName("form")
+        self.setWindowTitle("라이선스")
         self.setWindowIcon(app_icon())
-        self.resize(820, 1000)         # '검색 범위'가 스크롤 없이 보이는 높이. 화면이 낮으면 띄울 때 줄인다
-        self.current = current          # () → 지금 적용된 Settings
-        self.apply = apply
-        self.startup = startup
-        self.warn = lambda title, text: QMessageBox.warning(self, title, text)
-        self.confirm = lambda title, text: QMessageBox.question(self, title, text) == QMessageBox.StandardButton.Yes
-        self.refresh_requested = None   # App이 정한다: 색인 현황 다시 세기
-        self.open_folder = opener.open_folder
-        self.base: Path | None = None
-        self._loading = False
-        self.touched: set[str] = set()  # 연 뒤로 사용자가 손댄 입력 (values의 이름)
-
-        # 일반
-        general = Page()
-        form = QFormLayout(general)
-        self.hotkey_edit = QKeySequenceEdit()
-        self.hotkey_edit.setMaximumSequenceLength(1)
-        self.hotkey_default = QPushButton("기본값")
+        self.text = QPlainTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setTabChangesFocus(True)
+        self.text.setAccessibleName("라이선스")
+        pages = []
+        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+            try:
+                pages.append((root / name).read_text(encoding="utf-8"))
+            except OSError:
+                pages.append(f"{name} 파일을 열지 못했습니다.")
+        self.text.setPlainText("\n\n\n".join(pages))
+        self.folder_button, self.close_button = button("전체 글이 든 폴더 열기"), button("닫기")
+        self.folder_button.clicked.connect(lambda: opener.open_folder(str(root / "licenses")))
+        self.folder_button.setVisible((root / "licenses").is_dir())
+        self.close_button.clicked.connect(self.close)
         row = QHBoxLayout()
-        row.addWidget(self.hotkey_edit, 1)
-        row.addWidget(self.hotkey_default)
-        form.addRow("검색 창 단축키", row)
-        self.hotkey_note = QLabel()
-        self.hotkey_note.setWordWrap(True)
-        form.addRow("", self.hotkey_note)
-        self.launch_box = QCheckBox("Windows에 로그인하면 NoseOut 실행 (현재 사용자 계정만)")
-        form.addRow("시작 프로그램", self.launch_box)
-        self.launch_note = QLabel()
-        self.launch_note.setWordWrap(True)
-        form.addRow("", self.launch_note)
-        self.start_mode = QComboBox()
-        self.start_mode.addItem("검색 창 표시", False)
-        self.start_mode.addItem("트레이에서 시작(창 숨김)", True)
-        form.addRow("앱 시작 시", self.start_mode)
-        self.speech_box = QCheckBox("영상과 녹음에서 말한 내용을 받아써서 찾기")
-        form.addRow("받아쓰기", self.speech_box)
-        self.speech_note = QLabel()
-        self.speech_note.setWordWrap(True)
-        self.speech_note.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
-                                                 | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
-        self.speech_note.linkActivated.connect(self.show_tab)
-        form.addRow("", self.speech_note)
-        self.speech_missing = speech.missing        # App이 자기 것으로 바꾼다
-        self.device_box = device_box()
-        form.addRow("파일을 읽는 장치", self.device_box)
-        form.addRow("", self.device_box.note)
-        hangul_note = QLabel(hangul.NOTICE)         # 한컴 공개 문서의 조건: 제품의 화면에도 적는다
-        hangul_note.setWordWrap(True)
-        form.addRow("한글 문서", hangul_note)
-
-        # 화면
-        display = Page()
-        display_form = QFormLayout(display)
-        self.theme_box = QComboBox()
-        for key, label in THEMES.items():
-            self.theme_box.addItem(label, key)
-        display_form.addRow("테마", self.theme_box)
-        self.view_box = QComboBox()
-        for key, label in VIEWS.items():
-            self.view_box.addItem(label, key)
-        display_form.addRow("검색 결과 기본 보기", self.view_box)
-        self.reset_window_box = QCheckBox("적용할 때 검색창 크기·위치를 기본으로 초기화")
-        display_form.addRow("검색창 크기·위치", self.reset_window_box)
-        window_note = QLabel("검색 창의 크기와 위치는 미리보기를 닫았을 때와 열었을 때를 따로 저장하고 다음 실행 때 복원합니다. "
-                             "모니터 구성이 바뀌어 저장한 자리가 화면 밖이면 보이는 곳으로 옮깁니다.")
-        window_note.setWordWrap(True)
-        display_form.addRow("", window_note)
-
-        # 색인 현황 (읽기만, 다른 스레드에서 센다)
-        status = Page()
-        status_layout = QVBoxLayout(status)
-        self.stats_state = QLabel("확인 중…")
-        self.stats_labels: dict[str, QLabel] = {}
-        stats_form = QFormLayout()
-        for key, label in (("names", "이름 등록"), ("ai", "내용(AI) 분석"), ("speech", "말한 내용 받아쓰기"), ("code", "코드 색인"), ("device", "읽는 장치"), ("updated", "마지막 갱신"),
-                           ("storage", "색인 저장 공간")):
-            value = QLabel("확인 중…")
-            value.setWordWrap(True)
-            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            self.stats_labels[key] = value
-            stats_form.addRow(label, value)
-        status_layout.addWidget(self.stats_state)
-        status_layout.addLayout(stats_form)
-        status_layout.addWidget(QLabel("분석 실패 파일 (고르면 이유가 보입니다)"))
-        self.failures = QListWidget()
-        self.failure_reason = QLabel()
-        self.failure_reason.setWordWrap(True)
-        self.failure_reason.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        status_layout.addWidget(self.failures, 1)
-        status_layout.addWidget(self.failure_reason)
-        status_buttons = QHBoxLayout()
-        self.refresh_button = QPushButton("새로 고침")
-        self.open_settings_button = QPushButton("설정 폴더 열기")
-        self.open_logs_button = QPushButton("로그 폴더 열기")
-        self.parts_button = QPushButton("영상·녹음 부품 받기…")      # 없어서 분석하지 못한 파일이 있을 때만 보인다
-        self.parts_button.hide()
-        self.parts_button.clicked.connect(lambda: self.show_tab("parts"))
-        status_buttons.addWidget(self.parts_button)
-        for button in (self.refresh_button, self.open_settings_button, self.open_logs_button):
-            status_buttons.addWidget(button)
-        status_buttons.addStretch(1)
-        status_layout.addLayout(status_buttons)
-
-        self.tabs = QTabWidget()
-        self.tabs.addTab(scrolling(general), "일반")
-        self.tabs.addTab(folders, "검색 범위")
-        self.tabs.addTab(scrolling(display), "화면")
-        self.tabs.addTab(scrolling(status), "색인 현황")
-        self.parts = PartsPanel()
-        self.tabs.addTab(self.parts, "영상·녹음")
-
-        self.defaults_button = QPushButton("기본값 복원…")
-        self.defaults_button.setToolTip("일반·화면 설정만 기본값으로 돌립니다. 검색 범위·제외·개별 분석 파일·색인은 그대로입니다.")
-        self.ok_button = QPushButton("확인")
-        self.cancel_button = QPushButton("취소")
-        self.apply_button = QPushButton("적용")
-        self.scope_note = QLabel("적용·취소·기본값 복원은 '일반'과 '화면'에만 해당합니다.")
-        self.scope_note.setEnabled(False)
-        bottom = QHBoxLayout()
-        bottom.addWidget(self.defaults_button)
-        bottom.addWidget(self.scope_note, 1)
-        for button in (self.ok_button, self.cancel_button, self.apply_button):
-            bottom.addWidget(button)
+        row.addWidget(self.folder_button)
+        row.addStretch(1)
+        row.addWidget(self.close_button)
         layout = QVBoxLayout(self)
-        layout.addWidget(self.tabs, 1)
-        layout.addLayout(bottom)
+        layout.setContentsMargins(look.PAD, look.PAD, look.PAD, look.PAD)
+        layout.addWidget(self.text, 1)
+        layout.addLayout(row)
+        self.resize(look.px(640), look.px(560))
+        self.restyle()
 
-        self.hotkey_default.clicked.connect(
-            lambda: self.hotkey_edit.setKeySequence(QKeySequence(self._qt_sequence(hotkey.DEFAULT))))
-        for name, signal in (("hotkey", self.hotkey_edit.keySequenceChanged), ("launch_at_login", self.launch_box.toggled),
-                             ("transcribe", self.speech_box.toggled), ("device", self.device_box.currentIndexChanged), ("start_in_tray", self.start_mode.currentIndexChanged),
-                             ("theme", self.theme_box.currentIndexChanged), ("result_view", self.view_box.currentIndexChanged),
-                             ("reset_window", self.reset_window_box.toggled)):
-            signal.connect(lambda *_args, name=name: self._edited(name))
-        self.ok_button.clicked.connect(self.accept)
-        self.cancel_button.clicked.connect(self.reject)
-        self.apply_button.clicked.connect(self.apply_now)
-        self.defaults_button.clicked.connect(self.restore_defaults)
-        self.refresh_button.clicked.connect(lambda: self.refresh_requested and self.refresh_requested())
-        self.open_settings_button.clicked.connect(lambda: self.base and self.open_folder(str(self.base)))
-        self.open_logs_button.clicked.connect(lambda: self.base and self.open_folder(str(self.base)))
-        self.failures.currentRowChanged.connect(self._failure_selected)
-        self.tabs.currentChanged.connect(self._tab_changed)
-        self._failure_rows: list[tuple[str, str]] = []
-        self.load(self.current())
+    def restyle(self, *_args) -> None:
+        self.setStyleSheet(look.form_sheet(look.current()))
 
-    def showEvent(self, event) -> None:
+    def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         fit_to_screen(self)
 
-    # 일반·화면: 입력 ↔ 값
+
+class SettingsDialog(QDialog):
+    """apply(values) → 안 된 까닭 또는 None. 고른 것은 바로 저장하고 적용한다. 안 되면 App이 단축키와 시작 항목까지 되돌리고, 여기서는 그 항목을 바꾸기
+    전 값으로 돌린 뒤 까닭을 그 자리에 쓴다."""
+
+    TABS = {"folders": "폴더", "media": "영상·녹음", "general": "일반", "status": "상태"}
+    PLACES = {"scope": "folders", "code": "folders", "parts": "media", "hotkey": "general", "display": "general"}       # 다른 곳에서 부르는 이름
+    LEAST = 480, 380             # 가장 작은 크기 (글자 크기를 적용하기 전의 px)
+    closed = Signal()
+
+    def __init__(self, folders: FoldersDialog, current, apply, startup: prefs.Startup, parent=None):
+        super().__init__(parent)
+        self.licenses: LicenseDialog | None = None
+        self.setObjectName("form")
+        self.setWindowTitle("NoseOut 설정")
+        self.setWindowIcon(app_icon())
+        self.current = current          # () → 지금 적용된 Settings
+        self.apply = apply
+        self.startup = startup
+        self.folders = folders
+        self.refresh_requested = None   # App이 정한다: 상태 다시 세기
+        self.erase_requested = None     # App이 정한다: 저장된 내용 모두 지우기
+        self.confirm_erase = self._confirm_erase
+        self.open_folder = opener.open_folder
+        self.open_page = lambda url: QDesktopServices.openUrl(QUrl(url))
+        self.base: Path | None = None
+        self._loading = False
+        self.speech_missing = speech.missing        # App이 자기 것으로 바꾼다
+        self.hotkey_idle = lambda: False            # App이 정한다: 단축키가 지금 등록되어 있지 않은가
+        self._failure_rows: list[tuple[str, str]] = []
+        self._follow = False                   # 모두 지우기를 눌렀다: 그 결과가 창 밖으로 밀려나지 않게 따라간다
+
+        self.nav = QListWidget()
+        self.nav.setObjectName("nav")
+        self.nav.setAccessibleName("설정 묶음")
+        self.nav.addItems(list(self.TABS.values()))
+        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.pages = QStackedWidget()
+        for key, make in (("folders", lambda: self.folders), ("media", self._media), ("general", self._general), ("status", self._status)):
+            page = Page()
+            layout = QVBoxLayout(page)
+            layout.setContentsMargins(look.PAD, look.PAD, look.PAD, look.PAD)
+            layout.addWidget(make(), 1)
+            area = scrolling(page)
+            area.verticalScrollBar().rangeChanged.connect(self._show_erase_note)
+            self.pages.addWidget(area)
+        side = QFrame()
+        side.setObjectName("edge")
+        side.setFixedWidth(1)
+        middle = QHBoxLayout()
+        middle.setSpacing(0)
+        middle.addWidget(self.nav)
+        middle.addWidget(side)
+        middle.addWidget(self.pages, 1)
+        self.close_button = button("닫기")
+        below = line()
+        below.setObjectName("edge")
+        foot = QHBoxLayout()
+        foot.setContentsMargins(look.PAD, look.GAP, look.PAD, look.GAP)
+        foot.addWidget(words("바꾸면 바로 저장됩니다.", sub=True), 1)
+        foot.addWidget(self.close_button)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addLayout(middle, 1)
+        layout.addWidget(below)
+        layout.addLayout(foot)
+
+        self.rows = {"hotkey": self.hotkey_row, "launch_at_login": self.launch_row, "start_in_tray": self.start_row, "theme": self.theme_row,
+                     "result_view": self.view_row, "transcribe": self.speech_row, "device": self.device_row, "update_check": self.update_row}
+        for name, signal in (("hotkey", self.hotkey_edit.editingFinished), ("launch_at_login", self.launch_box.toggled),
+                             ("transcribe", self.speech_box.toggled), ("device", self.device_box.currentIndexChanged),
+                             ("start_in_tray", self.start_mode.currentIndexChanged),
+                             ("theme", self.theme_box.currentIndexChanged), ("result_view", self.view_box.currentIndexChanged),
+                             ("update_check", self.update_row.box.toggled)):
+            signal.connect(lambda *_args, name=name: self._edited(name))
+        self.close_button.clicked.connect(self.close)
+        tab_order(self)
+        self.nav.currentRowChanged.connect(self._tab_changed)
+        self.nav.setCurrentRow(0)
+        self._dressed = False                # 색과 크기를 입히는 것은 보이기 전에 한다 (dress)
+        self.resize(look.px(760), look.px(640))
+        self.load(self.current())
+
+    # 묶음
+
+    def _media(self) -> QWidget:
+        self.speech_box = Switch("영상과 녹음에서 말한 내용 받아쓰기")
+        self.speech_note = words(sub=True)
+        self.speech_row = SettingRow("영상과 녹음에서 말한 내용 받아쓰기", self.speech_box, note=self.speech_note)
+        self.parts = PartsPanel()
+        self.parts.add_above(self.speech_row)
+        return self.parts
+
+    def _general(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.hotkey_edit = Keys("검색 창을 여는 단축키")
+        self.hotkey_default = button("처음 값으로", "단축키를 처음 값으로")
+        self.hotkey_row = SettingRow("검색 창을 여는 단축키", self.hotkey_edit, self.hotkey_default, note="칸을 누르고 쓰고 싶은 키를 함께 누르세요.")
+        self.hotkey_note = self.hotkey_row.problem
+        self.launch_box = Switch("Windows와 함께 켜기")
+        self.launch_note = words(sub=True)
+        self.launch_row = SettingRow("Windows와 함께 켜기", self.launch_box, note=self.launch_note)
+        self.start_mode = Pick("NoseOut을 켤 때", [("검색 창 보이기", False), ("숨긴 채로 켜기", True)])
+        self.start_row = SettingRow("NoseOut을 켤 때", self.start_mode)
+        self.theme_box = Pick("밝기", [(label, key) for key, label in THEMES.items()])
+        self.theme_row = SettingRow("밝기", self.theme_box)
+        self.view_box = Pick("찾은 것 보기", [(label, key) for key, label in VIEWS.items()])
+        self.view_row = SettingRow("찾은 것 보기", self.view_box)
+        self.update_row = UpdateRow()
+        for row in (self.hotkey_row, self.launch_row, self.start_row, self.theme_row, self.view_row, self.update_row):
+            layout.addWidget(row)
+            if row is not self.update_row:
+                layout.addWidget(line())
+        self.reset_window_button = button("처음 크기로")
+        self.defaults_button = button("모두 처음 값으로")
+        self.general_undo = UndoLine()
+        self.device_box = Pick("파일을 읽는 장치", [(label, key) for key, label in devices.MODES.items()])
+        self.device_row = SettingRow("파일을 읽는 장치", self.device_box, note=(
+            "'CPU만'을 고르면 그래픽카드를 쓰지 않습니다. 파일을 읽는 데 더 오래 걸릴 수 있지만 찾는 결과는 같습니다."))
+        self.general_fold = Fold()
+        self.general_fold.inside.addWidget(self.device_row)
+        self.general_fold.inside.addWidget(line())
+        self.general_fold.inside.addWidget(SettingRow("검색 창의 크기와 자리", self.reset_window_button))
+        self.general_fold.inside.addWidget(line())
+        self.general_fold.inside.addWidget(SettingRow("위의 설정과 받아쓰기", self.defaults_button, note=(
+            "단축키부터 새 버전 알리기까지와 '영상·녹음'의 받아쓰기, 파일을 읽는 장치를 처음 값으로 바꿉니다. 받아쓰기는 켜지고 새 버전 알리기는 꺼집니다. "
+            "폴더, 저절로 읽기, 읽은 내용, 창의 크기와 자리는 그대로 둡니다.")))
+        self.general_fold.inside.addWidget(self.general_undo)
+        layout.addSpacing(look.GAP)
+        layout.addWidget(self.general_fold)
+        layout.addSpacing(look.GAP)
+        layout.addWidget(line())
+        layout.addSpacing(look.GAP)
+        version = updates.current_version()
+        self.version = words(f"NoseOut {version}" if version else "NoseOut")
+        self.license_button, self.issue_button = button("라이선스 보기"), button("문제 알리기")
+        self.issue_button.setToolTip("브라우저에서 GitHub의 문제 목록을 엽니다. 이 PC의 정보는 보내지 않습니다.")
+        about = Flow(self.version, self.license_button, self.issue_button, lead=150)
+        layout.addWidget(heading("정보"))
+        layout.addLayout(about)
+        self.about_problem = words()
+        self.about_problem.hide()
+        layout.addWidget(self.about_problem)
+        layout.addWidget(words(hangul.NOTICE, sub=True))         # 한컴 공개 문서의 조건: 제품의 화면에도 적는다
+        layout.addStretch(1)
+        self.hotkey_default.clicked.connect(self._default_hotkey)
+        self.reset_window_button.clicked.connect(self.reset_window)
+        self.defaults_button.clicked.connect(self.restore_defaults)
+        self.license_button.clicked.connect(self.show_licenses)
+        self.issue_button.clicked.connect(self._open_issues)
+        return page
+
+    def _status(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(look.GAP)
+        layout.addWidget(self.folders.working)
+        layout.addWidget(line())
+        layout.addWidget(heading("읽은 것"))
+        self.stats_labels: dict[str, QLabel] = {}
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(look.GAP)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(1, 1)
+        for at, (key, label) in enumerate((("ai", "내용"), ("names", "파일 이름"), ("speech", "말한 내용"), ("code", "코드"), ("device", "읽는 장치"),
+                                           ("updated", "읽은 때"), ("storage", "쓰는 공간"))):
+            value = Copyable(label)
+            value.setText("세는 중입니다…")
+            self.stats_labels[key] = value
+            name = words(label)
+            name.setWordWrap(False)
+            grid.addWidget(name, at, 0, Qt.AlignmentFlag.AlignTop)
+            grid.addWidget(value, at, 1)
+        layout.addLayout(grid)
+        layout.addWidget(line())
+        layout.addWidget(heading("읽지 못한 파일"))
+        self.failures = PathList("읽지 못한 파일", "없습니다")
+        self.failure_reason = Copyable("읽지 못한 까닭")
+        self.parts_button = button("영상·녹음 부품 받기")      # 없어서 읽지 못한 파일이 있을 때만 보인다
+        self.parts_button.hide()
+        layout.addWidget(self.failures)
+        layout.addWidget(self.failure_reason)
+        layout.addLayout(buttons(self.parts_button))
+        self.status_fold = Fold()
+        self.status_fold.inside.addWidget(self.folders.names_work)
+        self.status_fold.inside.addWidget(line())
+        self.status_fold.inside.addWidget(heading("기록"))
+        self.status_fold.inside.addWidget(self.folders.log)
+        self.refresh_button, self.open_settings_button = button("다시 세기"), button("설정 폴더 열기")
+        self.open_logs_button = button("로그 폴더 열기")
+        self.stats_state = words(sub=True)
+        self.status_fold.inside.addLayout(buttons(self.refresh_button, self.open_settings_button, self.open_logs_button))
+        self.status_fold.inside.addWidget(self.stats_state)
+        self.erase_button = button("모두 지우기…", "저장된 내용 모두 지우기")
+        self.erase_row = SettingRow("저장된 내용 모두 지우기", self.erase_button, note=(
+            "읽은 내용, 파일 이름, 받아쓴 글, 기록을 지우고 고른 폴더를 모두 뺍니다. 내 파일은 지우지 않습니다."))
+        self.status_fold.inside.addWidget(line())
+        self.status_fold.inside.addWidget(self.erase_row)
+        self.erase_note = words()       # 지우는 중이거나 지운 결과, 흔적을 정리하지 못하는 까닭. 접혀 있어도 보인다
+        self.erase_note.hide()
+        layout.addWidget(self.status_fold)
+        layout.addWidget(self.erase_note)
+        layout.addStretch(1)
+        self.parts_button.clicked.connect(lambda: self.show_tab("media"))
+        self.refresh_button.clicked.connect(lambda: self.refresh_requested and self.refresh_requested())
+        self.erase_button.clicked.connect(lambda: self.erase_requested and self.erase_requested())
+        self.open_settings_button.clicked.connect(lambda: self.base and self.open_folder(str(self.base)))
+        self.open_logs_button.clicked.connect(lambda: self.base and self.open_folder(str(self.base)))
+        self.failures.currentRowChanged.connect(self._failure_selected)
+        return page
+
+    # 창
+
+    def show_licenses(self) -> None:
+        if self.licenses is None:
+            self.licenses = LicenseDialog(self)
+        self.licenses.show()
+        self.licenses.raise_()
+        self.licenses.activateWindow()
+
+    def dress(self) -> None:
+        """색과 글자 크기를 입힌다. 수십 ms가 걸려 앱을 켤 때 하지 않고, 검색 창이 뜬 바로 뒤(App.start)나 처음 열 때 한다."""
+        if not self._dressed:
+            self._dressed = True
+            self.restyle()
+
+    def setVisible(self, visible: bool) -> None:  # noqa: N802
+        if visible:
+            self.dress()
+        super().setVisible(visible)
+
+    def restyle(self, *_args) -> None:
+        """밝게·어둡게나 글자 크기가 바뀔 때."""
+        if not self._dressed:
+            return
+        self.setStyleSheet(look.form_sheet(look.current()))
+        metrics = QFontMetrics(look.font())
+        self.nav.setFixedWidth(max(metrics.horizontalAdvance(name) for name in self.TABS.values()) + 2 * look.PAD + 16)
+        for box in self.findChildren(PathList):
+            box.fit()
+        for one in self.findChildren(QWidget):
+            one.updateGeometry()
+        if self.isVisible():
+            fit_to_screen(self, self.LEAST)          # 글자가 커지면 가장 작은 크기도 커진다
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        fit_to_screen(self, self.LEAST)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        if not event.spontaneous():
+            self.general_undo.drop()
+            self.folders.forget_removed()
+            self.closed.emit()
+
+    def _tab_changed(self, row: int) -> None:
+        self.pages.setCurrentIndex(row)
+        if list(self.TABS)[row] == "status" and self.refresh_requested:
+            self.refresh_requested()
+
+    def show_tab(self, name: str) -> None:
+        self.nav.setCurrentRow(list(self.TABS).index(self.PLACES.get(name, name)))
+        if name == "code":
+            self.folders.fold.unfold()
+            QTimer.singleShot(0, lambda: self._reveal(self.folders.add_code_button))
+        elif name == "hotkey":
+            self.hotkey_edit.setFocus()
+        elif name in ("folders", "scope"):
+            self.folders.add_button.setFocus()
+
+    def _reveal(self, widget: QWidget) -> None:
+        self.pages.currentWidget().ensureWidgetVisible(widget)
+        widget.setFocus()
+
+    def tab(self) -> str:
+        return list(self.TABS)[self.nav.currentRow()]
+
+    # 값
 
     @staticmethod
     def _qt_sequence(text: str) -> str:
         return "+".join("Meta" if p.strip().lower() == "win" else p.strip() for p in text.split("+"))
 
-    def _fill(self, values: dict) -> None:
-        self.hotkey_edit.setKeySequence(QKeySequence(self._qt_sequence(values["hotkey"])))
-        self.launch_box.setChecked(values["launch_at_login"])
-        self.start_mode.setCurrentIndex(1 if values["start_in_tray"] else 0)
-        self.speech_box.setChecked(values["transcribe"])
-        self.device_box.setCurrentIndex(self.device_box.findData(values["device"]))
-        self.theme_box.setCurrentIndex(max(0, self.theme_box.findData(values["theme"])))
-        self.view_box.setCurrentIndex(max(0, self.view_box.findData(values["result_view"])))
-        self.reset_window_box.setChecked(values["reset_window"])
-
-    def load(self, settings: Settings, keep_touched: bool = False) -> None:
-        """적용된 설정으로 입력을 되돌린다(열 때, 취소, 적용 성공 뒤). keep_touched: 사용자가 손댄 입력은 남긴다(설정을 되살렸을 때)."""
-        if not keep_touched:
-            self.touched.clear()
-        now = self.values()
+    def load(self, settings: Settings) -> None:
+        """보이는 값을 지금 설정과 같게 한다. 저장하지 않는다."""
         self._loading = True
-        self._fill({**{name: getattr(settings, name) for name in now if name != "reset_window"}, "reset_window": False,
-                    **{name: now[name] for name in self.touched}})
+        self.hotkey_edit.setKeySequence(QKeySequence(self._qt_sequence(settings.hotkey)))
+        self.launch_box.setChecked(settings.launch_at_login)
+        self.start_mode.setCurrentIndex(1 if settings.start_in_tray else 0)
+        self.speech_box.setChecked(settings.transcribe)
+        self.device_box.setCurrentIndex(max(0, self.device_box.findData(settings.device)))
+        self.theme_box.setCurrentIndex(max(0, self.theme_box.findData(settings.theme)))
+        self.view_box.setCurrentIndex(max(0, self.view_box.findData(settings.result_view)))
+        self.update_row.box.setChecked(settings.update_check == "on")
         self._loading = False
         self._show_startup_state(settings)
         self._show_speech_state()
-        self._edited()
+
+    def opened(self) -> None:
+        """창을 새로 연다: 지난번에 안 된 까닭은 지운다."""
+        for row in (*self.rows.values(), *self.folders.places.values()):
+            row.trouble(None)
+        self.about_problem.hide()
+        self.update_row.opened()
+        self.load(self.current())
 
     def values(self) -> dict:
         sequence = self.hotkey_edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
         return {"hotkey": prefs.hotkey_from_sequence(sequence), "launch_at_login": self.launch_box.isChecked(),
                 "start_in_tray": bool(self.start_mode.currentData()), "transcribe": self.speech_box.isChecked(),
-                "device": self.device_box.currentData(), "theme": self.theme_box.currentData(),
-                "result_view": self.view_box.currentData(), "reset_window": self.reset_window_box.isChecked()}
+                "device": self.device_box.currentData(), "update_check": "on" if self.update_row.box.isChecked() else "off",
+                "theme": self.theme_box.currentData(),
+                "result_view": self.view_box.currentData()}
 
     def applied_values(self) -> dict:
         settings = self.current()
-        return {"hotkey": prefs.normalize_hotkey(settings.hotkey), "launch_at_login": settings.launch_at_login,
-                "start_in_tray": settings.start_in_tray, "transcribe": settings.transcribe, "device": settings.device,
-                "theme": settings.theme, "result_view": settings.result_view, "reset_window": False}
+        return {name: prefs.normalize_hotkey(settings.hotkey) if name == "hotkey" else getattr(settings, name) for name in GENERAL_DEFAULTS}
 
-    def pending(self) -> bool:
-        return self.values() != self.applied_values()
-
-    def _edited(self, name: str = "") -> None:
+    def _edited(self, name: str) -> bool:
+        """하나를 바꿨다: 바로 적용하고 저장한다."""
         if self._loading:
-            return
-        if name:
-            self.touched.add(name)
-        problem = prefs.hotkey_problem(self.values()["hotkey"])
-        self.hotkey_note.setText(problem or "Ctrl·Alt·Win 중 하나 이상과 글자·숫자·F1~F12·Space 등을 함께 누르세요. "
-                                 "다른 프로그램이 쓰는 조합이면 적용할 때 알려 주고 기존 단축키를 유지합니다.")
-        self.apply_button.setEnabled(self.pending())
+            return True
+        value = self.values()[name]
+        if value == self.applied_values()[name] and not (name == "hotkey" and self.hotkey_idle()):      # 등록되지 않은 단축키는 다시 등록해 본다
+            self.rows[name].trouble(None)
+            return True
+        problem = self.apply({name: value})
+        self.load(self.current())
+        self.rows[name].trouble(problem)
+        return problem is None
+
+    def _default_hotkey(self) -> None:
+        self.hotkey_edit.setKeySequence(QKeySequence(self._qt_sequence(hotkey.DEFAULT)))
+        self._edited("hotkey")
 
     def _show_speech_state(self) -> None:
         missing = self.speech_missing()
-        note = ("모두 이 PC 안에서 합니다. 다른 분석이 끝난 뒤 천천히 받아쓰고, 자동으로 받아써서 틀린 곳이 있을 수 있습니다. "
-                "끄면 새로 받아쓰지 않으며, 이미 받아쓴 문장은 계속 찾을 수 있습니다.")
-        if missing:
-            note = f"아직 없는 것이 있어 받아쓰지 않습니다: {', '.join(missing)}. " \
-                   f"<a href='parts' style='color: {look.current().ink}'>영상·녹음에서 받기</a>"
-        self.speech_note.setText(note)
-        self.speech_note.setFocusPolicy(Qt.FocusPolicy.StrongFocus if missing else Qt.FocusPolicy.NoFocus)
+        self.speech_row.say(f"아직 없는 것이 있어 받아쓰지 않습니다: {', '.join(missing)}. 아래에서 받을 수 있습니다." if missing else
+                                 "이 PC 안에서 천천히 받아씁니다. 틀린 곳이 있을 수 있습니다. 꺼도 이미 받아쓴 문장은 찾을 수 있습니다.")
 
     def _show_startup_state(self, settings: Settings) -> None:
-        state = self.startup.state()
+        state, notes = self.startup.state(), []
         if not self.startup.supported:
-            note = "소스(python)로 실행 중이라 지원하지 않습니다. NoseOut.exe로 실행했을 때만 켤 수 있습니다."
-            if settings.launch_at_login:
-                note += " (끄기는 할 수 있습니다)"
+            notes.append("설치한 NoseOut에서만 켤 수 있습니다.")
             self.launch_box.setEnabled(settings.launch_at_login)
         else:
-            note = "켜면 현재 EXE 위치로 사용자 계정의 시작 항목에 등록하고, 끄면 이 앱이 만든 항목만 지웁니다."
             self.launch_box.setEnabled(True)
         if state == "other":
-            note += " 시작 항목에 이 앱이 만들지 않은 같은 이름의 항목이 있어 바꾸지 않습니다."
+            notes.append("이 앱이 만들지 않은 같은 이름의 시작 항목이 있어 바꾸지 않습니다.")
         elif settings.launch_at_login and state == "off":
-            note += " 지금 시작 항목이 없습니다(직접 지움 등). 껐다가 다시 켜면 등록합니다."
+            notes.append("지금 시작 항목이 없습니다. 껐다가 다시 켜면 만듭니다.")
         elif settings.launch_at_login and state == "moved":
-            note += " 등록된 경로가 지금 EXE와 다릅니다."
+            notes.append("시작 항목이 지금 NoseOut과 다른 자리를 가리킵니다.")
         if settings.launch_at_login and self.startup.disabled_by_windows():
-            note += " Windows 설정의 '시작 앱'에서 꺼져 있어 로그인 때 실행되지 않습니다."
-        self.launch_note.setText(note)
+            notes.append("Windows 설정의 '시작 앱'에서 꺼져 있어 켜지지 않습니다.")
+        self.launch_row.say(" ".join(notes))
 
-    def apply_now(self) -> bool:
-        if not self.pending():
-            return True
-        error = self.apply(self.values())
-        if error:
-            self.warn("설정을 적용하지 못했습니다", error)
-            self.hotkey_note.setText(error)
+    # 처음 값으로 (되돌릴 수 있어 먼저 묻지 않는다)
+
+    def reset_window(self) -> bool:
+        problem = self.apply({})                 # 지금 창의 자리를 먼저 적는다
+        before = list(self.current().window_small), list(self.current().window_large)
+        if not problem and self._first_place(*before):
+            self.general_undo.tell("이미 처음 크기입니다.")
             return False
-        self.load(self.current())
+        problem = problem or self.apply({"window": ([], [])})
+        if problem:
+            self.general_undo.tell(problem)
+            return False
+        self.general_undo.offer("검색 창을 처음 크기로 바꿨습니다.", lambda: self._put_back({"window": before}), self.reset_window_button)
         return True
 
-    def accept(self) -> None:
-        if self.apply_now():
-            super().accept()
-
-    def reject(self) -> None:
-        self.load(self.current())     # 적용하지 않은 입력만 버린다
-        super().reject()
+    @staticmethod
+    def _first_place(small: list[int], large: list[int]) -> bool:
+        screens = screen_rects()
+        return all(prefs.fit_rect(now, screens, size) == prefs.fit_rect([], screens, size) for now, size in ((small, SMALL_SIZE), (large, LARGE_SIZE)))
 
     def restore_defaults(self) -> bool:
-        """일반·화면 설정만. 바뀔 내용을 보여 주고 동의하면 입력에 채운다(적용·확인을 눌러야 반영)."""
-        before = self.values()
-        settings = self.current()
-        after = dict(GENERAL_DEFAULTS, **DISPLAY_DEFAULTS)
-        after["reset_window"] = bool(settings.window_small or settings.window_large)
-        changes = describe_changes(before, after)
-        if not changes:
-            self.warn("기본값 복원", "일반·화면 설정이 이미 기본값입니다.")
+        """위의 항목과 받아쓰기의 설정만. 폴더, 읽은 내용, 창의 자리는 그대로다."""
+        before = self.applied_values()
+        after = {name: value for name, value in GENERAL_DEFAULTS.items() if before[name] != value
+                 and not (name == "update_check" and before[name] == "ask")}        # 아직 묻지 않은 것도 꺼진 것이다
+        if "hotkey" not in after and self.hotkey_idle():
+            self.rows["hotkey"].trouble(self.apply({"hotkey": before["hotkey"]}))   # 값은 같지만 등록되지 않았다: 다시 등록해 본다
+        if not after:
+            self.general_undo.tell("이미 모두 처음 값입니다.")
             return False
-        text = ("다음 항목을 기본값으로 바꿉니다:\n\n" + "\n".join(f"• {line}" for line in changes)
-                + "\n\n검색 범위·제외 규칙·개별 분석 파일·색인은 바꾸지 않습니다. '적용' 또는 '확인'을 눌러야 반영됩니다.")
-        if not self.confirm("기본값 복원", text):
+        problem = self.apply(after)
+        self.load(self.current())
+        if problem:
+            self.general_undo.tell(problem)
             return False
-        self._fill(after)
+        self.general_undo.offer(f"처음 값으로 바꿨습니다: {', '.join(FIELD_LABELS[name] for name in after)}.",
+                                lambda: self._put_back({name: before[name] for name in after}), self.defaults_button)
         return True
 
-    # 색인 현황
+    def _put_back(self, values: dict) -> bool:
+        problem = self.apply(values)
+        self.load(self.current())
+        if problem:
+            self.general_undo.tell(problem)
+        return not problem
 
-    def _tab_changed(self, index: int) -> None:
-        if self.TABS[index] == "status" and self.refresh_requested:
-            self.refresh_requested()
+    def _open_issues(self) -> None:
+        """정해진 주소만 연다. 경로, 로그, PC 정보는 붙이지 않는다."""
+        opened = self.open_page(ISSUES)
+        self.about_problem.setText("" if opened else f"브라우저를 열지 못했습니다. 주소: {ISSUES}")
+        self.about_problem.setVisible(not opened)
 
-    def show_tab(self, name: str) -> None:
-        self.tabs.setCurrentIndex(self.TABS.index(name))
+    # 상태
+
+    def _confirm_erase(self, old: bool) -> tuple[bool, bool]:
+        """(지울까, 옛 이름의 색인도 지울까). Enter를 눌러 지나치면 지우지 않는다."""
+        box = QMessageBox(QMessageBox.Icon.Warning, "저장된 내용 모두 지우기",
+                          "NoseOut이 저장한 내용을 모두 지울까요?", parent=self)
+        box.setInformativeText("읽은 내용, 파일 이름, 받아쓴 글, 기록을 지우고 고른 폴더도 모두 뺍니다. 내 파일은 지우지 않습니다.\n"
+                               "단축키 같은 설정과 받은 부품은 남습니다. 다시 찾으려면 폴더를 고르고 처음부터 읽어야 합니다.")
+        yes = box.addButton("모두 지우기", QMessageBox.ButtonRole.DestructiveRole)
+        no = box.addButton("취소", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(no)
+        box.setEscapeButton(no)
+        also = QCheckBox(f"{erase.OLD_NAME}도 지우기")
+        if old:
+            box.setCheckBox(also)
+        box.exec()
+        return box.clickedButton() is yes, old and also.isChecked()
+
+    def warn(self, title: str, text: str) -> None:
+        """모두 지우기를 시작하지 못한 까닭. 단추가 있는 자리에 쓴다."""
+        self.show_erasing(f"{title}. {text}")
+
+    def follow_erase(self) -> None:
+        """모두 지우기를 눌렀다. 지우는 동안 위의 내용이 길어져도 결과가 보이게 한다. 저절로 바뀐 안내 때문에 읽던 곳이 움직이지는 않는다."""
+        self._follow = True
+
+    def _show_erase_note(self, *_range) -> None:
+        if self._follow:
+            into_view(self.erase_note)
+
+    def _unfollow(self) -> None:
+        self._follow = self._follow and not self.erase_button.isEnabled()
+
+    def show_erasing(self, text: str, busy: bool = False) -> None:
+        changed = text != self.erase_note.text()
+        self.erase_note.setText(text)
+        self.erase_note.setVisible(bool(text))
+        if changed:
+            self._show_erase_note()
+        if self._follow and not busy:
+            QTimer.singleShot(1000, self, self._unfollow)       # 다시 센 수가 들어오면서 한 번 더 밀린다
+        self.erase_button.setEnabled(not busy)
+        self.refresh_button.setEnabled(not busy)
+
+    def forget(self) -> None:
+        """저장된 내용을 모두 지우는 중: 지난 현황에는 파일의 이름이 있다."""
+        for label in self.stats_labels.values():
+            label.setText("지우는 중")
+        self.stats_state.clear()
+        self._failure_rows = []
+        self.failures.clear()
+        self.failure_reason.clear()
+        self.failure_reason.hide()
+        self.parts_button.hide()
+        self.parts.tell({"media": "", "speech": ""})
 
     def stats_pending(self) -> None:
-        self.stats_state.setText("확인 중… (색인을 읽기만 합니다)")
+        self.stats_state.setText("세는 중입니다…")
 
     def show_stats(self, data: dict, jobs: dict) -> None:
-        """data: stats.collect 결과(아직 없으면 빈 dict), jobs: App._job_texts (이름 등록·분석 작업 상태)."""
-        self.stats_labels["device"].setText(jobs.get("device", "확인 중…"))
+        """data: stats.collect 결과(아직 없으면 빈 dict), jobs: App._job_texts (이름 모으기와 읽기의 상태)."""
+        self.stats_labels["device"].setText(jobs.get("device", "세는 중입니다…"))
         if not data:
-            self.stats_state.setText("확인 중…")
+            self.stats_state.setText("세는 중입니다…")
             return
         names, ai, code = data.get("names", {}), data.get("ai", {}), data.get("code", {})
-        self.stats_state.setText(f"{time.strftime('%H:%M:%S')} 기준 · 세는 데 {data.get('seconds', 0):.2f}초")
+        self.stats_state.setText(f"{time.strftime('%H:%M:%S')}에 셌습니다.")
         if names.get("error"):
-            text = f"읽지 못함: {names['error']}"
+            text = f"열지 못함: {names['error']}"
         elif names.get("busy"):
-            text = "확인 중 (만드는 중)"
+            text = "만드는 중"
         elif not names.get("exists"):
             text = "아직 없음"
         else:
-            text = f"파일 {names['files']:,}개 · 폴더 {names['folders']:,}개" + (
-                f" · 읽지 못한 경로 {names['trouble']:,}개" if names.get("trouble") else "")
-        self.stats_labels["names"].setText(f"{text}\n상태: {jobs.get('names', '대기')}")
+            text = f"파일 {names['files']:,}개, 폴더 {names['folders']:,}개" + (
+                f", 열지 못한 곳 {names['trouble']:,}개" if names.get("trouble") else "")
+        self.stats_labels["names"].setText(f"{text} · {jobs.get('names', '할 일 없음')}")
         if ai.get("error"):
-            text = f"읽지 못함: {ai['error']}"
+            text = f"열지 못함: {ai['error']}"
         elif ai.get("busy"):
-            text = "확인 중 (만드는 중)"
+            text = "만드는 중"
         elif not ai.get("exists"):
             text = "아직 없음"
         else:
-            text = (f"완료 {ai['done']:,} · 일부만 읽음 {ai['partial']:,} · 대기 {ai['pending']:,} · "
-                    f"실패 {ai['failed']:,} · 건너뜀 {ai['skipped']:,}")
-        self.stats_labels["ai"].setText(f"{text}\n상태: {jobs.get('ai', '대기')} · 검색 가능 {jobs.get('searchable', '확인 중')}"
-                                        f" · 남은 분석 {jobs.get('remaining', '확인 중')}")
+            text = ", ".join(f"{word} {ai[key]:,}개" for key, word in (("done", "다 읽음"), ("partial", "일부만 읽음"), ("pending", "기다림"),
+                                                                    ("failed", "읽지 못함"), ("skipped", "건너뜀")) if ai[key] or key == "done")
+        self.stats_labels["ai"].setText(f"{text}\n{jobs.get('ai', '할 일 없음')} · 찾을 수 있는 파일 {jobs.get('searchable', '세는 중')}"
+                                        f" · 남은 파일 {jobs.get('remaining', '세는 중')}")
         counts = ai.get("speech") or {"done": 0, "waiting": 0, "failed": 0}
-        text = f"완료 {counts['done']:,} · 대기 {counts['waiting']:,}" + (
-            f" · 받아쓰지 못함 {counts['failed']:,}" if counts["failed"] else "")
-        self.stats_labels["speech"].setText(f"{text}\n상태: {jobs.get('speech', '대기')}")
+        text = f"받아씀 {counts['done']:,}개, 기다림 {counts['waiting']:,}개" + (
+            f", 받아쓰지 못함 {counts['failed']:,}개" if counts["failed"] else "")
+        self.stats_labels["speech"].setText(f"{text} · {jobs.get('speech', '할 일 없음')}")
         if code.get("error"):
-            self.stats_labels["code"].setText(f"읽지 못함: {code['error']}")
+            self.stats_labels["code"].setText(f"열지 못함: {code['error']}")
         else:
             self.stats_labels["code"].setText(f"파일 {code.get('done', 0):,}개" if code.get("exists") else "아직 없음")
         self.stats_labels["updated"].setText(
-            f"이름 목록 {stats.time_text(names.get('checked_at'))} · 내용 분석 {stats.time_text(ai.get('last'))} · "
-            f"코드 {stats.time_text(code.get('last'))}")
+            f"내용 {stats.time_text(ai.get('last'))}, 파일 이름 {stats.time_text(names.get('checked_at'))}, 코드 {stats.time_text(code.get('last'))}")
         storage = data.get("storage", {})
         self.stats_labels["storage"].setText(
-            f"합계 {stats.size_text(storage.get('total', 0))} (내용 {stats.size_text(storage.get('index', 0))}, 코드 "
-            f"{stats.size_text(storage.get('code', 0))}, 이름 {stats.size_text(storage.get('names', 0))}, 로그 "
+            f"모두 {stats.size_text(storage.get('total', 0))} (내용 {stats.size_text(storage.get('index', 0))}, 코드 "
+            f"{stats.size_text(storage.get('code', 0))}, 파일 이름 {stats.size_text(storage.get('names', 0))}, 로그 "
             f"{stats.size_text(storage.get('logs', 0))})")
-        self._failure_rows = list(ai.get("failures", []))
-        self.failures.clear()
-        for path, _reason in self._failure_rows:
-            item = QListWidgetItem(Path(path).name)
-            item.setToolTip(path)
-            self.failures.addItem(item)
-        self.failure_reason.setText("" if self._failure_rows else "실패한 파일이 없습니다.")
-        self.parts_button.setVisible(any(said(reason) != reason for _, reason in self._failure_rows)
+        failures = list(ai.get("failures", []))
+        if failures != self._failure_rows:
+            self._failure_rows = failures
+            self.failures.clear()
+            for path, _reason in failures:
+                self.failures.add(path)
+            self.failure_reason.setText("고르면 까닭이 보입니다." if failures else "")
+            self.failure_reason.setVisible(bool(failures))
+        self.parts_button.setVisible(any(reason.endswith((parts.NO_TOOL, parts.OLD_TOOL)) for _, reason in self._failure_rows) and not usable_ffmpeg()
                                      or bool(counts["waiting"] and self.current().transcribe and self.speech_missing()))
 
     def _failure_selected(self, row: int) -> None:
         if 0 <= row < len(self._failure_rows):
             path, reason = self._failure_rows[row]
-            self.failure_reason.setText(f"{path}\n이유: {said(reason) or '기록 없음'}")
+            self.failure_reason.setText(f"{path}\n{said(reason) or '까닭이 적혀 있지 않습니다.'}")
 
 
 # 앱
@@ -2904,8 +3363,10 @@ class App(QObject):
     """트레이, 단축키, 두 서비스 스레드를 묶는다. 종료할 때 진행 중인 색인과 엔진을 정리한다."""
 
     run_index = Signal(list)
-    search_reload = Signal()
-    search_request = Signal(int, str, object, object)
+    search_reload = Signal()                     # 색인이 바뀌었다
+    search_request = Signal(int, str, object, object, bool)
+    search_probe = Signal(int, str, object, object)      # 예시를 확인한다 (_probe)
+    name_probe = Signal(int, str, object, object)
     search_scope = Signal(list, list)
     capture_request = Signal(int, object, object)
     run_changes = Signal(list, list, list)
@@ -2920,19 +3381,24 @@ class App(QObject):
     name_apply = Signal(list, list)              # 이름 목록: 감시가 알려 준 변경만
     name_request = Signal(int, str, object, object)
     name_scope = Signal(list, list)
-    stats_request = Signal(object)               # 색인 현황 세기 (StatsService 스레드)
+    stats_request = Signal(object)               # 설정의 '상태' 세기 (StatsService 스레드)
     name_scan_with = Signal(list, list, list, list, object)   # 이름 목록 맞추기 + 방식·UAC 허용·다시 등록
     name_poll = Signal()                         # USN 변경 기록 읽기 (ntfs.py)
     tidy_index = Signal()                        # 앱이 갑자기 꺼져 남은 임시 폴더 지우기
     run_transcripts = Signal(list, list)         # 말한 내용 받아쓰기: 검색 폴더, 제외
+    erase_request = Signal(bool)                 # 범위 밖의 파일과 지운 것의 흔적을 색인에서 지우기: 앱을 막 켰는가
+    erase_all_request = Signal(object)           # 저장된 내용 모두 지우기: 설정 폴더
+    let_go = Signal()                            # 다른 스레드의 색인 연결 닫기
 
     speech_missing = staticmethod(speech.missing)     # 받아쓰기에 없는 부품. 테스트가 바꾼다
     choose_device = True                              # 테스트는 끈다: 이 PC의 그래픽카드를 재지 않는다
+    ask_pace = Signal()                          # 이 PC의 빠르기 재기 (SearchService.measure)
 
     def __init__(self, qt_app: QApplication, base: Path, search_config=None, index_factory=None,
                  register_hotkey: bool = True, setup: bool = True, hotkey_backend=None, startup=None,
-                 name_backend: dict | None = None, speech_factory=None, capture_factory=None):
-        """hotkey_backend: (RegisterHotKey, UnregisterHotKey) 대체(테스트). startup: prefs.Startup(테스트는 MemoryRun)."""
+                 name_backend: dict | None = None, speech_factory=None, capture_factory=None, erasing: erase.Outcome | None = None):
+        """hotkey_backend: (RegisterHotKey, UnregisterHotKey) 대체(테스트). startup: prefs.Startup(테스트는 MemoryRun).
+        `erasing`: 지난번에 모두 지우다가 꺼졌고 아직 남은 것이 있다. 앱은 켜되, 다 지울 때까지 새로 저장하지 않는다."""
         super().__init__()
         self.qt = qt_app
         self.base = base
@@ -2946,7 +3412,7 @@ class App(QObject):
         try:
             self.settings = Settings.read(self.settings_path)
         except SettingsUnreadable as problem:
-            log.error("settings unreadable: %s", problem, exc_info=True)
+            log.error("settings unreadable (%s)", "open" if problem.data is None else "content", exc_info=True)
             self.settings = Settings()
             settings_notice = self._settings_notice(problem)
         self.db = base / "index.sqlite"
@@ -2961,7 +3427,7 @@ class App(QObject):
         self.window.apply_geometry()
         self.window.hidden.connect(self._save_window)
         first_run = not self.settings_path.exists()
-        # 검색 범위 화면은 설정창의 '검색 범위' 탭에 들어간다(따로 뜨던 '검색 폴더' 창과 같은 화면, 같은 저장).
+        # 폴더 화면은 설정 창의 '폴더' 묶음에 들어간다.
         self.folders = FoldersDialog(self.settings.folders, exclusions=self.settings.exclusions,
                                      watch=self.settings.watch, code_folders=self.settings.code_folders,
                                      code_editor=self.settings.code_editor, name_folders=self.settings.name_folders,
@@ -2970,34 +3436,60 @@ class App(QObject):
                                           self.window)
         self.preferences.base = base
         self.preferences.speech_missing = lambda: self.speech_missing()
+        self.preferences.hotkey_idle = lambda: self.hotkey_live and not self.hotkey.registered
         self.preferences.load(self.settings)
         self.preferences.refresh_requested = self.refresh_stats
+        self.preferences.erase_requested = self.erase_everything
         self.folders.name_folders_changed.connect(self._save_name_folders)
         self.folders.extra_changed.connect(self._save_extra)
-        self.setup = SetupDialog(setup_candidates(), os.environ.get("SystemDrive", "C:") + "\\", self.window) \
-            if first_run and setup else None
-        if self.setup is not None:
-            self.setup.accepted.connect(self._setup_accepted)
-            self.setup.rejected.connect(lambda: self._persist())   # 다시 묻지 않는다
+        self.may_setup = setup
+        self.setup = self._new_setup() if first_run and setup else None
+        self.updates = updates.Updates(lambda: self.settings, self._save_updates, lambda: self._read_updates() is not None,
+                                       newcomer=self._newcomer(self.settings))
+        self.quitting = False
+        self.window.update_line.allow(False)      # 차례가 되면 (_one_line)
+        self.window.update_line.attach(self.updates)
+        self.preferences.update_row.attach(self.updates)
         self.window.analyzable = self._analyzable
+        self.window.indexed = lambda hit: stats.holds(self.code_db if hit.kind == "code" else self.db, hit.path)
         self.window.analyze.connect(self.analyze_file)
         self.window.code_editor = self.settings.code_editor
         self.folders.code_changed.connect(self._save_code_folders)
         self.folders.editor_changed.connect(self._save_editor)
-        self.window.open_folders.connect(self.show_folders)
+        self.window.go.connect(self.go)
+        self.window.searched.connect(self._searched)
+        self.window.ask.wanted.connect(self._get_parts)
+        self.window.ask.put_off.connect(self._parts_later)
+        self.window.ask.source.clicked.connect(lambda: self.show_settings("parts"))
+        self.preferences.parts.changed.connect(self._ask_parts)
+        self.preferences.closed.connect(self._one_line)
         self.window.open_settings.connect(self.show_settings)
         self.window.open_parts.connect(lambda: self.show_settings("parts"))
         self.folders.open_parts.connect(lambda: self.show_settings("parts"))
         self.preferences.parts.ready.connect(self._part_ready)
-        # 작업 상태: 이름 등록과 내용(AI) 분석을 따로 (검색 창 작업 줄, 설정 > 색인 현황, 결과 없음 안내)
+        self.preferences.parts.go.connect(self.go)
+        self.folders.settled.connect(self._settle_scope)
+        self.preferences.closed.connect(self._start_over)
+        self._undoable = False                 # 설정 창에서 빼거나 제외한 것이 있어 창을 닫을 때 지운다
+        self._fresh = False                    # 저장된 내용을 모두 지웠다: 첫 실행 창을 다시 띄운다
+        # 작업 상태: 이름 등록과 내용(AI) 분석을 따로 (검색 창 아래 줄, 설정 > 상태, 결과 없음 안내)
         self.name_job = {"state": "idle", "added": 0}
-        self.ai_job = {"state": "idle", "done": 0, "total": 0, "planned": False}
+        self.ai_job = {"state": "idle", "done": 0, "total": 0, "planned": False, "standing": None}
+        self.auto_job = False                  # 저절로 반영하는 작업이다
+        self._left = pace.Left()               # 보이는 남은 시간
         self.last_stats: dict = {}
         self.left_files: list | None = None      # 다 읽지 못하고 남은 파일(retries.Left). 안내에 나오는 수는 모두 이것이다. 아직 모르면 None
         # 받아쓰기: idle(할 일 없음) | running | paused | stopped(다음 색인 시작·앱 시작까지) | failed(위와 같음)
         self.speech_job = {"state": "idle", "progress": None, "error": ""}
         self.speech_active = False             # 색인 스레드에서 받아쓰는 중이거나 큐에 넣었다
         self._parts_came = False               # 받아쓰기를 시작한 뒤에 부품을 받았다
+        self._example_kinds = False
+        self.examples = Examples(lambda: self.window.isVisible() and not self.quitting and self.window.idle())
+        self.examples.changed.connect(self.window.offer_examples)
+        self.examples.ask.connect(self._probe)
+        self.window.typing.connect(self.examples.go_on)                 # 쓰는 동안은 확인하지 않는다: 검색이 기다리지 않는다
+        self.window.shown.connect(self.examples.forget)                 # 숨어 있던 사이 날이 바뀌었을 수도 있다
+        self.window.kind_filter.currentIndexChanged.connect(lambda _: self.examples.forget(hide=True))
         self.missed: dict[str, str] = {}       # FFmpeg가 없어 빠졌다가, 받은 뒤 이어서 분석하는 영상·녹음 (비교용 경로 → 경로)
         self.folders.changed.connect(self._save_folders)
         self.folders.exclusions_changed.connect(self._save_exclusions)
@@ -3016,7 +3508,11 @@ class App(QObject):
         self.search.early.connect(self.window.show_early)
         self.search_rest.connect(self.search.rest)
         self.search_wake.connect(self.search.wake)
-        self.window.opened.connect(self.search_wake)
+        self.window.shown.connect(self.search_wake)
+        self.window.dated.connect(self._engine_used)
+        self.search.busy = lambda: self.quitting or self.index_active or self.speech_active or self.captures.busy
+        self.search.awake.connect(self.window.engine_is_awake)
+        self.search.awake.connect(self.examples.forget)
         self._rest_timer = QTimer(self)
         self._rest_timer.setInterval(REST_CHECK_MS)
         self._rest_timer.timeout.connect(self._rest_engine)
@@ -3030,6 +3526,12 @@ class App(QObject):
         self.search_extra.connect(self.search.set_extra)
         self.search.extra_files = {os.path.normcase(os.path.abspath(f)) for f in self.settings.extra_files}
         self.search.refreshed.connect(self._search_refreshed)
+        self.ask_pace.connect(self.search.measure)
+        self.search.paced.connect(self._paced)
+        self.search_probe.connect(self.search.probe)
+        self.search.probed.connect(self.examples.answer)
+        self.search.ready.connect(self._search_ready)
+        self._pace_asked = False
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(REFRESH_MS)
@@ -3046,6 +3548,9 @@ class App(QObject):
         self.captures.picture.connect(self.window.show_capture)
         self.captures.found.connect(self.window.show_capture_results)
         self.captures.failed.connect(self.window.show_capture_error)
+        # 바로 부른다: 찾기가 끝났다고(busy) 한 뒤에 알면 그 틈에 검색 엔진을 끌 수 있다
+        self.captures.found.connect(self._capture_ended, Qt.ConnectionType.DirectConnection)
+        self.captures.failed.connect(self._capture_ended, Qt.ConnectionType.DirectConnection)
         self.search_scope.connect(self.captures.set_scope)
         self.search_extra.connect(self.captures.set_extra)
 
@@ -3069,9 +3574,10 @@ class App(QObject):
         self.names.changed.connect(self._names_changed)
         self.names.finished.connect(self._names_finished)
         self.names.failed.connect(self._names_failed)
-        self.names.progress.connect(self.folders.names_progress)
-        self.names.finished.connect(self.folders.names_finished)
-        self.names.paused_changed.connect(self.folders.names_paused)
+        # 다른 스레드의 신호는 lambda에 잇지 않는다: 그 스레드에서 불려 화면을 함께 건드리게 된다
+        self.names.progress.connect(self._show_name_progress)
+        self.names.finished.connect(self._show_names_finished)
+        self.names.paused_changed.connect(self._show_names_paused)
         self.names.progress.connect(self._name_progress)
         self.names.paused_changed.connect(self._name_paused)
         # 일시정지·중지는 이름 스레드가 걷는 중에도 바로 닿아야 한다(Event·Condition만 바꾸는 함수)
@@ -3086,10 +3592,13 @@ class App(QObject):
         self.name_request.connect(self.name_search.search)
         self.name_search.results.connect(self.window.show_name_results)
         self.name_scope.connect(self.name_search.set_scope)
+        self.name_probe.connect(self.name_search.probe)
+        self.name_search.probed.connect(self.examples.answer)
         self._names_timer = QTimer(self)   # 등록 중 커밋마다 다시 찾지 않고 0.3초에 한 번
         self._names_timer.setSingleShot(True)
         self._names_timer.setInterval(300)
         self._names_timer.timeout.connect(self.window.refresh_names)
+        self._names_timer.timeout.connect(lambda: self.name_job["state"] == "running" or self.examples.forget(only_shown=True))
 
         # 색인 서비스 스레드
         self.index_thread = QThread()
@@ -3103,8 +3612,9 @@ class App(QObject):
         self.folders.resume_indexing.connect(self.indexing.resume, Qt.ConnectionType.DirectConnection)
         self.indexing.paused_changed.connect(self._index_paused)
         self.indexing.planned.connect(self._index_planned)
-        self.indexing.progress.connect(self.folders.indexing_progress)
+        self.indexing.progress.connect(self._show_index_progress)
         self.indexing.progress.connect(self._index_progress)
+        self.indexing.standing.connect(self._standing)
         self.indexing.status.connect(self.folders.indexing_status)
         self.indexing.finished.connect(self._index_finished)
         self.indexing.failed.connect(self._index_failed)
@@ -3125,6 +3635,22 @@ class App(QObject):
         self._speech_refresh.setInterval(SPEECH_REFRESH_MS)
         self._speech_refresh.timeout.connect(self.search_refresh)
 
+        # 지운 것의 흔적 정리와 모두 지우기 (erase.py)
+        self.erasing: dict | None = None        # 모두 지우는 중: {"old": 옛 이름의 색인도}
+        self._still = erasing                   # 켤 때 아직 남아 있던 것
+        self._short: set[str] = set()           # 디스크가 모자라 흔적을 정리하지 못하고 있는 것: index | names
+        self.names.short.connect(self._names_short)
+        self.erase_request.connect(self.indexing.erase)
+        self.erase_all_request.connect(self.indexing.erase_everything)
+        self.indexing.erased.connect(self._erased)
+        self.indexing.all_erased.connect(self._all_erased)
+        self.let_go.connect(self.search.let_go)
+        self.let_go.connect(self.names.shutdown)
+        self.let_go.connect(self.name_search.shutdown)
+        self._erase_timer = QTimer(self)
+        self._erase_timer.setSingleShot(True)
+        self._erase_timer.timeout.connect(self._tidy_now)
+
         # 폴더 감시 (6단계): 이벤트를 화면 스레드에서 모아, 색인 스레드가 쉬고 있을 때 같은 큐로 넘긴다.
         # 설정 폴더(색인·로그·임시 파일)의 변경은 듣지 않는다: 자기 쓰기로 감시가 다시 돌지 않게.
         # 드라이브 전체를 이름 범위로 감시하면 앱 데이터·캐시 쓰기 알림이 쏟아진다: 시스템 폴더는 이벤트 단계에서 버린다
@@ -3143,7 +3669,7 @@ class App(QObject):
         self.folders.stop_indexing.connect(self.watch.hold)
         self.folders.stop_indexing.connect(self._drop_queued_files)
 
-        # 색인 현황: 다른 스레드에서 읽기만 한다. 세는 중에 다시 요청되면 끝난 뒤 한 번 더 센다.
+        # 상태: 다른 스레드에서 읽기만 한다. 세는 중에 다시 요청되면 끝난 뒤 한 번 더 센다.
         self.stats_thread = QThread()
         self.stats_service = StatsService()
         self.stats_service.moveToThread(self.stats_thread)
@@ -3151,6 +3677,16 @@ class App(QObject):
         self.stats_service.ready.connect(self._stats_ready)
         self._stats_busy = False
         self._stats_again = False
+        self._stats_old = False           # 작업이 끝났는데 아직 다시 세지 않았다: 그 전에 센 남은 수를 말하지 않는다
+        self._ask = start.Ask()           # 부품을 받을지 물을 것. 차례가 되어야 보인다(_one_line)
+        self._counted = False             # 켠 뒤 한 번은 세어 보았다
+        self._busy_at = self._got_at = time.monotonic()      # 마지막으로 일하고 있던 때, 부품을 받고 있던 때
+        self._soon_since: float | None = None
+        self._settle = QTimer(self)
+        self._settle.setSingleShot(True)
+        self._settle.timeout.connect(self._one_line)
+        self.updates.changed.connect(self._one_line)
+        self.window.shown.connect(self._one_line)
         self._stats_timer = QTimer(self)
         self._stats_timer.setSingleShot(True)
         self._stats_timer.setInterval(STATS_MS)
@@ -3161,7 +3697,7 @@ class App(QObject):
         self.tray.setToolTip("NoseOut 검색")
         menu = QMenu()
         self.action_open = QAction("검색 창 열기", menu)
-        self.action_folders = QAction("검색 폴더…", menu)
+        self.action_folders = QAction("폴더…", menu)
         self.action_settings = QAction("설정…", menu)
         self.action_quit = QAction("종료", menu)
         self.action_open.triggered.connect(self.window.summon)
@@ -3188,12 +3724,25 @@ class App(QObject):
         if self.hotkey_live and not self.hotkey.register():
             self._hotkey_notice()
         if settings_notice:
-            shown = [self.window.notice.text()] if self.hotkey_live and not self.hotkey.registered else []
-            self.window.notice.setText("\n".join([settings_notice, *shown]))
-            self.window.notice.show()
+            self.window.notice.say("settings", settings_notice)
             self.folders.log.appendPlainText(settings_notice)
-        self.quitting = False
         self.qt.aboutToQuit.connect(self.quit)
+        # 색과 글자 크기: 밝고 어두움과 고대비는 Qt가 알려 주고, Windows의 텍스트 크기는 앱으로 돌아올 때 다시 읽는다
+        self._hints = QGuiApplication.styleHints()
+        self._accessibility = self._hints.accessibility()
+        self._hints.colorSchemeChanged.connect(self.restyle)
+        self._accessibility.contrastPreferenceChanged.connect(self.restyle)
+        self.qt.applicationStateChanged.connect(self._came_back)
+
+    def restyle(self, *_args) -> None:
+        """열려 있는 창 모두를 지금 색과 글자 크기로 함께 바꾼다."""
+        for window in (self.window, self.setup, self.preferences, self.preferences.parts, self.preferences.licenses):
+            if window is not None:
+                window.restyle()
+
+    def _came_back(self, state) -> None:
+        if state == Qt.ApplicationState.ApplicationActive and look.text_scale_changed():
+            self.restyle()
 
     def _settings_notice(self, problem: SettingsUnreadable) -> str:
         """켤 때 읽지 못한 설정 파일을 알리는 글. 깨진 내용은 바로 사본을 남긴다."""
@@ -3201,21 +3750,20 @@ class App(QObject):
         self.settings_lost = "locked" if problem.data is None else "damaged"
         if problem.data is None:
             return (f"{head} 원래 파일은 그대로 두었습니다. 다른 프로그램이 쓰는 중일 수 있으니 NoseOut을 끄고 다시 켜 보세요. "
-                    "끄지 않아도 파일이 열린 뒤 설정을 바꾸면 원래 설정을 되살립니다. 그때까지 직접 바꾼 것은 그대로 두고 함께 "
-                    "저장합니다.")
+                    "끄지 않아도 파일이 열린 뒤 설정을 바꾸면 원래 설정을 되살립니다. 그때까지는 설정을 바꿔도 저장하지 않습니다.")
         try:
             kept = prefs.keep_copy(self.settings_path, problem.data)
         except OSError as error:
-            log.warning("damaged settings could not be copied: %s", error)
+            log.warning("damaged settings could not be copied: %s", logs.describe(error))
             return (f"{head} 원래 파일은 그대로 두었습니다. 사본을 남길 수 없어({error.strerror or error}) 그때까지는 설정을 바꿔도 "
                     "저장하지 않습니다.")
         log.info("damaged settings kept as %s", kept.name)
-        return (f"{head} 원래 파일은 설정 폴더에 {kept.name} 파일로 보관했습니다. 색인은 그대로 있으니 검색 폴더와 제외 폴더를 "
+        return (f"{head} 원래 파일은 설정 폴더에 {kept.name} 파일로 보관했습니다. 읽은 내용은 그대로 있으니 폴더를 "
                 "다시 고르면 이어서 쓸 수 있습니다.")
 
-    def _regain_settings(self, **now) -> bool:
-        """켤 때 읽지 못한 설정 파일이 이제 읽히면 그것을 지금 설정으로 삼는다. 읽지 못한 사이 사용자가 바꾼 것(_unsaved, 설정 창에서 손댄
-        입력, 옮긴 창)과 지금 바꾸는 것(`now`)이 저장돼 있던 것보다 우선이고, 바꾸지 않은 것은 저장돼 있던 값이다."""
+    def _regain_settings(self) -> bool:
+        """켤 때 읽지 못한 설정 파일이 이제 읽히면 그것을 지금 설정으로 삼는다. 읽지 못한 사이 일어난 일(_unsaved)과 옮긴 창이 저장돼 있던 것보다
+        우선이고, 나머지는 저장돼 있던 값이다. 지금 바꾸는 것은 부른 쪽이 그 위에 얹는다."""
         if not self.settings_lost or not self.settings_path.exists():
             return False
         try:
@@ -3224,16 +3772,18 @@ class App(QObject):
             self.settings_lost = "locked" if problem.data is None else "damaged"
             return False
         log.info("settings became readable")
-        before, self.settings = self.settings, replace(saved, **{**self._unsaved, **now})
-        self.settings_lost, self._unsaved = "", {}
-        self.window.notice.hide()
+        before, self.settings = self.settings, replace(saved, **self._unsaved)
+        # 부른 쪽이 곧 저장한다. 그것이 안 되면 한 칸씩 저장하는 것들이 저장할 때 자기 것은 함께 쓴다 (_save_updates)
+        self.settings_lost, self._unsaved = "", {k: v for k, v in self._unsaved.items() if k in OWN_FIELDS}
+        for kind in Notice.KINDS:
+            self.window.notice.unsay(kind)
         self.window.code_editor = self.settings.code_editor
         if self.window.view_mode.currentData() == before.result_view:
             self.window.set_view(saved.result_view)
         self.window.restore_geometry({"small": saved.window_small, "large": saved.window_large})
         apply_theme(self.qt, saved.theme)
         self.folders.show_scope(self.settings)
-        self.preferences.load(self.settings, keep_touched=True)
+        self.preferences.load(self.settings)
         if self.hotkey_live and not self.hotkey.change(saved.hotkey):
             self._hotkey_notice()
         elif not self.hotkey_live:
@@ -3244,14 +3794,17 @@ class App(QObject):
             self.watch.set_enabled(self.settings.watch)
         if saved.transcribe != before.transcribe:
             self._speech_toggled()
+        self.updates.regained(self._newcomer(saved))
         return True
 
     def _save_settings(self, settings: Settings) -> None:
-        """settings.json을 쓰는 곳은 여기뿐이다. 저장된 설정을 읽지 못한 채로는 덮어쓰지 않는다(OSError)."""
+        """settings.json을 통째로 쓰는 곳은 여기뿐이다(새 버전 알림은 자기 칸만 쓴다: _save_updates). 저장된 설정을 읽지 못한 채로는
+        덮어쓰지 않는다(OSError)."""
         if self.settings_lost and self.settings_path.exists():
             self._give_up_damaged()
         settings.save(self.settings_path)
         self.settings_lost, self._unsaved = "", {}
+        self.window.notice.unsay("save")
 
     def _give_up_damaged(self) -> None:
         """덮어써도 되는지 쓰기 직전에 다시 본다. 되살리려고 읽은 뒤에 잠금이 풀렸을 수 있으므로 앞의 판정을 믿지 않는다. 지금 읽은 내용이 깨져
@@ -3266,14 +3819,62 @@ class App(QObject):
                 return
         raise OSError(errno.EBUSY, "설정 파일이 방금 바뀌어 덮어쓰지 않음")
 
+    @staticmethod
+    def _newcomer(settings: Settings) -> bool:
+        return not (settings.folders or settings.name_folders or settings.code_folders)
+
+    def _read_updates(self) -> dict | None:
+        """설정 파일을 다시 읽어 새 버전 알림의 켬·끔을 파일의 지금 값으로 맞추고, 파일의 내용을 준다. 앱 밖에서 끈 것을 켬으로 되돌리거나
+        그대로 접속하지 않으려는 것이다. 읽을 수 없거나, 켤 때 읽지 못한 설정을 아직 되살리지 않았거나, 파일이 없으면(첫 설정 전) None."""
+        if self.settings_lost:
+            return None
+        try:
+            raw = prefs.read_settings(self.settings_path, tries=1)      # 화면 스레드라 기다리지 않는다
+            self.settings.update_check, data = Settings.parse(raw).update_check, json.loads(raw)
+        except FileNotFoundError:
+            return None
+        except (OSError, SettingsUnreadable, RecursionError) as error:
+            log.warning("settings could not be read again: %s", error)
+            return None
+        return data
+
+    def _save_updates(self, keep: bool = False, **values) -> bool:
+        """새 버전 알림의 칸(과 찾아 본 횟수, 부품을 [나중에]로 미룬 것)만 저장한다: 쓰기 직전에 파일을 다시 읽어 나머지 칸은 그대로 둔다. 저장하지 못하면 False이고 지금 설정도 바꾸지
+        않는다. keep: 이미 일어난 일(확인한 때, 처음 쓴 날)이라 지금 설정에 남겨 두었다가 다음에 저장할 때 함께 쓴다. 첫 설정을 마치지 않았거나
+        설정을 읽지 못했으면 쓰지 않는다: 첫 설정 창이 다시 나오지 않거나, 다시 켜면 읽힐 수 있는 설정을 덮어쓴다."""
+        with erase.SETTINGS:
+            return self._write_updates(keep, values)
+
+    def _write_updates(self, keep: bool, values: dict) -> bool:
+        data = self._read_updates()
+        saved = data is not None
+        if saved:
+            if self.erasing:         # 모두 지우는 중이다: 다시 읽은 폴더를 되살리지 않는다
+                data = {**data, **erase.FRESH}
+            waiting = {k: v for k, v in self._unsaved.items() if k in OWN_FIELDS}
+            try:
+                prefs.atomic_write(self.settings_path, json.dumps(
+                    {**data, "update_check": self.settings.update_check, **waiting, **values}, ensure_ascii=False, indent=2))
+                self._unsaved = {k: v for k, v in self._unsaved.items() if k not in waiting}
+            except OSError:
+                log.exception("update settings save failed")
+                saved = False
+        if saved or keep:
+            for name, value in values.items():
+                setattr(self.settings, name, value)
+        if keep and not saved:
+            self._unsaved.update(values)
+        return saved
+
     def _hotkey_notice(self) -> None:
-        self.window.notice.setText(f"{self.hotkey.error} 트레이 아이콘을 눌러 검색 창을 열 수 있습니다. "
-                                   f"단축키는 설정 > 일반에서 바꿀 수 있습니다.")
-        self.window.notice.show()
+        self.window.notice.say("hotkey", f"{self.hotkey.error} 트레이 아이콘을 눌러 검색 창을 열 수 있습니다.", "hotkey")
 
     def start(self) -> None:
         if self._own_engines:
             self.chooser = engine.chooser = devices.Chooser(self.base, only_cpu=self.settings.device == "cpu")
+        if self._still is not None:          # 스레드보다 먼저: 아직 지우지 못한 색인을 열지 않는다
+            self.settings = replace(self.settings, **erase.FRESH)
+            self._seal({"old": bool((erase.asked(self.base) or {}).get("old")), "had_old": False})
         self.stats_thread.start()
         if self.settings.launch_at_login and self.startup.supported and self.startup.state() == "moved":
             # EXE 폴더를 옮긴 뒤 처음 실행: 이 앱이 만든 시작 항목만 지금 위치로 고친다
@@ -3290,10 +3891,20 @@ class App(QObject):
             self._scan_names()
         self.search_thread.start()
         self._rest_timer.start()
+        if self.setup is not None:
+            self._ask_pace()
         self.capture_thread.start()
         self.index_thread.start()
-        self.tidy_index.emit()   # 색인 작업보다 먼저 큐에 들어간다
+        if self._still is None:
+            self.tidy_index.emit()   # 색인 작업보다 먼저 큐에 들어간다
+            self._narrow()
+            self.erase_request.emit(True)
+        else:
+            self._all_erased(self._still)
+        self.updates.start(note_day=not self.settings_lost)
         self.watch.start()
+        if parts.state(parts.PARTS["ffmpeg"], self.preferences.parts.root) == parts.READY:
+            self._media_came()   # 받아 두고 읽지 않은 채로 껐으면 다시 켜도 알린다
         self.watch.reconcile()   # 앱이 꺼져 있던 동안 놓친 변경 확인 (이미 색인한 폴더만)
         if len(self.watch.batcher):
             # 놓친 변경 확인이 곧 시작되고, 끝나면 받아쓰기를 부른다. 지금 시작하면 엔진을 켜자마자 물러났다가 다시 켠다.
@@ -3309,33 +3920,215 @@ class App(QObject):
         if not (self.settings.start_in_tray and QSystemTrayIcon.isSystemTrayAvailable()) or self.setup is not None:
             self.window.summon()
             QTimer.singleShot(0, self.window.summon)  # 이벤트 루프가 시작된 뒤에도 전경 표시를 요청한다
+        QTimer.singleShot(DRESS_MS, self.preferences.dress)
         self.refresh_stats()
         if self.setup is not None:
             QTimer.singleShot(0, self.setup.show)  # 첫 실행: 폴더를 한 번에 고른다(모달 아님: 검색 창도 쓸 수 있다)
+        self._start_over()
+
+    # 첫 실행
+
+    def _new_setup(self) -> SetupDialog:
+        setup = SetupDialog(setup_candidates(), os.environ.get("SystemDrive", "C:") + "\\", self.window)
+        setup.accepted.connect(self._setup_accepted)
+        setup.rejected.connect(lambda: self._persist(lost="다음에 켜면 처음에 폴더를 고르는 창이 다시 나옵니다."))   # 저장하면 다시 묻지 않는다
+        return setup
 
     def _setup_accepted(self) -> None:
-        folders = self.setup.chosen()
-        names = {"name_folders": [self.setup.drive]} if self.setup.drive_box.isChecked() else {}
-        saved = self._change_scope(folders=folders, **names)
-        if saved and folders and self.setup.start_box.isChecked():
+        """고른 것을 더한다. 이 창이 떠 있는 동안 설정 창에서 고른 것이 있어도 빼지 않는다."""
+        def joined(old: list[str], new: list[str]) -> list[str]:
+            return old + [path for path in new if not any(scope.same(path, one) for one in old)]
+
+        if self.erasing:
+            return
+        chosen = self.setup.chosen()
+        folders = joined(self.settings.folders, chosen)
+        names = {"name_folders": joined(self.settings.name_folders, [self.setup.drive])} if self.setup.drive_box.isChecked() else {}
+        if self._change_scope(folders=folders, **names) and chosen:
             self.start_indexing(folders)
+        self.window.summon()
+
+    def _start_over(self) -> None:
+        """저장된 내용을 모두 지웠으면 처음 켰을 때처럼 폴더를 고르는 창을 띄운다. 설정 창에서 결과를 읽는 중이면 그 창을 닫은 뒤에."""
+        if not self._fresh or self.quitting or self.erasing or self.preferences.isVisible():
+            return
+        self._fresh = False
+        if self.may_setup and self._nothing_chosen() and not self.settings_lost:
+            self.go("folders")
+
+    def _ask_pace(self) -> None:
+        """이 PC의 빠르기를 한 번 잰다. 검색 엔진이 준비된 다음 차례라 기다리지 않아도 된다."""
+        if not self._pace_asked:
+            self._pace_asked = True
+            self.ask_pace.emit()
+
+    def _paced(self, probe: float | None) -> None:
+        self.indexing.probe = probe
+        if self.setup is not None:
+            self.setup.set_probe(probe)
+
+    def _nothing_chosen(self) -> bool:
+        return not (self.settings.folders or self.settings.name_folders or self.settings.code_folders or self.settings.extra_files)
+
+    def go(self, where: str) -> None:
+        """안내 옆의 단추 (start.GO)."""
+        if self.erasing and where != "status":       # 지우는 중에는 고르거나 읽지 않는다
+            return
+        if where == "folders" and self.may_setup and self._nothing_chosen() and not self.settings_lost:
+            if self.setup is None:
+                self.setup = self._new_setup()
+                self.setup.set_probe(self.indexing.probe)
+            self._ask_pace()
+            self.setup.show()
+            self.setup.raise_()
+            self.setup.activateWindow()
+        elif where == "pause":
+            if self.index_active:            # 누르는 사이에 끝났으면 멈출 것이 없다: 다음 일이 멈춘 채 시작하지 않게
+                self.ai_job["pausing"] = True
+                self.indexing.request_pause()
+                self._update_jobs()
+        elif where == "resume":
+            self.ai_job.pop("pausing", None)
+            self.indexing.resume()
+            self._update_jobs()
+        elif where == "read":
+            self.start_indexing(list(self.settings.folders))
+        elif where == "pause_speech":
+            self._pause_speech()
+        elif where == "resume_speech":
+            self._resume_speech()
+        elif where == "resume_names":
+            self.names.resume()
+        else:
+            self.show_settings({"folders": "scope", "media": "parts"}.get(where, where))
+
+    def _searched(self) -> None:
+        """빈 칸에서 시작해 한 번 찾았다. 몇 번 찾아 보면 예시를 더 보이지 않는다."""
+        if self.settings.searches < start.EXAMPLES_UNTIL:
+            self._save_updates(keep=True, searches=self.settings.searches + 1)
+            self._offer_examples()
+
+    def _offer_examples(self) -> None:
+        """지금 찾을 수 있는 것에 맞는 예시. 눌렀을 때 결과가 나오는 것만 보이고(examples.py), 보는 동안 까닭 없이 바꾸지 않는다."""
+        if self.settings.searches >= start.EXAMPLES_UNTIL:
+            self.examples.want([])
+            return
+        kinds = self.last_stats.get("ai", {}).get("kinds", {})
+        self.examples.want(start.examples(kinds, self.last_stats.get("names", {}).get("kinds", {}), usable_ffmpeg()),
+                           afresh=bool(kinds) and not self._example_kinds)
+        self._example_kinds = bool(kinds)
+
+    def _probe(self, number: int, example: str) -> None:
+        """예시 하나를 눌렀을 때와 같은 곳에서 찾아 본다. 날짜와 종류뿐이면 이름 목록만, 아니면 내용을 본다."""
+        self.search.probing = self.name_search.probing = number
+        if number >= 0:
+            reading = when_what.read(example)
+            by_name = reading is not None and not reading.rest
+            (self.name_probe if by_name else self.search_probe).emit(number, example, self.window.kind_filter.currentData(), reading)
+
+    # 검색 창 아래의 줄
+
+    def _one_line(self) -> None:
+        """한 번에 한 줄만 보인다. 차례: 하고 있는 일, 부품을 받을지, 새 버전, 일이 끝난 뒤에 남은 안내. 남은 안내는 치울 수 없어 맨 뒤다: 앞에 두면
+        답을 기다리는 줄이 나오지 못한다. 작업과 작업 사이의 잠깐에 물음이 스쳐 지나가지 않게(그래도 물은 것이 된다) 조용해진 뒤에 보인다: 부품을 받은
+        뒤라면 그것으로 읽는 일까지 끝난 뒤다. 이미 보이는 물음은 짧은 작업이 지나간다고 숨겼다 다시 보이지 않는다."""
+        if self.quitting:
+            return
+        window, doing, now = self.window, self._doing(), time.monotonic()
+        planning = self.ai_job["state"] == "running" and not self.ai_job["planned"]
+        receiving = bool(self.preferences.parts.busy)
+        busy = doing.going or planning or self.name_job["state"] == "running" or not self._counted or self._reading_soon()
+        if busy:
+            self._busy_at = now
+        if receiving:
+            self._got_at = now
+        rest = (self._busy_at if receiving else max(self._busy_at, self._got_at)) + QUIET_SECONDS - now
+        asks = bool(self._ask.key)
+        line = window.ask if asks else window.update_line
+        staying = not line.isHidden() and (not asks or window.ask.now.key == self._ask.key)
+        if doing.going or not (asks or window.update_line.wants()):
+            turn = window.jobs
+        elif (busy or rest > 0) and not staying:
+            turn = None
+            self._settle.start(max(50, math.ceil(rest * 1000)))
+        else:
+            turn = line
+        focus = window.focusWidget()
+        if focus is not None and any(line is not turn and line.isAncestorOf(focus) for line in window.lines):
+            window.box.setFocus()
+        for line in (window.ask, window.update_line):        # 숨기는 것이 먼저다: 둘이 함께 보이는 순간이 없다
+            if line is not turn:
+                line.allow(False)
+        window.jobs.show_doing(doing if turn is window.jobs else start.Doing())
+        window.ask.show_ask(self._ask)
+        if turn in (window.ask, window.update_line):
+            turn.allow(True)
+            if turn.isHidden():              # 물은 횟수를 적지 못해 지금은 묻지 않는다: 남은 안내를 가리지 않는다
+                window.jobs.show_doing(doing)
+
+    def _reading_soon(self) -> bool:
+        """바뀐 파일이 있어 곧 저절로 읽는다. 쓰는 중이라 오래 기다리는 파일 하나가 물음을 언제까지나 막지는 않는다."""
+        if not self.settings.watch or self.watch.held or not len(self.watch.batcher):
+            self._soon_since = None
+            return False
+        self._soon_since = self._soon_since or time.monotonic()
+        return time.monotonic() - self._soon_since < SOON_SECONDS
+
+    def _ask_parts(self) -> None:
+        if self.quitting:
+            return
+        panel = self.preferences.parts
+        key = next((key for key in ("media", "speech") if key in panel.busy), "")
+        if key:
+            ask = start.Ask(key, panel.progress_text(key), get="", later="")
+        else:
+            counts = self.last_stats.get("ai", {}).get("media") or {"video": 0, "audio": 0}
+            ask = start.parts_question(counts, usable_ffmpeg(), not self.settings.transcribe or not self.speech_missing(),
+                                       self.settings.parts_later, {key: panel.size_text(key) for key in panel.cards},
+                                       [key for key in panel.cards if panel.begun(key)])
+            if ask.key and (note := panel.notes.get(ask.key)):        # 받지 못했다
+                more = ask.get == start.GET_MORE
+                ask = replace(ask, text=f"{note} 남은 크기는 {panel.size_text(ask.key)}입니다." if more else note, get=ask.get if more else "다시 받기")
+        self._ask = ask
+        self._one_line()
+
+    def _get_parts(self, key: str) -> None:
+        self.preferences.parts.start(key)
+
+    def _parts_later(self, key: str) -> None:
+        """다시 묻지 않는다. 설정의 '영상·녹음'에서는 언제든 받을 수 있다."""
+        self._save_updates(keep=True, parts_later=sorted({*self.settings.parts_later, key}))
+        self._ask_parts()
+        self.window.box.setFocus()
 
     def _query(self, request: int, text: str) -> None:
+        if self.erasing:
+            return
         self.search.latest = request            # 서비스가 큐에 쌓인 오래된 요청을 건너뛰게
-        self.search_request.emit(request, text, self.window.kind_filter.currentData(), self.window.when.reading)
+        self.search_request.emit(request, text, self.window.kind_filter.currentData(), self.window.when.reading, self.window.by_user)
 
     def _rest_engine(self) -> None:
-        """분석하거나 받아쓰는 동안은 끄지 않는다. 자동 반영은 도는 동안만 미루고 10분을 다시 세지 않는다: 가끔 바뀌는 파일 하나 때문에 메모리를
-        영영 돌려주지 못하면 안 된다. 얼마나 쓰지 않았는지는 검색 스레드가 본다(SearchService.rest)."""
-        if not (self.quitting or self.index_active or self.speech_active):
+        """분석하거나 받아쓰거나 캡처로 찾는 동안은 끄지 않는다. 자동 반영은 도는 동안만 미루고 10분을 다시 세지 않는다: 가끔 바뀌는 파일 하나
+        때문에 메모리를 영영 돌려주지 못하면 안 된다. 얼마나 쓰지 않았는지는 검색 스레드가 보고, 그때 다시 묻는다(SearchService.rest)."""
+        if not self.search.busy():
             self.search_rest.emit()
 
-    def _capture_query(self, request: int, source) -> None:
+    def _engine_used(self) -> None:
         self.search.used_at = time.monotonic()
+
+    def _capture_ended(self, _request: int, _answer, _note: str = "", done: bool = True) -> None:
+        """오래 걸린 캡처 찾기가 끝나자마자 끄지 않는다. 캡처를 찾는 스레드에서 불린다."""
+        if done:
+            self._engine_used()
+
+    def _capture_query(self, request: int, source) -> None:
+        if self.erasing:
+            return
+        self._engine_used()
         self.capture_request.emit(request, source, self.window.kind_filter.currentData())
 
     def _superseded(self, request: int) -> None:
-        self.captures.latest = request
+        self.captures.latest = self.search.latest = request
 
     def _named(self) -> list[str]:
         """이름 목록의 범위: 검색 폴더, 코드 폴더(코드 프로젝트의 안전한 이름), 이름 검색 범위(드라이브 전체 등)."""
@@ -3345,26 +4138,231 @@ class App(QObject):
         """prompt: 이번 등록에 관리자 권한(UAC)을 요청해도 되는가. 사용자가 '빠른 NTFS'를 고르거나 '다시 등록'을 눌렀을 때만 참이다
         (앱 시작·자동 실행·범위 변경 때는 요청하지 않는다). method: 이번만 다른 방식(폴더 순회로 전체 확인).
         설정을 읽지 못해 범위가 빈 동안에는 맞추지 않는다: 맞추면 등록해 둔 이름이 모두 지워진다."""
+        if self.quitting or self.erasing:              # 뺀 것이 있는 채로 끈다: 다음에 켤 때 맞춘다
+            return
         if self.settings_lost:
             changed = bool(self._unsaved)
             if not self._regain_settings():
-                how = "검색 폴더를 다시 고르면 맞춥니다." if self.settings_lost == "damaged" else "설정 파일이 열린 뒤 다시 누르세요."
-                self.folders.name_state.setText(f"이름 목록: 설정을 읽지 못해 맞추지 않았습니다(등록해 둔 이름은 그대로). {how}")
+                how = "폴더를 다시 고르면 맞춥니다." if self.settings_lost == "damaged" else "설정 파일이 열린 뒤 다시 누르세요."
+                self.folders.name_state.setText(f"설정을 읽지 못해 맞추지 않았습니다. 모아 둔 이름은 그대로입니다. {how}")
                 return
             if changed:
                 self._persist()    # 읽지 못한 사이 바꾼 것을 되살린 설정과 함께 남긴다
         self.name_job = {"state": "checking", "added": 0}
         self._update_jobs()
-        options = {"method": method or self.settings.name_method, "prompt": prompt, "force": force}
-        self.name_scan_with.emit(list(self.settings.folders), list(self.settings.exclusions),
-                                 list(self.settings.code_folders), list(self.settings.name_folders), options)
+        # 뺀 것을 되돌릴 수 있으면(hold) 모아 둔 이름은 지우지 않되 더 모으지도 세지도 않는다. 찾을 때는 이미 빠져 있다(name_scope)
+        options = {"method": method or self.settings.name_method, "prompt": prompt, "force": force, "hold": self._undoable}
+        self.name_scan_with.emit(list(self.settings.folders), list(self.settings.exclusions), list(self.settings.code_folders),
+                                 list(self.settings.name_folders), options)
 
     def _save_name_folders(self, folders: list) -> None:
         self._change_scope(name_folders=list(folders))
 
+    # 지운 것의 흔적 (erase.py)
+
+    def _tell_scope(self) -> None:
+        """바뀐 범위를 색인 스레드에 알린다. 읽는 중이면 뺀 것은 지금부터 읽지 않는다. 저장된 것은 지금 지우되, 설정 창에서 뺀 것이 있으면 창을 닫을
+        때까지 미룬다."""
+        self.indexing.yield_transcripts()      # 받아쓰는 중이면 새 범위로 다시 시작한다(_speech_ended)
+        if self._undoable:
+            self.indexing.hold()
+            self._tell_indexing()
+            self._start_speech()               # 되돌린 녹음의 남은 받아쓰기를 잇는다. 받아쓰는 중이거나 할 일이 없으면 아무것도 하지 않는다
+        else:
+            self._tell_indexing()
+            self._narrow()
+            self._erase_leftovers()
+
+    def _removed_in_settings(self) -> None:
+        """범위에서 무언가를 뺐다(_tell_scope보다 먼저). 설정 창에서 뺀 것은 창을 닫을 때까지 되돌릴 수 있다. 창이 닫혀 있으면 바로 지운다."""
+        self._undoable = self._undoable or self.preferences.isVisible()
+
+    def _settle_scope(self) -> None:
+        """설정 창을 닫았다: 지금 목록에 없는 것을 색인과 이름 목록에서 지운다. 여러 번 빼고 되돌렸어도 마지막으로 저장된 목록만 본다. 그 전에 앱이
+        꺼지면 다음에 켤 때 start가 지운다."""
+        if not self._undoable or self.quitting or self.erasing:
+            return
+        self._undoable = False
+        self._narrow()
+        self._erase_leftovers()
+        self._scan_names()
+
+    def _hidden(self, folders: list[str]) -> list[str]:
+        """찾을 때 가릴 것: 제외한 폴더와, 방금 빼서 아직 남아 있지만 남은 `folders`를 걸어서는 읽지 않을 것."""
+        gone = [path for paths in self.folders.removed().values() for path in paths]
+        return self.settings.exclusions + [path for path in gone if scope.excluded(path, folders)
+                                           and not any(scope.reaches(folder, path) for folder in folders)]
+
+    def _narrow(self) -> None:
+        """지금 고른 범위 밖의 파일을 색인에서 지우게 한다. 저장된 설정을 읽어 정해진 범위일 때만이다: 설정을 읽지 못했거나 설정 파일이 없으면
+        범위가 빈 것이 사용자의 뜻이 아니다."""
+        if not self.settings_lost and self.settings_path.exists():
+            self._tell_indexing()
+            self.indexing.narrow()
+
+    def _erase_leftovers(self) -> None:
+        """색인 스레드가 쉬고 있으면 정리한다. 받아쓰는 중이면 지금 조각까지만 하고 물러났다가 잇는다. 색인하는 중이면 그 작업이 파일 사이에 범위
+        밖의 것을 지우고, 다시 쓰는 것은 끝난 뒤에 한다."""
+        if self.quitting or self.erasing or self.index_active:
+            return
+        self.indexing.yield_transcripts()
+        self.erase_request.emit(False)
+
+    def _erase_missed(self) -> None:
+        """읽을 파일을 모두 지난 뒤, 작업이 끝나기 전에 범위가 줄었다: 그 작업이 지우지 못했으므로 쉬는 시간(TIDY_MS)을 기다리지 않고 지운다."""
+        if self.indexing.owes_erasing() and not (self.quitting or self.erasing or self.index_active):
+            self.erase_request.emit(False)
+
+    def _tidy_now(self) -> None:
+        """정리할 때가 되었다. 받아쓰는 중이면 정말 정리할 것이 있을 때만 물러나게 한다."""
+        if self.quitting or self.erasing or self.index_active:
+            return
+        if self.speech_active:
+            self.indexing.look_for_leftovers()
+        else:
+            self.erase_request.emit(False)
+
+    def _erased(self, report: dict) -> None:
+        if self.quitting or self.erasing:
+            return
+        if report["removed"]:
+            self.refresh_stats()
+        if report["removed"] or report.get("moved"):      # moved: 드라이브 문자가 가리키는 곳을 새로 적었다
+            self.search_refresh.emit()
+        self._tell_short("index", report["problem"] == "space")
+        if report["next"] is not None:
+            self._erase_timer.start(int(min(max(report["next"], TIDY_MS / 1000), 24 * 3600) * 1000))
+
+    def _tell_short(self, what: str, short: bool) -> None:
+        """디스크가 모자라 흔적을 정리하지 못하고 있는가. 색인과 이름 목록 가운데 하나라도 그러면 알린다."""
+        before = bool(self._short)
+        (self._short.add if short else self._short.discard)(what)
+        if self.erasing or self.quitting or before == bool(self._short):
+            return                         # 달라진 것이 없으면 "모두 지웠습니다" 같은 안내를 덮어쓰지 않는다
+        self.preferences.show_erasing("디스크에 빈 자리가 모자라 지운 내용의 흔적을 아직 정리하지 못했습니다. 자리가 생기면 이어서 합니다."
+                                      if self._short else "")
+
+    def _names_short(self, short: bool) -> None:
+        self._tell_short("names", short)
+
+    def _tidy_later(self) -> None:
+        """작업이 끝났다. 바로 다음 작업이 올 수 있으므로 조금 쉬었다가 정리한다."""
+        if not self.quitting and not self.erasing and (not self._erase_timer.isActive() or self._erase_timer.remainingTime() > TIDY_MS):
+            self._erase_timer.start(TIDY_MS)
+
+    def erase_everything(self) -> None:
+        """저장된 내용을 모두 지우고 처음 상태로 돌아간다. 먼저 지우는 중이라고 적고(erase.begin) 폴더를 설정에서 빼므로, 그 뒤에는 언제 꺼져도
+        다음에 켤 때 끝까지 지운다. 그 전에 실패하면 아무것도 바꾸지 않는다."""
+        if self.quitting or self.erasing:
+            return
+        old = erase.old_folder(self.base) is not None
+        yes, with_old = self.preferences.confirm_erase(old)
+        if not yes or self.quitting or self.erasing:
+            return
+        self.preferences.follow_erase()
+        self._regain_settings()
+        try:
+            erase.begin(self.base, with_old)
+        except OSError as error:
+            log.warning("erasing could not begin: %s", logs.describe(error))
+            self.preferences.warn("지우지 못했습니다", f"설정 폴더에 쓸 수 없어 아무것도 지우지 않았습니다({error.strerror or '알 수 없는 오류'}).")
+            return
+        empty = replace(self.settings, **erase.FRESH)
+        erase.workdir.writable(self.base / "settings.json")        # 앱이 만든 파일이다: 읽기 전용이면 푼다
+        try:
+            self._save_settings(empty)
+        except OSError as error:
+            log.warning("the chosen folders could not be removed from the settings: %s", logs.describe(error))
+            if erase.cancel(self.base):
+                self.preferences.warn("지우지 못했습니다", f"설정 파일을 저장하지 못해 아무것도 지우지 않았습니다({error.strerror or '알 수 없는 오류'}).")
+                return
+            # 지우는 중이라는 표시가 남았으므로 다음에 켤 때 어차피 지운다: 지우지 않았다고 말하지 않고 그대로 한다. 설정은 _all_erased가 다시 비운다
+        self.settings = empty
+        self._seal({"old": with_old, "had_old": old})
+        self.erase_all_request.emit(self.base)
+
+    def _seal(self, asked: dict) -> None:
+        """다 지울 때까지 새로 저장하지 않는다: 하던 일을 모두 멈추고 색인을 놓는다."""
+        self.erasing = asked
+        self._undoable = False
+        if self.setup is not None:              # 고르던 폴더와 센 수도 버린다. 다 지우면 새로 띄운다(_start_over)
+            self.setup.counting.close(0)
+            self.setup.hide()
+            self.setup.deleteLater()
+            self.setup = None
+        self.preferences.show_erasing("저장된 내용을 지우는 중입니다…", busy=True)
+        for timer in (self._erase_timer, self._refresh_timer, self._speech_refresh, self._stats_timer, self._names_timer, self._poll_timer):
+            timer.stop()
+        self._queued_files.clear()
+        self.missed.clear()
+        self._short.clear()
+        self.indexing.sealed = self.search.sealed = True
+        self.names.seal()
+        self.indexing.stop_transcripts()
+        self.indexing.abort_engine()
+        self.watch.forget()
+        # 화면에 남은 것
+        self.window.forget()
+        self.examples.want([])
+        self._ask = start.Ask()
+        self.preferences.general_undo.drop()
+        self.index_active = self.speech_active = False
+        self.name_job = {"state": "idle", "added": 0}
+        self.ai_job = {"state": "idle", "done": 0, "total": 0, "planned": False, "standing": None}
+        self.speech_job = {"state": "idle", "progress": None, "error": ""}
+        self.last_stats, self.left_files = {}, None
+        self.folders.show_scope(self.settings)
+        self.folders.forget()
+        self.folders.lock(True)
+        self.preferences.forget()
+        # 범위를 비우고 다른 스레드가 색인을 놓게 한다
+        self._tell_indexing()
+        self.search_extra.emit([])
+        self.search_scope.emit([], [])
+        self.search_code_scope.emit([])
+        self.name_scope.emit([], [])
+        self.watch.set_extra([])
+        self.watch.set_scope([], [], [])
+        self.let_go.emit()
+        self._one_line()
+
+    def _all_erased(self, outcome: erase.Outcome) -> None:
+        if self.quitting or not self.erasing:
+            return
+        if outcome.left:         # 지울 때까지 색인을 새로 만들지 않는다
+            self._show_left(outcome.left)
+            QTimer.singleShot(ERASE_AGAIN_MS, lambda: not self.quitting and self.erase_all_request.emit(self.base))
+            return
+        asked, self.erasing = self.erasing, None
+        self.indexing.prepare()                 # 멈추라고 한 것을 푼다
+        log.info("everything stored was erased" if outcome.whole else "the indexes were erased; something else is still left")
+        kept = f"{erase.OLD_NAME}은 지우지 않아 그대로 남아 있습니다." if asked["had_old"] and not asked["old"] else ""
+        self.indexing.sealed = self.search.sealed = self.names.sealed = False
+        self.index_active = self.speech_active = False
+        self._stats_busy = self._stats_again = False
+        self._narrow()
+        self.folders.forget()
+        self.folders.lock(False)
+        self._poll_timer.start()
+        self.window.notice.unsay("erase")
+        self.search_reload.emit()
+        self.refresh_stats()
+        self._update_jobs()
+        self.preferences._show_speech_state()
+        head = "저장된 내용을 모두 지웠습니다." if outcome.whole else "읽은 내용과 파일 이름은 지웠습니다."
+        self.preferences.show_erasing(" ".join(text for text in (head, *outcome.notes, kept) if text))
+        self._fresh = True
+        self._start_over()
+
+    def _show_left(self, left: list) -> None:
+        """아직 지우지 못한 것과 까닭, 사용자가 할 일."""
+        text = f"저장된 내용을 아직 다 지우지 못했습니다. {erase.said(left)} 그동안 계속 다시 지우고, 다 지우면 다시 폴더를 고를 수 있습니다."
+        self.preferences.show_erasing(text, busy=True)
+        self.window.notice.say("erase", text)
+
     def _ai_scope(self, path: str) -> bool:
-        return scope.allows(path, self.settings.folders + self.settings.code_folders, self.settings.exclusions) or \
-            os.path.normcase(os.path.abspath(path)) in {os.path.normcase(f) for f in self.settings.extra_files}
+        return scope.allows(path, self.settings.folders + self.settings.code_folders, self.settings.exclusions) or self.watch.ai_allows(path) or \
+            scope.key(path) in map(scope.key, self.settings.extra_files)
 
     def _analyzable(self, hit) -> bool:
         """'내용 분석' 버튼: 이름 결과이고, 분석 범위 밖이며, 분석할 수 있는 종류의 파일."""
@@ -3374,27 +4372,27 @@ class App(QObject):
 
     def analyze_file(self, path: str) -> None:
         """이름 결과의 그 파일만 내용 분석에 추가한다. 부모 폴더는 승인하지 않는다(검색 폴더 목록은 그대로)."""
-        problem = check_file(path)
+        problem = "저장된 내용을 지우는 중입니다." if self.erasing else check_file(path)
         if problem:
-            self.window.status.setText(f"내용 분석에 추가하지 않았습니다: {problem}")
+            self.window.status.setText(f"읽지 않습니다: {problem}")
             return
         path = os.path.normpath(os.path.abspath(path))
-        if os.path.normcase(path) not in {os.path.normcase(f) for f in self.settings.extra_files}:
+        if scope.key(path) not in map(scope.key, self.settings.extra_files):
             if not self._change_settings(extra_files=[*self.settings.extra_files, path]):
-                self.window.status.setText("설정을 저장하지 못해 내용 분석에 추가하지 않았습니다.")
+                self.window.status.setText("설정을 저장하지 못해 읽지 않습니다.")
                 return
         self._extra_changed()
         waiting = self.index_active
         self._queued_files.append(path)
         self._run_queued_files()
-        when = "지금 하는 색인이 끝나면 분석합니다." if waiting else "분석이 끝나면 내용 결과에 나옵니다."
-        self.window.status.setText(f"내용 분석에 추가했습니다: {Path(path).name} — {when}")
+        when = "지금 읽는 것이 끝나면 읽습니다." if waiting else "다 읽으면 내용으로도 찾습니다."
+        self.window.status.setText(f"{Path(path).name}의 내용도 읽습니다. {when}")
         self.window._set_buttons(self.window.current_hit())
 
     def _run_queued_files(self) -> None:
         """'내용 분석'으로 고른 파일의 작업을 시작한다. 다른 색인이 도는 중이면(중지를 누르고 아직 끝나지 않은 때도) 그 작업이 끝난
         뒤에 시작한다: 도는 작업의 중지를 여기서 풀면 안 되고, 풀지 않고 넣으면 이 작업까지 중지된다."""
-        if self.index_active or self.quitting or not self._queued_files:
+        if self.index_active or self.quitting or self.erasing or not self._queued_files:
             return
         files, self._queued_files = self._queued_files, []
         self._begin_job()
@@ -3409,9 +4407,12 @@ class App(QObject):
         self.index_active = True
         self.auto_job = auto
         self.indexing.yield_transcripts()      # 받아쓰는 중이면 지금 조각까지만 하고 물러난다
+        if not auto:
+            self.indexing.make_way()           # 흔적을 정리하는 중이면 나중으로 미룬다
         if not auto and self.speech_job["state"] in ("stopped", "failed"):
             self.speech_job = {"state": "idle", "progress": None, "error": ""}
-        self.ai_job = {"state": "running", "done": 0, "total": 0, "planned": False}
+        self.ai_job = {"state": "running", "done": 0, "total": 0, "planned": False, "standing": None}
+        self._left = pace.Left()
         self._update_jobs()
         self.folders.indexing_started(auto=auto)
         self.indexing.prepare()
@@ -3422,20 +4423,24 @@ class App(QObject):
                                 self.settings.extra_files)
 
     def _save_extra(self, files: list) -> None:
+        before = self.settings.extra_files
         if not self._change_settings(extra_files=list(files)):
             return
+        if set(before) - set(self.settings.extra_files):
+            self._removed_in_settings()
         self._extra_changed()
         self.window.invalidate_results()
-        self.window._send()
+        self.window._send(asked=False)
 
     def _extra_changed(self) -> None:
-        self.indexing.yield_transcripts()
-        self._tell_indexing()
+        self._tell_scope()
         self.search_extra.emit(list(self.settings.extra_files))
         self.watch.set_extra(self.settings.extra_files)
         self.refresh_stats()                   # 고른 것이 달라지면 남은 파일의 수도 달라진다
 
     def _name_query(self, request: int, text: str) -> None:
+        if self.erasing:
+            return
         self.name_search.latest = request
         self.name_request.emit(request, text, self.window.kind_filter.currentData(), self.window.when.reading)
 
@@ -3444,28 +4449,29 @@ class App(QObject):
             self._names_timer.start()
 
     def _names_watch(self, targets: list, rescans: list) -> None:
-        if not self.quitting:
+        if not self.quitting and not self.erasing:
             self.name_apply.emit(list(targets), list(rescans))
 
     def _names_finished(self, summary: dict) -> None:
+        if self.erasing:
+            return
         self.name_job = {"state": "stopped" if summary.get("stopped") else "done", "added": summary.get("added", 0)}
         self._update_jobs()
         self.refresh_stats()
         self._names_changed()
-        if not self.window.box.query() and summary.get("added"):
-            # 덧붙이기만 한다: 엔진 시작 실패·다른 엔진의 색인 같은 안내를 덮어쓰지 않게(최종 점검에서 발견)
-            note = f"이름 {summary['files'] + summary['folders']:,}개 등록됨(이름으로 바로 찾기)"
-            text = self.window.status.text().split(" · 이름 ")[0]
-            if text.startswith("이름 ") and text.endswith("바로 찾기)"):
-                text = ""
-            self.window.status.setText(f"{text} · {note}" if text else note)
         for root in summary.get("unavailable", []):
-            self.folders.log.appendPlainText(f"열 수 없는 폴더(이름 목록은 그대로 두고 '접근 불가'로 표시): {root}")
+            self.folders.log.appendPlainText(
+                f"전과 다른 디스크가 꽂힌 폴더(전 디스크에서 모은 이름은 그대로 둡니다. 이 디스크로 바꾸려면 폴더를 빼고 설정 창을 닫은 뒤 다시 넣으세요): {root}"
+                if root in summary.get("swapped", []) else f"열 수 없는 폴더(모아 둔 이름은 그대로 둡니다): {root}")
 
     def _names_failed(self, message: str) -> None:
-        self.folders.log.appendPlainText(f"이름 목록: {message}")
+        if self.erasing:
+            return
+        self.folders.log.appendPlainText(f"파일 이름: {message}")
 
     def _index_progress(self, done: int = 0, total: int = 0, path: str = "", result: str = "") -> None:
+        if self.erasing:
+            return
         if parts.NEEDED in result and usable_ffmpeg():
             self.missed[os.path.normcase(path)] = path      # 받기 바로 전에 차례였던 파일: 이 색인이 끝에서 다시 읽는다
         if self.ai_job["state"] in ("running", "paused"):
@@ -3477,13 +4483,20 @@ class App(QObject):
         if not self.quitting and not self._refresh_timer.isActive():
             self._refresh_timer.start()
 
+    def _standing(self, standing: pace.Standing) -> None:
+        if self.ai_job["state"] in ("running", "paused"):
+            self.ai_job["standing"] = standing
+            self._update_jobs()
+
     def _search_refreshed(self, message: str) -> None:
         # 다시 읽는 동안 검색 스레드는 다음 검색을 처리하지 못한다(10만 벡터 약 0.44초, results/names-bench.json).
         # 간격을 다시 읽기 시간의 10배 이상으로 두어 막히는 시간이 색인 중 10%를 넘지 않게 한다.
         if self.search.refresh_ms:
             self._refresh_timer.setInterval(max(REFRESH_MS, int(self.search.refresh_ms[-1] * 10)))
         if not self.window.box.query() and self.window.capture is None:
-            self.window.status.setText(f"색인 중 · {message}" if self.index_active else message)
+            self.window.say_ready(message)
+        self.window.refresh_contents()
+        self.examples.forget(only_shown=True)
 
     def _tray_activated(self, reason) -> None:
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
@@ -3494,75 +4507,94 @@ class App(QObject):
 
     def show_settings(self, tab: str | None = None) -> None:
         if not self.preferences.isVisible():
-            self.preferences.load(self.settings)   # 열 때마다 적용된 값에서 시작한다
+            self.preferences.opened()
         if tab:
             self.preferences.show_tab(tab)
         self.preferences.show()
         self.preferences.raise_()
         self.preferences.activateWindow()
+        self._one_line()
         self.refresh_stats()
 
     # 설정 저장·적용
 
     def _change_settings(self, **values) -> bool:
-        """검색 범위와 이름 목록 방식을 바꾼다. 저장에 성공했을 때만 적용한다: 저장하지 못한 범위로 이름 목록을 맞추면 저장된 설정에는 있는
-        폴더의 이름이 지워진다. 실패하면 화면의 목록도 지금 설정으로 되돌린다."""
+        """폴더, 저절로 읽기, 편집기, 이름 모으는 방법을 바꾼다. 저장에 성공했을 때만 적용한다: 저장하지 못한 범위로 이름 목록을 맞추면 저장된 설정에는
+        있는 폴더의 이름이 지워지고, 저장하지 못한 값은 다음에 켤 때 말없이 돌아간다. 실패하면 화면도 지금 설정으로 되돌리고 그 자리에 까닭을 쓴다."""
         before = self.settings
+        if self.erasing:                 # 아직 지우는 중이다: 새로 고르지 않는다
+            self.folders.show_scope(self.settings)
+            return False
         if self._regain_settings():      # 화면의 목록은 빈 설정에서 출발했다: 거기에 더한 것만 저장된 목록에 더한다
             for name, value in values.items():
                 if isinstance(value, list):
                     saved = getattr(self.settings, name)
-                    known = {os.path.normcase(p) for p in saved + getattr(before, name)}
-                    values[name] = saved + [p for p in value if os.path.normcase(p) not in known]
+                    known = {scope.key(p) for p in saved + getattr(before, name)}
+                    values[name] = saved + [p for p in value if scope.key(p) not in known]
         new = replace(self.settings, **values)
-        if self._persist(new, "바꾸려던 검색 범위는 적용하지 않았습니다. 잠시 뒤 다시 해 보세요."):
+        problem = self._keep(new, "이번 변경은 적용하지 않았습니다. 잠시 뒤 다시 해 보세요.")
+        if problem is None:
             self.settings = new
         self.folders.show_scope(self.settings)
-        return new is self.settings
-
-    def _apply_now(self, **values) -> None:
-        """범위가 아닌 설정: 저장하지 못해도 지금 적용한다. 설정 파일을 아직 읽지 못했으면 기억해 두었다가 되살린 설정에 얹는다."""
-        if not self._regain_settings(**values):
-            self.settings = replace(self.settings, **values)
-            if self.settings_lost:
-                self._unsaved.update(values)
-        self.folders.show_scope(self.settings)
-        self._persist()
+        for name in values:
+            self.folders.trouble(name, problem)
+        if problem is not None and not self.preferences.isVisible():     # 설정 창이 보이면 그 자리에 썼다
+            self.window.notice.say("save", problem)
+        return problem is None
 
     def _change_scope(self, **values) -> bool:
+        before = self.settings
         changed = self._change_settings(**values)
         if changed:
+            lost = any(set(getattr(before, name)) - set(getattr(self.settings, name)) for name in ("folders", "code_folders", "name_folders"))
+            if lost or set(self.settings.exclusions) - set(before.exclusions):
+                self._removed_in_settings()
+                self.names.replace()         # 지금 그 폴더의 이름을 모으는 중이면 더 모으지 않는다 (이어서 _scan_names가 맞춘다)
             self._scope_changed()
         return changed
 
-    def _persist(self, settings: Settings | None = None, lost: str = "이번 변경은 지금 적용했습니다. 다음에 설정을 저장할 때 "
-                 "함께 저장하고, 그 전에 NoseOut을 끄면 사라집니다.") -> bool:
-        """설정 파일을 안전하게 바꿔 넣는다. 실패하면 기존 파일은 그대로이고, 화면에 알린다. lost: 실패했을 때 이번 변경이 어떻게 되는지."""
+    def _persist(self, lost: str = "이번 변경은 지금 적용했습니다. 다음에 설정을 저장할 때 함께 저장하고, 그 전에 NoseOut을 끄면 사라집니다.") -> bool:
+        """지금 설정을 저장한다. 실패하면 검색 창에 알린다."""
+        problem = self._keep(self.settings, lost)
+        if problem is not None:
+            self.window.notice.say("save", problem)
+        return problem is None
+
+    def _keep(self, settings: Settings, lost: str) -> str | None:
+        """설정 파일을 안전하게 바꿔 넣는다. 실패하면 기존 파일은 그대로이고 안 된 까닭을 돌려준다. lost: 그때 이번 변경이 어떻게 되는지."""
         try:
-            self._save_settings(settings or self.settings)
-            return True
+            self._save_settings(settings)
+            return None
         except OSError as error:
             log.exception("settings save failed")
-            message = (f"설정 파일을 저장하지 못했습니다({error.strerror or error}). 저장된 설정 파일은 그대로입니다. "
-                       f"{lost}")
-            self.window.notice.setText(message)
-            self.window.notice.show()
+            message = f"설정 파일을 저장하지 못했습니다({error.strerror or error}). 저장된 설정 파일은 그대로입니다. {lost}"
             self.folders.log.appendPlainText(message)
-            return False
+            return message
 
     def apply_preferences(self, values: dict) -> str | None:
-        """설정창 일반·화면의 '적용'. 단축키·시작 항목(외부 상태)을 먼저 바꾸고 설정 파일을 저장한다. 어느 단계든 실패하면
-        이미 바꾼 외부 상태를 되돌리고 이전 설정을 그대로 둔다(저장된 설정과 실제 상태가 어긋나지 않게). 오류 문구를 돌려준다."""
+        """설정 창에서 바꾼 값. 단축키·시작 항목(외부 상태)을 먼저 바꾸고 설정 파일을 저장한다. 어느 단계든 실패하면 이미 바꾼 외부 상태를
+        되돌리고 이전 설정을 그대로 둔다(저장된 설정과 실제 상태가 어긋나지 않게). 안 된 까닭을 돌려준다. `window`: 검색 창의 (작을 때, 넓을 때)
+        크기와 자리. 비었으면 처음 크기로 가운데에."""
         values = dict(values)
-        reset_window = values.pop("reset_window", False)
-        before = self.settings
-        if self._regain_settings():      # 설정 창은 기본값에서 출발했다: 사용자가 바꾼 것만
-            values = {k: v for k, v in values.items() if v != getattr(before, k) or k in self.preferences.touched}
+        placed = values.pop("window", None)
+        self._regain_settings()
+        if set(values) == {"update_check"} and placed is None and not self.settings_lost and self.settings_path.exists():
+            return None if self.updates.turn(values["update_check"] == "on") else updates.NOT_SAVED      # 이 칸만 쓴다
+        if self.hotkey_live and not self.hotkey.registered and "hotkey" in values \
+                and prefs.normalize_hotkey(values["hotkey"]) == prefs.normalize_hotkey(self.settings.hotkey):
+            # 충돌로 등록하지 못한 같은 단축키: 그 사이에 비었을 수 있으니 다시 등록해 본다. 바뀐 값이 아니라 저장할 것이 없고, 안 되어도 함께 바꾸는
+            # 다른 설정은 막지 않는다
+            if self.hotkey.change(prefs.normalize_hotkey(values["hotkey"])):
+                self.window.notice.unsay("hotkey")
+            elif set(values) == {"hotkey"}:
+                return f"{self.hotkey.error} 트레이 아이콘을 눌러 검색 창을 열 수 있습니다."
+            if set(values) == {"hotkey"} and placed is None:
+                return None
         self._remember_window()
         new = replace(self.settings, **values)
         new.hotkey = prefs.normalize_hotkey(new.hotkey)
-        if reset_window:
-            new.window_small, new.window_large = [], []
+        if placed is not None:
+            new.window_small, new.window_large = map(list, placed)
         undo: list = []
 
         def rollback() -> None:
@@ -3573,18 +4605,14 @@ class App(QObject):
                     log.exception("settings rollback step failed")
 
         hotkey_changed = prefs.normalize_hotkey(self.settings.hotkey) != new.hotkey
-        if not hotkey_changed and self.hotkey_live and not self.hotkey.registered and "hotkey" in values:
-            # 시작 때 충돌로 등록하지 못한 같은 단축키: 다른 설정 적용을 막지 않고 다시 시도만 한다
-            if self.hotkey.change(new.hotkey):
-                undo.append(self.hotkey.unregister)
         if hotkey_changed:
             problem = prefs.hotkey_problem(new.hotkey)
             if problem:
-                return f"{problem} 기존 단축키({self.settings.hotkey})를 그대로 씁니다."
+                return f"{problem} 전의 단축키({self.settings.hotkey})를 그대로 씁니다."
             if self.hotkey_live:
                 old_text, was = self.hotkey.text, self.hotkey.registered
                 if not self.hotkey.change(new.hotkey):
-                    return f"{self.hotkey.error} 기존 단축키({old_text})를 그대로 씁니다. 다른 조합을 고르세요."
+                    return f"{self.hotkey.error} 전의 단축키({old_text})를 그대로 씁니다."
 
                 def restore_hotkey() -> None:
                     if was:
@@ -3603,7 +4631,7 @@ class App(QObject):
                 self.startup.enable() if new.launch_at_login else self.startup.disable()
             except prefs.StartupError as error:
                 rollback()
-                return f"{error} 다른 설정도 적용하지 않았습니다."
+                return f"{error} 바꾸지 않았습니다."
 
             def restore_startup() -> None:
                 if before is None:
@@ -3616,20 +4644,21 @@ class App(QObject):
         except OSError as error:
             log.exception("settings apply failed")
             rollback()
-            return (f"설정 파일을 저장하지 못했습니다({error.strerror or error}). 이전 설정과 단축키·시작 항목을 그대로 "
-                    "둡니다.")
+            return f"설정 파일을 저장하지 못했습니다({error.strerror or error}). 전의 설정을 그대로 둡니다."
         speech_changed = new.transcribe != self.settings.transcribe
         self.settings = new
         if self.chooser is not None:
             self.chooser.only_cpu = new.device == "cpu"
         if speech_changed:
             self._speech_toggled()
+        self.updates.settled()
         apply_theme(self.qt, new.theme)
         self.window.set_view(new.result_view)
-        if reset_window:
-            self.window.reset_geometry()
+        if placed is not None:
+            self.window.put_geometry(*map(list, placed))
+        self.window.notice.unsay("settings")
         if self.hotkey.registered:
-            self.window.notice.hide()
+            self.window.notice.unsay("hotkey")
         log.info("settings applied: %s", ", ".join(sorted(values)))
         return None
 
@@ -3658,10 +4687,10 @@ class App(QObject):
             except OSError:
                 log.exception("window position save failed")   # 창 위치만: 다음 저장 때 다시 쓴다
 
-    # 작업 상태와 색인 현황
+    # 작업 상태
 
     def refresh_stats(self) -> None:
-        if self.quitting:
+        if self.quitting or self.erasing:
             return
         if self._stats_busy:
             self._stats_again = True
@@ -3673,13 +4702,14 @@ class App(QObject):
                                  "code_folders": list(self.settings.code_folders),
                                  "extra_files": list(self.settings.extra_files),
                                  "exclusions": list(self.settings.exclusions),
-                                 "missed": [path for path in self.missed.values() if self._ai_scope(path)]})
+                                 "missed": [path for path in self.missed.values() if self._ai_scope(path)],
+                                 "named": self._named() if self._undoable else None})
 
     def _stats_ready(self, data: dict) -> None:
         self._stats_busy = False
-        if self.quitting:
+        if self.quitting or self.erasing:
             return
-        self.last_stats = data if "error" not in data else {}
+        self.last_stats, self._stats_old, self._counted = data if "error" not in data else {}, self._stats_again, True
         if not self._stats_again and data.get("left") is not None:       # 세는 사이에 작업이 끝났으면 옛 수다: 곧 다시 센다
             self.left_files = data["left"]
             self.folders.show_left(self.left_files)
@@ -3688,30 +4718,29 @@ class App(QObject):
             self._stats_again = False
             self.refresh_stats()
         self._tell_parts()
+        self._ask_parts()
+        self._offer_examples()
 
     def _job_texts(self) -> dict:
         names, ai = self.name_job, self.ai_job
         counted = self.last_stats.get("names", {})
-        name_text = {"running": f"등록 중 (새 이름 {names['added']:,}개)", "paused": "일시정지 (이미 등록한 이름은 검색됨)",
-                     "checking": "변경 확인 중 (저장된 목록으로 검색 가능)",
-                     "stopped": "중지됨 (다음 실행·'다시 등록' 때 이어서 맞춤)"}.get(names["state"])
-        if name_text is None:
-            name_text = f"완료 ({counted.get('files', 0) + counted.get('folders', 0):,}개)" if counted.get("exists")                 else ("완료" if names["state"] == "done" else "아직 없음")
+        name_text = {"running": f"모으는 중(새 이름 {names['added']:,}개)", "paused": "잠시 멈춤", "checking": "바뀐 것을 확인하는 중",
+                     "stopped": "그만둠(다음에 켤 때 이어서)"}.get(names["state"], "다 모음" if counted.get("exists") or names["state"] == "done" else "할 일 없음")
         progress = f" {ai['done']:,}/{ai['total']:,}" if ai["planned"] and ai["total"] else ""
-        ai_text = {"running": f"분석 중{progress}" if ai["planned"] else "분석 중 (목록 확인 중)",
-                   "paused": f"일시정지{progress}", "done": f"완료 (다 읽지 못한 파일 {len(self.left_files):,}개)" if self.left_files else "완료", "stopped": "중지됨 (남은 파일은 다음에 이어서)",
-                   "failed": "실패 (설정 > 색인 현황·로그 확인)"}.get(ai["state"], "대기")
+        ai_text = {"running": f"읽는 중{progress}" if ai["planned"] else "읽을 파일을 살피는 중", "paused": f"잠시 멈춤{progress}",
+                   "done": f"다 읽지 못한 파일 {len(self.left_files):,}개" if self.left_files else "다 읽음", "stopped": "그만둠(이어서 읽을 수 있음)",
+                   "failed": "읽다가 멈춤"}.get(ai["state"], "할 일 없음")
         counts = self.last_stats.get("ai", {})
         if not counts or counts.get("error") or counts.get("busy"):
-            searchable = remaining = "확인 중"
+            searchable = remaining = "세는 중"
         else:
             searchable = f"{counts['done'] + counts['partial']:,}개"
             if self._remaining() is None:
-                remaining = "확인 중"
+                remaining = "세는 중"
             else:
                 remaining = f"{self._remaining():,}개"
                 if counts.get("unchecked_roots"):
-                    remaining += f" + 분석 시작 전 폴더 {counts['unchecked_roots']}개"
+                    remaining += f", 아직 읽지 않은 폴더 {counts['unchecked_roots']}개"
         return {"names": name_text, "ai": ai_text, "searchable": searchable, "remaining": remaining,
                 "speech": self._speech_text(), "device": self.chooser.said() if self.chooser else "알 수 없음"}
 
@@ -3721,7 +4750,7 @@ class App(QObject):
         return None if planning or self.left_files is None else len(self.left_files)
 
     def _update_jobs(self) -> None:
-        if self.quitting:
+        if self.quitting or self.erasing:
             return
         texts = self._job_texts()
         counts = self.last_stats.get("ai", {})
@@ -3731,21 +4760,47 @@ class App(QObject):
             "searchable": counts["done"] + counts["partial"] if known else None,
             "remaining": self._remaining() if known else None,
             "unchecked": counts.get("unchecked_roots", 0) if known else 0,
-            "running": running, "scope": bool(self.settings.folders or self.settings.extra_files),
+            "running": running, "scope": bool(self.settings.folders or self.settings.extra_files), "code": bool(self.settings.code_folders),
+            "nothing": self._nothing_chosen() and not self.settings_lost,
             "names_busy": self.name_job["state"] in ("running", "checking")}
-        busy = (self.window.index_info["names_busy"] or running or self.name_job["state"] not in ("idle", "done")
-                or self.ai_job["state"] not in ("idle", "done")
-                or known and bool(counts["pending"] + counts["partial"] + counts.get("unchecked_roots", 0))     # 쉬는 파일만 남았으면 할 일이 없다
-                or self.speech_job["state"] != "idle")
-        show = bool(self.settings.folders or self.settings.extra_files or self.settings.name_folders
-                    or self.settings.code_folders or self.last_stats.get("names", {}).get("exists")
-                    or counts.get("exists"))
-        self.window.set_jobs(f"이름 등록: {texts['names']} · 내용 분석: {texts['ai']} · 검색 가능 {texts['searchable']} · "
-                             f"남은 분석 {texts['remaining']}"
-                             + (f" · 말한 내용: {texts['speech']}" if self.speech_job["state"] != "idle" else "")
-                             if show else "", busy)
+        self._one_line()
+        self.window._place_status()
         if self.preferences.isVisible():
             self.preferences.show_stats(self.last_stats, texts)
+
+    def _doing(self) -> start.Doing:
+        """검색 창 아래에 보일 지금 하는 일 하나: 읽기, 이름 모으기, 받아쓰기, 남은 일의 차례로."""
+        if self.erasing:
+            return start.Doing("저장된 내용을 지우는 중입니다")
+        ai, names, speech_ = self.ai_job["state"], self.name_job, self.speech_job
+        if ai in ("running", "paused"):
+            if ai == "running" and self.ai_job.get("pausing"):
+                return start.Doing("읽던 파일까지 읽고 멈춥니다", "resume")
+            doing = start.reading(self.ai_job["standing"], ai, self._left, self.auto_job)
+            if doing.text:
+                return doing
+        if names["state"] == "paused":
+            return start.Doing("파일 이름 모으기를 멈췄습니다", "resume_names")
+        if names["state"] == "running" and names["added"]:
+            return start.Doing(f"파일 이름을 모으는 중입니다 · {names['added']:,}개")
+        if speech_["state"] in ("running", "paused") and (at := speech_["progress"]) is not None:
+            count = f"영상·녹음 {at.files:,}개 중 {at.file:,}번째의 말한 내용을 받아쓰"
+            return start.Doing(f"{count}다가 멈췄습니다", "resume_speech") if speech_["state"] == "paused" else start.Doing(f"{count}는 중입니다", "pause_speech")
+        if ai == "failed":
+            return start.Doing("파일을 읽다가 멈췄습니다", "status")
+        if ai == "stopped":
+            return start.Doing("읽기를 그만두었습니다. 남은 파일은 이어서 읽을 수 있습니다", "read")
+        if speech_["state"] == "failed":
+            return start.Doing("말한 내용을 받아쓰지 못했습니다", "status")
+        counts = self.last_stats.get("ai", {})
+        if self._missed_waiting():         # 설정 창이 열려 있으면 부품 아래에서 말한다(_tell_parts): 같은 말을 두 곳에 두지 않는다
+            return start.Doing() if self.preferences.isVisible() else start.Doing(self._missed_text(), "read")
+        if ai not in ("running", "paused") and not self.index_active and not self._stats_old and not counts.get("busy") and not counts.get("error"):
+            if left := self._remaining():
+                return start.Doing(f"아직 다 읽지 않은 파일이 {left:,}개 있습니다", "read")
+            if counts.get("unchecked_roots"):
+                return start.Doing(f"아직 읽지 않은 폴더가 {counts['unchecked_roots']:,}개 있습니다", "read")
+        return start.Doing()
 
     def _save_name_method(self, method: str) -> None:
         if method == self.settings.name_method:
@@ -3756,6 +4811,8 @@ class App(QObject):
         self._scan_names(prompt=method == "ntfs")
 
     def _name_method_state(self, state: dict) -> None:
+        if self.erasing:
+            return
         self.name_method_state = state
         self.folders.show_method_state(state)
         self.watch.set_usn_roots(state.get("usn_roots", []))
@@ -3768,6 +4825,27 @@ class App(QObject):
     def _poll_names(self) -> None:
         if not self.quitting and self.settings.watch and self.settings.name_method != "walk" and not self.names.busy:
             self.name_poll.emit()
+
+    # 모두 지우는 중에 늦게 온 것은 보이지 않는다: 파일과 폴더의 이름이 있다
+
+    def _show_name_progress(self, added: int, folder: str) -> None:
+        if not self.erasing:
+            self.folders.names_progress(added, folder)
+
+    def _show_names_finished(self, summary: dict) -> None:
+        if not self.erasing:
+            self.folders.names_finished(summary)
+
+    def _show_names_paused(self, paused: bool) -> None:
+        if not self.erasing:
+            self.folders.names_paused(paused)
+
+    def _show_index_progress(self, done: int, total: int, path: str, result: str) -> None:
+        if not self.erasing:
+            self.folders.indexing_progress(done, total, path, result)
+
+    def _search_ready(self, _status: str) -> None:
+        self.examples.forget()
 
     def _name_progress(self, added: int, _folder: str) -> None:
         if self.name_job["state"] != "paused":
@@ -3789,24 +4867,24 @@ class App(QObject):
         self._change_scope(exclusions=list(exclusions))
 
     def _scope_changed(self) -> None:
-        self.indexing.yield_transcripts()      # 받아쓰는 중이면 새 범위로 다시 시작한다(_speech_ended)
-        self._tell_indexing()                  # 색인하는 중이면 뺀 것은 지금부터 읽지 않는다
+        self._tell_scope()
         self.window.invalidate_results()  # 범위 밖 파일을 열거나 미리 보지 않게 즉시 비우고 옛 응답도 거부한다
-        self.search_scope.emit(self.settings.folders, self.settings.exclusions)
+        self.search_scope.emit(self.settings.folders, self._hidden(self.settings.folders + self.settings.code_folders))
         self.search_code_scope.emit(self.settings.code_folders)
         # 이름 목록: 범위 밖은 즉시 숨기고(검색 범위), 새로 고른 폴더는 바로 등록한다(AI 분석은 '색인 시작'으로)
-        self.name_scope.emit(self._named(), list(self.settings.exclusions))
+        self.name_scope.emit(self._named(), self._hidden(self._named()))
         self._scan_names()
         self.watch.set_scope(self._watched(), self.settings.exclusions, self.settings.name_folders)
         self.refresh_stats()
-        self.window._send()
+        self.window._send(asked=False)
+        self.examples.forget(hide=True)
 
     def _watched(self) -> list[str]:
         """감시할 폴더: 검색 폴더와 코드 폴더 (같은 폴더는 한 번)."""
         seen, out = set(), []
         for folder in self.settings.folders + self.settings.code_folders:
-            if os.path.normcase(folder) not in seen:
-                seen.add(os.path.normcase(folder))
+            if scope.key(folder) not in seen:
+                seen.add(scope.key(folder))
                 out.append(folder)
         return out
 
@@ -3814,19 +4892,22 @@ class App(QObject):
         self._change_scope(code_folders=list(folders))
 
     def _save_editor(self, editor: str) -> None:
-        self._apply_now(code_editor=editor or "")
-        self.window.code_editor = self.settings.code_editor
+        if self._change_settings(code_editor=editor or ""):
+            self.window.code_editor = self.settings.code_editor
 
     def _toggle_watch(self, enabled: bool) -> None:
-        self._apply_now(watch=enabled)
-        self.watch.set_enabled(enabled)
-        self._tell_parts()
+        if self._change_settings(watch=enabled):
+            self.watch.set_enabled(enabled)
+            self._tell_parts()
 
     def _watch_state(self, text: str) -> None:
         self.folders.show_watch_state(text)
         self.tray.setToolTip(f"NoseOut 검색 — {text}")
 
     def _auto_index(self, targets: list, rescans: list) -> None:
+        if self.erasing:
+            self.watch.job_failed()
+            return
         if self.index_active or self.quitting:
             # 그 사이 수동 색인이 시작됨: 다시 모아 두었다가 끝난 뒤 반영한다
             self.watch.job_failed()
@@ -3840,9 +4921,9 @@ class App(QObject):
 
     def start_indexing(self, folders: list) -> None:
         if not folders and not self.settings.code_folders and not self.settings.extra_files:
-            self.folders.indexing_failed("먼저 검색할 폴더나 코드 폴더를 추가하세요.")
+            self.folders.indexing_failed("먼저 폴더를 추가하세요.")
             return
-        if self.index_active or self.quitting:
+        if self.index_active or self.quitting or self.erasing:
             return
         self._begin_job(folders=folders)
         self.watch.manual_started()
@@ -3851,17 +4932,24 @@ class App(QObject):
 
     def _index_finished(self, summary: dict) -> None:
         if not summary.get("auto"):
-            self.search.used_at = time.monotonic()       # 시킨 분석이 끝났다: 곧 찾아볼 것이다
-        if summary.get("stopped") and not self.quitting:
+            self._engine_used()                  # 시킨 분석이 끝났다: 곧 찾아볼 것이다
+        if summary.get("stopped") and not self.quitting and not self.erasing:
             self.speech_job = {"state": "stopped", "progress": None, "error": ""}     # 중지를 누르면 받아쓰기도 시작하지 않는다
         self._show_finished(summary)
         self._run_queued_files()
+        self._erase_missed()
         self._start_speech()
 
     def _show_finished(self, summary: dict) -> None:
+        if self.erasing:         # 지우려고 멈춘 작업이다
+            self.index_active = False
+            self.watch.job_failed()
+            return
         self.index_active = False
+        self._tidy_later()
         self.ai_job = dict(self.ai_job, state="stopped" if summary.get("stopped") else "done")
         self.left_files = None if summary.get("stopped") else summary.get("left") or []
+        self._stats_old = True
         self._update_jobs()
         self.refresh_stats()
         self.folders.indexing_finished(summary)
@@ -3871,13 +4959,14 @@ class App(QObject):
             return   # 바뀐 것이 없는 확인: 검색 벡터를 다시 읽지 않는다
         self.search_reload.emit()
         if not self.quitting and not self.preferences.isVisible() and not summary.get("auto"):
-            title = "색인을 중지했습니다" if summary.get("stopped") else \
-                "색인을 마쳤지만 다 읽지 못한 파일이 있습니다" if summary.get("left") else "색인을 마쳤습니다"
-            self.tray.showMessage(title, f"읽음 {summary['done']}, 실패 {summary['failed']}"
+            title = "읽기를 그만두었습니다" if summary.get("stopped") else \
+                "읽기를 마쳤지만 다 읽지 못한 파일이 있습니다" if summary.get("left") else "다 읽었습니다"
+            self.tray.showMessage(title, f"읽음 {summary['done']:,}, 읽지 못함 {summary['failed']:,}"
                                   + (f", 다 읽지 못함 {len(summary['left'])}" if summary.get("left") else ""), app_icon(), 4000)
 
     def _index_paused(self, paused: bool) -> None:
         self.folders.indexing_paused(paused)
+        self.ai_job.pop("pausing", None)
         if self.ai_job["state"] in ("running", "paused"):
             self.ai_job["state"] = "paused" if paused else "running"
             self._update_jobs()
@@ -3886,7 +4975,11 @@ class App(QObject):
             self.search_reload.emit()  # 커밋 경계에서 기다리므로 이미 끝낸 구간은 안전하게 검색에 반영한다
 
     def _index_failed(self, message: str) -> None:
+        if self.erasing:
+            self._show_finished({})
+            return
         self.index_active = False
+        self._tidy_later()
         self.ai_job, self.left_files = dict(self.ai_job, state="failed"), None
         self._update_jobs()
         self.refresh_stats()
@@ -3897,8 +4990,9 @@ class App(QObject):
             # '색인 시작'을 누르면 다시 시도하고 감시도 다시 켠다.
             self.watch.hold()
         if not self.quitting:
-            self.tray.showMessage("색인하지 못했습니다", message, app_icon(), 6000)
+            self.tray.showMessage("파일을 읽지 못했습니다", message, app_icon(), 6000)
         self._run_queued_files()
+        self._erase_missed()
         self._start_speech()
 
     # 따로 받는 부품 (parts_panel.py)
@@ -3907,13 +5001,15 @@ class App(QObject):
         """방금 받은 부품을 바로 쓴다. FFmpeg가 없어 빠졌던 영상·녹음만 이어서 분석하고, 그것이 끝나면 받아쓰기가 시작된다."""
         if self.quitting:
             return
+        if self.erasing:
+            self._parts_came = True
+            self.preferences._show_speech_state()        # 지우는 중에 받았어도 "부품이 없습니다"라고 하지 않게
+            if what == "media":
+                self.folders.parts_button.hide()
+            return
         if what == "media":
             self.folders.parts_button.hide()
-            left = [path for path in stats.unread_media(self.db) if self._ai_scope(path)]
-            self.missed.update((os.path.normcase(path), path) for path in left)
-            if self.settings.watch and not self.watch.held:
-                for path in left:
-                    self.watch.batcher.add(path)      # 다른 분석이 도는 중이면 끝난 뒤에 시작한다
+            self._media_came()
         self.preferences._show_speech_state()
         self._parts_came = True
         if self.speech_job["state"] == "failed":      # 없거나 틀린 부품 때문에 멈췄을 수 있다. 사용자가 멈춘 것은 그대로 둔다
@@ -3921,10 +5017,29 @@ class App(QObject):
         self._start_speech()
         self.refresh_stats()
 
+    def _media_came(self) -> None:
+        """FFmpeg가 없어 빠졌던 영상과 녹음을 찾아 둔다. 저절로 읽기가 켜져 있으면 바로 읽고, 꺼져 있으면 검색 창과 설정에서 읽을지 알린다."""
+        left = [path for path in stats.unread_media(self.db) if self._ai_scope(path)]
+        self.missed.update((os.path.normcase(path), path) for path in left)
+        if self.settings.watch and not self.watch.held:
+            for path in left:
+                self.watch.batcher.add(path)      # 다른 것을 읽는 중이면 끝난 뒤에 시작한다
+
     def _tell_parts(self) -> None:
         """받은 뒤에 하는 일이 지금 어디까지 됐는지 '영상·녹음' 탭에 알린다. 세는 중이면 다 센 뒤에 한다: 끝난 일을 남았다고 하지 않게."""
         if not self.quitting and not self._stats_busy:
-            self.preferences.parts.tell({"media": self._missed_text(), "speech": self._heard_text()})
+            self.preferences.parts.tell({"media": self._missed_text(), "speech": self._heard_text()},
+                                        "read" if self._missed_waiting() else "status" if self._missed_failed() else "")
+
+    def _missed_waiting(self) -> bool:
+        """받기 전에 읽지 못한 영상과 녹음이 남아 있고, 지금 읽고 있지도 곧 저절로 읽지도 않는다."""
+        return bool(self.last_stats.get("missed", {}).get("left")) and not self.index_active and self.ai_job["state"] != "paused" \
+            and not (self.settings.watch and not self.watch.held and len(self.watch.batcher))
+
+    def _missed_failed(self) -> bool:
+        """모두 읽어 보았고, 그 가운데 읽지 못한 것이 있다."""
+        missed = self.last_stats.get("missed", {})
+        return bool(missed.get("failed")) and not missed.get("left")
 
     def _missed_text(self) -> str:
         done, failed, left = (self.last_stats.get("missed", {}).get(key, 0) for key in ("done", "failed", "left"))
@@ -3932,28 +5047,27 @@ class App(QObject):
         if not every:
             return ""
         if left and self.ai_job["state"] == "paused":
-            return f"빠졌던 영상·녹음 {every:,}개를 분석하다가 일시정지했습니다. '검색 범위'에서 이어할 수 있습니다."
-        if left and (self.index_active or self.settings.watch and not self.watch.held and len(self.watch.batcher)):
-            return f"빠졌던 영상·녹음 {every:,}개를 이어서 분석하고 있습니다." + (f" {done + failed:,}개를 마쳤습니다." if left < every else "")
+            return f"읽지 못했던 영상·녹음 {every:,}개를 읽다가 잠시 멈췄습니다."
+        if left and not self._missed_waiting():
+            return f"읽지 못했던 영상·녹음 {every:,}개를 읽고 있습니다." + (f" {done + failed:,}개를 마쳤습니다." if left < every else "")
         if left:
-            return f"빠졌던 영상·녹음이 {left:,}개 있습니다. '검색 범위'에서 [색인 시작]을 누르면 분석합니다."
+            return f"읽지 못했던 영상·녹음 {left:,}개를 이제 읽을 수 있습니다."
         if failed:
-            return (f"빠졌던 영상·녹음 {every:,}개 가운데 {done:,}개를 분석했습니다. {failed:,}개는 읽지 못했습니다. "
-                    "까닭은 '색인 현황'에 있습니다.")
-        return f"빠졌던 영상·녹음 {every:,}개를 분석했습니다."
+            return f"읽지 못했던 영상·녹음 {every:,}개 가운데 {done:,}개를 읽었습니다. {failed:,}개는 읽지 못했습니다."
+        return f"읽지 못했던 영상·녹음 {every:,}개를 읽었습니다."
 
     def _heard_text(self) -> str:
         if not self.settings.transcribe:
-            return "받아쓰기가 꺼져 있습니다. '일반'에서 켜고 [적용]을 누르면 시작합니다."
+            return "받아쓰기가 꺼져 있습니다. 위에서 켜면 시작합니다."
         if self.speech_missing():
             return ""
         state, progress = self.speech_job["state"], self.speech_job["progress"]
         if state == "failed":
             return self.speech_job["error"]
         if state == "stopped":
-            return "받아쓰기를 중지했습니다. 다음에 색인하거나 앱을 켤 때 이어서 합니다."
+            return "받아쓰기를 그만두었습니다. 다음에 켜거나 읽을 때 이어서 합니다."
         if state == "paused":
-            return "받아쓰기를 일시정지했습니다. '검색 범위'에서 이어할 수 있습니다."
+            return "받아쓰기를 잠시 멈췄습니다."
         if progress is not None:
             return f"말한 내용을 받아쓰고 있습니다({progress.file:,}/{progress.files:,})."
         ai = self.last_stats.get("ai", {})
@@ -3961,10 +5075,10 @@ class App(QObject):
             return ""
         counts = ai["speech"]
         if self.index_active or self.last_stats.get("missed", {}).get("left"):
-            return "다른 분석이 끝나면 말한 내용을 받아쓰기 시작합니다."
+            return "다른 파일을 다 읽으면 받아쓰기 시작합니다."
         if counts["waiting"]:
             return "말한 내용을 받아쓸 준비를 하고 있습니다." if self.speech_active else \
-                f"받아쓸 영상·녹음이 {counts['waiting']:,}개 있습니다. 다음에 색인하거나 앱을 켤 때 받아씁니다."
+                f"받아쓸 영상·녹음이 {counts['waiting']:,}개 있습니다. 다음에 켜거나 읽을 때 받아씁니다."
         if not (counts["done"] or counts["failed"]):
             return "지금은 받아쓸 영상·녹음이 없습니다."
         return f"영상·녹음 {counts['done']:,}개를 받아썼습니다." + (
@@ -3974,7 +5088,7 @@ class App(QObject):
 
     def _start_speech(self) -> None:
         """다른 분석이 모두 끝났을 때만 시작한다. 색인이 시작되면 물러나고(_begin_job) 끝난 뒤 다시 부른다."""
-        if self.index_active or self.speech_active or self.quitting or not self.settings.transcribe \
+        if self.index_active or self.speech_active or self.quitting or self.erasing or not self.settings.transcribe \
                 or self.speech_job["state"] in ("paused", "stopped", "failed") or self.speech_missing():
             self._show_speech()
             return
@@ -3993,7 +5107,7 @@ class App(QObject):
 
     def _speech_ended(self, report, problem: str) -> None:
         self.speech_active = False
-        if self.quitting:
+        if self.quitting or self.erasing:
             return
         if report is not None:       # 넣은 문장이 있을 수 있다
             self._speech_refresh.stop()
@@ -4005,6 +5119,8 @@ class App(QObject):
             self.speech_job = {"state": "idle", "progress": None, "error": ""}
         self.refresh_stats()
         self._show_speech()
+        if self._erase_timer.isActive() or report is not None:
+            self._tidy_later()       # 이어 붙이다 버린 문장이 있을 수 있다
         if again or report is not None and report.stopped:
             self._start_speech()     # 물러난 까닭이 그 사이 없어졌으면(껐다 켬, 이어하기) 바로 잇는다
 
@@ -4027,22 +5143,22 @@ class App(QObject):
         self._show_speech()
 
     def _speech_text(self) -> str:
-        """작업 줄·색인 현황·검색 범위 탭에 같은 말로 보인다."""
+        """검색 창 아래 줄과 설정 > 상태에 같은 말로 보인다."""
         job, progress = self.speech_job, self.speech_job["progress"]
         if job["state"] == "failed":
             return f"멈춤 ({job['error']})"
         if job["state"] == "stopped":
-            return "중지됨 (다음 색인이나 앱 시작 때 이어서)"
+            return "그만둠(다음에 켤 때 이어서)"
         if progress is not None:
             part = f" {min(100, int(100 * progress.read_to / progress.duration))}%" if progress.duration else ""
             where = f"{progress.file}/{progress.files} · {Path(progress.path).name}{part}"
-            return f"일시정지 ({where})" if job["state"] == "paused" else f"받아쓰는 중 {where}"
+            return f"잠시 멈춤 ({where})" if job["state"] == "paused" else f"받아쓰는 중 {where}"
         if not self.settings.transcribe:
             return "꺼짐"
         return "부품이 없어 받아쓰지 않음" if self.speech_missing() else "대기"
 
     def _show_speech(self) -> None:
-        if self.quitting:
+        if self.quitting or self.erasing:
             return
         job, progress = self.speech_job, self.speech_job["progress"]
         text = f"말한 내용: {self._speech_text()}"
@@ -4067,6 +5183,9 @@ class App(QObject):
         self.captures.request_stop()
         self.names.request_stop()    # 걷는 중이면 다음 폴더 앞에서 멈춘다 (커밋한 것은 남는다)
         self._save_window()          # 창이 이미 숨겨져 있어도 마지막 크기·위치를 남긴다
+        if self.setup is not None:
+            self.setup.counting.close()
+            self.setup.hide()
         self.quitting = True
         self.hotkey.unregister()
         self.qt.removeNativeEventFilter(self.hotkey)
@@ -4075,7 +5194,9 @@ class App(QObject):
         self.window.shutdown()
         self.preferences.hide()
         self.preferences.parts.close_down()      # 받던 부품은 다음에 이어 받는다
+        self.updates.close()
         self._stats_timer.stop()
+        self._erase_timer.stop()
         self.watch.shutdown()
         self._refresh_timer.stop()
         self._rest_timer.stop()
@@ -4116,12 +5237,7 @@ class App(QObject):
 
 def setup_logging(base: Path) -> None:
     base.mkdir(parents=True, exist_ok=True)
-    # 개인용으로 오래 켜 두어도 로그가 끝없이 커지지 않게: app.log 1 MB, 이전 것 2개(app.log.1, app.log.2)만 둔다
-    from logging.handlers import RotatingFileHandler
-
-    handler = RotatingFileHandler(base / "app.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-    log.addHandler(handler)
+    log.addHandler(logs.LogFile(base))       # base / "app.log". 무엇을 적지 않는지와 크기·기간의 한도는 logs.py
     log.setLevel(logging.INFO)
 
     def hook(kind, value, tb):
@@ -4148,22 +5264,31 @@ def install_korean(qt_app: QApplication) -> bool:
 
 def main() -> int:
     base = home()
+    base.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(base / "app.lock"))
+    if not lock.tryLock(100):                # 로그보다 먼저: 두 번째 앱이 app.log를 열면 모두 지우기가 지우지 못한다
+        _qt_app = QApplication(sys.argv[:1])
+        install_korean(_qt_app)
+        QMessageBox.information(None, "NoseOut", "NoseOut이 이미 실행 중입니다. 트레이 아이콘이나 단축키로 검색 창을 여세요.")
+        return 0
+    resumed = erase.resume(base)             # 지난번에 모두 지우다가 꺼졌으면 색인과 설정을 열기 전에 마저 지운다
+    erase.temp_files_here(base)
     setup_logging(base)
     for note in runtime_setup.NOTES:       # 로그 설정 전(공개용 EXE 시작 직후)에 준비한 런타임 기록
-        log.info(note)
+        log.info(logs.without_paths(note))
     for note in paths.NOTES:               # 설정 폴더 이전·옛 환경 변수 경고
-        log.warning(note)
+        log.warning(logs.without_paths(note))
     qt_app = QApplication(sys.argv[:1])
     qt_app.setApplicationName("NoseOut")
     install_korean(qt_app)
     qt_app.setQuitOnLastWindowClosed(False)
-    lock = QLockFile(str(base / "app.lock"))
-    if not lock.tryLock(100):
-        QMessageBox.information(None, "NoseOut", "NoseOut이 이미 실행 중입니다. 트레이 아이콘이나 단축키로 검색 창을 여세요.")
-        return 0
     app = None
     try:
-        app = App(qt_app, base)
+        app = App(qt_app, base, erasing=resumed if resumed and resumed.left else None)
+        if resumed and not resumed.left:
+            done = "지난번에 멈춘 지우기를 마쳤습니다." if resumed.whole else "지난번에 멈춘 지우기를 이어서 했습니다. 읽은 내용과 파일 이름은 지웠습니다."
+            app.window.notice.say("erase", "\n".join([done, *resumed.notes]))
+            app._fresh = True
         app.start()
         return qt_app.exec()
     finally:

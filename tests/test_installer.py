@@ -56,7 +56,7 @@ def test_version_is_written_in_one_place():
 
 def fits(name: str, shapes: str) -> bool:
     """[Code]의 FitsAny와 같은 규칙."""
-    kinds = {"h": "[0-9a-f]", "r": "[a-z0-9_]", "u": "[A-Z0-9]", "d": "[0-9]"}
+    kinds = {"h": "[0-9a-f]", "r": "[a-z0-9_]", "a": "[A-Za-z0-9]", "u": "[A-Z0-9]", "d": "[0-9]"}
     for shape in shapes.split("|"):
         parts = re.split(r"<(\w)(\d+)>", shape)
         pattern = re.escape(parts[0])
@@ -72,13 +72,13 @@ def test_removing_settings_covers_every_file_the_app_creates():
     source = "\n".join(p.read_text(encoding="utf-8") for p in (ROOT / "src" / "noseout").glob("*.py"))
     names = set(re.findall(r'(?:base|home|home\(\)) / "([\w-]+\.[\w.-]+)"', source))
     assert {"index.sqlite", "code.sqlite", "names.sqlite", "settings.json", "app.log", "app.lock",
-            "startup-error.log"} <= names
+            "startup-error.log", "erase-all.json"} <= names
     names |= {f"{name}{end}" for name in names if name.endswith(".sqlite") for end in ("-wal", "-shm")}
     names |= {"index.sqlite.reading", "code.sqlite.reading", "app.log.1", "app.log.2", "settings.json.bad",
-              "settings.json.bad-2", "settings.json.ab12cd_9.tmp"}
+              "settings.json.bad-2", "settings.json.ab12cd_9.tmp", "erase-all.json.ab12cd_9.tmp", "etilqs_aB3dE6gH9jK2mN5"}
     shapes = constant("DataFiles")
     assert {n for n in names if not fits(n, shapes)} == set()
-    for mine in ("settings.json.backup.tmp", "settings.json.bad-mine", "index.sqlite-backup", "app.log.bak", "my.sqlite"):
+    for mine in ("settings.json.backup.tmp", "settings.json.bad-mine", "index.sqlite-backup", "app.log.bak", "my.sqlite", "etilqs_mine"):
         assert not fits(mine, shapes), mine
 
 
@@ -800,6 +800,25 @@ def test_locked_file_keeps_the_old_version(kit, place, locked):
 
 
 @installs
+def test_uninstaller_held_for_a_while_is_still_replaced(kit, place):
+    """방금 실행한 제거 프로그램은 끝난 뒤에도 Windows나 백신이 더 붙들고 있을 수 있다. Inno가 기다리는 4초보다 오래 붙들어도 업데이트된다."""
+    kit.install(kit.setup_old, folder=place)
+    held = open(place / "uninstall/unins000.exe", "rb")
+
+    def release():
+        until((place / ".setup/new/installed-files.txt").exists, 60)      # 마지막으로 푸는 파일. 곧 제거 프로그램을 바꾼다
+        time.sleep(8)
+        held.close()
+
+    thread = threading.Thread(target=release)
+    thread.start()
+    kit.install(kit.setup_new)
+    thread.join()
+    kit.is_exactly(place, kit.new)
+    assert registry(UNINSTALL_KEY, "DisplayVersion") == "0.2.0"
+
+
+@installs
 def test_files_held_for_a_moment_are_removed_too(kit, place):
     """방금 닫은 앱의 DLL은 백신이나 Windows가 잠깐 더 붙들고 있을 수 있다. 기다렸다가 지워야 폴더가 남지 않는다."""
     kit.install(kit.setup_new, folder=place)
@@ -1005,9 +1024,9 @@ def test_removing_everything_deletes_only_what_the_app_made(kit, place):
     kit.install(kit.setup_new, folder=place)
     part = "0a" * 16
     put(place, *DOWNLOADED, ALIAS, f".ffmpeg-download-{part}/ffmpeg.zip")
-    put(DATA, "settings.json", "settings.json.bad-2", "index.sqlite", "index.sqlite-wal", "code.sqlite", "names.sqlite", "app.log",
-        "app.log.1", "app.lock", f"runtime/msvcp140-{part}.dll", f"noseout-audio-abcd1234/{part}.wav",
-        "noseout-pdf-abcd1234/page-1.png")
+    put(DATA, "settings.json", "settings.json.bad-2", "index.sqlite", "index.sqlite-wal", "code.sqlite", "names.sqlite",
+        "erase-all.json", "etilqs_aB3dE6gH9jK2mN5", "app.log", "app.log.1", "app.lock",
+        f"runtime/msvcp140-{part}.dll", f"noseout-audio-abcd1234/{part}.wav", "noseout-pdf-abcd1234/page-1.png")
     # 이름이 비슷할 뿐인 사용자의 파일
     folder = next(name for name in DOWNLOADED if name.endswith("/ffmpeg.exe")).rsplit("/", 2)[0]
     mine_here = ["내 메모.txt", ".ffmpeg-download-mine/a.mp4", f"{folder}/bin/내 도구.exe", f"{folder}/doc/메모.html",
@@ -1146,35 +1165,45 @@ def test_app_folder_moved_to_another_place_and_linked(kit, place, tmp_path, runn
 
 
 @installs
-def test_settings_folder_moved_to_another_place_and_linked(kit, place, tmp_path):
-    """설정 폴더를 옮기고 연결해 두었을 때 '지우기'를 고르면, 옮긴 곳에서도 앱이 만드는 이름만 지운다."""
+@pytest.mark.parametrize("what", ["앱의 설정", "다른 프로그램", "깨진 연결"])
+def test_nothing_is_deleted_when_the_settings_folder_is_a_link(kit, place, tmp_path, what):
+    """설정 폴더가 다른 곳으로 연결되어 있으면 그곳에 무엇이 있든 하나도 지우지 않고, 어디인지 알린다."""
     from noseout.app import Settings
 
-    moved = tmp_path / "옮긴 설정"
+    target = tmp_path / "옮긴 곳"
     kit.install(kit.setup_new, folder=place)
-    put(moved, "index.sqlite", f"runtime/msvcp140-{'0a' * 16}.dll", "내 메모.txt")
-    Settings().save(moved / "settings.json")
-    link(DATA, moved)
+    put(target, "settings.json", "index.sqlite", "app.log", f"runtime/msvcp140-{'0a' * 16}.dll", "noseout-pdf-abcd1234/page-1.png")
+    if what == "앱의 설정":
+        Settings().save(target / "settings.json")
+    elif what == "다른 프로그램":                     # NoseOut의 설정과 키 이름까지 같다
+        (target / "settings.json").write_text('{"product": "Other", "hotkey": "Ctrl+A", "exclusions": []}', encoding="utf-8")
+    link(DATA, target)
+    if what == "깨진 연결":
+        shutil.rmtree(target)
+    before = everything(target)
     try:
         assert kit.uninstall(place, "/REMOVEDATA") == 0
-        assert DATA.is_junction() and set(everything(moved)) == {"내 메모.txt"}
+        assert DATA.is_junction() and everything(target) == before and not place.exists()
+        told = (kit.folder / "uninstall.log").read_text(encoding="utf-8").split("설정과 색인은 지우지 않았습니다")[1]
+        assert f"연결: {DATA}" in told and (f"실제 폴더: {target.resolve()}" in told) == target.exists()
     finally:
         os.rmdir(DATA)
 
 
 @installs
-def test_settings_folder_linked_to_an_unrelated_folder_is_left_alone(kit, place, tmp_path):
-    """설정 폴더가 NoseOut과 관계없는 폴더를 가리키면, 이름이 같은 파일이 있어도 지우지 않는다."""
-    other = tmp_path / "다른 프로그램"
+def test_settings_are_removed_as_usual_when_the_whole_user_folder_was_moved(kit, place, tmp_path, monkeypatch):
+    """사용자 폴더를 통째로 옮기고 연결해 쓰는 PC. 설정 폴더 자체는 연결이 아니라 앱이 만든 폴더이므로, 앱이 만드는 이름만 지운다."""
+    user, moved = tmp_path / "사용자", tmp_path / "옮긴 사용자 폴더"
+    data = moved / "AppData/Local" / APP
     kit.install(kit.setup_new, folder=place)
-    put(other, "settings.json", "index.sqlite", "app.log", f"runtime/msvcp140-{'0a' * 16}.dll", "noseout-pdf-abcd1234/page-1.png")
-    before = everything(other)
-    link(DATA, other)
+    put(data, "settings.json", "index.sqlite", f"runtime/msvcp140-{'0a' * 16}.dll", "내 메모.txt")
+    link(user, moved)
+    monkeypatch.setenv("USERPROFILE", str(user))      # Windows는 이 값으로 %LOCALAPPDATA%를 찾는다
     try:
         assert kit.uninstall(place, "/REMOVEDATA") == 0
-        assert DATA.is_junction() and everything(other) == before and not place.exists()
+        assert set(everything(data)) == {"내 메모.txt"} and user.is_junction()
     finally:
-        os.rmdir(DATA)
+        os.rmdir(user)
 
 
 @installs

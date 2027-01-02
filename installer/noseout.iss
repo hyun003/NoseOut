@@ -587,7 +587,7 @@ begin
     SetFileAttributes(Folder, Attributes);
 end;
 
-// 이름이 틀과 꼭 맞는가. 틀에서 <h32>는 16진수 32자, <r8>은 a-z0-9_ 8자, <u10>은 A-Z0-9 10자, <d6>은 숫자 6자 이상이다.
+// 이름이 틀과 꼭 맞는가. 틀에서 <h32>는 16진수 32자, <r8>은 a-z0-9_ 8자, <a15>는 A-Za-z0-9 15자, <u10>은 A-Z0-9 10자, <d6>은 숫자 6자 이상이다.
 // Windows의 *와 ?는 짧은 이름(8.3)이나 없는 글자와도 맞으므로 지울 파일을 고르는 데 쓰지 않는다.
 function Fits(const Name, Shape: String): Boolean;
 var
@@ -614,6 +614,8 @@ begin
       Allowed := '0123456789abcdef'
     else if Kind = 'r' then
       Allowed := '0123456789abcdefghijklmnopqrstuvwxyz_'
+    else if Kind = 'a' then
+      Allowed := '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
     else
       Allowed := '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
     Count := 0;
@@ -1968,6 +1970,26 @@ begin
   end;
 end;
 
+// Inno는 맨 끝에 제거 프로그램을 새것으로 바꾼다. 4초 안에 못 바꾸면 다시 할지 묻고, 화면 없이 설치할 때는 그만둔다. 방금 실행한 제거 프로그램은
+// 끝난 뒤에도 Windows가 더 붙들고 있을 수 있어(ARM64의 x64 변환 캐시, 백신) 아무도 쓰지 않을 때까지 15초까지 먼저 기다린다. 그 뒤는 Inno에 맡긴다.
+procedure WaitForUninstaller;
+var
+  Handle: THandle;
+  Error, I: Integer;
+begin
+  for I := 1 to 60 do begin
+    Handle := CreateFile(ExpandConstant('{uninstallexe}'), $40010000, 0, 0, 3, 0, 0);     // 쓰기와 지우기, 공유 없음, OPEN_EXISTING
+    Error := DLLGetLastError;
+    if Handle <> THandle(-1) then
+      CloseHandle(Handle);
+    if (Handle <> THandle(-1)) or (Error <> ERROR_SHARING_VIOLATION) then
+      Break;
+    if I = 1 then
+      Log('제거 프로그램을 쓰고 있는 프로그램이 있어 기다림');
+    Sleep(250);
+  end;
+end;
+
 procedure SwapIn;
 var
   NewPaths, NewSums, OldPaths, OldSums, Units: TStringList;
@@ -1979,6 +2001,7 @@ begin
   // 푸는 동안 앱을 켰을 수 있다.
   if not EnsureClosed('설치를 마치려면 {#AppName}을 닫아야 합니다. 설정과 색인은 그대로 남습니다.', WizardSilent) then
     Abort;
+  WaitForUninstaller;
   NewPaths := TStringList.Create;
   NewSums := TStringList.Create;
   OldPaths := TStringList.Create;
@@ -2192,19 +2215,11 @@ end;
 // 앱이 설정 폴더에 만드는 이름만 지운다. 이 틀이 src와 맞는지는 tests/test_installer.py가 확인한다.
 const
   DataFiles = 'settings.json|settings.json.<r8>.tmp|settings.json.bad|settings.json.bad-<d1>|' +
-    'index.sqlite|index.sqlite-wal|index.sqlite-shm|index.sqlite-journal|index.sqlite.reading|' +
-    'code.sqlite|code.sqlite-wal|code.sqlite-shm|code.sqlite-journal|code.sqlite.reading|' +
+    'index.sqlite|index.sqlite-wal|index.sqlite-shm|index.sqlite-journal|index.sqlite.reading|index.sqlite.reading.new|' +
+    'code.sqlite|code.sqlite-wal|code.sqlite-shm|code.sqlite-journal|code.sqlite.reading|code.sqlite.reading.new|' +
     'names.sqlite|names.sqlite-wal|names.sqlite-shm|names.sqlite-journal|' +
+    'erase-all.json|erase-all.json.<r8>.tmp|etilqs_<a15>|' +
     'app.log|app.log.1|app.log.2|app.lock|startup-error.log|migrated-from-DigUpWin.json';
-
-// 설정 폴더가 다른 곳을 가리키면 그곳이 이 앱의 설정 폴더인지 settings.json의 내용으로 확인한다.
-function DataIsOurs: Boolean;
-var
-  Text: AnsiString;
-begin
-  Result := not IsLink(DataDir) or (LoadStringFromLockedFile(DataDir + '\settings.json', Text) and
-    (Pos('"hotkey":', Text) > 0) and (Pos('"exclusions":', Text) > 0));
-end;
 
 function RemoveSettings: Boolean;
 var
@@ -2212,9 +2227,7 @@ var
   Kinds, Shapes: TArrayOfString;
   I, K: Integer;
 begin
-  Result := DataIsOurs;
-  if not Result then
-    Exit;
+  Result := True;
   // 소리·장면·PDF를 읽을 때 만드는 임시 폴더(workdir.py). 앱과 같이, 모르는 파일이 하나라도 있으면 통째로 둔다.
   Kinds := ['audio', 'video', 'pdf', 'check'];
   Shapes := ['<h32>.wav', '<h32>.wav|frame-<h32>-<d6>.jpg', 'page-<d1>.png', 'control.png|control.wav'];
@@ -2231,6 +2244,20 @@ begin
   end;
   Result := DeleteOnly(DataDir, 'runtime', RuntimeCopies) and Result;     // 표: 설정과 색인
   Result := DeleteOnly(DataDir, '', DataFiles) and Result;     // 표: 설정과 색인
+end;
+
+// 설정 폴더가 다른 곳으로 연결되어 있으면 그곳이 누구의 폴더인지 가리려 하지 않고 하나도 지우지 않는다. 어디인지 알려 직접 지우게 한다.
+procedure TellLinkedSettings;
+var
+  Target: String;
+begin
+  Target := RealPath(DataDir);
+  if Target = '' then
+    Target := '찾을 수 없습니다. 옮겼거나 지웠거나 드라이브를 뺐을 수 있습니다.'
+  else if Pos('UNC\', Target) = 1 then
+    Target := '\' + Copy(Target, 4, Length(Target));
+  Tell('설정과 색인은 지우지 않았습니다', '설정 폴더가 다른 곳으로 연결되어 있어 그곳의 파일은 하나도 지우지 않았습니다. ' +
+    '필요 없으면 실제 폴더를 열어 확인한 뒤 직접 지우세요.'#13#10#13#10'연결: ' + DataDir + #13#10'실제 폴더: ' + Target);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -2271,7 +2298,9 @@ begin
       DeleteOne(AppDir, '{#ListFile}')     // 표: 설치 목록
     else
       Left := #13#10 + AppDir;
-    if RemoveData and not RemoveSettings then
+    if RemoveData and IsLink(DataDir) then
+      TellLinkedSettings
+    else if RemoveData and not RemoveSettings then
       Left := Left + #13#10 + DataDir;
     if Left <> '' then
       Tell('지우지 못한 파일이 있습니다', '다른 프로그램이 쓰고 있거나 무엇인지 알 수 없는 파일이 남았습니다. ' +

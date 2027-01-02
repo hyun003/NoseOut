@@ -401,7 +401,7 @@ def make_index(work: Path) -> None:
         print(Indexer(store, embedder).sync([str(folder) for folder in folders if folder.exists()]))
         for case in json.loads((work / "cases.json").read_text(encoding="utf-8")):
             path = str(work / "captures" / f"{case['id']}.png")
-            seen[case["id"]] = embedder.embed_image(path, captures.BUDGET), ocr.text_of_image(path)
+            seen[case["id"]] = embedder.embed_image(path, captures.BUDGET), ocr.text_or_nothing(path)
     (work / "seen.pickle").write_bytes(pickle.dumps(seen))
 
 

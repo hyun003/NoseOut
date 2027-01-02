@@ -90,9 +90,9 @@ def test_search_service_refuses_other_engine_and_explains(qt, tmp_path, test_dat
     service.embedder = FakeEmbedder()
     service.embedder.close = lambda: None
     service._open()
-    assert service.searcher is None and "다른 모델·엔진" in ready[-1] and "index.sqlite" in ready[-1]
+    assert service.searcher is None and "다른 모델이나 엔진" in ready[-1] and "index.sqlite" in ready[-1]
     service.search(1, "Tokyo trip")
-    assert not results and "다른 모델·엔진" in failed[-1]          # 맞지 않는 벡터로 결과를 내지 않는다
+    assert not results and "다른 모델이나 엔진" in failed[-1]          # 맞지 않는 벡터로 결과를 내지 않는다
     service.shutdown()
     assert digest(db) == before
 
@@ -111,12 +111,12 @@ def test_incompatible_code_index_is_named(qt, tmp_path, test_data):
     service.embedder.close = lambda: None
     service._open()
     assert service.searcher is not None and service.code_searcher is None
-    assert "코드 색인" in ready[-1] and "code.sqlite" in ready[-1]
+    assert "코드에서 읽어 둔 내용" in ready[-1] and "code.sqlite" in ready[-1]
     service.search(1, "code: retry")
     assert "code.sqlite" in failed[-1]
     service.shutdown()
     message = services.friendly(IncompatibleIndex("engine 'x'; the index at code.sqlite was left unchanged"))
-    assert "코드 색인" in message and "code.sqlite" in message
+    assert "코드에서 읽어 둔 내용" in message and "code.sqlite" in message
     assert ENGINE not in message                                  # 내부 문자열은 보이지 않는다
 
 
@@ -133,8 +133,8 @@ def test_failed_automatic_update_holds_watching(qt, tmp_path, test_data, monkeyp
     try:
         # 앱 시작의 놓친 변경 확인이 자동 갱신으로 돌다가 버전 불일치로 실패한다
         assert wait_for(lambda: application.watch.held, 10), application.watch.state
-        assert "다른 모델·엔진" in application.folders.state.text()
-        assert "자동 반영 멈춤" in application.watch.state
+        assert "다른 모델이나 엔진" in application.folders.state.text()
+        assert "멈췄습니다" in application.watch.state
         (root / "late.md").write_text("Written after the failure.", encoding="utf-8")
         wait_for(lambda: False, 1.0)
         assert not application.index_active                       # 다시 시도하지 않는다

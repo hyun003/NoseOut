@@ -106,12 +106,21 @@ def change(file: Path, kind: str, how: str) -> None:
 @pytest.fixture
 def tools(monkeypatch):
     """ffprobe·ffmpeg 자리에서 도는 작은 프로그램. 받은 파일에 무엇이 적혔는지에 따라 다른 소리와 장면을 낸다."""
-    real = subprocess.Popen
+    real, started = subprocess.Popen, []
+
+    def popen(args, **options):
+        started.append(real([sys.executable, "-c", TOOL, *args[1:]] if args[0] in ("ffprobe", "ffmpeg") else args, **options))
+        return started[-1]
+
     monkeypatch.setattr(media, "_tool", lambda name: name)
     monkeypatch.setattr(media, "_takes_open_files", lambda tool: True, raising=False)
-    monkeypatch.setattr(media.subprocess, "Popen", lambda args, **options: real(
-        [sys.executable, "-c", TOOL, *args[1:]] if args[0] in ("ffprobe", "ffmpeg") else args, **options))
+    monkeypatch.setattr(media.subprocess, "Popen", popen)
     monkeypatch.setattr(ocr, "text_of_image", lambda source: "")
+    yield
+    left = [process for process in started if process.poll() is None]
+    for process in left:
+        process.kill()
+    assert not left                 # 읽는 사이에 파일이 바뀌어 그만두어도 띄운 프로그램은 끝낸다
 
 
 def check(store, engine, file: Path) -> None:

@@ -29,7 +29,7 @@ EmbeddingGemma 2(2026-10 공개, 740M, 768차원)는 텍스트·이미지·음�
 |---|---|---|---|---|
 | **llama.cpp b11461 공식 CUDA 바이너리 + llama-server** | 동작 확인 | **예** (코사인 ≥ 0.9997) | 압축 해제만 (~550 MB) | **채택** |
 | llama.cpp 직접 빌드 (MSVC + CUDA Toolkit) | 가능 (원본 `build-llama.sh`가 지원) | 예 | VS Build Tools + CUDA Toolkit (수 GB) | 보류. 원본의 logits 패치가 꼭 필요해지면 |
-| llama.cpp Vulkan / CPU 바이너리 | 둘 다 동작 확인 (Vulkan은 2027-01-02, NVIDIA에서만) | 예 (CPU ≥ 0.9997, Vulkan ≥ 0.9996) | 작음 | CUDA를 쓸 수 없을 때 (architecture 2.4.15) |
+| llama.cpp Vulkan / CPU 바이너리 | 둘 다 동작 확인 (Vulkan은 2027-01-02, NVIDIA에서만) | 예 (CPU ≥ 0.9997, Vulkan ≥ 0.9996) | 작음 | CUDA를 쓸 수 없을 때 (architecture 2.4.19) |
 | transformers / sentence-transformers + PyTorch CUDA | 가능할 것 (모델 카드 공식 경로) | 기준 구현 자체 | ~3 GB | 이번엔 미승인으로 미설치. 교차 검증이 더 필요할 때 |
 | llama-cpp-python | 미확인 | — | 빌드 필요할 수 있음 | 비추천: 원본이 쓰는 새 API(`llama_batch_ext`, `llama_process`)와 b11452+ 모델 지원을 따라왔는지 불확실 |
 | mlx-vlm (원본 Python 워커) | 불가 (Apple 전용) | — | — | 제외 |

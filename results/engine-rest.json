@@ -3,130 +3,130 @@
  "pc": "Ryzen 7 7800X3D, RTX 4070 SUPER, Windows 11",
  "gpu": {
   "cpu_only": false,
-  "busy_percent": 68.2,
+  "busy_percent": 36.8,
   "engine_awake": {
-   "rss_mb": 913,
-   "private_mb": 1930,
+   "rss_mb": 923,
+   "private_mb": 1943,
    "vram_mb": 1024
   },
-  "available_gain_mb": 1079,
+  "available_gain_mb": 453,
   "engines_while_resting": 0,
   "warm": {
    "name": {
     "n": 12,
-    "median": 4.0,
-    "min": 3.4,
-    "max": 8.8
+    "median": 2.9,
+    "min": 2.5,
+    "max": 13.7
    },
    "full": {
     "n": 12,
-    "median": 17.7,
-    "min": 13.3,
-    "max": 154.8
+    "median": 13.7,
+    "min": 13.0,
+    "max": 70.8
    }
   },
   "cold": {
    "name": {
     "n": 25,
-    "median": 2.6,
-    "min": 1.0,
-    "max": 17.8
+    "median": 2.7,
+    "min": 1.1,
+    "max": 3.3
    },
    "early": {
     "n": 25,
     "median": 2.2,
-    "min": 1.5,
-    "max": 20.3
+    "min": 1.7,
+    "max": 2.7
    },
    "full": {
     "n": 25,
-    "median": 2427.6,
-    "min": 2172.8,
-    "max": 2962.3
+    "median": 2208.1,
+    "min": 2132.1,
+    "max": 4149.8
    }
   },
   "open_to_ready": {
    "n": 25,
-   "median": 2319.7,
-   "min": 2038.1,
-   "max": 2823.1
+   "median": 2071.0,
+   "min": 1802.7,
+   "max": 6207.0
   },
   "app_memory": [
    {
     "cycle": 1,
-    "rss_mb": 120,
-    "private_mb": 601,
-    "handles": 303,
+    "rss_mb": 130,
+    "private_mb": 610,
+    "handles": 313,
     "threads": 28
    },
    {
     "cycle": 6,
-    "rss_mb": 121,
-    "private_mb": 602,
-    "handles": 304,
+    "rss_mb": 131,
+    "private_mb": 611,
+    "handles": 314,
     "threads": 30
    },
    {
     "cycle": 11,
-    "rss_mb": 122,
-    "private_mb": 603,
-    "handles": 304,
+    "rss_mb": 131,
+    "private_mb": 611,
+    "handles": 314,
     "threads": 30
    },
    {
     "cycle": 16,
-    "rss_mb": 121,
-    "private_mb": 602,
-    "handles": 304,
+    "rss_mb": 131,
+    "private_mb": 611,
+    "handles": 314,
     "threads": 27
    },
    {
     "cycle": 21,
-    "rss_mb": 122,
-    "private_mb": 603,
-    "handles": 304,
+    "rss_mb": 131,
+    "private_mb": 611,
+    "handles": 314,
     "threads": 27
    },
    {
     "cycle": 26,
-    "rss_mb": 121,
-    "private_mb": 602,
-    "handles": 304,
+    "rss_mb": 131,
+    "private_mb": 611,
+    "handles": 314,
     "threads": 27
    },
    {
     "cycle": 31,
-    "rss_mb": 122,
-    "private_mb": 603,
-    "handles": 304,
+    "rss_mb": 132,
+    "private_mb": 612,
+    "handles": 314,
     "threads": 27
    },
    {
     "cycle": 36,
-    "rss_mb": 122,
-    "private_mb": 603,
-    "handles": 304,
+    "rss_mb": 132,
+    "private_mb": 612,
+    "handles": 314,
     "threads": 27
    },
    {
     "cycle": 41,
-    "rss_mb": 122,
-    "private_mb": 603,
-    "handles": 304,
+    "rss_mb": 132,
+    "private_mb": 612,
+    "handles": 314,
     "threads": 27
    },
    {
     "cycle": 46,
-    "rss_mb": 122,
-    "private_mb": 603,
-    "handles": 302,
+    "rss_mb": 132,
+    "private_mb": 612,
+    "handles": 312,
     "threads": 25
    },
    {
     "cycle": 50,
-    "rss_mb": 122,
-    "private_mb": 603,
-    "handles": 302,
+    "rss_mb": 132,
+    "private_mb": 612,
+    "handles": 312,
     "threads": 25
    }
   ],
@@ -134,94 +134,94 @@
   "typed_after_opening": [
    [
     0.5,
-    1640
+    1406
    ],
    [
     1,
-    1162
+    895
    ],
    [
     2,
-    121
+    68
    ],
    [
     3,
-    77
+    78
    ]
   ],
   "engines_after_quit": 0,
-  "busy_after": 45.7
+  "busy_after": 19.0
  },
  "cpu_only": {
   "cpu_only": true,
-  "busy_percent": 45.8,
+  "busy_percent": 25.6,
   "engine_awake": {
-   "rss_mb": 473,
-   "private_mb": 954,
+   "rss_mb": 474,
+   "private_mb": 955,
    "vram_mb": 0
   },
-  "available_gain_mb": 121,
+  "available_gain_mb": 495,
   "engines_while_resting": 0,
   "warm": {
    "name": {
     "n": 12,
     "median": 3.7,
-    "min": 3.3,
-    "max": 9.5
+    "min": 2.9,
+    "max": 14.6
    },
    "full": {
     "n": 12,
-    "median": 34.0,
-    "min": 23.5,
-    "max": 76.7
+    "median": 30.2,
+    "min": 23.4,
+    "max": 84.8
    }
   },
   "cold": {
    "name": {
     "n": 5,
-    "median": 2.5,
-    "min": 1.1,
-    "max": 2.9
+    "median": 1.0,
+    "min": 0.7,
+    "max": 2.6
    },
    "early": {
     "n": 5,
-    "median": 2.0,
-    "min": 1.9,
-    "max": 3.1
+    "median": 2.1,
+    "min": 1.5,
+    "max": 2.2
    },
    "full": {
     "n": 5,
-    "median": 1858.4,
-    "min": 1824.9,
-    "max": 2677.2
+    "median": 1570.8,
+    "min": 1554.4,
+    "max": 1589.6
    }
   },
   "open_to_ready": {
    "n": 5,
-   "median": 1828.6,
-   "min": 1781.2,
-   "max": 2842.2
+   "median": 1552.4,
+   "min": 1289.8,
+   "max": 1594.0
   },
   "app_memory": [
    {
     "cycle": 1,
-    "rss_mb": 120,
-    "private_mb": 601,
-    "handles": 303,
+    "rss_mb": 129,
+    "private_mb": 610,
+    "handles": 307,
     "threads": 28
    },
    {
     "cycle": 6,
-    "rss_mb": 121,
-    "private_mb": 602,
-    "handles": 303,
+    "rss_mb": 130,
+    "private_mb": 611,
+    "handles": 307,
     "threads": 28
    },
    {
     "cycle": 10,
-    "rss_mb": 122,
-    "private_mb": 603,
-    "handles": 304,
+    "rss_mb": 131,
+    "private_mb": 611,
+    "handles": 308,
     "threads": 30
    }
   ],
@@ -229,22 +229,22 @@
   "typed_after_opening": [
    [
     0.5,
-    2445
+    1050
    ],
    [
     1,
-    1409
+    331
    ],
    [
     2,
-    940
+    28
    ],
    [
     3,
-    133
+    40
    ]
   ],
   "engines_after_quit": 0,
-  "busy_after": 72.8
+  "busy_after": 66.3
  }
 }

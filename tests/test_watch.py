@@ -262,16 +262,20 @@ class FakeWatcher:
     made: list = []
 
     def __init__(self, root, sink):
-        self.root, self.sink, self.stopped = root, sink, False
+        self.root, self.sink, self._stop = root, sink, threading.Event()
         FakeWatcher.made.append(self)
 
     def start(self):
         pass
 
     def stop(self, timeout=5.0):
-        self.stopped = True
+        self._stop.set()
 
-    _stop = threading.Event()
+    @property
+    def stopped(self):
+        return self._stop.is_set()
+
+    alive = False
 
 
 def service(tmp_path, roots, exclusions=(), busy=lambda: False, index=None, ignore=()):
@@ -319,11 +323,11 @@ def test_watch_service_defers_while_busy_held_or_disabled(qt, tmp_path):
     svc.tick()
     clock.now += 1
     svc.tick()
-    assert not sent and "색인이 끝나면" in svc.state       # 수동 색인·일시정지 중: 모아 두기만
+    assert not sent and "지금 읽는 것이 끝나면" in svc.state       # 수동 색인·일시정지 중: 모아 두기만
     busy[0] = False
     svc.hold()
     svc.tick()
-    assert not sent and "멈춤" in svc.state              # 중지 뒤: 다음 '색인 시작'까지
+    assert not sent and "멈췄습니다" in svc.state              # 중지 뒤: 다음 '읽기 시작'까지
     svc.held = False
     svc.tick()
     assert sent == [([str(root / "a.md")], [])] and svc.running_job
@@ -334,7 +338,7 @@ def test_watch_service_defers_while_busy_held_or_disabled(qt, tmp_path):
     svc.manual_started()                                  # 수동 색인이 전체를 다시 본다
     assert len(svc.batcher) == 0
     svc.set_enabled(False)
-    assert FakeWatcher.made[0].stopped and svc.state == "자동 반영 꺼짐"
+    assert FakeWatcher.made[0].stopped and svc.state == "꺼져 있습니다"
     svc.shutdown()
 
 
@@ -352,17 +356,17 @@ def test_no_index_means_no_automatic_jobs_and_noop_keeps_status(qt, tmp_path):
     assert not sent and len(svc.batcher) == 0
     svc.shutdown()
     dialog = app.FoldersDialog([str(root)])
-    dialog.state.setText("색인을 마쳤습니다.")
+    dialog.state.setText("다 읽었습니다.")
     dialog.indexing_started(auto=True)
     dialog.indexing_finished(services.IndexService._summary(auto=True))
-    assert dialog.state.text() == "색인을 마쳤습니다." and dialog.start_button.isEnabled()
+    assert dialog.state.text() == "다 읽었습니다." and dialog.start_button.isEnabled()
     # 다 읽지 못한 파일이 있으면 마쳤다고만 하지 않고, 언제 다시 읽는지 알린다
     left = {"left": [retries.Left("C:\\x\\a.txt", 0.0), retries.Left("C:\\x\\b.txt", time.mktime((2030, 3, 5, 9, 0, 0, 0, 0, -1)))]}
     for auto in (False, True):
         dialog.indexing_finished({**services.IndexService._summary(auto=auto), **left})
         text = dialog.state.text()
-        assert ("색인을 마쳤지만" if not auto else "자동 반영을 마쳤지만") in text and "색인을 마쳤습니다" not in text
-        assert "다 읽지 못한 파일이 2개 있습니다. '색인 시작'을 누르면 다시 읽습니다. 그중 1개는" in text and "3월 5일" in text and "엔진" not in text
+        assert ("읽기를 마쳤지만" if not auto else "바뀐 파일을 확인했지만") in text and "다 읽었습니다" not in text
+        assert "다 읽지 못한 파일이 2개 있습니다. '읽기 시작'을 누르면 다시 읽습니다. 그중 1개는" in text and "3월 5일" in text and "엔진" not in text
     told = lambda: dialog.log.toPlainText().count("다 읽지 못함: a.txt")          # noqa: E731
     assert told() == 1                               # 자동 반영이 되풀이되어도 같은 파일을 또 적지 않는다
     dialog.indexing_finished({**services.IndexService._summary(auto=True), "left": [*left["left"], retries.Left("C:\\x\\c.txt", 0.0)]})
@@ -370,7 +374,7 @@ def test_no_index_means_no_automatic_jobs_and_noop_keeps_status(qt, tmp_path):
     dialog.indexing_finished({**services.IndexService._summary(), **left})
     assert told() == 2                               # 사용자가 시킨 색인은 모두 적는다
     dialog.indexing_finished({**services.IndexService._summary(), "left": left["left"][1:], "engine_trouble": True})
-    assert "'색인 시작'" not in dialog.state.text() and "분석 엔진이 되풀이해서 멈췄습니다" in dialog.state.text()
+    assert "'읽기 시작'" not in dialog.state.text() and "엔진이 되풀이해서 멈췄습니다" in dialog.state.text()
     # 부모 없는 대화상자가 Python 종료 단계까지 남으면 QApplication보다 늦게 정리되며 프로세스가 간헐적으로 죽는다
     # (0xC0000005/0xC0000409, docs/progress.md). 테스트 안에서 지운다.
     dialog.deleteLater()
@@ -497,11 +501,11 @@ def test_app_reflects_changes_automatically(watched_app):
     make, root, base = watched_app
     application = make()
     application.start_indexing([str(root)])
-    assert wait_for(lambda: "색인을 마쳤습니다" in application.folders.state.text(), 10)
+    assert wait_for(lambda: "다 읽었습니다" in application.folders.state.text(), 10)
     db = base / "index.sqlite"
     (root / "harbour.md").write_text("Notes about the old harbour lighthouse.", encoding="utf-8")
     assert wait_for(lambda: db_state(db, "harbour.md") == "done", 10), application.folders.state.text()
-    assert wait_for(lambda: "자동 반영 완료" in application.folders.state.text(), 5)
+    assert wait_for(lambda: "바뀐 파일을 읽었습니다" in application.folders.state.text(), 5)
     os.rename(root / "harbour.md", root / "port.md")
     assert wait_for(lambda: db_state(db, "port.md") == "done" and db_state(db, "harbour.md") is None, 10)
     os.remove(root / "port.md")
@@ -523,7 +527,7 @@ def test_app_stop_pause_and_manual_coordination(watched_app, monkeypatch):
     make, root, base = watched_app
     application = make()
     application.start_indexing([str(root)])
-    assert wait_for(lambda: "색인을 마쳤습니다" in application.folders.state.text(), 10)
+    assert wait_for(lambda: "다 읽었습니다" in application.folders.state.text(), 10)
     entered, release = threading.Event(), threading.Event()
 
     class Slow(FakeEmbedder):
@@ -551,13 +555,13 @@ def test_app_stop_pause_and_manual_coordination(watched_app, monkeypatch):
     assert not sent and application.indexing.paused                # 일시정지 중에는 새 작업을 보내지 않는다
     application.folders.stop_button.click()                      # 일시정지 중 중지
     assert wait_for(lambda: not application.index_active, 5)
-    assert application.watch.held and "자동 반영을 중지했습니다" in application.folders.state.text()
+    assert application.watch.held and "저절로 읽기를 멈췄습니다" in application.folders.state.text()
     time.sleep(watcher.QUIET + 0.3)
     application.qt.processEvents()
     assert not application.index_active                          # 중지 뒤에는 자동으로 다시 시작하지 않는다
     application.indexing._factory = FakeEmbedder
-    application.start_indexing([str(root)])                       # '색인 시작'이 남은 변경까지 확인하고 감시를 다시 켠다
-    assert wait_for(lambda: "색인을 마쳤습니다" in application.folders.state.text(), 10)
+    application.start_indexing([str(root)])                       # '읽기 시작'이 남은 변경까지 확인하고 감시를 다시 켠다
+    assert wait_for(lambda: "다 읽었습니다" in application.folders.state.text(), 10)
     assert not application.watch.held
     db = base / "index.sqlite"
     assert all(db_state(db, f"note{n}.md") == "done" for n in range(3)) and db_state(db, "during_pause.md") == "done"
@@ -569,7 +573,7 @@ def test_app_scope_changes_and_restart_catch_missed_changes(watched_app):
     (root / "private").mkdir()
     (root / "private" / "kept.md").write_text("Private notes on the lighthouse budget.", encoding="utf-8")
     application.start_indexing([str(root)])
-    assert wait_for(lambda: "색인을 마쳤습니다" in application.folders.state.text(), 10)
+    assert wait_for(lambda: "다 읽었습니다" in application.folders.state.text(), 10)
     db = base / "index.sqlite"
     assert application.folders.add_exclusion(str(root / "private"))
     (root / "private" / "while_excluded.md").write_text("Added while excluded.", encoding="utf-8")
@@ -587,8 +591,7 @@ def test_app_scope_changes_and_restart_catch_missed_changes(watched_app):
     second = make()
     assert wait_for(lambda: db_state(db, "offline.md") == "done" and db_state(db, "tokyo_trip.md") is None, 10)
     assert json.loads((base / "settings.json").read_text("utf-8"))["watch"] is True
-    assert "상위 폴더를 옮기거나 이름을 바꿀 수 없습니다" in second.folders.watch_note.text()
-    assert "자동 반영을 잠시 끄세요" in second.folders.watch_note.text()
+    assert "폴더를 옮기거나 이름을 바꾸거나" in second.folders.watch_note.text() and "잠시 끄세요" in second.folders.watch_note.text()
     second.folders.watch_box.setChecked(False)                    # 끄면 감시 스레드를 멈추고 설정에 남긴다
     assert not second.watch.watchers and json.loads((base / "settings.json").read_text("utf-8"))["watch"] is False
     (root / "while_off.md").write_text("Written while watching was off.", encoding="utf-8")
@@ -597,3 +600,19 @@ def test_app_scope_changes_and_restart_catch_missed_changes(watched_app):
     assert db_state(db, "while_off.md") is None
     second.folders.watch_box.setChecked(True)                     # 다시 켜면 꺼져 있던 동안의 변경을 확인한다
     assert wait_for(lambda: db_state(db, "while_off.md") == "done", 10)
+
+
+def test_screen_does_not_wait_for_a_watcher_to_end(tmp_path, monkeypatch):
+    """폴더를 빼면 감시를 멈추라고만 한다. 끝나기를 기다리면 화면이 0.5초쯤 멈춘다. 앱을 끌 때는 모두 끝난 것을 확인한다."""
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+    waited = []
+    monkeypatch.setattr(FakeWatcher, "stop", lambda self, timeout=5.0: waited.append(self))
+    monkeypatch.setattr(FakeWatcher, "alive", True)
+    svc, _ = service(tmp_path, [tmp_path / "a", tmp_path / "b"])[:2]
+    svc.start()
+    gone = next(w for w in FakeWatcher.made if w.root.endswith("a"))
+    svc.set_scope([str(tmp_path / "b")], [])
+    assert gone.stopped and not waited and len(svc.watchers) == 1
+    svc.shutdown()
+    assert gone in waited and len(waited) == 2

@@ -31,7 +31,7 @@
   4. `런타임 준비.ps1`은 같은 규칙(추가로 Authenticode 서명 확인)의 수동 대안으로 남긴다.
   한 번 실행한 로컬 폴더에는 Microsoft DLL이 추가되므로 그 폴더를 다시 공개 배포하지 않는다.
 - 설정과 색인은 `%LOCALAPPDATA%\NoseOut`에 저장된다. 이전 이름의 `%LOCALAPPDATA%\DigUpWin`만 있으면 첫 실행 때
-  복사·검증해 옮기고 옛 폴더는 남긴다.
+  복사·검증해 옮기고 옛 폴더는 남긴다. '저장된 내용 모두 지우기…'에서 골라 지울 수 있다([저장하는 것](storage.md)).
 - 서명하지 않은 EXE이므로 Windows SmartScreen 경고가 뜰 수 있다.
 - Qt의 선택적 Mesa 소프트웨어 OpenGL DLL은 제외한다. Windows 플랫폼 플러그인과 시스템 그래픽 드라이버를 사용한다.
 

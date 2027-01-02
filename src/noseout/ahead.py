@@ -1,11 +1,13 @@
-"""다음 사진을 미리 읽고 줄여 둔다. 사진 한 장은 읽고 줄이는 데 걸리는 시간이 엔진보다 길다(전후: docs/architecture.md 2.4.14). 엔진이 답하는 동안
+"""다음 사진을 미리 읽고 줄여 둔다. 사진 한 장은 읽고 줄이는 데 걸리는 시간이 엔진보다 길다(전후: docs/architecture.md 2.4.18). 엔진이 답하는 동안
 다음 것을 준비하면 그만큼 기다리지 않는다.
 
 여기서 하는 것은 파일을 열어 그림을 줄이는 계산뿐이다. 파일의 차례, 색인에 적기, 엔진에 보내기, 실패와 다시 읽기(retries.py)는 모두 전처럼 색인
 스레드가 제 차례에 한다. 그래서 다음을 지킨다.
-- 미리 준비한 것은 제 차례에 그 파일이 그대로일 때만 쓴다(Original이 같은지 견준다). 바뀌었거나 범위에서 빠졌으면 버린다.
+- 미리 준비한 것은 제 차례에 그 파일이 그대로일 때만 쓴다: 다 준비된 뒤에 지금 그 경로에 있는 파일을 다시 본다. 바뀌었거나 범위에서 빠졌으면
+  버린다. 크기와 고친 시각을 되돌린 덮어쓰기까지 가릴 수 없는 드라이브(original._changed)에서는 미리 읽지 않는다.
 - 미리 하다 난 오류는 어떤 것이든 버리고 제 차례에 처음부터 다시 읽는다. 그 사이 잠금이 풀린 파일은 읽히고, 깨진 사진은 전과 같은 까닭으로 실패한다.
-- 한 번에 풀어 두는 픽셀은 PIXELS까지다. 그보다 큰 사진은 혼자 푼다. 줄여 둔 그림은 AHEAD장까지만 쌓는다.
+- 한 번에 푸는 데 쓰는 메모리는 PIXELS까지다(돌리는 사본, RGB로 바꾸는 사본, 형식이 더 쓰는 것까지 센다: extractors._copies). 그보다 많이
+  쓰는 사진은 혼자 푼다. 줄여 둔 그림은 AHEAD장까지만 쌓는다.
 - 끊긴 적이 있는 파일(맨 끝 차례)은 미리 읽지 않는다: 하나씩 읽어야 무엇이 앱을 죽이는지 안다.
 """
 
@@ -23,7 +25,7 @@ from .reading import ReadingNote
 
 WORKERS = 2                 # 한 장을 준비하는 시간이 엔진의 1.5~2배라, 둘이면 엔진이 쉬지 않는다
 AHEAD = 3
-PIXELS = 50_000_000         # 푼 그림은 픽셀마다 4바이트: 200 MB
+PIXELS = 50_000_000         # 픽셀마다 4바이트: 200 MB
 
 
 @dataclass
@@ -35,7 +37,7 @@ class Picture:
 
 
 class Room:
-    """한꺼번에 풀어 두는 픽셀의 한도. 한도보다 큰 사진은 다른 것이 없을 때 혼자 들어간다."""
+    """한꺼번에 푸는 데 쓰는 메모리의 한도(4바이트짜리 픽셀로 센다). 한도보다 큰 사진은 다른 것이 없을 때 혼자 들어간다."""
 
     def __init__(self, pixels: int = PIXELS):
         self.limit, self.used = pixels, 0
@@ -65,10 +67,14 @@ def read(source: Original, budget: int, screen: bool, room: Room, stopped: Calla
 
     try:
         with source.open() as file:
-            info, image = extractors.decoded(file, enter)
+            info, image = extractors.decoded(file, enter, 1.5 if screen else 1)      # 글자를 읽을 그림은 줄이지 않고 PNG로 만든다
         if stopped():
             raise extractors.Stopped
         image = image if image.mode == "RGB" else image.convert("RGB")
+        left = min(held[0], round(image.width * image.height * (1.5 if screen else 1)))      # 세우고 바꾸던 사본은 이제 없다: 줄이는 동안 다음 것을 푼다
+        if left < held[0]:
+            room.leave(held[0] - left)
+            held[0] = left
         return Picture(info, image_sizing.shrink(image, budget, source.path), ocr.drawn(image) if screen else None)
     finally:
         image = None
@@ -102,10 +108,12 @@ class Ahead:
     def _one(self, path: str, kind: str, size: int, mtime: float) -> tuple[Original, Picture] | None:
         if self._give_up() or self._stopped() or not self._allows(path):
             return None
-        self._note.begin_ahead(self._index, path, size, mtime)
+        source = original.look(path)
+        if (source.size, source.mtime) != (size, mtime) or source.changed is None:
+            return None
+        self._note.begin_ahead(self._index, path, size, mtime, source.inode)
         try:
-            source = original.look(path)
-            return (source, self._prepare(source, kind, self._give_up)) if (source.size, source.mtime) == (size, mtime) else None
+            return source, self._prepare(source, kind, self._give_up)
         finally:
             self._note.end_ahead(path)
 
@@ -121,7 +129,12 @@ class Ahead:
             if self._cancelled():
                 raise extractors.Stopped
         made = None if found.exception() else found.result()
-        return made[1] if made and made[0] == source else None
+        if not made or made[0] != source:
+            return None
+        try:
+            return made[1] if original.look(source.path) == source else None      # 기다리는 사이에도 바뀔 수 있다
+        except OSError:
+            return None
 
     def close(self) -> None:
         """남은 것을 버리고, 풀던 것이 끝나기를 기다린다(다음 단계로 넘어가지 않고 그만둔다)."""

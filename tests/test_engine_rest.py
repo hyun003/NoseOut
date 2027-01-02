@@ -10,6 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 import requests  # noqa: E402
+from PySide6.QtCore import QMetaObject, Qt  # noqa: E402
 
 from noseout import app, captures, prefs, services, watcher, when_what  # noqa: E402
 from noseout.indexer import check_versions  # noqa: E402
@@ -217,10 +218,13 @@ def test_a_start_that_keeps_failing_says_so_and_is_tried_again_later(lab, slept,
     """게임이 그래픽 메모리를 다 쓰고 있을 수 있다. 글자를 칠 때마다 세 번씩 띄우지 않고, 영영 포기하지도 않는다."""
     lab.launch = [EXITED] * 3
     slept.search(2, "harbour")
-    assert wait_for(lambda: (2, services.friendly(EXITED)) in slept.out["failed"])
+    assert wait_for(lambda: slept.out["failed"][-1][0] == 2)
+    assert slept.out["failed"][-1][1] == services.friendly(EXITED) + " 1분 뒤부터 다시 찾거나 창을 열면 켜 봅니다."
+    clock(20)
     for request in range(3, 9):
         slept.search(request, f"harbour {request}")
         assert slept.out["early"][-1] == (request, 1) and slept.out["failed"][-1][0] == request     # 글자로 찾은 것은 늘 나온다
+        assert slept.out["failed"][-1][1].endswith(("40초 뒤부터 다시 찾거나 창을 열면 켜 봅니다.", "39초 뒤부터 다시 찾거나 창을 열면 켜 봅니다."))
     slept.wake()
     assert lab.launches == 4 and slept.resting
     clock(services.WAKE_AGAIN + 1)
@@ -298,6 +302,8 @@ def home(qt, lab, tmp_path, monkeypatch, clock):  # noqa: F811
     def make(**options):
         made.append(Home(qt, tmp_path, **options))
         assert wait_for(lambda: made[-1].window.engine_ready)
+        # 창이 열리며 보낸 wake까지 끝난 뒤에 준다: 시험이 시계를 먼저 돌리면 그때부터 다시 10분을 세어 쉬지 않는다
+        QMetaObject.invokeMethod(made[-1].app.search, "rest", Qt.ConnectionType.BlockingQueuedConnection)
         return made[-1]
 
     yield make
@@ -379,7 +385,9 @@ def test_nothing_about_a_failed_start_stays_once_it_is_on(home, lab, clock, fail
         it.ask("harbour")
     if fails == 3:
         said = services.friendly(EXITED)
-        assert wait_for(lambda: said in it.window.status.text())           # 다시 해 보는 중이라고만 하고 끝나지 않는다
+        assert wait_for(lambda: it.app.search._no_wake is not None)
+        # 다시 해 보는 중이라고만 하고 끝나지 않는다. 찾은 것이 없는 창에는 알릴 것도 없다: 찾으면 그때 알린다
+        assert wait_for(lambda: said in it.window.status.text()) if asked else "못" not in it.window.status.text()
         assert it.app.search.resting and bool(it.window.content_hits) == asked
         it.window.hide()
         clock(services.WAKE_AGAIN + 1)
@@ -492,7 +500,7 @@ def run_changes(seconds, count):
         launches += not on
         on = True
         watch.idle.stop()
-        watch.job_finished({"auto": True, "results": {"x": "done"}})
+        watch.job_finished({"auto": True, "engine": True, "results": {"x": "done"}})
         off_at = now[0] + watch.idle.interval() / 1000
         now[0] += seconds
     watch.idle.stop()
@@ -508,16 +516,291 @@ def test_rare_changes_do_not_keep_the_engine_on(qt):  # noqa: F811
     now = [0.0]
     watch = watcher.WatchService([], [], enabled=False, clock=lambda: now[0])
     for expected in (60, 120, 240, 300, 300):
-        watch.job_finished({"auto": True, "results": {"x": "done"}})
+        watch.job_finished({"auto": True, "engine": True, "results": {"x": "done"}})
         assert watch.idle.interval() == expected * 1000
         watch._rest_engine()
         now[0] += 100
-        watch.job_finished({"auto": True, "results": {}})            # 읽은 것이 없는 확인: 엔진은 꺼진 그대로다
+        watch.job_finished({"auto": True, "engine": False, "results": {}})            # 읽은 것이 없는 확인: 엔진은 꺼진 그대로다
         now[0] += 100
     now[0] += watcher.ENGINE_IDLE_MOST
-    watch.job_finished({"auto": True, "results": {"x": "done"}})
+    watch.job_finished({"auto": True, "engine": True, "results": {"x": "done"}})
     assert watch.idle.interval() == 60_000                           # 뜸해졌다
     watch.idle.stop()
+
+
+@pytest.mark.parametrize("result", ["failed: unreadable image", "skipped: no text", "retry later: locked", "done: kept previous index"])
+def test_changes_that_never_used_the_engine_do_not_keep_it_longer(qt, result):  # noqa: F811
+    """손상된 사진이나 글자 없는 파일만 들어온다: 꺼져 있으면 꺼진 채로, 켜져 있으면 세던 시간을 마저 센다."""
+    now = [0.0]
+    watch = watcher.WatchService([], [], enabled=False, clock=lambda: now[0])
+    watch.job_finished({"auto": True, "engine": True, "results": {"x": "done"}})
+    assert watch.idle.isActive()
+    watch.idle.setInterval(50_000)                                   # 세는 중이다. 다시 시작하면 남은 시간이 는다
+    wait_for(lambda: False, 0.1)
+    left = watch.idle.remainingTime()
+    watch.job_finished({"auto": True, "engine": False, "results": {"x": result}})
+    assert watch.idle.isActive() and watch.idle.remainingTime() <= left
+    watch.idle.stop()
+    for _ in range(4):
+        watch._rest_engine()
+        now[0] += 20
+        watch.job_finished({"auto": True, "engine": False, "results": {"x": result}})
+        assert not watch.idle.isActive() and watch.idle.interval() == 50_000
+    watch.job_finished({"auto": True, "engine": True, "results": {"x": "done"}})
+    assert watch.idle.interval() == 100_000                          # 정말 다시 띄웠을 때만 늘린다
+    watch.idle.stop()
+
+
+def test_the_indexer_says_whether_it_used_the_engine(qt, tmp_path):  # noqa: F811
+    root = tmp_path / "chosen"
+    root.mkdir()
+    service = services.IndexService(tmp_path / "index.sqlite", embedder_factory=FakeEmbedder)
+    done = []
+    service.finished.connect(done.append)
+    (root / "a.txt").write_text("harbour notes " * 9, encoding="utf-8")
+    service.run([str(root)])
+    for name, content, used in (("b.txt", "pump notes " * 9, True), ("broken.jpg", "not a picture", False), ("empty.txt", "", False)):
+        (root / name).write_text(content, encoding="utf-8")
+        service.run_changes([str(root)], [str(root / name)], [])
+        assert done[-1]["auto"] and len(done[-1]["results"]) == 1 and done[-1]["engine"] == used
+
+
+# 1차 QA에서 나온 것: 끄는 때
+
+
+def test_finding_the_same_words_again_counts_as_searching(lab, service, clock):  # noqa: F811
+    """벡터를 이미 알아 엔진을 쓰지 않았어도 사용자는 찾고 있다. 색인이 바뀌어 저절로 다시 찾은 것은 세지 않는다."""
+    service.start()
+    service.search(1, "lighthouse")
+    for request in (2, 3, 4):
+        clock(590)
+        service.search(request, "lighthouse")
+        service.rest()
+        assert not service.resting
+    for request in (5, 6):
+        clock(301)
+        service.search(request, "lighthouse", None, None, False)
+        service.rest()
+    assert service.resting and lab.launches == 1
+
+
+def test_words_used_often_are_not_forgotten_first(lab, service):  # noqa: F811
+    """앱이 쓰는 한도로: 마지막에 쓴 지 가장 오래된 말부터 잊고, 쉰 개까지만 둔다."""
+    service.start()
+    asked = []
+    embed = lab.engines[0].embed_texts
+    lab.engines[0].embed_texts = lambda texts: (asked.append(texts[0]), embed(texts))[1]
+    service.search(1, "lighthouse")
+    for n in range(120):
+        service.search(2 + 2 * n, f"word {n}")
+        service.search(3 + 2 * n, "lighthouse")
+    assert len(asked) == 121 and len(service._vectors) == 50                 # lighthouse는 한 번만 물었다
+    service.search(900, "word 71")
+    assert len(asked) == 121
+    service.search(901, "word 70")
+    assert len(asked) == 122
+
+
+def test_an_engine_that_died_by_itself_is_not_called_resting(lab, service, clock):  # noqa: F811
+    """아직 아무도 그 엔진에 묻지 않아 오류가 나지 않았다."""
+    service.start()
+    lab.engines[0].close()
+    clock(LATER)
+    service.rest()
+    assert not service.resting and service._engine_down and service._launches == 1
+    service.search(1, "lighthouse")
+    assert service.out["results"] == [(1, 1)] and lab.launches == 2 and not service.out["failed"]
+
+
+def test_a_dead_process_is_noticed(lab, service, clock):  # noqa: F811
+    from types import SimpleNamespace
+
+    service.start()
+    lab.engines[0].process = SimpleNamespace(poll=lambda: 1)
+    clock(LATER)
+    service.rest()
+    assert not service.resting and service._engine_down
+
+
+@pytest.mark.parametrize("what", ["index_active", "speech_active", "captures"])
+def test_work_that_starts_while_the_order_to_close_waits_keeps_it_on(home, lab, clock, monkeypatch, what):  # noqa: F811
+    """끄라는 말이 검색 스레드의 차례를 기다리는 사이에 분석·받아쓰기·캡처를 시작했다."""
+    it = home()
+    it.app._rest_timer.stop()
+    entered, gate, real = threading.Event(), threading.Event(), it.app.search.searcher.reload
+    monkeypatch.setattr(it.app.search.searcher, "reload", lambda: (entered.set(), gate.wait(10), real()))
+    it.app.search_refresh.emit()
+    assert wait_for(entered.is_set)
+    clock(LATER)
+    it.app._rest_engine()
+    owner, name = (it.app.captures, "busy") if what == "captures" else (it.app, what)
+    setattr(owner, name, True)
+    gate.set()
+    wait_for(lambda: False, 0.3)
+    assert not it.app.search.resting
+    setattr(owner, name, False)
+    it.app._rest_engine()
+    assert wait_for(lambda: it.app.search.resting)
+
+
+def test_a_capture_that_takes_longer_than_ten_minutes_keeps_it_on(home, lab, clock, monkeypatch):  # noqa: F811
+    from PySide6.QtGui import QImage
+
+    it, gate, entered = home(), threading.Event(), threading.Event()
+
+    def find(service, request, *_):
+        entered.set()
+        gate.wait(10)
+        service.found.emit(request, [], "", True)
+
+    monkeypatch.setattr(services.CaptureService, "_find", find)
+    picture = QImage(64, 64, QImage.Format.Format_RGB32)
+    picture.fill(0x336699)
+    it.window.set_capture(picture)
+    assert wait_for(entered.is_set)
+    clock(LATER)
+    wait_for(lambda: False, 0.3)
+    assert not it.app.search.resting
+    gate.set()
+    assert wait_for(lambda: it.window.content_state == "done")
+    wait_for(lambda: False, 0.3)
+    assert not it.app.search.resting                                 # 끝난 때부터 다시 센다
+    clock(LATER)
+    assert wait_for(lambda: it.app.search.resting)
+
+
+def test_finding_by_date_alone_counts_as_searching(home, lab, clock):  # noqa: F811
+    it = home()
+    clock(LATER - 60)
+    it.ask("지난달 파일")
+    clock(120)
+    wait_for(lambda: False, 0.3)
+    assert not it.app.search.resting
+
+
+# 1차 QA에서 나온 것: 버린 검색과 안내
+
+
+@pytest.fixture
+def waking(home, lab, clock):  # noqa: F811
+    """harbour를 찾았는데 엔진이 꺼져 있어 켜지기를 기다리는 창. `gate`를 열면 `lab.launch`에 적힌 대로 켜진다."""
+    it = home()
+    it.app._offer_examples = lambda: None           # 빈 칸의 예시를 확인하는 것도 엔진에 보낸다: 여기서는 검색만 본다
+    it.app.examples.want([])
+    it.ask("lighthouse")
+    assert wait_for(lambda: it.window.content_state == "done")
+    clock(LATER)
+    assert wait_for(lambda: it.app.search.resting)
+    it.gate, it.seen = threading.Event(), []
+    lab.on_launch = lambda: it.gate.wait(10)
+    it.app.search.results.connect(lambda request, text, hits: it.seen.append(text))
+    it.ask("harbour")
+    assert wait_for(lambda: it.window.waking and it.window.content_hits)
+    yield it
+    it.gate.set()
+
+
+def picture():
+    from PySide6.QtGui import QImage
+
+    image = QImage(64, 64, QImage.Format.Format_RGB32)
+    image.fill(0x336699)
+    return image
+
+
+@pytest.mark.parametrize("then", ["", "지난달 파일", "lighthouse", "capture"])
+def test_a_search_given_up_while_it_starts_is_not_run(waking, lab, monkeypatch, then):  # noqa: F811
+    """말을 지우거나 바꾸거나 캡처로 찾기 시작했다. 버린 검색을 켜진 엔진에 보내다 난 오류로 다시 띄우거나 실패로 적으면 안 된다."""
+    monkeypatch.setattr(services.CaptureService, "_find", lambda self, request, *_: self.found.emit(request, [], "", True))
+    waking.window.set_capture(picture()) if then == "capture" else waking.ask(then)
+    lab.embed = [LOST, LOST]
+    waking.gate.set()
+    assert wait_for(lambda: not waking.app.search.resting)
+    wait_for(lambda: False, 0.3)
+    assert lab.launches == 2 and not waking.app.search._engine_down and "harbour" not in waking.seen and len(lab.embed) == 2
+    assert "엔진" not in waking.window.status.text()
+
+
+@pytest.mark.parametrize("fails", [1, 3])
+@pytest.mark.parametrize("then", ["", "지난달 파일", "lighthouse"])
+def test_trouble_with_a_search_given_up_is_not_told(waking, lab, monkeypatch, then, fails):  # noqa: F811
+    """빈 창에 '다시 시도하는 중'이 남거나, 이미 뜻까지 찾은 다른 말의 안내를 앞 검색의 실패가 덮으면 안 된다."""
+    lab.launch = [EXITED] * fails
+    waking.ask(then)
+    assert wait_for(lambda: waking.window.content_state == ("done" if then else "idle"))
+    status, said = waking.window.status, []                          # 잠깐 나왔다가 다음에 그릴 때 덮이는 것까지 본다
+    real = status.setText
+    monkeypatch.setattr(status, "setText", lambda text, **more: (said.append(text), real(text, **more))[1])
+    waking.gate.set()
+    assert wait_for(lambda: waking.app.search._no_wake is not None if fails == 3 else not waking.app.search.resting)
+    wait_for(lambda: False, 0.3)
+    assert not [text for text in [*said, status.text()] if "엔진" in text] and waking.window.content_state != "error"
+
+
+def test_trouble_with_this_search_is_told_with_when_it_is_tried_again(waking, lab, clock):  # noqa: F811
+    lab.launch = [EXITED] * 3
+    waking.gate.set()
+    assert wait_for(lambda: waking.window.content_state == "error" and "1분 뒤부터" in waking.window.status.text())
+    assert waking.window.content_hits and services.friendly(EXITED) in waking.window.status.text()
+    clock(30)
+    waking.ask("pumps")
+    assert wait_for(lambda: "초 뒤부터 다시 찾거나" in waking.window.status.text())
+
+
+def test_an_engine_that_starts_at_the_second_try_answers_once(waking, lab):  # noqa: F811
+    lab.launch = [EXITED]
+    waking.gate.set()
+    assert wait_for(lambda: waking.window.content_state == "done")
+    wait_for(lambda: False, 0.3)
+    assert waking.seen == ["harbour"] and not waking.window.content_error
+
+
+def test_a_capture_error_stays_when_the_engine_starts(waking, lab, monkeypatch):  # noqa: F811
+    def find(service, request, *_):
+        service.picture.emit(request, picture())
+        service.failed.emit(request, "캡처 찾기 실패")
+
+    monkeypatch.setattr(services.CaptureService, "_find", find)
+    lab.launch = [EXITED]
+    waking.window.set_capture(picture())
+    assert wait_for(lambda: waking.window.content_state == "error")
+    waking.gate.set()
+    assert wait_for(lambda: not waking.app.search.resting)
+    waking.app.search_reload.emit()                                  # 색인도 바뀌었다
+    wait_for(lambda: False, 0.3)
+    waking.window._render()
+    assert waking.window.status.text() == waking.window.content_error == "캡처 찾기 실패"
+
+
+def test_automatic_updates_do_not_wake_an_engine_that_would_not_start(home, lab, clock):  # noqa: F811
+    """그래픽 메모리가 모자란 PC에서 창을 닫아 두었다. 파일이 바뀔 때마다 세 번씩 띄워 보면 안 된다. 바뀐 것은 글자로 나온다."""
+    it = home(watch=True)
+    it.window.hide()
+    clock(LATER)
+    assert wait_for(lambda: it.app.search.resting)
+    lab.launch = [EXITED] * 3
+    it.ask("harbour")
+    assert wait_for(lambda: it.window.content_state == "error" and "1분 뒤부터" in it.window.status.text())
+    for turn in range(3):
+        clock(services.WAKE_AGAIN + 1)
+        it._file(f"auto{turn}.txt", "harbour notes " * 9)
+        it.app._auto_index([str(it.root / f"auto{turn}.txt")], [])
+        assert wait_for(lambda: not it.app.index_active and len(it.window.content_hits) == turn + 2)
+        wait_for(lambda: False, 0.2)
+        assert lab.launches == 4 and it.app.search.resting
+    assert it.window.content_state == "error" and "다시 찾거나 창을 열면 켜 봅니다" in it.window.status.text()
+    it.window.show()                                                 # 창을 열면 켜지고, 글자로만 답한 말을 뜻까지 찾는다
+    assert wait_for(lambda: it.window.content_state == "done" and it.window.content_hits[0].z is not None) and lab.launches == 5
+
+
+def test_an_update_does_not_make_a_search_the_user_is_waiting_for_an_automatic_one(home, lab, clock):  # noqa: F811
+    it = home()
+    clock(LATER)
+    assert wait_for(lambda: it.app.search.resting)
+    it.window.box.setText("harbour")
+    it.window._send()
+    it.window.engine_is_ready("검색할 수 있는 파일 1개")              # 그 순간 색인이 바뀌어 저절로 다시 찾는다
+    assert wait_for(lambda: it.window.content_state == "done") and lab.launches == 2
 
 
 def test_lost_engine_is_still_a_loss(lab, service):  # noqa: F811
@@ -527,3 +810,54 @@ def test_lost_engine_is_still_a_loss(lab, service):  # noqa: F811
     service.search(1, "lighthouse")
     assert [request for request, _ in service.out["failed"]] == [1] and isinstance(lab.engines[0], LabEngine)
     assert np.isfinite(service.used_at)
+
+
+# 예시와 이 PC의 빠르기 (첫 실행)
+
+
+def test_checking_an_example_neither_wakes_nor_uses_it(lab, slept, clock):  # noqa: F811
+    """예시는 사람이 찾는 것이 아니다. 셈해 둔 예시는 꺼진 채로도 확인하고, 모르는 것은 없다고 답한 뒤 켜지면 다시 본다."""
+    answers = []
+    slept.probed.connect(lambda number, found: answers.append((number, found)))
+    used, slept.probing = slept.used_at, 1
+    slept.probe(1, "harbour")
+    assert answers == [(1, False)] and slept.resting and lab.launches == 1 and slept.used_at == used
+    slept.wake()
+    assert wait_for(lambda: not slept.resting)
+    slept.probing = 2
+    slept.probe(2, "harbour")
+    clock(LATER)
+    slept.rest()
+    assert slept.resting
+    slept.probing = 3
+    slept.probe(3, "harbour")
+    assert answers == [(1, False), (2, True), (3, True)] and lab.launches == 2
+
+
+def test_examples_come_back_once_it_is_on(home, lab, clock):  # noqa: F811
+    it = home()
+    it.app._offer_examples = lambda: None           # 파일을 센 뒤에 권할 것을 바꾸지 않게
+    it.window.hide()
+    clock(LATER)
+    assert wait_for(lambda: it.app.search.resting)
+    gate = threading.Event()
+    lab.on_launch = lambda: gate.wait(10)
+    it.app.examples.want(["harbour"])
+    it.window.show()
+    assert wait_for(lambda: it.app.examples._known.get("harbour") is False and lab.launches == 2)
+    gate.set()
+    assert wait_for(lambda: it.app.examples.shown == ["harbour"])
+
+
+@pytest.mark.parametrize("fails", [0, 3])
+def test_the_pace_is_measured_once_it_is_on(lab, slept, monkeypatch, fails):  # noqa: F811
+    """10분 넘게 지나 폴더를 고르는 창을 처음 열었다: 꺼 둔 엔진에 묻지 않고, 켜서 잰다. 켜지 못하면 모른다고 답한다."""
+    told = []
+    slept.paced.connect(told.append)
+    monkeypatch.setattr(services.pace, "probe", lambda embedder: 0.5 if not embedder.closed else None)
+    lab.launch = [EXITED] * fails
+    slept.measure()
+    assert told == [] and wait_for(lambda: told)
+    assert told == ([None] if fails else [0.5]) and slept.resting == bool(fails)
+    slept.measure()
+    assert wait_for(lambda: len(told) == 2) and told[1] == told[0]

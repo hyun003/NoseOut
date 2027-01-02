@@ -99,7 +99,8 @@ class Recognizer:
         threads = threads or min(THREADS, os.cpu_count() or 1)
         args = [*(command or helper_command()), "--engine", str(engine or ENGINE_FOLDER), "--model",
                 str(model or MODEL_FILE), "--threads", str(threads)]
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "IDLE_PRIORITY_CLASS", 0)
+        flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "IDLE_PRIORITY_CLASS", 0)
+                 | (_ServerJob.PAUSED if self._job else 0))
         try:
             self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                             stderr=subprocess.DEVNULL, creationflags=flags, env=helper_environment())

@@ -50,7 +50,8 @@ class Lab:
         self.extra = str(Path(d["drive"]) / "drive.txt")
         self.more = str(Path(d["fresh"]) / "fresh.txt")
         self.saved = app.Settings(folders=[d["docs"]], exclusions=[d["hidden"]], code_folders=[d["code"]],
-                                  name_folders=[d["drive"]], extra_files=[self.extra], name_method=method)
+                                  name_folders=[d["drive"]], extra_files=[self.extra], name_method=method,
+                                  update_check="off")      # 켜면 새 버전 알림을 묻고 물은 횟수를 적는다: 여기서 견주는 설정이 달라진다
         self.saved.save(self.settings_path)
         volume = os.path.splitdrive(str(tmp_path))[0] + "\\"
         self.qt = qt_app
@@ -191,6 +192,8 @@ def test_first_setup_that_cannot_be_saved_is_not_applied(qt, tmp_path, monkeypat
         monkeypatch.setattr(application, "start_indexing", started.append)
         monkeypatch.setattr(application, "_scan_names", lambda **_: started.append("names"))
         application.setup.drive_box.setChecked(False)
+        assert application.setup.chosen() == [] and not application.setup.ok_button.isEnabled()      # 미리 고른 것이 없다
+        application.setup.rows[0].box.setChecked(True)
         real = app.Settings.save
 
         def full(self, path):

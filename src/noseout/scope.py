@@ -9,10 +9,32 @@ from pathlib import Path
 from . import rules
 
 
+def key(path: str | Path) -> str:
+    """고른 폴더, 제외한 폴더, 하나씩 고른 파일을 견줄 때 쓰는 꼴. 끝에 구분자를 붙였는지와 대소문자는 가리지 않는다. 폴더의 판정은 모두 이
+    함수를 거친다: 무엇을 같은 이름으로 볼지 바꾸려면 여기만 고친다."""
+    return os.path.normcase(os.path.abspath(path)).rstrip("\\/")
+
+
 def contains(folder: str | Path, path: str | Path) -> bool:
-    folder = os.path.normcase(os.path.abspath(folder)).rstrip("\\/")
-    path = os.path.normcase(os.path.abspath(path))
+    folder, path = key(folder), key(path)
     return path == folder or path.startswith(folder + os.sep)
+
+
+def same(one: str | Path, other: str | Path) -> bool:
+    """같은 자리인가."""
+    return key(one) == key(other)
+
+
+def reaches(folder: str | Path, path: str | Path) -> bool:
+    """folder를 걸으면 그 안의 path까지 가는가. 건너뛰는 이름의 폴더(node_modules 등)가 사이에 있으면 path를 따로 골라야만 읽는다."""
+    if not contains(folder, path):
+        return False
+    at, top = Path(os.path.abspath(path)), key(folder)
+    while key(at) != top:
+        if rules.folder_skip_reason(at):
+            return False
+        at = at.parent
+    return True
 
 
 def excluded(path: str | Path, folders: list[str | Path]) -> bool:

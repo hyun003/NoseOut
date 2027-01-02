@@ -7,7 +7,6 @@
 
 import multiprocessing
 import sys
-import traceback
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
@@ -32,8 +31,9 @@ if __name__ == "__main__":
         from noseout.app import main
 
         raise SystemExit(main())
-    except Exception:
-        # 콘솔 없는 EXE도 시작 오류의 근거를 설정 폴더에 남긴다.
-        base.mkdir(parents=True, exist_ok=True)
-        (base / "startup-error.log").write_text(traceback.format_exc(), encoding="utf-8")
+    except Exception as error:
+        # 콘솔 없는 EXE도 시작 오류의 근거를 설정 폴더에 남긴다. 오류의 글에는 폴더 이름이 섞이므로 코드의 줄과 종류만 적는다.
+        from noseout import logs
+
+        logs.failed_to_start(base, error)
         raise

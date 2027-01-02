@@ -730,7 +730,7 @@ def test_start_decides_and_work_does_not_again(pc, tmp_path, library, monkeypatc
 
 @pytest.mark.parametrize("card, device", [(NVIDIA, ""), (RADEON, "none"), (None, "none")])
 def test_search_engine_rests_and_wakes(pc, tmp_path, monkeypatch, card, device):
-    """쓰지 않아 끄고 다시 켜는 것(2.4.14)이 장치 고르기를 거쳐도 그대로다."""
+    """쓰지 않아 끄고 다시 켜는 것(2.4.18)이 장치 고르기를 거쳐도 그대로다."""
     from PySide6.QtWidgets import QApplication
 
     from noseout.indexer import ENGINE, INDEX_FORMAT

@@ -179,7 +179,7 @@ def test_changes_during_registration_are_not_lost(setup):
 @pytest.mark.parametrize("change, why", [
     (lambda j: j.purge(), "지워짐"),
     (lambda j: setattr(j, "journal_id", 8), "초기화"),
-    (lambda j: setattr(j, "guid", "\\\\?\\Volume{other}\\"), "볼륨이 바뀜"),
+    (lambda j: setattr(j, "guid", "\\\\?\\Volume{other}\\"), "드라이브가 바뀜"),
 ])
 def test_lost_journal_or_new_volume_registers_again(setup, change, why):
     root, journal, index, make, walks, _ = setup
@@ -413,7 +413,7 @@ def test_unreadable_parents_inside_scope_are_counted_outside_are_not_errors(setu
     assert "확인하지 못함" not in dialog.method_state.text()             # 범위 밖 기록만 있으면 오류로 보이지 않는다
     dialog.show_method_state({"method": "auto", "roots": {str(root): {"method": "usn", "detail": "",
                               "registered_by": "walk", "unresolved": 1, "outside": 3}}})
-    assert "열 수 없는 폴더의 변경 1건" in dialog.method_state.text()
+    assert "열 수 없는 폴더에서 바뀐 1건" in dialog.method_state.text()
     dialog.deleteLater()
 
 
@@ -508,6 +508,63 @@ def test_mft_keeps_unlistable_folders_closed(setup):
     assert hit.status == "unknown"
 
 
+def test_another_disk_or_an_unplugged_one_keeps_the_names(setup, monkeypatch):
+    """변경 기록으로 맞추는 볼륨. 볼륨이 바뀌면 다시 등록하는데, 그때도 전 디스크의 이름은 두고 원래 것이 돌아오면 이어서 맞춘다."""
+    root, journal, index, make, walks, volume_root = setup
+    disk = {"now": 1}
+    monkeypatch.setattr(names, "_disk", lambda path: disk["now"] if os.path.exists(path) else None)
+    engine, report, walk = make()
+    engine.sync("auto", report, walk=walk)
+    before = listed(index, root)
+    other, first = root.with_name("other"), root.with_name("first")
+    touch(other / "winter.txt")
+    os.rename(root, first)
+    os.rename(other, root)
+    disk["now"], journal.serial = 2, 9999
+    for method in ("auto", "ntfs"):
+        helper = FakeHelper(mft_records(root, volume_root)[0])
+        engine, report, walk = make(helper)
+        engine.sync(method, report, allow_prompt=True, walk=walk, force=method == "ntfs")
+        journal.log(10, CREATE)
+        engine.poll(report)
+        assert listed(index, root) == before and report.removed == 0
+    os.rename(root, other)
+    os.rename(first, root)
+    touch(root / "docs" / "later.txt")
+    disk["now"], journal.serial = 1, 1234
+    engine, report, walk = make()
+    engine.sync("auto", report, walk=walk)
+    assert listed(index, root) == sorted([*before, "docs\\later.txt"])
+    # MFT의 기록을 받은 뒤에 뽑았다: 열리지 않는 폴더 안의 이름을 지워진 것으로 보지 않는다
+    records, _ = mft_records(root, volume_root)
+
+    def listable(path):
+        if root.exists():
+            os.rename(root, first)
+        return False
+
+    report = names.ScanReport()
+    before = listed(index, root)
+    index.import_mft(volume_root, [str(root)], [records], report, listable=listable)
+    assert listed(index, root) == before and report.removed == 0 and report.unavailable == [str(root)]
+
+
+def test_folder_that_could_not_be_opened_is_walked_when_it_returns(setup):
+    """열 수 없던 동안에도 변경 기록의 위치는 앞으로 간다. 돌아왔을 때 기록만 이으면 그사이의 변경을 놓친다."""
+    root, journal, index, make, walks, volume_root = setup
+    engine, report, walk = make()
+    engine.sync("auto", report, walk=walk)
+    away = root.with_name("away")
+    os.rename(root, away)
+    index.refresh_folders([], names.ScanReport(), whole=[str(root)])
+    touch(away / "docs" / "later.txt")
+    os.rename(away, root)
+    assert index.unsure and index.look_again()
+    engine, report, walk = make()
+    engine.sync("auto", report, walk=walk)
+    assert listed(index, root) == ["docs", "docs\\later.txt", "docs\\report.txt"] and not index.closed()
+
+
 def test_mft_long_paths_case_changes_and_stale_rows(setup):
     root, journal, index, make, walks, volume_root = setup
     long_dir = root.joinpath(*["긴폴더이름_" + "x" * 40] * 6)
@@ -537,7 +594,7 @@ def test_helper_denied_or_failed_falls_back_and_never_prompts_on_auto_start(setu
     engine, report, walk = make(helper=helper)
     engine.sync("ntfs", report, allow_prompt=False, walk=walk)        # 앱 시작·자동 실행: 요청하지 않는다
     assert helper.calls == 0 and walks == [[str(root)]]
-    assert "권한 요청 없이" in engine.statuses[str(root)].detail
+    assert "'다시 모으기'를 누르면" in engine.statuses[str(root)].detail
     engine, report, walk = make(helper=helper)
     engine.sync("ntfs", report, allow_prompt=True, walk=walk, force=True)   # 사용자가 '다시 등록'
     assert helper.calls == 1 and len(walks) == 2
@@ -697,7 +754,7 @@ def test_app_method_choice_watch_and_polling(tmp_path, monkeypatch):
         application.start()
         assert wait_for(lambda: application.name_method_state.get("usn_roots"))
         assert helper.calls == 0                                       # 앱 시작: 빠른 NTFS여도 UAC를 띄우지 않는다
-        assert "권한 요청 없이" in application.folders.method_state.text()
+        assert "바뀐 것만 다시 확인" in application.folders.method_state.text()
         watch = application.watch
         assert os.path.normcase(str(root)) not in {os.path.normcase(r) for r in watch._watched()}   # 감시 핸들 없음
         # 실행 중 반영 (약 1초마다 변경 기록을 읽는다)
@@ -714,7 +771,7 @@ def test_app_method_choice_watch_and_polling(tmp_path, monkeypatch):
         # 사용자가 '다시 등록'을 누름: 빠른 NTFS라 이때만 관리자 도우미(UAC)
         application.folders.name_rescan_button.click()
         assert wait_for(lambda: helper.calls == 1)
-        assert wait_for(lambda: "MFT 목록" in application.folders.method_state.text())
+        assert wait_for(lambda: "드라이브의 파일 목록에서 한 번에 모음(관리자 권한)" in application.folders.method_state.text())
         # 폴더 순회로 바꾸면 볼륨 상태를 잊고 감시 핸들을 다시 연다
         application.folders.method_box.setCurrentIndex(application.folders.method_box.findData("walk"))
         assert app.Settings.load(base / "settings.json").name_method == "walk"
@@ -759,7 +816,7 @@ def test_registration_method_is_kept_per_root(tmp_path):
     _, shown = run([a, b])                                             # 범위 추가: 권한 요청 없이 폴더 순회
     assert helper.calls == 1 and walks == [[str(b)]]
     assert shown["mft_folder"] == ("mft", "") and shown["walk_folder"][0] == "walk"
-    assert "권한 요청 없이" in shown["walk_folder"][1]
+    assert "'다시 모으기'를 누르면" in shown["walk_folder"][1]
     stored = index.volume_state(volume_root)["root_info"]
     assert {Path(k).name: v["by"] for k, v in stored.items()} == {"mft_folder": "mft", "walk_folder": "walk"}
     # 재실행: 다시 걷거나 도우미를 부르지 않고 범위별 방법을 그대로 보여 준다
@@ -812,11 +869,11 @@ def test_settings_show_each_root_with_its_own_method():
     dialog = app.FoldersDialog([])
     dialog.show_method_state({"method": "ntfs", "roots": {
         "C:\\data\\mft_folder": {"method": "usn", "detail": "", "registered_by": "mft", "unresolved": 0, "outside": 0},
-        "C:\\data\\walk_folder": {"method": "usn", "detail": "권한 요청 없이 폴더 순회로 등록함('다시 등록'을 누르면 MFT)",
+        "C:\\data\\walk_folder": {"method": "usn", "detail": "'다시 모으기'를 누르면 관리자 권한을 묻고 빠르게 모음",
                                  "registered_by": "walk", "unresolved": 0, "outside": 0}}})
     lines = dialog.method_state.text().splitlines()
-    assert "C:\\data\\mft_folder: 변경 기록(USN)으로 갱신 · 등록: MFT 목록(관리자 도우미)" in lines
-    assert any(line.startswith("C:\\data\\walk_folder: 변경 기록(USN)으로 갱신 · 등록: 폴더 순회 · 권한 요청 없이")
+    assert "C:\\data\\mft_folder 바뀐 것만 다시 확인, 처음에는 드라이브의 파일 목록에서 한 번에 모음(관리자 권한)" in lines
+    assert any(line.startswith("C:\\data\\walk_folder 바뀐 것만 다시 확인, 처음에는 폴더를 하나씩 훑어 모음, '다시 모으기'를 누르면")
                for line in lines)
     dialog.deleteLater()
 

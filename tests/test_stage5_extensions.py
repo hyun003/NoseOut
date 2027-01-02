@@ -82,16 +82,13 @@ def test_scope_respects_case_and_path_boundaries(tmp_path):
     assert not scope.allows(root / "a.txt", [], [])
 
 
-def test_excluded_index_is_preserved_and_unexclude_reuses_vectors(tmp_path, test_data, monkeypatch):
+def test_excluded_folder_leaves_the_index_without_being_read(tmp_path, test_data, monkeypatch):
     root = small_folder(tmp_path, test_data)
     excluded = root / "private"
     excluded.mkdir()
     shutil.copy2(test_data / "documents" / "tokyo_trip.md", excluded / "saved.md")
-    db = tmp_path / "index.sqlite"
-    with IndexStore(db) as store:
+    with IndexStore(tmp_path / "index.sqlite") as store:
         Indexer(store, FakeEmbedder()).sync([root])
-        before = list(store.db.execute("SELECT id, vec FROM segments WHERE file IN "
-                                       "(SELECT id FROM files WHERE path = ?)", (str(excluded / "saved.md"),)))
         scan = crawler.os.scandir
 
         def guarded(path):
@@ -101,13 +98,10 @@ def test_excluded_index_is_preserved_and_unexclude_reuses_vectors(tmp_path, test
         monkeypatch.setattr(crawler.os, "scandir", guarded)
         result = Indexer(store, FakeEmbedder(fail_texts=AssertionError("다시 임베딩하면 안 됨"))).sync(
             [root], exclusions=[excluded])
-        assert result.removed == 0 and not result.results
-        after = list(store.db.execute("SELECT id, vec FROM segments WHERE file IN "
-                                      "(SELECT id FROM files WHERE path = ?)", (str(excluded / "saved.md"),)))
-        assert before == after
+        assert result.removed == 1 and not result.results and store.file_at(str(excluded / "saved.md")) is None
         monkeypatch.setattr(crawler.os, "scandir", scan)
-        result = Indexer(store, FakeEmbedder(fail_texts=AssertionError("다시 임베딩하면 안 됨"))).sync([root])
-        assert not result.results and result.unchanged == 5
+        result = Indexer(store, FakeEmbedder()).sync([root])      # 제외를 풀면 처음 보는 파일이다
+        assert list(result.results) == [str(excluded / "saved.md")] and result.added == 1 and result.unchanged == 4
 
 
 def test_search_scope_and_kind_filter_precede_candidate_limit(tmp_path):
@@ -288,7 +282,7 @@ def test_app_pause_button_and_resume_or_quit(qt, tmp_path, test_data, monkeypatc
         assert application.indexing._pause
         release.set()
         assert wait_for(lambda: application.folders.paused, 3)
-        assert application.folders.pause_button.text() == "이어하기" and not instances[0].closed
+        assert application.folders.pause_button.text() == "이어서 읽기" and not instances[0].closed
         if quit_paused:
             application.quit()
             assert not application.index_thread.isRunning() and instances[0].closed

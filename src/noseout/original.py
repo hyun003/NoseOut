@@ -36,30 +36,33 @@ class Original:
     mtime: float
     inode: int                     # store.signed64를 거친 값
     device: int = 0
+    changed: int | None = None     # 파일 시스템이 적는 '마지막으로 바뀐 때'(_changed). 모르면 None
     demuxer: str | None = None     # 이름을 모르는 ffmpeg에 알려 줄 형식 (media.probe가 필요할 때만 정한다)
 
     @contextmanager
     def open(self) -> Iterator[BinaryIO]:
         """열 때와 다 읽었을 때 모두 본다: 읽는 사이 같은 파일에 덮어썼으면 읽은 것을 쓰지 않는다."""
-        with _opened(self.path) as (file, now):
-            self._same(now)
+        with _opened(self.path) as (file, _):
+            self._same(file)
             yield file
-            self._same(os.fstat(file.fileno()))
+            self._same(file)
 
     def check(self) -> None:
-        """지금도 그대로인가. ffmpeg에 넘겨 읽은 파일은 그것이 끝난 뒤, 완료로 적기 직전에 본다."""
+        """지금도 그대로인가. 읽은 것을 색인에 적기 직전에 본다: 엔진의 답을 기다리는 동안에는 파일이 닫혀 있다."""
         with self.open():
             pass
 
-    def _same(self, now: os.stat_result) -> None:
-        if (now.st_size, now.st_mtime, signed64(now.st_ino)) != (self.size, self.mtime, self.inode):
+    def _same(self, file: BinaryIO) -> None:
+        now = os.fstat(file.fileno())
+        if (now.st_size, now.st_mtime, signed64(now.st_ino)) != (self.size, self.mtime, self.inode) or (
+                self.changed is not None and _changed(file) != self.changed):
             raise Changed("읽는 사이 파일이 바뀌었습니다")
 
 
 def look(path: str) -> Original:
     """지금 그 자리에 있는 파일. 링크·정션을 지나면 다른 곳에 있는 것이므로 Changed."""
-    with _opened(path) as (_, now):
-        return Original(path, now.st_size, now.st_mtime, signed64(now.st_ino), signed64(now.st_dev))
+    with _opened(path) as (file, now):
+        return Original(path, now.st_size, now.st_mtime, signed64(now.st_ino), signed64(now.st_dev), _changed(file))
 
 
 def head(path: str, length: int) -> bytes:
@@ -73,7 +76,7 @@ def _opened(path: str) -> Iterator[tuple[BinaryIO, os.stat_result]]:
     with open(path, "rb", opener=_shared) as file:
         now = os.fstat(file.fileno())
         if not stat.S_ISREG(now.st_mode) or not _is_at(file, path):
-            raise Changed("파일이 없거나 링크·정션으로 바뀌었습니다")
+            raise Changed("파일이 없거나 다른 곳으로 이어 주는 연결로 바뀌었습니다")
         if rules.is_placeholder(now):
             raise Changed("내용이 클라우드에만 있습니다")       # 읽으면 내려받게 된다
         yield file, now
@@ -91,6 +94,28 @@ if os.name == "nt":
     for _name, _types in (("GetFinalPathNameByHandleW", [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]),
                           ("GetLongPathNameW", [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD])):
         getattr(_api, _name).argtypes, getattr(_api, _name).restype = _types, wintypes.DWORD
+    _api.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    _api.GetVolumeInformationByHandleW.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p,
+                                                   ctypes.c_void_p, wintypes.LPWSTR, wintypes.DWORD]
+
+    class _Times(ctypes.Structure):                 # FILE_BASIC_INFO
+        _fields_ = [("created", ctypes.c_int64), ("read", ctypes.c_int64), ("written", ctypes.c_int64), ("changed", ctypes.c_int64),
+                    ("attributes", wintypes.DWORD)]
+
+
+def _changed(file: BinaryIO) -> int | None:
+    """연 파일의 내용이나 속성이 마지막으로 바뀐 때(NTFS의 ChangeTime, 100나노초). 크기와 고친 시각을 되돌려 놓은 덮어쓰기도 이것은 바꾼다.
+    앱이 켜져 있는 동안 두 번 본 것을 견주는 데만 쓰고 색인에는 적지 않는다: 속성이나 권한만 바뀌어도 달라진다. 이 시각을 적지 않는
+    파일 시스템(FAT, exFAT)과 네트워크 드라이브에서는 None이다. 메모리에 올려 고치는 프로그램의 쓰기는 디스크에 내려갈 때 적혀 늦을 수 있다."""
+    if os.name != "nt":
+        return os.fstat(file.fileno()).st_ctime_ns
+    handle, times, system = msvcrt.get_osfhandle(file.fileno()), _Times(), ctypes.create_unicode_buffer(32)
+    remote = ctypes.create_string_buffer(256)       # FILE_REMOTE_PROTOCOL_INFO(13): 네트워크의 파일에서만 답이 온다
+    if (not _api.GetVolumeInformationByHandleW(handle, None, 0, None, None, None, system, len(system)) or system.value not in ("NTFS", "ReFS")
+            or _api.GetFileInformationByHandleEx(handle, 13, remote, len(remote))
+            or not _api.GetFileInformationByHandleEx(handle, 0, ctypes.byref(times), ctypes.sizeof(times))):
+        return None
+    return times.changed or None
 
 
 def _shared(path: str, flags: int) -> int:

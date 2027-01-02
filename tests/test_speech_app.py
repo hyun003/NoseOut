@@ -84,6 +84,7 @@ class Home:
 
 @pytest.fixture
 def home(lab, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(app, "usable_ffmpeg", lambda: True)          # 없으면 부품을 묻는 줄이 먼저 나와 받아쓰기의 안내를 가린다
     made = Home(QApplication.instance() or QApplication([]), lab, tmp_path, monkeypatch)
     yield made
     if made.voices.hold:
@@ -102,7 +103,7 @@ def test_an_older_index_gets_its_sentences_after_the_app_starts(home):
     assert home.ask("SELECT * FROM files") + home.ask("SELECT * FROM segments") == before
     assert home.voices.open == 0 and application.speech_job["state"] == "idle"
     assert application.folders.state.text() == "받아쓰기를 마쳤습니다." and not application.folders.pause_button.isEnabled()
-    assert wait_for(lambda: "완료 1 · 대기 0" in _stats(application))
+    assert wait_for(lambda: "받아씀 1개, 기다림 0개" in _stats(application))
 
 
 def _stats(application):
@@ -128,7 +129,7 @@ def test_the_search_window_does_not_call_it_indexing(home):
     assert application.window.status.text() == "검색할 수 있는 파일 1개"
     application.index_active = True
     application._search_refreshed("검색할 수 있는 파일 1개")
-    assert application.window.status.text() == "색인 중 · 검색할 수 있는 파일 1개"
+    assert application.window.status.text() == "검색할 수 있는 파일 1개"
     application.index_active = False
 
 
@@ -137,7 +138,7 @@ def test_other_work_goes_first_and_the_recording_continues_where_it_was(home):
     home.voices.hold = threading.Event()
     application = home.start()
     assert wait_for(lambda: application.speech_job["state"] == "running" and home.voices.asked)
-    assert "받아쓰는 중 1/1 · 강의.m4a" in application.window.jobs.text()
+    assert "1개 중 1번째의 말한 내용을 받아쓰는 중입니다" in application.window.jobs.text.text()
     order = []
     application.indexing.finished.connect(lambda summary: order.append(("index", list(home.voices.asked))))
     application.start_indexing([str(home.lab.folder)])
@@ -158,12 +159,12 @@ def test_pause_and_resume(home):
     home.voices.hold.set()
     assert wait_for(lambda: not application.speech_active)
     asked = len(home.voices.asked)
-    assert application.folders.pause_button.text() == "이어하기" and home.voices.open == 0      # 쉬는 동안 메모리도 놓는다
-    assert "일시정지" in application.window.jobs.text()
+    assert application.folders.pause_button.text() == "이어서 하기" and home.voices.open == 0      # 쉬는 동안 메모리도 놓는다
+    assert "받아쓰다가 멈췄습니다" in application.window.jobs.text.text()
     application.start_indexing([str(home.lab.folder)])       # 쉬는 동안의 색인이 받아쓰기를 깨우지 않는다
     assert wait_for(lambda: not application.index_active)
     assert not wait_for(lambda: len(home.voices.asked) > asked, 0.3)
-    assert application.folders.pause_button.text() == "이어하기"
+    assert application.folders.pause_button.text() == "이어서 하기"
     application.folders.pause_button.click()
     assert wait_for(lambda: home.done() == [(1,)] and not application.speech_active)
     assert len(home.texts()) == 3
@@ -176,7 +177,7 @@ def test_stop_waits_for_the_next_index(home):
     assert wait_for(lambda: application.speech_job["state"] == "running" and home.voices.asked)
     application.folders.stop_button.click()
     assert wait_for(lambda: not application.speech_active, 3)            # 조각이 끝나기를 기다리지 않는다
-    assert "중지됨" in application.folders.state.text() and not application.watch.held
+    assert "그만둠" in application.folders.state.text() and not application.watch.held
     home.voices.hold.set()
     application._start_speech()
     assert not application.speech_active
@@ -256,16 +257,18 @@ def test_waiting_for_sentence_vectors_does_not_hold_up_the_app(home, tmp_path, h
 def test_stop_that_meets_the_engine_being_picked_up_is_not_an_error(home, monkeypatch):
     """받아쓰는 스레드가 글 엔진을 찾은 바로 그때 화면 스레드가 멈춘다: 오류로 알리지 않는다."""
     home.lab.record()
-    ended, real = [], transcripts.Transcriber.__init__
+    ended, real, listening = [], transcripts.Transcriber.__init__, threading.Event()
 
     def init(self, *args, **options):
         real(self, *args, **options)
         if not ended:
+            assert listening.wait(10)                       # 받아쓰기가 home.start()가 돌아오기 전에 시작되기도 한다
             self._engines = StopDuringLookup(2, application.indexing.stop_transcripts, running=True)
 
     monkeypatch.setattr(transcripts.Transcriber, "__init__", init)
     application = home.start()
     application.indexing.transcribed.connect(lambda report, problem: ended.append((report is not None and report.stopped, problem)))
+    listening.set()
     assert wait_for(lambda: ended)
     assert ended[0] == (True, "") and application.speech_job["state"] != "failed"
     assert wait_for(lambda: home.done() == [(1,)]) and len(home.texts()) == 3        # 다시 시작하면 끝까지 받아쓴다
@@ -275,18 +278,17 @@ def test_turned_off_or_without_parts_nothing_happens(home, monkeypatch):
     home.lab.record()
     application = home.start(transcribe=False)
     assert not wait_for(lambda: home.voices.launched, 0.5)
-    assert "말한 내용" not in application.window.jobs.text() and not home.ask("SELECT * FROM transcripts")
+    assert "말한 내용" not in application.window.jobs.text.text() and not home.ask("SELECT * FROM transcripts")
     monkeypatch.setattr(app.App, "speech_missing", staticmethod(lambda: ["받아쓰기 엔진"]))
     assert application.apply_preferences({"transcribe": True}) is None
-    assert not wait_for(lambda: home.voices.launched, 0.5) and "말한 내용" not in application.window.jobs.text()
+    assert not wait_for(lambda: home.voices.launched, 0.5) and "말한 내용" not in application.window.jobs.text.text()
     application.preferences.load(application.settings)
     assert "받아쓰기 엔진" in application.preferences.speech_note.text() and "부품이 없어" in _stats(application)
     assert not home.ask("SELECT name FROM sqlite_master WHERE name = 'transcripts'")            # 색인도 그대로
     monkeypatch.setattr(app.App, "speech_missing", staticmethod(lambda: []))
     application.preferences.speech_box.setChecked(False)
-    assert application.preferences.apply_now() and app.Settings.read(application.settings_path).transcribe is False
+    assert app.Settings.read(application.settings_path).transcribe is False
     application.preferences.speech_box.setChecked(True)
-    assert application.preferences.apply_now()
     assert wait_for(lambda: home.done() == [(1,)])
 
 
@@ -309,7 +311,8 @@ def test_a_broken_engine_is_reported_once(home):
     application = home.start()
     assert wait_for(lambda: application.speech_job["state"] == "failed")
     launched = len(home.voices.launched)
-    assert "받아쓰기 엔진이 멈췄습니다" in application.window.jobs.text()
+    assert wait_for(lambda: application.window.jobs.text.text() == "말한 내용을 받아쓰지 못했습니다") and application.window.jobs.button.text() == "까닭 보기"
+    assert wait_for(lambda: "받아쓰기 엔진이 멈췄습니다" in _stats(application))
     assert not wait_for(lambda: len(home.voices.launched) > launched, 0.5)
     home.voices.dead = False
     application.start_indexing([str(home.lab.folder)])
@@ -342,7 +345,7 @@ def test_an_unusable_ffmpeg_is_not_the_fault_of_the_recordings(home, monkeypatch
     monkeypatch.setattr(media, "probe", lambda *a: (_ for _ in ()).throw(ExtractError(f"ffprobe {parts.NO_TOOL}")))
     application = home.start()
     assert wait_for(lambda: application.speech_job["state"] == "failed")
-    assert "설정 > 영상·녹음에서 다시 받으세요" in application.window.jobs.text() and not home.ask("SELECT * FROM transcripts")
+    assert wait_for(lambda: application.window.jobs.text.text() == "말한 내용을 받아쓰지 못했습니다") and wait_for(lambda: "다시 받아야 합니다" in _stats(application)) and not home.ask("SELECT * FROM transcripts")
     monkeypatch.setattr(media, "probe", real)
     application._part_ready("media")
     assert wait_for(lambda: home.done() == [(1,)])
@@ -355,8 +358,8 @@ def test_files_outside_the_scope_are_left_alone(home):
     application = home.start(exclusions=[str(home.lab.folder / "private")])
     assert wait_for(lambda: home.done() == [(1,)] and not application.speech_active)
     assert len(home.ask("SELECT * FROM transcripts")) == 1
-    counted = stats.collect(home.base, [str(home.lab.folder)], [], [], [])["ai"]["speech"]
-    assert counted == {"done": 1, "waiting": 1, "failed": 0}
+    counted = stats.collect(home.base, [str(home.lab.folder)], [], [], [])["ai"]
+    assert counted["speech"] == {"done": 1, "waiting": 0, "failed": 0} and counted["done"] == 1      # 제외한 것은 색인에도 없다
 
 
 def test_nothing_said_or_named_is_logged(home, caplog):
@@ -375,3 +378,54 @@ def test_pending_counts_do_not_need_the_new_tables(home):
     home.lab.record()
     assert transcripts.counts(home.lab.store) == {"done": 0, "waiting": 1, "failed": 0}
     assert stats.collect(home.base, [str(home.lab.folder)], [], [], [])["ai"]["speech"]["waiting"] == 1
+
+
+def test_speech_gives_way_to_cleaning_only_when_there_is_something_to_clean(home):
+    """정리할 때를 알리는 시계는 정리할 것이 없어도 울린다. 그때마다 물러나면 엔진을 다시 켠다."""
+    home.lab.record()
+    home.voices.hold = threading.Event()
+    application = home.start()
+    assert wait_for(lambda: application.speech_job["state"] == "running" and home.voices.asked)
+    again, (listen, embed) = [], application.indexing._speech_factory
+    application.indexing._speech_factory = (lambda: (again.append(1), listen())[1], embed)
+    application._erase_timer.start(0)
+    assert wait_for(lambda: not application._erase_timer.isActive())
+    home.voices.hold.set()
+    assert wait_for(lambda: home.done() == [(1,)] and not application.speech_active)
+    assert not again
+
+
+def test_a_recording_taken_out_while_it_is_transcribed_keeps_its_sentences_until_the_window_closes(home):
+    """설정 창에서 폴더를 빼면 그 녹음은 더 받아쓰지 않되 받아쓴 글은 남긴다. 되돌리면 그 자리부터 잇고, 창을 닫으면 지운다 (App._settle_scope)."""
+    for name in ("go", "keep"):
+        (home.lab.folder / name).mkdir()
+        home.lab.record(f"{name}/{name}.m4a")
+    go, keep = (str(home.lab.folder / name) for name in ("go", "keep"))
+
+    def told(name):
+        return [row[0] for row in home.ask(f"SELECT l.text FROM lines l JOIN files f ON f.id = l.file WHERE f.path LIKE '%{name}.m4a' ORDER BY l.start")]
+
+    def quiet():
+        return not application.speech_active and not application.indexing.running
+
+    home.voices.hold = threading.Event()
+    application = home.start(folders=[go, keep])
+    assert wait_for(lambda: application.speech_job["state"] == "running" and home.voices.asked)      # go의 첫 조각
+    application.show_settings("scope")
+    included = application.folders.included
+    included.list.setCurrentRow(0)
+    included.take()
+    home.voices.hold.set()
+    assert wait_for(lambda: home.done() == [(1,)] and quiet())
+    assert len(told("keep")) == 3 and told("go") == told("keep")[:1]                                 # 하던 조각까지만 넣었다
+    asked = len(home.voices.asked)
+    included.undo.button.click()
+    assert wait_for(lambda: home.done() == [(2,)] and quiet()) and told("go") == told("keep")
+    assert len(home.voices.asked) < 2 * (asked - 1) + 1                                              # 처음부터 다시 받아쓰지 않았다
+    included.list.setCurrentRow([*map(str, included.paths())].index(go))
+    included.take()
+    application.start_indexing([keep])
+    assert wait_for(quiet) and told("go")
+    application.preferences.close_button.click()
+    assert wait_for(lambda: quiet() and not told("go") and home.done() == [(1,)]) and len(told("keep")) == 3
+    assert home.ask("SELECT path FROM files WHERE path LIKE '%go.m4a'") == []

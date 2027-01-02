@@ -671,8 +671,19 @@ def _shot_at(image: Image.Image) -> str | None:
                  if when_what.taken_at(text := str(camera.get(tag) or "").strip("\0 ")) is not None), None)
 
 
+_formats = threading.Lock()
+
+
+def _know_formats() -> None:
+    """Pillow는 형식마다 읽는 코드를 처음 쓸 때 불러온다. 그 사이 다른 스레드가 그림을 열면 아직 반만 등록된 것을 보고 멀쩡한 그림을 모르는 형식이라
+    한다. 사진은 여러 스레드가 함께 열므로 먼저 모두 불러 둔다(한 번, 0.05초)."""
+    with _formats:
+        Image.init()
+
+
 def shot_at(source: str | BinaryIO) -> str | None:
-    """촬영한 때만. 그림은 풀지 않는다."""
+    """촬영한 때만. 그림은 풀지 않는다(PNG만은 EXIF가 그림 뒤에 있을 수 있어, 앞에 없으면 Pillow가 풀며 찾는다)."""
+    _know_formats()
     with opened(source) as file, Image.open(file) as image:
         return _shot_at(image)
 
@@ -682,17 +693,53 @@ def image_info(source: str | BinaryIO) -> ImageInfo:
     return decoded(source)[0]
 
 
-def decoded(source: str | BinaryIO, before: Callable[[int], None] = lambda pixels: None) -> tuple[ImageInfo, Image.Image]:
+def _webp_pixels(file: BinaryIO) -> int | None:
+    """WebP의 픽셀 수. Pillow는 이 형식만은 여는 순간 화면을 잡으므로(픽셀마다 8바이트) 열기 전에 머리에서 읽는다. WebP가 아니면 None."""
+    head = file.read(30)
+    file.seek(0)
+    if len(head) < 30 or head[:4] != b"RIFF" or head[8:12] != b"WEBP":
+        return None
+    number = lambda start, size: int.from_bytes(head[start:start + size], "little")  # noqa: E731
+    if head[12:16] == b"VP8X":
+        return (number(24, 3) + 1) * (number(27, 3) + 1)
+    if head[12:16] == b"VP8L":
+        return ((number(21, 4) & 0x3FFF) + 1) * ((number(21, 4) >> 14 & 0x3FFF) + 1)
+    return (number(26, 2) & 0x3FFF) * (number(28, 2) & 0x3FFF)
+
+
+def _copies(image: Image.Image, least: float = 1) -> float:
+    """연 그림을 풀어 세우고 RGB로 바꾸는 동안 가장 많이 쓰는 메모리가, 픽셀마다 4바이트인 RGB 그림 몇 장만큼인가. 형식마다 잰 값이다
+    (docs/architecture.md 2.4.18)."""
+    if image.format == "AVIF":
+        return 2.8
+    if image.format == "HEIF":                       # 방향은 푸는 쪽이 세워서 준다. 휴대폰 사진은 색을 줄여 담는다(4:2:0)
+        return 2.4 if image.info.get("chroma") == 444 else 2.1 if image.mode != "RGB" or least > 1 else 1.9
+    own = {"1": 1, "L": 1, "P": 1, "I;16": 2, "I;16L": 2, "I;16B": 2}.get(image.mode, 4) / 4
+    # PNG의 EXIF는 그림 뒤에 올 수도 있다. 앞에 없을 때 물으면 Pillow가 그림을 풀어 버리므로 묻지 않고 돌릴 그림으로 센다
+    unknown = image.format == "PNG" and not {"exif", "Raw profile type exif"} & image.info.keys()
+    turned = unknown or image.getexif().get(ExifTags.Base.Orientation, 1) != 1
+    return max(own * (2 if turned else 1), own + (image.mode != "RGB"),
+               2.5 if image.info.get("progressive") else 0)          # 프로그레시브 JPEG는 다 읽을 때까지 계수를 들고 있다
+
+
+def decoded(source: str | BinaryIO, before: Callable[[int], None] = lambda pixels: None, least: float = 1) -> tuple[ImageInfo, Image.Image]:
     """image_info와 함께, 푼 그림을 보이는 방향으로 세워 준다. 큰 사진은 푸는 것이 오래 걸려 한 번만 한다.
-    `before(픽셀 수)`: 머리만 읽고 아직 풀지 않았을 때 불린다."""
+    `before(픽셀 수)`: 머리만 읽고 아직 풀지 않았을 때 불린다. 푸는 동안 쓸 메모리를 4바이트짜리 픽셀로 센 것이다(돌리거나 바꾸는 사본까지).
+    `least`: 부른 쪽이 푼 그림으로 하는 일까지 쳐서 적어도 몇 장만큼인가."""
+    _know_formats()
     try:
-        with opened(source) as file, Image.open(file) as image:
-            taken = _shot_at(image)
-            before(image.width * image.height)
-            image.load()
-            # 돌릴 것이 없으면 exif_transpose는 사본을 준다: 큰 사진의 메모리를 두 배로 쓴다
-            upright = ImageOps.exif_transpose(image) if image.getexif().get(ExifTags.Base.Orientation, 1) != 1 else image
-            width, height = upright.size
+        with opened(source) as file:
+            webp = _webp_pixels(file)
+            if webp is not None:
+                before(webp * 4)
+            with Image.open(file) as image:
+                if webp is None:
+                    before(round(image.width * image.height * max(least, _copies(image, least))))
+                taken = _shot_at(image)
+                image.load()
+                # 돌릴 것이 없으면 exif_transpose는 사본을 준다: 큰 사진의 메모리를 두 배로 쓴다
+                upright = ImageOps.exif_transpose(image) if image.getexif().get(ExifTags.Base.Orientation, 1) != 1 else image
+                width, height = upright.size
     except Stopped:
         raise
     except Exception as error:
