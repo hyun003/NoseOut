@@ -27,9 +27,10 @@ COSTS: dict[str, tuple[tuple[float, float], tuple[float, float]]] = {
     "audio": ((0.5, 0.34), (0.55, 4.2)),         # 덩이: 1MB
     "video": ((0.4, 0.06), (3.0, 0.45)),
 }
-COSTS["code"] = COSTS["doc"]
+COSTS["code"] = COSTS["sheet"] = COSTS["slides"] = COSTS["doc"]
 # 크기에서 어림하는 덩이의 수: 작을 때는 MB마다 이만큼이지만, 큰 파일은 대개 그림이 커서 큰 것이다 (MB마다, 여기서부터는, MB마다 이만큼만)
-UNITS = {"pdf": (65.0, 18.0, 2.0), "doc": (300.0, 25.0, 15.0), "code": (300.0, 25.0, 15.0)}
+UNITS = {"pdf": (65.0, 18.0, 2.0), "doc": (300.0, 25.0, 15.0), "code": (300.0, 25.0, 15.0),
+         "sheet": (500.0, 100.0, 15.0), "slides": (50.0, 10.0, 2.0)}
 MEDIA = ("audio", "video")
 ENOUGH_SECONDS, ENOUGH_FILES = 45.0, 8      # 어림이 없을 때, 이만큼 읽어 봐야 남은 시간을 말한다
 TRUST = 60.0                                # 어림을 이만큼(초) 읽어 본 것과 같은 무게로 친다
@@ -49,6 +50,12 @@ def probe(embedder) -> float:
         embedder.embed_texts([PROBE])
         times.append(time.perf_counter() - started)
     return min(times)
+
+
+def sort(path: str, kind: str) -> str:
+    """셈할 때의 종류. 엑셀과 파워포인트는 같은 크기의 다른 문서와 글의 양이 아주 다르다: 표는 잘 눌리고, 발표 자료는 대개 그림이다."""
+    extension = rules.extension(path)
+    return kind if extension not in rules.OFFICE_EXTENSIONS else "sheet" if extension.startswith("xl") else "slides"
 
 
 def cost(kind: str, size: int, probe: float) -> float:
@@ -109,7 +116,7 @@ class Tally:
             key = pathkey.key(path)
             if key in self._files:
                 continue
-            units = max(0.01, cost(kind, size, FAST if self.probe is None else self.probe))
+            units = max(0.01, cost(sort(path, kind), size, FAST if self.probe is None else self.probe))
             self._files[key] = kind, units
             self._kinds.setdefault(kind, _Kind()).planned += units
         if self._last is None:

@@ -991,7 +991,7 @@ class Indexer:
                 text = extractors.read_text(file)
         title = Path(source.path).stem
         info = {"chars": str(len(text))} | ({"note": note} if note else {})       # 일부만 읽었다: 미리보기가 그 까닭을 보인다
-        return self._pieces(file_id, step, [(piece, prompts.document(piece, title), piece) for piece in extractors.chunks(text)], info)
+        return self._pieces(file_id, step, [(piece, prompts.document(piece, title) if search_text.has_words(piece) else None, piece) for piece in extractors.chunks(text)], info)
 
     def _office(self, file_id: int, source: Original, step: tuple[int, int] | None) -> str:
         """엑셀과 파워포인트. 나눠 읽는 동안에는 꺼낸 글을 들고 있는다: 수십만 줄짜리 표를 단계마다 처음부터 다시 풀지 않는다."""
@@ -1003,7 +1003,7 @@ class Indexer:
         found, name = self._unfolded[1], Path(source.path).stem
         info = {"chars": str(found.chars), "places": found.places} | ({"note": found.note} if found.note else {})
         result = self._pieces(file_id, step, [(piece.text, prompts.document(piece.spoken, f"{name} · {piece.title}" if piece.title else name)
-                                               if piece.spoken else None, office.own_text(piece.text)) for piece in found.pieces], info)
+                                               if piece.spoken and search_text.has_words(piece.spoken) else None, office.own_text(piece.text)) for piece in found.pieces], info)
         if not result.startswith("partial"):
             self._unfolded = None, None
         return result
@@ -1017,7 +1017,7 @@ class Indexer:
         end = min(len(pieces), extractors.MAX_CHUNKS)
         start, stop = step or (0, DOC_STEP)
         stop = min(stop, end)
-        worded = [i for i in range(start, stop) if pieces[i][1] and search_text.has_words(pieces[i][0])]
+        worded = [i for i in range(start, stop) if pieces[i][1]]
         vectors = self._embed_texts([pieces[i][1] for i in worded])
         by_index = dict(zip(worded, vectors))
         self._replace(file_id, start, stop, end)

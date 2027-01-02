@@ -36,7 +36,8 @@ MAX_RELATIONS = 20_000          # 부분 하나가 가리키는 것
 # 이보다 작은 파일은 통째로 메모리에 올리고 바로 닫는다. 열어 둔 동안에는 다른 파일로 통째로 바꾸는 저장(Excel의 방식)이 막힐 수 있다(original.py)
 HELD = 64 << 20
 TABLE_SIZE, TEXT_SIZE = 500, 900        # 시트의 조각과 슬라이드의 조각 하나의 글자 수 (docs/architecture.md 2.4.23에서 견주었다)
-VECTORS = 1000                  # 뜻으로도 찾는 조각의 수. 나머지는 낱말로만 찾는다
+# 뜻으로도 찾는 조각의 수. 나머지는 낱말로만 찾는다. 이미 나온 글과 숫자뿐인 조각("서울지점, 정상, 31")은 새 뜻이 없어 그 가운데 AGAIN개까지다
+VECTORS, AGAIN = 1000, 40
 MAX_LABEL = 40                  # 자리에 보이는 시트 이름의 길이. Excel은 31자까지다
 
 LOCKED = "암호가 걸린 문서라 내용을 읽지 못했습니다. 파일 이름으로만 찾을 수 있습니다."
@@ -55,7 +56,7 @@ class Line(NamedTuple):
     """글 한 줄이나 표의 줄 하나(칸 사이는 탭)."""
     text: str
     head: str = ""              # 조각이 이 줄에서 시작하면 앞에 되풀이할 글: 표의 머리글
-    new: bool = True            # 이 문서에서 처음 나오는 글이 들었다. 이런 줄이 없는 조각은 뜻으로 찾지 않는다
+    new: bool = True            # 이 문서에서 처음 나오는 글이 들었다
 
 
 @dataclass
@@ -72,6 +73,7 @@ class Piece(NamedTuple):
     text: str                   # 색인에 담고 미리보기에 보이는 글
     title: str
     spoken: str | None          # 엔진에 보낼 글. 없으면 낱말로만 찾는다
+    new: bool = True            # 이 문서에서 처음 나오는 글이 들었다
 
 
 @dataclass
@@ -249,13 +251,13 @@ def cut(places: list[Place]) -> Reading:
                 full = True
                 break
             body = "\n".join(line.text for line in lines)
-            spoken = "\n".join(filter(None, (place.head, *map(_spoken, lines)))) if any(line.new for line in lines) else None
-            found.append((len(found) - first, Piece(f"{head}\n\n{body}" if head else body, place.title, spoken)))
+            spoken = "\n".join(filter(None, (place.head, *map(_spoken, lines))))
+            found.append((len(found) - first, Piece(f"{head}\n\n{body}" if head else body, place.title, spoken, any(line.new for line in lines))))
         if len(found) > first:
             starts.append((first + 1, place.label))
     # 자리마다 앞의 조각부터 고루 고른다: 큰 시트 하나가 나머지의 몫을 다 쓰지 않는다
-    voiced = sorted((at, number) for number, (at, piece) in enumerate(found) if piece.spoken)[:VECTORS]
-    chosen = {number for _, number in voiced}
+    turn = sorted(range(len(found)), key=lambda number: (found[number][0], number))
+    chosen = {number for new, most in ((True, VECTORS), (False, AGAIN)) for number in [number for number in turn if found[number][1].new == new][:most]}
     pieces = [piece if number in chosen else piece._replace(spoken=None) for number, (_, piece) in enumerate(found)]
     return Reading(pieces, starts, CUT if full else None, sum(len(piece.text) for piece in pieces))
 

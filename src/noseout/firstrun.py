@@ -93,7 +93,8 @@ def count(folder: str, stop: threading.Event, tell=lambda count: None) -> Count:
     places: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
     many: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     for file in found.files:
-        for tally in (places[pathkey.key(os.path.dirname(file.path)), file.kind], many[file.kind]):
+        kind = pace.sort(file.path, file.kind)
+        for tally in (places[pathkey.key(os.path.dirname(file.path)), kind], many[kind]):
             tally[0] += 1
             tally[1] += file.size
     return replace(_sorted_out({kind: tuple(tally) for kind, tally in many.items()}, waiting, done=True, closed=len(found.unreadable),
