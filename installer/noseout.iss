@@ -3172,6 +3172,25 @@ begin
   end;
 end;
 
+// 앱이 쓰는 자리인가(stash.py의 _allowed와 같다). 기록은 앱이 만든 것인지 확인하는 데만 쓴다: 번호가 맞아도 다른 자리의 것은 지우지 않는다.
+// Paths는 부품의 자리 모두이다. 폴더 밖은 그 자리 옆에 앱이 만드는 임시 이름뿐이다.
+function IsStashPlace(const Folder, Name: String; const Paths: TStringList): Boolean;
+var
+  Place, Top: String;
+begin
+  if Copy(Name, 1, 3) = '..\' then begin
+    Place := Copy(Name, 4, Length(Name) - 25);
+    Result := (Paths.IndexOf(Place) >= 0) and Fits(Copy(Name, Length(Place) + 4, 100), '.<h8>.noseout-part');
+    Exit;
+  end;
+  Top := Copy(Name, 1, Where('\', Name + '\') - 1);
+  if Top = Name then
+    Result := FitsAny(Name, 'record|in-use|' + Archives)
+  else
+    Result := FitsAny(Top, 'files|files-<d1>|expanded') and (Where('.\', Name + '\') = 0) and (Where(' \', Name + '\') = 0);
+  Result := Result and not BehindLink(Folder, Name);
+end;
+
 function PickStash(const Name: String; const Names, Marks: TStringList): Boolean;
 var
   Folder, Pending, Mark: String;
@@ -3181,10 +3200,6 @@ var
   Size: Int64;
 begin
   Folder := AppDir + '\' + Name;
-  if Exists(Folder + '\record') then begin
-    Result := ReadRecord(Folder, 'record', 'NoseOut parts', Names, Marks, Pending);
-    Exit;
-  end;
   Result := False;
   Names.Clear;
   Marks.Clear;
@@ -3194,6 +3209,15 @@ begin
   Folders := TStringList.Create;
   try
     ReadParts(Paths, Sums);
+    if Exists(Folder + '\record') then begin
+      Result := ReadRecord(Folder, 'record', 'NoseOut parts', Names, Marks, Pending);
+      for I := Names.Count - 1 downto 0 do
+        if not IsStashPlace(Folder, Names[I], Paths) then begin
+          Names.Delete(I);
+          Marks.Delete(I);
+        end;
+      Exit;
+    end;
     ReadHeads(Heads, Folders);
     Files := StringSplit(Archives, ['|'], stAll);
     for I := 0 to GetArrayLength(Files) - 1 do begin

@@ -720,6 +720,11 @@ def _removed_too() -> list[tuple[str, int, str]]:
     return [(name.replace("\\", "/"), int(size), sha256) for size, sha256, name in lines]
 
 
+def places() -> set[str]:
+    """부품을 놓는 자리 모두, 앱 폴더에서 본 이름. 예전 버전이 놓던 자리도 든다."""
+    return {f"{part.folder}/{file.name}" for part in PARTS.values() for file in part.files} | {name for name, _, _ in _removed_too()}
+
+
 def _proven(folder: Path, deep: bool) -> dict[str, str] | None:
     """기록이 없는 임시 폴더에서 앱의 것이라고 내용으로 확인되는 파일: 받을 파일의 앞부분과 같은 것과, 부품 목록에 있는 것.
     빈 파일은 폴더의 이름이나 다른 파일로 앱의 폴더라는 것이 확인될 때만 센다. 하나도 확인되지 않으면 None."""

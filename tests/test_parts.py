@@ -646,10 +646,41 @@ def test_a_copied_record_proves_nothing(shop):
     assert everything(part.stash(shop.root)) == before and len(before) == 3
 
 
-def test_a_record_cannot_point_outside():
-    for name in ("../../a", "../a.txt", "..", "a/../../b", "C:/a", "a\\..\\b", "/a", "", "../../a.noseout-part/../b"):
+def test_a_record_names_only_the_places_the_app_uses():
+    target = parts.PARTS["model"].files[0].name
+    for name in ("../../a", "../a.txt", "..", "a/../../b", "C:/a", "a\\..\\b", "/a", "", "../../a.noseout-part/../b", "내 메모.txt", "files", "mine/a.txt",
+                 "files/../a", "files/.. /a", "files//a", "files-x/a", "../models/a.gguf.12345678.noseout-part", f"../models/{target}.noseout-part",
+                 f"../models/{target}.1234567g.noseout-part", f"../models/{target}.12345678.noseout-part.txt", f"../models/../models/{target}.12345678.noseout-part"):
         assert not stash._allowed(name), name
-    assert stash._allowed("files/bin/a.exe") and stash._allowed("../models/a.gguf.12345678.noseout-part")
+    for name in ("record", "in-use", "download", "ffmpeg.zip", "files/bin/a.exe", "files-2/a.dll", "expanded/a/b.txt", f"../models/{target}.12345678.noseout-part"):
+        assert stash._allowed(name), name
+
+
+@windows_only
+@KEYS
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_a_record_does_not_decide_what_is_deleted(shop, tmp_path, key, cancelled):
+    """기록에 적혀 있고 번호까지 맞아도, 앱이 쓰는 자리의 파일이 아니면 그대로 둔다."""
+    part, outside = parts.PARTS[key], tmp_path / "notes"
+    outside.mkdir()
+    half(shop, shop.goods[f"/{key}"][:300], key)
+    folder, place = part.stash(shop.root), f"../{part.folder}/{part.files[0].name}"
+    junction(folder / "files" / "linked", outside)
+    names = ["../notes/mine.noseout-part", "../notes/mine.txt.12345678.noseout-part", f"{place}.noseout-part", f"{place}.1234567.noseout-part",
+             "../../notes/mine.noseout-part", "mine.txt", (outside / "whole.txt").as_posix(), "files/linked/behind.txt"]
+    mine = [folder / name for name in names]
+    for file in mine:
+        (shop.root / "notes").mkdir(exist_ok=True)
+        Path(os.path.normpath(file)).parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"mine")
+    with open(folder / "record", "ab") as record:
+        record.write("".join(f"{name}|{stash.number(file)}\n" for name, file in zip(names, mine)).encode())
+    if cancelled:
+        parts.discard(part, shop.root)
+    else:
+        shop.get(key)
+        assert shop.asked[0][1]["Range"] == "bytes=300-" and shop.state(key) == parts.READY
+    assert [file.read_bytes() for file in mine] == [b"mine"] * len(mine) and not (folder / "download").exists()
 
 
 @windows_only

@@ -4,6 +4,7 @@
   이름이 같아도 번호나 시각이 다르면 다른 파일이다. 제거 프로그램(installer/noseout.iss의 ReadRecord)도 이 기록을 읽는다.
 - 기록이 없는 폴더는 예전 버전이 남긴 것일 수 있다. 그때는 내용으로 확인한다(proven).
 - 쓰거나 지울 때는 그 파일을 한 번 열어, 연 것이 그 파일인지 확인하고 그대로 쓰거나 지운다. 확인한 뒤에 이름으로 다시 열지 않는다.
+- 기록은 앱이 만든 것인지 확인하는 데만 쓴다. 건드리는 자리는 앱이 쓰는 자리뿐이다(_allowed).
 - 폴더를 통째로 지우는 일은 없다. 파일을 하나씩 지우고, 그래서 빈 폴더만 없앤다.
 """
 
@@ -12,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import stat
 import time
 from pathlib import Path
@@ -115,11 +117,16 @@ def _delete(path: Path, seen: str) -> None:
 
 
 def _allowed(name: str) -> bool:
-    """기록에 적을 수 있는 이름. 폴더 밖은 다른 드라이브로 옮길 때의 임시 파일뿐이다."""
-    steps = name.split("/")
-    if steps[0] == ".." and name.endswith(BESIDE):
-        steps = steps[1:]
-    return not any(step in ("", ".", "..") or set(step) & set('\\:|') for step in steps)
+    """앱이 쓰는 자리의 이름인가: 임시 폴더 안의 정해진 자리와, 다른 드라이브로 옮길 때 실제 부품의 자리 옆에 만드는 임시 파일."""
+    from . import parts
+
+    if beside := re.fullmatch(rf"\.\./(.+)\.[0-9a-f]{{8}}{re.escape(BESIDE)}", name):
+        return beside[1] in parts.places()
+    top, *steps = name.split("/")
+    if not steps:
+        return name in (RECORD, IN_USE, *parts.ARCHIVES)
+    return re.sub(r"-[0-9]+$", "", top) in parts.UNPACKED and \
+        all(step and step == step.rstrip(" .") and not re.search(r'[\x00-\x1f\\:|]', step) for step in steps)
 
 
 def read_record(folder: Path, sha256: str | None, proven: Callable[[Path], dict[str, str] | None]) -> dict[str, str] | None:
@@ -218,8 +225,10 @@ class Stash:
         return all(not os.path.lexists(self.folder / name) or self.owns(name) and single(self.folder / name) for name in (RECORD, IN_USE, DOWNLOAD))
 
     def owns(self, name: str) -> bool:
+        """앱이 만든 그 파일인가. 임시 폴더 안의 폴더가 다른 곳을 가리키면 그 너머는 아니다."""
         seen = self.made.get(name)
-        return bool(seen) and seen == number(self.folder / name)
+        return bool(seen) and seen == number(self.folder / name) and \
+            (name.startswith("..") or not any(is_link(self.folder / above) for above in Path(name).parents))
 
     def size(self, name: str) -> int:
         """이어 받을 수 있는 그 파일의 크기. 아니면 0."""

@@ -1771,6 +1771,34 @@ def test_folder_for_unfinished_parts_loses_only_what_the_app_made(kit, place, tm
 
 
 @installs
+def test_a_record_does_not_decide_what_the_uninstaller_deletes(kit, place, tmp_path):
+    """기록에 적혀 있고 번호까지 맞아도, 앱이 쓰는 자리의 파일이 아니면 남긴다. 부품의 자리 옆에 앱이 만든 임시 파일은 그 폴더를 이어 두었어도 지운다."""
+    kit.install(kit.setup_new, folder=place)
+    folder, outside, part = place / f".ffmpeg-download-{'cd' * 16}", tmp_path / "notes", next(name for name in DOWNLOADED if name.startswith("vendor/ffmpeg/"))
+    outside.mkdir()
+    link(place / Path(part).parent, outside)
+    made = stash.Stash.make(iter([folder]), "0" * 64)
+    names = ["../notes/mine.noseout-part", "../notes/mine.txt.12345678.noseout-part", f"../{part}.noseout-part", f"../{part}.1234567g.noseout-part",
+             "../../mine.noseout-part", "mine.txt", "files/linked/behind.txt", (outside / "whole.txt").as_posix()]
+    link(folder / "files/linked", outside)
+    for name in names:
+        Path(os.path.normpath(folder / name)).parent.mkdir(parents=True, exist_ok=True)
+        with made.create(name) as out:
+            out.write(b"mine")
+    for name in ("files-2/bin/ffmpeg.exe", f"../{part}.12ab34cd.noseout-part", "download"):
+        with made.create(name) as out:
+            out.write(b"made by the app")
+    made.close()
+    try:
+        assert kit.uninstall(place) == 0
+        assert [(folder / name).read_bytes() for name in names] == [b"mine"] * len(names)
+        assert {path.name for path in folder.iterdir()} == {"mine.txt", "files"} and len(list(outside.iterdir())) == 4
+    finally:
+        os.rmdir(folder / "files/linked")
+        os.rmdir(place / Path(part).parent)
+
+
+@installs
 def test_unfinished_folder_without_a_record_is_checked_by_its_contents(kit, place):
     """기록을 남기지 않던 예전 버전의 폴더. 받을 파일의 앞부분과 같은 것만 지우고, 사용자가 넣은 동영상은 이름이 같아도 남긴다."""
     kit.install(kit.setup_new, folder=place)
