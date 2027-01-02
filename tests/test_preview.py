@@ -6,6 +6,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -766,6 +767,7 @@ def test_playing_goes_on_when_the_file_is_found_by_content_too(window, tmp_path,
     view.go(5.0)
     view.toggle()
     assert wait_for(lambda: position(window) > 5.2, 10)
+    began, at = time.monotonic(), position(window)
     opened = []
     monkeypatch.setattr(view, "open", lambda *a: opened.append(a))
     heard = Found(path, "audio", "speech", 12.0, "«얼룩말»이 온다", moments=[Moment(12, 14, "speech")], info={"duration": "20"})
@@ -777,7 +779,8 @@ def test_playing_goes_on_when_the_file_is_found_by_content_too(window, tmp_path,
         assert window.current_hit().path == path and position(window) >= before - 0.1
     assert wait_for(lambda: [m.start for m in view.bar.moments] == [12], 10)
     assert view.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
-    assert not opened and window.preview.hit is heard and 5 < position(window) < 12 and view.bar.position > 5
+    # 느린 PC에서는 여기까지 몇 초가 걸려 재생이 저절로 12초를 지난다: 흐른 시간보다 더 가지 않았으면 그 순간으로 건너뛰지 않은 것이다
+    assert not opened and window.preview.hit is heard and 5 < position(window) < at + time.monotonic() - began + 1 and view.bar.position > 5
     window.escape()
     assert view.player.source().isEmpty() and not view.used
 
