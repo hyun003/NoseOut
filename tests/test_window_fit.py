@@ -12,6 +12,8 @@ from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QScrollArea
 from noseout import app, controls, firstrun, look, prefs  # noqa: E402
 from test_ui import qt  # noqa: E402,F401
 
+pytestmark = pytest.mark.usefixtures("swept")
+
 # 1920×1080의 150%와 200%, 1366×768의 125%, 아주 낮은 화면, 넓은 화면 (작업 표시줄 제외, 논리 픽셀)
 AREAS = [(0, 0, 1280, 688), (0, 0, 960, 508), (0, 0, 1093, 582), (1280, 40, 800, 400), (0, 0, 2560, 1392)]
 

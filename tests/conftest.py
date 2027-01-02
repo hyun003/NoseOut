@@ -1,3 +1,4 @@
+import gc
 import json
 import os
 import sys
@@ -100,6 +101,13 @@ def no_real_folders_or_text_size(monkeypatch):
     monkeypatch.setattr(app, "known_folder", lambda guid: None)
     monkeypatch.setattr(look, "read_text_scale", lambda: 1.0)
     monkeypatch.setattr(look, "_scale", None)
+
+
+@pytest.fixture
+def swept():
+    """앞의 시험이 버린 Qt 창을 본 스레드에서 먼저 치운다. 첫 실행 창이 폴더를 세는 스레드에서 파이썬의 쓰레기 수집이 돌면 그 창들이 거기서 지워지고,
+    Qt의 창은 본 스레드에서만 지울 수 있어 프로세스가 가끔 죽었다(access violation, 2027-01-02)."""
+    gc.collect()
 
 
 @pytest.fixture(scope="session", autouse=True)
