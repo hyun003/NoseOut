@@ -147,8 +147,7 @@ class IndexStore:
             at = {path: id_ for id_, path in self.db.execute(f"SELECT id, path FROM files WHERE id IN ({','.join('?' * len(ids))})", ids)}
             for paths in spelling.groups(list(at), disk):
                 if len(paths) > 1:
-                    there = next((path for path in paths if os.path.lexists(scope.long_path(path))), paths[-1])
-                    self.join([at[path] for path in paths], there)
+                    self.join([at[path] for path in paths], spelling.real(paths[-1]))
 
     # 내용 구간을 한 번에 읽는 단위. 두 번 든 파일을 합칠 때 이 단위로 온전한 쪽을 남긴다
     _READ_TOGETHER = (("page", "page_image"), ("chunk",), ("image",), ("ocr",), ("frame",), ("audio",), ("lines", "cells"))

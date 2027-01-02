@@ -783,7 +783,10 @@ class NameIndex:
         return False
 
     def _set_root(self, root: str, state: str, detail: str | None = None) -> None:
-        self.db.execute("DELETE FROM roots WHERE path = ?", (self._stored("roots", root),))
+        # 전 버전은 대소문자만 다른 두 표기를 함께 적어 두기도 했다
+        key = pathkey.key(root)
+        self.db.executemany("DELETE FROM roots WHERE path = ?",
+                            [(path,) for (path,) in self.db.execute("SELECT path FROM roots").fetchall() if pathkey.key(path) == key])
         self.db.execute("INSERT OR REPLACE INTO roots(path, state, detail, checked_at) VALUES(?, ?, ?, ?)",
                         (root, state, detail, time.time()))
         if state == "ok":

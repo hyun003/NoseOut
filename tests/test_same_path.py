@@ -308,7 +308,7 @@ def test_the_more_complete_side_of_a_double_is_kept(tmp_path, other, whole_first
     embedder = CountingEmbedder()
     with IndexStore(tmp_path / "index.sqlite") as store:
         indexer = Indexer(store, embedder)
-        assert content(store) == before and len(rows(store)) == 1
+        assert content(store) == before and rows(store) == [str(file)]       # 지금의 표기로 남는다
         assert found(store, "얼룩말") or store.db.execute("SELECT 1 FROM lines_fts WHERE lines_fts MATCH '얼룩말'").fetchone()
         report = indexer.sync([root])
         assert (report.unchanged, report.planned) == (1, 0) and rows(store) == [str(file)]
@@ -620,3 +620,17 @@ def test_doubled_names_are_tidied(tmp_path):
     with names.NameIndex(db) as index:
         assert listed(index) == [str(root / "école"), str(root / "école" / "a.txt")]
         assert index.scan([root], []).added == 0
+
+
+@pytest.mark.parametrize("written", ["École", "école"])
+def test_a_chosen_folder_noted_in_two_spellings_becomes_one(tmp_path, written):
+    """전 버전은 고른 폴더의 상태도 두 표기로 적어 두었다. 다시 훑으면 하나만 남는다."""
+    root = (tmp_path / "école").resolve()
+    root.mkdir()
+    with names.NameIndex(tmp_path / "names.sqlite") as index:
+        index.scan([root], [])
+        index.db.execute("DELETE FROM roots")
+        for path in ("École", "école"):
+            index.db.execute("INSERT INTO roots(path, state, detail, checked_at) VALUES(?, 'unavailable', NULL, 1)", (str(root.with_name(path)),))
+        index.scan([root.with_name(written)], [])
+        assert list(index.counts()["roots"].items()) == [(str(root), "ok")]
