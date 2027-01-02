@@ -860,7 +860,8 @@ def scan(path: str, start: float, length: float, step: float, side: int, keys_on
             *(["-skip_frame", "nokey", "-noaccurate_seek"] if keys_only else []), *(["-ss", f"{start:.3f}"] if start else []), *unwritten(path),
             "-i", path, "-an", "-vf", picks,
             "-fps_mode", "passthrough", *MILLISECONDS, "-stats_enc_pre", "pipe:2", "-stats_enc_pre_fmt", "{t}", "-f", "image2pipe", "-c:v", "ppm", "-"]
-    most = int(length / step) + 3                  # 칸마다 하나, 그보다 앞의 것 하나. 끝없이 내보내면 여기서 그친다
+    # 칸마다 하나, 그보다 앞의 것 하나. 끝없이 내보내면 여기서 그친다. 깨진 영상은 `start`보다 훨씬 앞에서부터 나오기도 한다(시각은 맞다)
+    most = int((start + length) / step) + 3
     largest = 64 + side * (side + side // 4 + 2) * 3
     with _Tool(args, SCAN_STALL_SECONDS, should_stop, progress=lambda: received, stderr=subprocess.PIPE) as tool:
         number, before = 0, -math.inf
@@ -877,8 +878,25 @@ def scan(path: str, start: float, length: float, step: float, side: int, keys_on
             if len(data) > largest:
                 raise ExtractError("ffmpeg gave something other than pictures")
         code = tool.finish()
-        if code != 0 or data or tool.process.stderr.read(100):          # 중간에 그쳤거나, 마지막 그림이 잘렸거나, 시각이 남는다
+        cut = bool(data or tool.process.stderr.read(100))               # 마지막 그림이 잘렸거나, 시각이 남는다
+    # 그림이 하나도 들어 있지 않은 구간(소리가 먼저 시작하는 녹화의 앞)에서도 ffmpeg는 실패로 끝난다
+    if cut or code != 0 and (number or _shows(path, start, length, keys_only, should_stop)):
+        if cut or number or not start:
             raise ExtractError(f"ffmpeg failed ({code}) on pictures")
+        # 첫 그림 바로 앞으로 옮겨 가다 그 그림을 지나쳤다: 처음부터 푼다
+        yield from (found for found in scan(path, 0.0, start + length, step, side, keys_only, should_stop, canvas) if found[0] >= start)
+
+
+def _shows(path: str, start: float, length: float, keys_only: bool, should_stop: Callable[[], bool]) -> bool:
+    """`start`초부터 `length`초 사이에 그림(`keys_only`면 키프레임)이 들어 있는가. 시각을 모르는 그림은 있는 것으로 친다."""
+    begins, shown = 0.0, []
+    for section, *row in _rows(path, "packet=stream_index,pts_time,dts_time,size,flags", should_stop, "-select_streams", "v"):
+        if section == b"format":
+            begins = _number(row[-1]) or 0.0
+        elif section == b"packet" and len(row) > 4 and row[3] != b"0" and b"D" not in row[4] and (b"K" in row[4] or not keys_only):
+            at = _number(row[1])
+            shown.append(_number(row[2]) if at is None else at)
+    return any(at is None or start <= at - begins < start + length for at in shown)
 
 
 def _ppm(data: bytearray) -> np.ndarray | None:

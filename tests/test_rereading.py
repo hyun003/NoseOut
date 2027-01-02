@@ -122,6 +122,30 @@ def test_a_capture_is_not_compared_at_a_wrong_time(tools, pictures, end):  # noq
         list(media.scan("x.mp4", 0.0, 20.0, 2.0, 8, True))
 
 
+@pytest.mark.parametrize("pictures, lost", [([70.0], False), ([], False), ([3.0, 70.0], False), ([12.0], True)], ids=["그림이 더 뒤", "그림이 없음", "앞과 뒤뿐", "그림이 있음"])
+def test_a_stretch_without_pictures_is_not_a_failure(tools, pictures, lost):  # noqa: F811
+    """소리가 먼저 시작하는 녹화의 앞처럼 그림이 없는 구간에서도 ffmpeg는 실패로 끝난다. 그것으로 영상 전체를 버리면 캡처를 찾지 못한다."""
+    tools["ffmpeg"], tools["ffprobe"] = "import sys; sys.exit(183)", probed(90, pictures=pictures)
+    look = lambda: list(media.scan("x.mp4", 10.0, 20.0, 2.0, 8, True))      # noqa: E731
+    if lost:
+        with pytest.raises(ExtractError, match="183"):
+            look()
+    else:
+        assert look() == []
+
+
+def test_the_first_picture_passed_by_on_the_way_is_looked_for_from_the_start(tools):  # noqa: F811
+    tools["ffprobe"] = probed(90, pictures=[12.0])
+    tools["ffmpeg"] = "import sys\nif '-ss' in sys.argv: sys.exit(183)\n" + captured([("4.0\n", WHOLE), ("12.0\n", WHOLE)])
+    assert [at for at, *_ in media.scan("x.mp4", 10.0, 20.0, 2.0, 8, True)] == [12.0]
+
+
+def test_pictures_from_well_before_the_stretch_are_not_too_many(tools):  # noqa: F811
+    """깨진 영상에서는 훨씬 앞의 키프레임으로 옮겨 가기도 한다. 시각이 맞으므로 실패가 아니다."""
+    tools["ffmpeg"] = captured([(f"{at}.0\n", WHOLE) for at in range(-50, 20, 2)])
+    assert [at for at, *_ in media.scan("x.mp4", 60.0, 20.0, 2.0, 8, True)] == [float(at) for at in range(10, 80, 2)]
+
+
 def test_a_long_silence_takes_no_memory(tools, monkeypatch):  # noqa: F811
     """세 시간 비었다가 다시 나오는 소리. 전에는 ffmpeg가 그만큼을 한꺼번에 만들어 시간마다 1~3GB를 썼다."""
     monkeypatch.setattr(media, "SECTION", 60.0)

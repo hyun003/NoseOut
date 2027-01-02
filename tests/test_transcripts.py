@@ -16,7 +16,7 @@ import requests
 from excerpts import seen
 from noseout import media, prompts, rules, saying, speech, transcripts
 from noseout.engine import InputRejected
-from noseout.extractors import Stopped
+from noseout.extractors import ExtractError, Stopped
 from noseout.searcher import NOUN_ENDINGS, STOPWORDS, Moment, Searcher, Spoken, strip_particle
 from noseout.store import DIM, IndexStore
 from noseout.transcripts import EngineTrouble, Transcriber
@@ -205,15 +205,81 @@ def test_only_finished_recordings_with_sound_are_transcribed(lab):
     assert lab.run(voices) == transcripts.Report()
 
 
-def test_broken_file_fails_once(lab):
+def test_broken_file_fails_after_a_few_tries(lab):
+    """색인은 읽은 파일이라 한 번 못 연 것은 도구의 탓일 수 있다. 그래도 끝은 있다."""
     file = lab.record("깨짐.mp4", "broken", kind="video")
     good = lab.record("a.m4a", "30")
     voices = Voices(said((1, "멀쩡한 녹음입니다.")))
-    assert (lab.run(voices).failed, len(lab.store.lines(good))) == (1, 1)
+    assert lab.run(voices) == transcripts.Report(done=1, later=1) and len(lab.store.lines(good)) == 1
+    assert [lab.run(voices) for _ in range(transcripts.TRIES)] == [transcripts.Report(later=1), transcripts.Report(failed=1), transcripts.Report()]
     assert lab.store.transcript(file)[0] == "failed"
-    assert lab.run(voices) == transcripts.Report()
     lab.record("깨짐.mp4", "30", kind="video")                # 고쳐진 파일은 다시 받아쓴다
     assert lab.run(voices).done == 1
+
+
+@pytest.fixture
+def cut(monkeypatch):
+    """때(초)를 주면 도구가 그 소리까지만 주고 실패한다. 0이면 파일을 열지도 못한다."""
+    at, sound, probe = [], media.sound, media.probe
+
+    def broken(source, duration, start=0.0, should_stop=None):
+        if at and start < at[0]:
+            yield from sound(source, at[0], start)
+        if at:
+            raise ExtractError("ffmpeg ended before the end of the audio")
+        yield from sound(source, duration, start)
+
+    def unread(source, should_stop=None):
+        if at == [0]:
+            raise ExtractError("ffprobe gave no usable answer")
+        return probe(source)
+
+    monkeypatch.setattr(media, "sound", broken)
+    monkeypatch.setattr(media, "probe", unread)
+    return at
+
+
+@pytest.mark.parametrize("second", [0, 65])
+def test_a_tool_that_failed_once_does_not_end_the_transcription(lab, cut, second):
+    """처음부터 잘된 것과 같은 결과가 된다. 전에는 실패로 적어 다시 받아쓰지 않았다."""
+    file, voices = lab.record(content="100"), Voices(SPOKEN)
+    cut[:] = [second]
+    assert lab.run(voices) == transcripts.Report(later=1) and transcripts.counts(lab.store)["waiting"] == 1
+    assert [line[0] for line in lab.store.lines(file)] == ([3, 23, 33] if second else [])
+    cut.clear()
+    assert lab.run(voices) == transcripts.Report(done=1)
+    assert [line[0] for line in lab.store.lines(file)] == [3, 23, 33, 47, 70]
+    assert lab.store.db.execute("SELECT state, detail, read_to, duration FROM transcripts").fetchall() == [("done", None, 100.0, 100.0)]
+
+
+def test_a_tool_that_keeps_failing_ends_but_loses_nothing(lab, cut):
+    """나아가지 못한 것만 센다. 받아쓴 문장은 남는다."""
+    file, voices = lab.record(content="100"), Voices(SPOKEN)
+    cut[:] = [45]
+    assert lab.run(voices).later == lab.run(voices).later == 1
+    cut[:] = [85]
+    assert [lab.run(voices) for _ in range(4)] == [transcripts.Report(later=1)] * 2 + [transcripts.Report(failed=1), transcripts.Report()]
+    assert [line[0] for line in lab.store.lines(file)][:3] == [3, 23, 33] and lab.store.transcript(file)[1] >= 60
+
+
+@pytest.mark.parametrize("second", [0, 20])
+def test_a_finished_recording_stays_finished_when_the_tool_fails_on_a_part(lab, cut, monkeypatch, second):
+    """비운 구간을 다시 하다가 도구가 실패해도 다 받아쓴 파일이고, 그 구간은 다음에 또 해 본다. 거기에도 끝이 있다."""
+    file, voices = lab.record(content="100"), Voices(SPOKEN, kills=lambda s: s == 20)
+    lab.run(voices)
+    voices.kills, cut[:] = lambda s: False, [second]
+    for n, wait in enumerate(transcripts.AGAIN):
+        later(monkeypatch, wait + 1)
+        report = lab.run(voices)
+        assert lab.store.transcript(file)[0] == "done" and [gap[2] for gap in lab.store.gaps(file)] == [n + 2], report
+        if n == 0 and second:
+            break
+    if second:
+        cut.clear()
+        later(monkeypatch, transcripts.AGAIN[1] + 1)
+        assert lab.run(voices) == transcripts.Report(done=1) and [line[0] for line in lab.store.lines(file)] == [3, 23, 33, 47, 70]
+    else:
+        assert report.left is None and lab.run(voices) == transcripts.Report()
 
 
 def test_file_that_changes_or_goes_away_midway(lab):

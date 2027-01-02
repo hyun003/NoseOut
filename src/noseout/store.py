@@ -497,7 +497,7 @@ class IndexStore:
 
     def last_line(self, file_id: int) -> tuple[int, float, float, str, bool] | None:
         """가장 뒤의 문장 (번호, 시작, 끝, 글, 다음 조각의 말이 이어질 수 있는가). 이것을 적지 않던 버전의 색인이면 이어질 수 있다고 본다."""
-        return self.db.execute("""SELECT l.id, l.start, l.stop, l.text, t.detail IS NOT 'closed' FROM lines l
+        return self.db.execute("""SELECT l.id, l.start, l.stop, l.text, coalesce(t.detail, '') NOT LIKE 'closed%' FROM lines l
                                   JOIN transcripts t ON t.file = l.file WHERE l.file = ? ORDER BY l.start DESC, l.id DESC LIMIT 1""",
                                (file_id,)).fetchone()
 

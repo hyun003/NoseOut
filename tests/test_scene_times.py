@@ -453,6 +453,16 @@ def test_old_videos_whose_pictures_begin_late_are_found(tmp_path):
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("keys_only", [True, False])
+def test_a_capture_is_looked_for_around_a_lone_late_picture(tmp_path, keys_only):
+    """소리만 나오다가 그림이 한 장 나오는 파일: 그림이 없는 곳은 비어 있을 뿐이고, 그림 바로 앞부터 보아도 그 그림이 나온다."""
+    one = part(tmp_path / "one.mp4", 0, [0.0], .04, SMALL, "-c:v", "mpeg4", "-q:v", "3", "-r", "25", "-pix_fmt", "yuv420p")
+    ffmpeg("-itsoffset", 7.2, "-i", one, "-f", "lavfi", "-i", "sine=440:d=40", "-c:v", "copy", tmp_path / "late.mkv")
+    found = {at: [round(seen, 1) for seen, *_ in media.scan(str(tmp_path / "late.mkv"), at, 1.0, .5, 320, keys_only)] for at in (0.0, 2.0, 6.7, 7.0)}
+    assert found == {0.0: [], 2.0: [], 6.7: [7.2], 7.0: [7.2]}
+
+
+@requires_ffmpeg
 def test_an_old_avi_shows_the_same_picture_everywhere(tmp_path):
     """시각이 적히지 않은 AVI: 색인한 장면, 목록의 작은 그림, 캡처로 찾기가 같은 때에 같은 그림을 본다. 전에는 옮겨 간 자리마다 달랐다."""
     whole = part(tmp_path / "whole.mp4", 0, every(0, 24), 24, SMALL, "-c:v", "mpeg4", "-bf", "2", "-q:v", "3", "-r", "5", "-pix_fmt", "yuv420p")
