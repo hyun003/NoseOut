@@ -3914,7 +3914,7 @@ begin
           FindClose(Find);
         end;
     Kinds := ['audio', 'video', 'pdf', 'check'];
-    Shapes := ['<h32>.wav', '<h32>.wav|frame-<h32>-<d6>.jpg', 'page-<d1>.png', 'control.png|control.wav'];
+    Shapes := ['<h32>.wav', '<h32>.wav|frame-<h32>-<d6>.jpg|end-frame-<h32>-<d6>.jpg|frame-<h32>-whole-<d6>.jpg|end-frame-<h32>-whole-<d6>.jpg|late-frame-<h32>-<d6>.jpg', 'page-<d1>.png', 'control.png|control.wav'];
     for K := 0 to GetArrayLength(Kinds) - 1 do begin
       ListFolders(Dir, 'noseout-' + Kinds[K] + '-<r8>', Folders);
       for I := 0 to Folders.Count - 1 do begin

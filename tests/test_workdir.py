@@ -43,6 +43,7 @@ def test_folder_is_gone_after_use(tmp_path):
 @pytest.mark.parametrize("name, files", [
     ("noseout-audio-ab12_xyz", [f"{HEX}.wav"]),
     ("noseout-video-ab12_xyz", [f"{HEX}.wav", f"frame-{HEX}-000001.jpg"]),
+    ("noseout-video-ab12_xyz", [f"{kind}-{HEX}-{mark}000001.jpg" for kind in ("frame", "end-frame") for mark in ("", "whole-")] + [f"late-frame-{HEX}-000001.jpg"]),
     ("noseout-pdf-ab12_xyz", ["page-1.png", "page-120.png"]),
     ("noseout-check-ab12_xyz", ["control.png", "control.wav"]),
     ("noseout-check-ab12_xyz", []),
@@ -61,6 +62,9 @@ def test_leftovers_are_removed(tmp_path, name, files):
     ("noseout-audio-ab12_xyz", [f"{HEX}.wav", "memo.txt"], MARK_TEXT),   # 모르는 파일이 함께 있다
     ("noseout-audio-ab12_xyz", ["song.wav"], MARK_TEXT),
     ("noseout-audio-ab12_xyz", ["page-1.png"], MARK_TEXT),
+    *(("noseout-video-ab12_xyz", [f"frame-{HEX}-000001.jpg", name], MARK_TEXT) for name in (                       # 비슷하지만 앱이 짓지 않는 이름
+        f"frame-{HEX}-whole-1.jpg", f"frame-{HEX}-whole-000001.png", f"frame-{HEX}-half-000001.jpg", f"frame-{HEX[1:]}-whole-000001.jpg",
+        f"late-frame-{HEX}-whole-000001.jpg", f"my-frame-{HEX}-whole-000001.jpg", f"end-{HEX}-000001.jpg", "frame-whole-000001.jpg")),
     ("noseout-audio-ab12_xyz", [f"{HEX}.wav"], b"mine"),                 # 다른 프로그램의 표식
     ("noseout-backup-ab12_xyz", [], None),
     ("noseout-video-AB12-xyz", [], None),
