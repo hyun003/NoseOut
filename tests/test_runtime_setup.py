@@ -82,7 +82,7 @@ def test_rejects_a_target_that_resolves_outside_the_app_folder(tmp_path):
     # 디렉터리 연결(관리자 권한 불필요)로 numpy.libs가 앱 폴더 밖을 가리키게 한다
     subprocess.run(["cmd", "/c", "mklink", "/J", str(libs), str(outside)], check=True, capture_output=True)
     try:
-        with pytest.raises(runtime_setup.SetupRejected, match="앱 내부"):
+        with pytest.raises(runtime_setup.SetupRejected, match="NoseOut 폴더 안의 파일이 아닙니다"):
             runtime_setup.prepare(app, system, tmp_path / "runtime", versions(), Recorder())
         assert not list(outside.iterdir())
     finally:
@@ -195,7 +195,7 @@ def test_people_who_installed_and_who_unzipped_are_told_different_things(tmp_pat
     monkeypatch.setattr(runtime_setup, "prepare", denied)
     with pytest.raises(SystemExit):
         runtime_setup.ensure_for_frozen_app(tmp_path / "home", notify=shown.append)
-    assert ("설치 파일을 다시 실행해 덮어 설치" in shown[0]) == installed and ("압축 해제" in shown[0]) != installed
+    assert ("설치 파일을 다시 실행해 덮어 설치" in shown[0]) == installed and ("받은 ZIP을 새 폴더에" in shown[0]) != installed
 
 
 def test_does_nothing_outside_the_public_exe(tmp_path, monkeypatch):

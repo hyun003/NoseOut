@@ -835,11 +835,11 @@ class WatchService(QObject):
         elif self.running_job:
             text = "바뀐 파일을 읽는 중입니다"
         elif len(self.batcher):
-            text = f"바뀐 것 {len(self.batcher)}건이 차례를 기다립니다" + (" (지금 읽는 것이 끝나면 읽습니다)" if self.busy() else "")
+            text = f"바뀐 것 {len(self.batcher)}개가 차례를 기다립니다" + (" (지금 읽는 것이 끝나면 읽습니다)" if self.busy() else "")
         elif self.batcher.given_up:
-            text = f"감시 중 · 읽지 못한 파일 {len(self.batcher.given_up)}개는 다음에 다시 읽습니다"
+            text = f"바뀌는 것을 보고 있습니다 · 읽지 못한 파일 {len(self.batcher.given_up)}개는 다음에 다시 읽습니다"
         else:
-            text = f"감시 중: 폴더 {len(self.roots)}개" + (f" · 이름 범위 {len(self.name_roots)}개" if self.name_roots else "") \
+            text = f"바뀌는 것을 보고 있습니다: 폴더 {len(self.roots)}개" + (f" · 이름만 찾는 곳 {len(self.name_roots)}개" if self.name_roots else "") \
                 + (" · 파일 이름은 변경 기록으로" if self.usn_roots else "")
         if text != self.state:
             self.state = text

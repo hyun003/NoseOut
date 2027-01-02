@@ -6,6 +6,7 @@ import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from noseout import app, captures, when_line, when_what
 from noseout.names import NameHit
@@ -30,6 +31,18 @@ def window(qt, monkeypatch):  # noqa: F811
     made.close()
 
 
+def to_front(window) -> None:
+    """단축키와 초점은 활성 창에만 닿는다. 다른 시험이 보이는 채로 남긴 창이 이 창 앞에 있으면 키가 그리로 간다(전체 시험에서 가끔 실패하던 까닭):
+    남은 창을 감추고, 정말 활성 창이 된 것을 확인한다. 앱을 시작만 하고 끝난 시험은 창을 앞으로 부르는 예약(App.start)도 남기므로 밀린 일을 먼저 비운다."""
+    for _ in range(3):
+        QApplication.processEvents()
+    for other in QApplication.topLevelWidgets():
+        if other is not window and other.isVisible():
+            other.hide()
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window) and window.isActiveWindow()
+
+
 def type_in(window, text: str) -> None:
     window.box.setText(text)
     window._send()
@@ -45,11 +58,10 @@ def test_the_reading_is_shown_and_one_press_turns_it_off_and_on(window):
     type_in(window, "지난달 계약서 PDF")
     assert window.when.isVisible() and window.when.label.text() == "지난달(12월 1~31일) · PDF"
     assert window.sent[-1][2].rest == "계약서" and window.asked[-1][1:] == window.sent[-1][1:]
-    window.activateWindow()
-    QTest.qWaitForWindowActive(window)
+    to_front(window)
     QTest.keyClick(window.box, Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier)
     assert window.sent[-1][1:] == ("지난달 계약서 PDF", None) and window.asked[-1][2] is None
-    assert window.when.isVisible() and "좁히지 않고" in window.when.label.text() and window.when.button.word == "켜기"
+    assert window.when.isVisible() and "좁히지 않고" in window.when.label.accessibleName() and window.when.button.word == "켜기"
     window.when.button.click()
     assert window.sent[-1][2] is not None and window.when.button.word == "끄기"
     type_in(window, "계약서")
@@ -71,7 +83,7 @@ def test_it_stays_off_while_the_same_words_are_being_typed(window):
 
 def test_the_button_is_reached_and_pressed_with_the_keyboard(window):
     type_in(window, "지난달 PDF")
-    window.activateWindow()
+    to_front(window)
     window.box.setFocus()
     for _ in range(6):
         if window.focusWidget() is window.when.button:
@@ -80,6 +92,86 @@ def test_the_button_is_reached_and_pressed_with_the_keyboard(window):
     assert window.focusWidget() is window.when.button
     QTest.keyClick(window.when.button, Qt.Key.Key_Space)
     assert window.when.reading is None and "지난달" in window.when.button.accessibleName()
+
+
+def test_the_date_or_the_kind_alone_is_left_out_and_put_back(window):
+    type_in(window, "작년 바다 영상")
+    line, (date, kind) = window.when, window.when.parts.values()
+    assert date.isVisible() and kind.isVisible() and not line.label.isVisible()
+    assert (date.word, kind.word) == ("작년(2026년)", "영상") and "빼기" in date.accessibleName()
+    date.click()
+    assert window.sent[-1][2].rest == "작년 바다" and window.sent[-1][2].kind.label == "영상" and not window.sent[-1][2].dated
+    assert window.asked[-1][1:] == window.sent[-1][1:] and window.sent[-1][1] == "작년 바다 영상"
+    assert date.dropped and not kind.dropped and "다시 넣기" in date.accessibleName() and line.button.word == "끄기"
+    date.click()
+    kind.click()
+    assert window.sent[-1][2].rest == "바다 영상" and window.sent[-1][2].kind is None and window.sent[-1][2].dated
+    date.click()                                      # 둘 다 뺐다: 쓴 말 그대로 찾는다
+    assert window.sent[-1][2] is None and line.button.word == "켜기" and date.isVisible()
+    line.switch()                                     # 모두 켠다
+    assert window.sent[-1][2].rest == "바다" and not date.dropped and not kind.dropped
+
+
+def test_one_key_still_turns_everything_off(window):
+    type_in(window, "작년 영상")
+    window.when.drop("kind")
+    window.when.switch()
+    assert window.when.reading is None and window.when.label.isVisible() and "좁히지 않고" in window.when.label.text()
+    assert not any(part.isVisible() for part in window.when.parts.values())
+    window.when.switch()
+    assert window.when.reading is window.when.heard
+
+
+def test_what_was_left_out_comes_back_when_something_else_is_typed(window):
+    type_in(window, "작년 영상")
+    window.when.drop("date")
+    window._send(asked=False)                         # 같은 말로 저절로 다시 찾을 때는 그대로다
+    assert not window.when.reading.dated
+    type_in(window, "작년 바다 영상")
+    assert window.when.reading.dated and window.when.reading.kind is not None and not window.when.dropped
+    window.when.drop("date")
+    type_in(window, "")
+    type_in(window, "작년 바다 영상")
+    assert window.when.reading.dated
+
+
+def test_one_condition_keeps_the_line_it_had(window):
+    type_in(window, "작년 계약서")
+    assert window.when.label.isVisible() and not any(part.isVisible() for part in window.when.parts.values())
+    window.when.drop("date")                          # 뺄 것이 하나뿐이면 Ctrl+D와 같아 따로 두지 않는다
+    assert window.when.reading is not None
+
+
+def test_the_keyboard_leaves_out_one_and_stays_there(window):
+    type_in(window, "작년 영상")
+    to_front(window)
+    window.box.setFocus()
+    seen = []
+    for _ in range(6):
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Tab)
+        seen.append(QApplication.focusWidget())
+    date, kind = window.when.parts.values()
+    assert [one for one in seen if one in (date, kind, window.when.button)] == [date, kind, window.when.button]
+    kind.setFocus()
+    QTest.keyClick(kind, Qt.Key.Key_Return)
+    assert kind.dropped and window.when.reading.kind is None and QApplication.focusWidget() is kind
+    QTest.keyClick(kind, Qt.Key.Key_Space)
+    assert not kind.dropped and QApplication.focusWidget() is kind
+    window.when.switch()
+    assert QApplication.focusWidget() is window.when.button          # 사라진 단추에 초점이 남지 않는다
+
+
+def test_enter_does_not_open_a_file_found_before_one_was_left_out(window, monkeypatch):
+    opened = []
+    monkeypatch.setattr(app.opener, "open_result", lambda *a, **k: opened.append(a), raising=False)
+    monkeypatch.setattr(app.opener, "open_file", lambda *a, **k: opened.append(a), raising=False)
+    type_in(window, "작년 영상")
+    window.show_name_results(window.request, "작년 영상", [listed_hit(r"C:\d\a.mp4", "2026-08-03")])
+    assert window._usable_row() == 0
+    window.when.dropped = frozenset({"date"})         # 뺐지만 아직 다시 찾지 않은 사이
+    sent = len(window.sent)
+    window.open_selected()
+    assert not opened and len(window.sent) == sent + 1 and window.sent[-1][2].rest == "작년"
 
 
 def test_enter_does_not_open_a_file_from_the_list_before_the_switch(window, monkeypatch):
@@ -345,3 +437,30 @@ def test_day():
     assert when_line.day(datetime(2027, 1, 3, 9).timestamp(), NOW) == "1월 3일"
     assert when_line.day(datetime(2025, 12, 3).timestamp(), NOW) == "2025년 12월 3일"
     assert when_line.day(1e30, NOW) == ""
+
+
+@pytest.mark.parametrize("how", ["replaced", "chosen", "emptied"])
+def test_turning_off_is_forgotten_when_the_words_are_replaced(window, how):
+    type_in(window, "작년 영상")
+    window.when.switch()
+    type_in(window, "작년 회의 영상")
+    assert window.when.reading is None                 # 이어 치는 동안은 꺼 둔다
+    if how == "replaced":
+        type_in(window, "일반 검색")
+    elif how == "chosen":
+        window.box.selectAll()
+        window.box.insert("작년 계획")                 # 첫 글자가 같아도 모두 골라 놓고 쳤다
+        window._send()
+    else:
+        window.box.clear()
+    type_in(window, "작년 회의 영상")
+    assert window.when.reading is window.when.heard is not None
+
+
+def test_the_kind_left_out_is_not_said_twice(window):
+    type_in(window, "작년 사진 중 고양이 사진")
+    window.when.drop("kind")
+    assert window.sent[-1][2].rest == "고양이 사진"
+    type_in(window, "작년 고양이 사진")
+    window.when.drop("kind")
+    assert window.sent[-1][2].rest == "고양이 사진"

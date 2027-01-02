@@ -31,6 +31,12 @@ class Row:
     duration: float = 0.0
     thumb: QPixmap | None = None
     at: str = ""                                   # 받아쓴 문장의 시각. 있으면 detail과 시간 막대를 함께 보인다
+    held: str = ""                                 # 여러 키워드를 따로 찾았을 때 나온 것: "세 가지 모두 나옴", "바다, 강아지"
+
+    @property
+    def side(self) -> str:
+        """오른쪽에 쓸 것 모두."""
+        return " · ".join(t for t in (self.right, self.held) if t)
 
 
 def clock(seconds: float) -> str:
@@ -112,6 +118,16 @@ def spans(moments: list[Moment], duration: float, width: int) -> list[tuple[int,
     return out
 
 
+def pressed(moments: list[Moment], duration: float, width: int, x: int) -> int:
+    """막대의 `x`를 누르면 갈 순간의 번호, 없으면 -1. 표시는 짧아도 보이게 넓혀 그리므로(spans) 촘촘하면 서로 겹친다: 누른 자리의 시각이 든 순간이
+    먼저이고, 없으면 그 시각에 가장 가까운 것이다. 그리는 것과 같은 눈금을 쓴다."""
+    length = max(duration, max((m.end for m in moments), default=0.0), 0.001)
+    time = x / max(1, width) * length
+    near = [(max(m.start - time, time - m.end, 0.0), abs(m.start - time), i) for i, (m, (left, right)) in enumerate(zip(moments, spans(moments, duration, width)))
+            if left - 6 <= x <= right + 6]
+    return min(near)[2] if near else -1
+
+
 def cover(pixmap: QPixmap, size: QSize, ratio: float) -> QPixmap:
     """칸을 채우게 줄이고 넘치는 쪽을 자른다."""
     want = QSize(round(size.width() * ratio), round(size.height() * ratio))
@@ -166,12 +182,16 @@ def _marked_line(painter: QPainter, rect: QRect, row: Row, color: str, colors: l
                 continue
             width = metrics.horizontalAdvance(piece)
             found = found and piece != "…"           # 단어는 잘리고 줄임표만 남았다
+            base = rect.center().y() + (metrics.ascent() - metrics.descent()) // 2 + 1
             if found:
-                painter.fillRect(QRect(x, rect.center().y() - metrics.height() // 2, width + 4, metrics.height() + 1),
-                                 QColor(found_ground))
+                box = QRect(x, rect.center().y() - metrics.height() // 2, width + 4, metrics.height() + 1)
+                painter.fillRect(box, QColor(found_ground))
                 x += 2
+                if colors.found_line:       # 고대비: 색만으로 구별하지 않는다. 글꼴의 밑줄은 바탕 밖으로 나가 고른 줄의 색에 묻히기도 해, 바탕 안에 직접 긋는다
+                    thick = look.px(1)
+                    painter.fillRect(QRect(x, min(base + 2, box.bottom() + 1 - thick), width, thick), QColor(found_ink))
             painter.setPen(QColor(found_ink if found else color))
-            painter.drawText(x, rect.center().y() + (metrics.ascent() - metrics.descent()) // 2 + 1, piece)
+            painter.drawText(x, base, piece)
             x += width + (2 if found else 0)
         at = max(at, end)
     painter.restore()
@@ -231,9 +251,9 @@ class _ListDelegate(_Delegate):
         top = QRect(text.x(), text.y(), text.width(), text.height() // (3 if row.at else 2))
         painter.setFont(look.font())
         metrics = QFontMetrics(look.font())
-        place = row.right
+        place = row.side
         if metrics.horizontalAdvance(place) > top.width() * 0.4:      # 좁으면 위치만: 파일 이름이 먼저다
-            place = place.rsplit(" · ", 1)[-1]
+            place = row.held or place.rsplit(" · ", 1)[-1]
         right = min(metrics.horizontalAdvance(place) + 1, top.width() // 2) if place else 0
         if right:
             painter.setPen(QColor(sub))
@@ -290,7 +310,7 @@ class _TileDelegate(_Delegate):
         painter.setFont(line)
         painter.setPen(QColor(colors.chosen_ink if chosen else colors.sub))
         painter.drawText(first.translated(0, look.tile_line()), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                         QFontMetrics(line).elidedText(row.right or row.badge, Qt.TextElideMode.ElideRight, width))
+                         QFontMetrics(line).elidedText(row.side or row.badge, Qt.TextElideMode.ElideRight, width))
         painter.restore()
 
 
@@ -330,7 +350,7 @@ class ResultList(QListWidget):
         item.setData(ROW, row)
         # 화면 읽기 프로그램에 읽어 줄 글
         item.setData(Qt.ItemDataRole.AccessibleTextRole,
-                     ", ".join(t for t in (row.title, row.badge, row.right, f"{row.at} {row.detail}".strip()) if t))
+                     ", ".join(t for t in (row.title, row.badge, row.side, f"{row.at} {row.detail}".strip()) if t))
         if tip:
             item.setToolTip(tip)
         if index == HEAD:

@@ -28,6 +28,8 @@ from parts_shop import qt, shop  # noqa: E402,F401
 from test_review_fixes import FakeEmbedder  # noqa: E402
 from test_unsure_rules import locked  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("swept")
+
 
 def wait_for(condition, seconds=10):
     until = time.monotonic() + seconds
@@ -557,7 +559,7 @@ def test_examples_are_checked_again_without_asking_the_engine(searching, monkeyp
     one = begin(searching)
     assert wait_for(lambda: offered(one))
     for _ in range(3):
-        one._search_refreshed("검색할 수 있는 파일 30개")
+        one._search_refreshed("찾을 수 있는 파일 30개")
         assert wait_for(lambda: not one.examples._asked)
     once = [text for text in asked if text.startswith("task: search result")]
     assert once and len(once) == len(set(once)) and offered(one)
@@ -592,13 +594,13 @@ def test_what_was_typed_while_reading_is_answered_by_itself(home):
     window.engine_ready = True
     window.box.setText("회의 일정")
     assert wait_for(lambda: asked == [(window.request, "회의 일정")])
-    one._search_refreshed("검색할 수 있는 파일 1개")
+    one._search_refreshed("찾을 수 있는 파일 1개")
     assert len(asked) == 1                                         # 아직 답을 기다리는 중이다
     window.show_results(window.request, "회의 일정", [])
-    one._search_refreshed("검색할 수 있는 파일 1개")
+    one._search_refreshed("찾을 수 있는 파일 1개")
     assert asked == [(window.request, "회의 일정")] * 2
     window.show_results(window.request, "회의 일정", [Hit("C:\\x\\글.txt", "doc", 0.9, None, None, None, "s", 1, 0.0, "일정", {})])
-    one._search_refreshed("검색할 수 있는 파일 9개")
+    one._search_refreshed("찾을 수 있는 파일 9개")
     assert len(asked) == 2 and len(window.hits) == 1
 
 

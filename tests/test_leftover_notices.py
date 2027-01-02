@@ -30,6 +30,7 @@ class Desk:
 
     def __init__(self, qt, folder: Path, monkeypatch):  # noqa: F811
         self.ahead, self.bad, self.told, self.qt = 0.0, True, [], qt
+        self.stopping = False                                    # 첫 파일을 읽는 사이에 [그만두기]를 누른다
         monkeypatch.setattr(services.SearchService, "start", lambda service: None)
         collect = stats.collect                                  # 센 것은 조금 늦게 도착한다: 그 사이 작업이 끝나면 옛 수다
         monkeypatch.setattr(stats, "collect", lambda *args, **kinds: (collect(*args, **kinds), time.sleep(0.03))[0])
@@ -47,6 +48,8 @@ class Desk:
         self.app.show_settings("status")
 
     def _kills(self, part, content):
+        if self.stopping:
+            self.app.indexing.request_stop()
         return self.bad and "BAD" in content
 
     def write(self, folder: Path, name: str) -> Path:
@@ -159,6 +162,39 @@ def test_a_failed_index_leaves_no_old_message(desk):
     assert desk.settle() == 6 and "되풀이해서 멈춰" in desk.texts()["지금 하는 일"]
     desk.bad = False
     assert desk.update() == 0 and desk.texts()["지금 하는 일"] == "남아 있던 파일 6개를 읽었습니다."
+
+
+@pytest.mark.parametrize("auto", [False, True])
+def test_what_is_left_is_counted_when_reading_is_stopped_halfway(desk, auto):
+    desk.write(desk.docs, "good.txt")
+    assert desk.index() == 0
+    desk.told.clear()
+    for n in range(5):
+        desk.write(desk.docs, f"good{n}.txt")
+    desk.app.preferences.hide()
+    desk.stopping = True
+    desk.app._auto_index([], [str(desk.docs)]) if auto else desk.app.start_indexing([str(desk.docs)])
+    assert wait_for(lambda: desk.app.ai_job["state"] == "stopped" and not desk.app._stats_busy and not desk.app._stats_again)
+    left = desk.truth()
+    assert 0 < left < 5
+    said = f"남은 파일 {left}개는 이어서 읽을 수 있습니다."
+    assert said in desk.texts()["지금 하는 일"]
+    assert desk.told == ([] if auto else [f"읽기를 그만두었습니다: 읽음 {5 - left}, 읽지 못함 0\n{said}"])
+    desk.stopping = False
+    desk.app.show_settings("status")
+    assert desk.index() == 0 and "남은 파일" not in desk.texts()["지금 하는 일"]
+
+
+def test_what_is_left_is_counted_when_reading_fails_halfway(desk):
+    desk.write(desk.docs, "bad.txt")
+    assert desk.index() == 1
+    desk.told.clear()
+    desk.app.ai_job["state"] = "running"
+    desk.app._index_failed("디스크에 자리가 없습니다.")
+    assert desk.told == []                                   # 센 뒤에 한 번만 알린다
+    assert wait_for(lambda: desk.told)
+    said = "디스크에 자리가 없습니다.\n남은 파일 1개는 이어서 읽을 수 있습니다."
+    assert desk.texts()["지금 하는 일"] == said and desk.told == [f"파일을 읽지 못했습니다: {said}"]
 
 
 def test_files_left_in_the_other_index_are_counted_too(desk):

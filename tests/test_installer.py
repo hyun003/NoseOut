@@ -1456,7 +1456,7 @@ def test_nothing_is_deleted_when_the_settings_folder_is_a_link(kit, place, tmp_p
     try:
         assert kit.uninstall(place, "/REMOVEDATA") == 0
         assert DATA.is_junction() and everything(target) == before and not place.exists()
-        told = (kit.folder / "uninstall.log").read_text(encoding="utf-8").split("설정과 색인은 지우지 않았습니다")[1]
+        told = (kit.folder / "uninstall.log").read_text(encoding="utf-8").split("설정과 읽은 내용은 지우지 않았습니다")[1]
         assert f"연결: {DATA}" in told and (f"실제 폴더: {target.resolve()}" in told) == target.exists()
     finally:
         os.rmdir(DATA)
@@ -1489,7 +1489,7 @@ class Removal:
         self.process.wait(60)
 
 
-OLD_LABEL = f"예전 이름({OLD.name})으로 쓰던 설정과 색인도 지우기"
+OLD_LABEL = f"예전 이름({OLD.name})으로 쓰던 설정과 읽은 내용도 지우기"
 OLD_FILES = ("settings.json", "index.sqlite", "index.sqlite-wal", "names.sqlite", "app.log")
 
 
@@ -1508,7 +1508,7 @@ def test_settings_under_the_old_name_are_asked_about_and_removed(kit, place, tmp
         form = removal.question
         old = form.part(OLD_LABEL)
         assert form.part("남기기").checked and not old.checked and not old.enabled
-        assert "다시 설치했을 때 예전 설정과 색인이 돌아옵니다" in form.words()
+        assert "다시 설치했을 때 예전 설정과 읽은 내용이 돌아옵니다" in form.words()
         form.press("지우기")
         assert until(lambda: old.enabled) and not old.checked      # 지우기를 골라도 저절로 켜지지 않는다
         form.press(OLD_LABEL)
@@ -1657,7 +1657,7 @@ def test_linked_settings_are_said_to_stay_from_the_start(kit, place, tmp_path, b
         removal.question.press("제거")
         removal.finish()
         told = (kit.folder / "uninstall.log").read_text(encoding="utf-8")
-        assert told.count("설정과 색인은 지우지 않습니다") == 1 and "설정과 색인은 지우지 않았습니다" not in told
+        assert told.count("설정과 읽은 내용은 지우지 않습니다") == 1 and "설정과 읽은 내용은 지우지 않았습니다" not in told
         assert f"연결: {DATA}" in told and (f"실제 폴더: {target.resolve()}" in told) != broken
         assert DATA.is_junction() and everything(target) == before and not place.exists()
     finally:
@@ -2304,8 +2304,8 @@ def test_cancel_is_the_default_while_something_would_be_deleted(kit, place):
     removal = Removal(kit, place)                          # 예전 이름의 것만 있다
     form = removal.question
     stop = form.part("취소", button=True)
-    assert form.part("남기기") is None and not stop.default and "다시 설치했을 때 예전 설정과 색인이 돌아옵니다" in form.words()
-    form.press(f"예전 이름({OLD.name})으로 쓰던 설정과 색인 지우기")
+    assert form.part("남기기") is None and not stop.default and "다시 설치했을 때 예전 설정과 읽은 내용이 돌아옵니다" in form.words()
+    form.press(f"예전 이름({OLD.name})으로 쓰던 설정과 읽은 내용 지우기")
     assert until(lambda: stop.default)
     form.press("취소")
     removal.closed()
@@ -2327,10 +2327,10 @@ def test_old_settings_are_said_to_come_back_only_when_they_do(kit, place, tmp_pa
     try:
         removal = Removal(kit, place)
         form = removal.question
-        comes_back = "다시 설치했을 때 예전 설정과 색인이 돌아옵니다" in form.words()
+        comes_back = "다시 설치했을 때 예전 설정과 읽은 내용이 돌아옵니다" in form.words()
         assert comes_back == (current == "비워짐") and ("읽지 않습니다" in form.words()) != comes_back
         if current == "연결":
-            old = form.part(f"예전 이름({OLD.name})으로 쓰던 설정과 색인 지우기")
+            old = form.part(f"예전 이름({OLD.name})으로 쓰던 설정과 읽은 내용 지우기")
             assert old.enabled and not old.checked and "지우기(&D)" not in form.words()
             form.press("취소")
             removal.closed()

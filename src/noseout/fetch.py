@@ -221,13 +221,13 @@ class _Transfer:
 
 
 def _server_trouble(status: int) -> Trouble:
-    return Trouble("server", "받는 곳의 서버에 문제가 있습니다" + (f"({status})" if status else "") + ". 잠시 뒤 다시 누르세요.")
+    return Trouble("server", "받는 곳에 문제가 있습니다" + (f"({status})" if status else "") + ". 잠시 뒤 다시 누르세요.")
 
 
 def _refused(status: int) -> Trouble | _Broken:
     log.warning("the download server answered %d", status)
     if status in (404, 410):
-        return Trouble("gone", "배포처에서 이 파일이 없어졌습니다. NoseOut을 새 버전으로 바꾸면 다시 받을 수 있습니다.")
+        return Trouble("gone", "받는 곳에서 이 파일이 없어졌습니다. NoseOut을 새 버전으로 바꾸면 다시 받을 수 있습니다.")
     if status == 407:
         return _proxy_trouble()
     if status in (408, 425, 429) or status >= 500:

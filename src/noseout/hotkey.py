@@ -39,7 +39,7 @@ def parse(text: str) -> tuple[int, int]:
     modifiers = 0
     for part in parts[:-1]:
         if part not in MOD:
-            raise ValueError(f"알 수 없는 수식키: {part}")
+            raise ValueError(f"쓸 수 없는 키: {part}")
         modifiers |= MOD[part]
     key = parts[-1]
     if key in KEYS:

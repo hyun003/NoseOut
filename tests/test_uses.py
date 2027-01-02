@@ -329,19 +329,26 @@ def test_open_from_this_moment_only_when_the_program_can(film, used, monkeypatch
     assert used == [("open", path, None, 129.5), ("open", path, None, 129.5), ("open", path, None, None)]
 
 
-def test_this_moment_is_the_one_being_looked_at(film, monkeypatch):
+def test_this_moment_is_the_one_being_looked_at(film, used, monkeypatch):
+    """Enter도 메뉴와 같은 시각에서 연다."""
     monkeypatch.setattr(uses.opener, "starts_at", lambda path, seconds: True)
     hit, media = film.hits[0], film.preview.media
     film.preview.hit = hit
     media.bar.show_moments(hit.moments, 600.0)
     media.bar.set_position(305.0)
     assert film.uses.moment(hit) == 129.5                          # 사용자가 옮긴 것이 아니다
+    film.open_selected()
     media.used = True
     media.bar.set_position(media.bar.next_from(-1))                # 301.5: 막대가 둘째 순간에서 가리키는 시각
     assert film.uses.moment(hit) == media.bar.position == 301.5
-    assert words_in(film.uses.menu_for(hit))[0] == "이 순간부터 열기 (5:01)"      # Enter와 달라 적지 않는다
+    assert words_in(film.uses.menu_for(hit))[0] == "이 순간부터 열기 (5:01)\tEnter"
+    film.open_selected()
     media.bar.set_position(200.0)                                  # 찾은 순간이 아닌 곳으로 옮겼어도 막대가 가리키는 곳이다
     assert film.uses.moment(hit) == 200.0
+    film.open_selected()
+    film.preview.clear()                                           # 미리보기를 닫았다: 다시 열면 처음 보일 시각이다
+    film.open_selected()
+    assert [seconds for *_, seconds in used] == [129.5, 301.5, 200.0, 129.5]
 
 
 def test_starts_at_asks_what_opening_really_does(tmp_path, monkeypatch):
@@ -832,7 +839,8 @@ def test_the_menu_opens_exactly_where_the_bar_points(window, tmp_path, used, mon
     media.used = True
     media.bar.set_position(media.bar.next_from(1))
     window.uses.menu_for(hit).actions()[0].trigger()
-    assert media.bar.position == there[1] and [one[3] for one in used] == [there[0], there[0], there[1]]
+    window.open_selected()                                          # 옮긴 뒤에는 Enter도 메뉴와 같은 시각이다
+    assert media.bar.position == there[1] and [one[3] for one in used] == [there[0], there[0], there[1], there[1]]
 
 
 # 글이 먼저인가, 파일이 먼저인가
@@ -1085,7 +1093,7 @@ def given(fake) -> str:
 
 def troubles() -> list[str]:
     """복사하지 못한 까닭 모두."""
-    said = [given(FakeWindows(fails)) for fails in ("GlobalAlloc", "OpenClipboard", "EmptyClipboard", "SetClipboardData")]
+    said = [given(FakeWindows(fails)) for fails in ("GlobalAlloc", "RegisterClipboardFormatW", "OpenClipboard", "EmptyClipboard", "SetClipboardData")]
     return [*said, given(FakeWindows("OpenClipboard", error=1400))]
 
 
@@ -1105,6 +1113,11 @@ def test_a_failure_before_emptying_keeps_what_was_there(monkeypatch, fails):
     assert ("다른 프로그램" in why) is (fails == "OpenClipboard")
     assert len(fake.freed) == fake.calls.count("GlobalAlloc") - fails.startswith("GlobalAlloc")      # 잡은 메모리는 모두 놓는다
     assert ("CloseClipboard" in fake.calls) is (fails == "EmptyClipboard")
+
+
+def test_memory_is_blamed_only_when_it_ran_out():
+    assert all("메모리" in given(FakeWindows(fails)) for fails in ("GlobalAlloc", "GlobalLock"))
+    assert "메모리" not in given(FakeWindows("RegisterClipboardFormatW"))
 
 
 def test_another_program_is_blamed_only_when_it_has_the_clipboard(monkeypatch):
