@@ -59,7 +59,7 @@ def panel(shop, monkeypatch):
 def words(panel, key):
     card = panel.cards[key]
     return card.state.text(), card.note.text() if card.note.isVisibleTo(card) else "", \
-        [b.text() for b in (card.get_button, card.cancel_button, card.read_button) if b.isVisibleTo(card)]
+        [b.text() for b in (card.get_button, card.cancel_button, card.read_button, card.folder_button) if b.isVisibleTo(card)]
 
 
 def test_everything_to_know_is_shown_before_the_button_is_pressed(panel, shop):
@@ -158,7 +158,19 @@ def test_damage_is_found_when_the_tab_is_opened(panel, shop):
     path.write_bytes(b"?" * path.stat().st_size)
     os.utime(path, ns=(5, 5))
     panel.show()
-    assert wait_for(lambda: words(panel, "media")[0] == "손상됨") and words(panel, "media")[2] == ["다시 받기"]
+    assert wait_for(lambda: words(panel, "media")[0] == "손상됨") and words(panel, "media")[2] == ["다시 받기", "폴더 열기"]
+    note = words(panel, "media")[1]                             # 누르기 전부터 먼저 할 일을 말한다. 받으면 고쳐진다고 하지 않는다
+    assert "ffprobe.exe" in note and "옮기" in note and "[다시 받기]를 누르세요" in note and "채웁니다" not in note
+    opened = []
+    panel.open_folder = opened.append
+    panel.cards["media"].folder_button.click()
+    panel.cards["media"].get_button.click()                     # 누가 바꿨는지 알 수 없는 파일은 그대로 두고 어떻게 할지 알린다
+    assert wait_for(lambda: "다시 누르세요" in words(panel, "media")[1]) and not panel.arrived and len(shop.asked) == 1
+    assert words(panel, "media")[2] == ["다시 받기", "폴더 열기"]
+    panel.cards["media"].folder_button.click()
+    assert opened == [str(path.parent)] * 2
+    path.unlink()
+    panel.refresh()
     panel.cards["media"].get_button.click()
     assert wait_for(lambda: panel.arrived == ["media"]) and shop.has() == CONTENT["ffmpeg"]
 
@@ -590,7 +602,7 @@ def test_a_changed_part_is_shown_as_soon_as_it_is_refused(panel, shop):
     assert words(panel, "media")[0] == "사용 중"
     reader = threading.Thread(target=lambda: parts.trusted(path, shop.root))
     reader.start()
-    assert wait_for(lambda: words(panel, "media")[0] == "손상됨") and words(panel, "media")[2] == ["다시 받기"]
+    assert wait_for(lambda: words(panel, "media")[0] == "손상됨") and words(panel, "media")[2] == ["다시 받기", "폴더 열기"]
     reader.join()
 
 

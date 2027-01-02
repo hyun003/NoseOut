@@ -8,20 +8,20 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import build_exe  # noqa: E402
+import pinned  # noqa: E402
 
 SCRIPT = ROOT / "installer" / "noseout.iss"
+PARTS = ROOT / "src" / "noseout" / "assets" / "parts.json"
 # 공식 배포처(jrsoftware.org가 연결하는 GitHub 릴리스)의 파일. 버전을 올릴 때는 크기·해시·licenses/InnoSetup-*을 함께 바꾼다.
 INNO_VERSION = "7.1.1"
 INNO_URL = "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe"
@@ -29,25 +29,9 @@ INNO_BYTES = 14336568
 INNO_SHA256 = "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"
 
 
-def sha256(path: Path) -> str:
-    with open(path, "rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
 def compiler(cache: Path, folder: Path) -> Path:
     """고정한 Inno Setup의 ISCC.exe. cache에 받아 둔 파일의 해시를 확인하고 folder에 새로 푼다(레지스트리·시작 메뉴는 바꾸지 않음)."""
-    cache.mkdir(parents=True, exist_ok=True)
-    setup = cache / INNO_URL.rsplit("/", 1)[1]
-    if not setup.is_file() or setup.stat().st_size != INNO_BYTES or sha256(setup) != INNO_SHA256:
-        print(f"Inno Setup {INNO_VERSION} 받는 중: {INNO_URL}")
-        partial = setup.with_suffix(".part")
-        with urllib.request.urlopen(INNO_URL, timeout=60) as response, open(partial, "wb") as out:
-            while block := response.read(1 << 20):
-                out.write(block)
-        if partial.stat().st_size != INNO_BYTES or sha256(partial) != INNO_SHA256:
-            partial.unlink()
-            raise SystemExit("받은 Inno Setup의 크기나 해시가 다릅니다. 실행하지 않고 지웠습니다.")
-        partial.replace(setup)
+    setup = pinned.fetch(INNO_URL, cache / INNO_URL.rsplit("/", 1)[1], INNO_BYTES, INNO_SHA256)
     subprocess.run([str(setup), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/PORTABLE=1",
                     f"/DIR={folder}"], check=True)
     if not (folder / "ISCC.exe").is_file():
@@ -71,10 +55,16 @@ def check_bundle(bundle: Path) -> list[str]:
 def downloaded_parts() -> list[str]:
     """앱이 받는 부품 가운데 제거할 때 지울 파일: "크기|SHA-256|경로". 앱과 같은 목록(assets/parts.json)에서 만든다.
     removed_too는 이제 받지 않지만 예전 버전이 받아 두었을 수 있는 파일이다."""
-    listed = json.loads((ROOT / "src" / "noseout" / "assets" / "parts.json").read_text(encoding="utf-8"))
+    listed = json.loads(PARTS.read_text(encoding="utf-8"))
     lines = [f"{file['bytes']}|{file['sha256']}|{part['folder']}/{file['file']}"
              for part in listed.values() if isinstance(part, dict) for file in part["files"]] + listed["removed_too"]
     return sorted((line.replace("/", "\\") for line in lines), key=lambda line: line.split("|")[2])
+
+
+def unfinished_parts() -> list[str]:
+    """받다가 끊긴 임시 폴더가 앱의 것인지 제거할 때 알아볼 것: 받는 파일의 앞부분("begins|16진수")과 앱이 쓰는 폴더 이름("folder|이름")."""
+    made = [part for part in json.loads(PARTS.read_text(encoding="utf-8")).values() if isinstance(part, dict)]
+    return [f"begins|{part['begins']}" for part in made] + [f"folder|{part['temporary']}{part['sha256'][:32]}" for part in made]
 
 
 def compile_installer(iscc: Path, bundle: Path, lines: list[str], output: Path, name: str, icon: Path,
@@ -85,23 +75,18 @@ def compile_installer(iscc: Path, bundle: Path, lines: list[str], output: Path, 
     그래서 목록을 만든 뒤에 폴더가 바뀌어도 목록에 없는 것은 담기지 않는다."""
     app, version, _ = lines[0].split("|")
     files = [line.split("|") for line in lines[1:]]
-    listing, packing = output / f"{name}.list", output / f"{name}.files.iss"
-    listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    removable = output / f"{name}.parts"
-    removable.write_text("\n".join(downloaded_parts()) + "\n", encoding="ascii")
-    packing.write_text("".join(
-        f'Source: "{{#BundleDir}}\\{path}"; DestDir: "{{app}}\\.setup\\new\\{path.rpartition("\\")[0]}"; Hash: "{digest}"; {{#PackFlags}}\n'
-        for _, digest, path in files), encoding="utf-8-sig")
-    values = {"AppVersion": version, "AppName": app, "BundleDir": bundle, "ListSource": listing, "FilesSource": packing,
-              "PartsSource": removable, "PayloadBytes": sum(int(size) for size, _, _ in files),
-              "OutputDir": output, "OutputName": name, "IconFile": icon, "Compression": compression, **defines}
-    try:
+    with tempfile.TemporaryDirectory(prefix="noseout-installer-") as folder:
+        listing, packing, removable = (Path(folder) / given for given in ("list", "files.iss", "parts"))
+        listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        removable.write_text("\n".join(downloaded_parts() + unfinished_parts()) + "\n", encoding="ascii")
+        packing.write_text("".join(
+            f'Source: "{{#BundleDir}}\\{path}"; DestDir: "{{app}}\\.setup\\new\\{path.rpartition("\\")[0]}"; Hash: "{digest}"; {{#PackFlags}}\n'
+            for _, digest, path in files), encoding="utf-8-sig")
+        values = {"AppVersion": version, "AppName": app, "BundleDir": bundle, "ListSource": listing, "FilesSource": packing,
+                  "PartsSource": removable, "PayloadBytes": sum(int(size) for size, _, _ in files),
+                  "OutputDir": output, "OutputName": name, "IconFile": icon, "Compression": compression, **defines}
         if subprocess.run([str(iscc), "/Qp", *(f"/D{key}={value}" for key, value in values.items()), str(SCRIPT)]).returncode:
             raise SystemExit("설치 파일을 만들지 못했습니다. 위에 적힌 파일이 목록을 만든 뒤에 바뀌었으면 공개용 폴더를 새로 만드세요.")
-    finally:
-        listing.unlink()
-        removable.unlink()
-        packing.unlink()
     return output / f"{name}.exe"
 
 
@@ -127,7 +112,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(dir=tools, ignore_cleanup_errors=True) as folder:
         compile_installer(compiler(tools, Path(folder) / "inno"), bundle, lines, output, target.stem, icon)
     installed = sum(int(line.split("|")[0]) for line in lines[1:])
-    print(f"설치 파일: {target}\n받는 크기: {target.stat().st_size:,}바이트\n설치 뒤 크기: {installed:,}바이트\nSHA-256: {sha256(target)}")
+    print(f"설치 파일: {target}\n받는 크기: {target.stat().st_size:,}바이트\n설치 뒤 크기: {installed:,}바이트\nSHA-256: {pinned.sha256(target)}")
     return 0
 
 
