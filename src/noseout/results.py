@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QStyledItemDelegate
 
 from . import look, search_text
+from .office import ASIDE
 from .search_text import CLOSE, OPEN
 from .searcher import Moment
 
@@ -39,6 +40,7 @@ class Row:
     thumb: QPixmap | None = None
     at: str = ""                                   # 받아쓴 문장의 시각. 있으면 detail과 시간 막대를 함께 보인다
     held: str = ""                                 # 여러 키워드를 따로 찾았을 때 나온 것: "세 가지 모두 나옴", "바다, 강아지"
+    place: str = ""                                # right 가운데 문서 안의 자리: "시트 급여 (숨김)"
     lead: int | None = None                        # 좁은 줄에서 보일 곳: 검색이 찾은 말의 시작. 없으면 marks의 처음
 
     @property
@@ -435,6 +437,17 @@ class _Delegate(QStyledItemDelegate):
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, QFontMetrics(font).elidedText(row.badge, Qt.TextElideMode.ElideRight, rect.width() - 6))
 
 
+def short_place(metrics: QFontMetrics, place: str, width: int) -> str:
+    """좁은 칸에 적을 자리. 시트와 슬라이드의 이름이 길면 이름만 줄이고 "(숨김)"과 "(메모)"는 남긴다: 파일을 열어도 바로 보이지 않는 곳이다."""
+    marks = ASIDE.search(place)
+    if marks is None or metrics.horizontalAdvance(place) <= width:
+        return metrics.elidedText(place, Qt.TextElideMode.ElideRight, width)
+    name, end = place[:marks.start()], marks.group()
+    left = width - metrics.horizontalAdvance(end)
+    shown = metrics.elidedText(name, Qt.TextElideMode.ElideMiddle, left)
+    return shown + end if left > 0 and shown not in ("", "…") else metrics.elidedText(end.strip(), Qt.TextElideMode.ElideRight, width)
+
+
 class _ListDelegate(_Delegate):
     def sizeHint(self, _option, index):  # noqa: N802
         row = index.data(ROW)
@@ -471,12 +484,11 @@ class _ListDelegate(_Delegate):
         metrics = QFontMetrics(look.font())
         place = row.side
         if metrics.horizontalAdvance(place) > top.width() * 0.4:      # 좁으면 위치만: 파일 이름이 먼저다
-            place = row.held or place.rsplit(" · ", 1)[-1]
+            place = row.held or (row.place if ASIDE.search(row.place) else place.rsplit(" · ", 1)[-1])
         right = min(metrics.horizontalAdvance(place) + 1, top.width() // 2) if place else 0
         if right:
             painter.setPen(QColor(sub))
-            painter.drawText(top, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                             metrics.elidedText(place, Qt.TextElideMode.ElideRight, right))
+            painter.drawText(top, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, short_place(metrics, place, right))
         bold = look.font(bold=True)
         painter.setFont(bold)
         painter.setPen(QColor(ink))
@@ -528,7 +540,7 @@ class _TileDelegate(_Delegate):
         painter.setFont(line)
         painter.setPen(QColor(colors.chosen_ink if chosen else colors.sub))
         painter.drawText(first.translated(0, look.tile_line()), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                         QFontMetrics(line).elidedText(row.side or row.badge, Qt.TextElideMode.ElideRight, width))
+                         short_place(QFontMetrics(line), row.side or row.badge, width))
         painter.restore()
 
 

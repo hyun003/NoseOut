@@ -152,7 +152,7 @@ def clock(monkeypatch):
     monkeypatch.setattr(time, "time", lambda: at[0])
     monkeypatch.setattr(indexer, "DOC_STEP", 2)
     monkeypatch.setattr(extractors, "read_text", lambda file: "\n".join(PARTS))
-    monkeypatch.setattr(extractors, "chunks", lambda text: text.split("\n"))
+    monkeypatch.setattr(extractors, "chunks", lambda text, limit: text.split("\n"))
     monkeypatch.setattr(IndexStore, "__init__", lambda self, *a: (opened(self, *a), self.db.execute("PRAGMA synchronous = OFF"))[0])
     monkeypatch.setattr(rules, "forbidden_root_reason", lambda path: None)
     logging.disable(logging.CRITICAL)

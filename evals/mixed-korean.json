@@ -1,0 +1,26 @@
+{
+  "base": "test_data_korean",
+  "with": [
+    "test_data",
+    "test_data_holdout"
+  ],
+  "note": "엑셀과 파워포인트가 다른 문서와 섞였을 때의 새 질문(2027-01-03). 짧은 조각을 앞뒤와 함께 재는 방법(docs/architecture.md 2.4.23)을 정한 뒤에 만들었고 방법을 고르는 데 쓰지 않았다. scripts/eval_korean.py --evals evals/mixed-korean.json --also test_data_office",
+  "queries": [
+    {"q": "시험 때 밤새 여는 열람실", "expect": "학교/2학기/notice_0902.html", "tag": ["new"]},
+    {"q": "하루 손님이 250명 넘게 올 확률", "expect": "학교/2학기/stat_hw2.docx", "tag": ["new"]},
+    {"q": "회색 신사가 나오는 책을 다시 읽은 느낌", "expect": "학교/2학기/독후감.txt", "tag": ["new"]},
+    {"q": "설문에 지금까지 몇 명이 답했나", "expect": "학교/2학기/조모임_1005.md", "tag": ["new"]},
+    {"q": "와이파이 비밀번호를 틀리면 처음으로 돌아가는 문제", "expect": "회사/2026/0924.docx", "tag": ["new"]},
+    {"q": "제품을 한 달 써 보고 후기를 남길 집 모집", "expect": "회사/2026/1008_마케팅.docx", "tag": ["new"]},
+    {"q": "백화점 매출은 줄고 온라인은 늘었다", "expect": "회사/2026/q3.pdf", "tag": ["new"]},
+    {"q": "집에서 일하려면 언제까지 말해야 하나", "expect": "회사/2026/재택신청.txt", "tag": ["new"]},
+    {"q": "고기 못 먹는 직원이 몇 명", "expect": "회사/2026/워크숍.txt", "tag": ["new"]},
+    {"q": "지게차 운전할 줄 아는 사람 뽑는 공고", "expect": "회사/2026/채용_물류.docx", "tag": ["new"]},
+    {"q": "은행에서 돈 빌릴 때 챙겨 갈 서류", "expect": "집/메모/전세대출.txt", "tag": ["new"]},
+    {"q": "화초에 물 주는 간격", "expect": "집/메모/화분.txt", "tag": ["new"]},
+    {"q": "짐 옮기는 트럭이랑 사다리차 값", "expect": "집/메모/이사견적.pdf", "tag": ["new"]},
+    {"q": "창고 승강기가 고장 나서 밀린 일", "expect": "회사/2026/주간_39.md", "tag": ["new"]},
+    {"q": "달리기를 처음 시작하는 사람의 훈련 계획", "expect": "집/메모/운동.md", "tag": ["new"]}
+  ],
+  "no_answer": []
+}

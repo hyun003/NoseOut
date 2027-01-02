@@ -12,12 +12,12 @@ import time
 from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterator, NamedTuple
 
 import requests
 
 from . import code as code_files
-from . import ahead, crawler, extractors, hangul, media, ocr, original, parts, places, prompts, reading, retries, rules, scope, search_text
+from . import ahead, crawler, extractors, hangul, media, ocr, office, original, parts, places, prompts, reading, retries, rules, scope, search_text
 from .engine import BadAnswer, Embedder, InputRejected, control, doubts
 from .original import Original
 from .retries import DOUBT_REST, ENGINE_DOUBT, ENGINE_SILENT, ENGINE_STOPPED, EngineUnstable  # noqa: F401 (시험이 여기서 가져간다)
@@ -282,6 +282,13 @@ def disk_changed(store: IndexStore, path: str, file_id: int) -> bool:
 Chosen = places.Range       # 사용자가 AI에 읽기를 허락한 범위: 고른 폴더(제외 폴더를 뺀)와 '내용 분석'으로 하나씩 고른 파일
 
 
+class Unfolded(NamedTuple):
+    """문서 하나에서 꺼낸 글: 색인할 조각들과 함께 적어 둘 것. 조각은 글이거나, 자리가 있는 문서면 office.Piece다."""
+    pieces: list
+    info: dict
+    around: list = []                       # 짧은 조각들의 묶음 (office.Reading.around)
+
+
 class Indexer:
     def __init__(self, store: IndexStore, embedder: Embedder | Callable[[], Embedder], code: bool = False,
                  release: Callable[[], None] | None = None, note: reading.ReadingNote | None = None,
@@ -319,6 +326,7 @@ class Indexer:
         self.job = job or retries.Job()
         self._start_error: Exception | None = None
         self._should_stop: Callable[[], bool] = lambda: False   # 이번 sync의 중지. ffmpeg처럼 오래 걸리는 단계가 도중에도 본다
+        self._unfolded: tuple[Original | None, Unfolded | None] = None, None      # 나눠 읽는 중인 문서에서 꺼낸 글
         self._room = ahead.Room()
         self._ahead: ahead.Ahead | None = None                  # 다음 사진을 미리 읽는 중이면
 
@@ -966,6 +974,8 @@ class Indexer:
                                        vector=vector)
             info = self.store.info(file_id) if step else {}
             info["pages"] = str(total)
+            if total > end:
+                info["note"] = hangul.CUT
             info["scanned_pages"] = str(int(info.get("scanned_pages", 0)) + len(image_pages))
             for why in (OCR_FAILED, OCR_NOT_READY):          # 둘 다이면 다시 읽을 까닭을 남긴다
                 if why in missed and info.get("ocr") != OCR_NOT_READY:
@@ -976,17 +986,44 @@ class Indexer:
                                      + (f", {read_by_ocr} read by OCR" if read_by_ocr else ""))
 
     def _doc(self, file_id: int, source: Original, step: tuple[int, int] | None) -> str:
-        """문서는 처음 DOC_STEP 청크를 읽고, 더 길면 partial로 남긴다. 청크는 매번 같은 규칙으로 자르므로
-        다음 단계는 멈춘 자리에서 이어진다."""
-        note = None
-        with source.open() as file:
-            if rules.extension(source.path) in rules.HANGUL_EXTENSIONS:
-                text, note = hangul.read(file, self._should_stop)
-            elif rules.extension(source.path) == "docx":
-                text, note = extractors.docx_text(file, self._should_stop)
-            else:
+        """문서는 처음 DOC_STEP 청크를 읽고, 더 길면 partial로 남긴다. 청크는 매번 같은 규칙으로 자르므로 다음 단계는 멈춘 자리에서 이어진다.
+        나눠 읽는 동안에는 꺼낸 글을 들고 있는다: 단계마다 처음부터 다시 풀고 자르면 일이 문서 길이의 제곱으로 는다."""
+        if self._unfolded[0] != source:
+            self._unfolded = source, self._unfold(source)
+        result = self._pieces(file_id, step, self._unfolded[1], Path(source.path).stem)
+        if not result.startswith("partial"):
+            self._unfolded = None, None
+        return result
+
+    def _unfold(self, source: Original) -> Unfolded:
+        ending, note = rules.extension(source.path), None
+        if ending in rules.OFFICE_EXTENSIONS:
+            found = self._unpack(source, office.read)
+            return Unfolded(found.pieces, {"chars": str(found.chars), "places": found.places} | ({"note": found.note} if found.note else {}), found.around)
+        if ending in rules.HANGUL_EXTENSIONS:
+            text, note = self._unpack(source, hangul.read)
+        elif ending == "docx":
+            text, note = self._unpack(source, extractors.docx_text)
+        else:
+            with source.open() as file:
                 text = extractors.read_text(file)
-        pieces = extractors.chunks(text)
+            note = hangul.CUT if source.size > extractors.MAX_TEXT_BYTES else None
+        pieces = extractors.chunks(text, limit=extractors.MAX_CHUNKS + 1)
+        if len(pieces) > extractors.MAX_CHUNKS:
+            pieces, note = pieces[:extractors.MAX_CHUNKS], note or hangul.CUT
+        return Unfolded(pieces, {"chars": str(len(text))} | ({"note": note} if note else {}))       # 일부만 읽었다: 미리보기가 그 까닭을 보인다
+
+    def _unpack(self, source: Original, read: Callable):
+        """압축을 푸는 문서. 아주 크지 않으면 메모리에 옮기고 바로 닫는다 (office.HELD)."""
+        with source.open() as file:
+            held = office.hold(file)
+            if held is None:
+                file.seek(0)
+                return read(file, self._should_stop)
+        return read(held, self._should_stop)
+
+    def _pieces(self, file_id: int, step: tuple[int, int] | None, unfolded: Unfolded, title: str) -> str:
+        pieces, info = unfolded.pieces, unfolded.info
         if not pieces and step is None:
             self.store.clear_content(file_id)
             self.store.finish(file_id, "skipped", "no text")
@@ -994,17 +1031,21 @@ class Indexer:
         end = min(len(pieces), extractors.MAX_CHUNKS)
         start, stop = step or (0, DOC_STEP)
         stop = min(stop, end)
-        title = Path(source.path).stem
-        worded = [i for i in range(start, stop) if search_text.has_words(pieces[i])]
-        vectors = self._embed_texts([prompts.document(pieces[i], title) for i in worded])
+        # 이번 구간만 다룬다: 긴 문서는 이 함수를 수십 번 지난다
+        parts = {i: piece if isinstance(piece := pieces[i], office.Piece) else office.Piece(piece, piece if search_text.has_words(piece) else None)
+                 for i in range(start, stop)}
+        worded = [i for i, piece in parts.items() if piece.spoken]
+        vectors = self._embed_texts([prompts.document(parts[i].spoken, title) for i in worded])
         by_index = dict(zip(worded, vectors))
+        around = [group for group in unfolded.around if start < group[0] <= stop]
+        together = self._embed_texts([prompts.document(text, title) for _, _, text in around])
         self._replace(file_id, start, stop, end)
-        for i in range(start, stop):
-            self.store.add_segment(file_id, "chunk", "text", loc=i + 1, excerpt=search_text.excerpt(pieces[i]),
-                                   text=pieces[i], vector=by_index.get(i))
-        info = {"chunks": str(end), "chars": str(len(text))}
-        if note:
-            info["note"] = note          # 일부만 읽었다: 미리보기가 그 까닭을 보인다
+        for (first, last, _), vector in zip(around, together):
+            self.store.add_segment(file_id, "around", "text", loc=first, loc_end=last, vector=vector)
+        for i, piece in parts.items():
+            self.store.add_segment(file_id, "chunk", "text", loc=i + 1, text=piece.text, vector=by_index.get(i),
+                                   excerpt=search_text.excerpt(office.own_text(piece.text) if "places" in info else piece.text))
+        info = {"chunks": str(end), **info}
         keyword_only = (stop - start) - len(worded)
         summary = f"{stop - start} chunks" + (f", {keyword_only} keywords only" if keyword_only else "")
         return self._finish_step(file_id, info, stop, end, f"chunks {start + 1}-{stop} of {end}", summary)

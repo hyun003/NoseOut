@@ -25,7 +25,7 @@ from itertools import groupby
 from typing import BinaryIO, Callable
 from xml.parsers import expat
 
-from .extractors import (BLOCK, MAX_DOCX_XML_BYTES, MAX_TABLE_CHARS, Budget, ExtractError, Full, LeftOut, Metered, Stopped, Tidied, opened,
+from .extractors import (BLOCK, MAX_DOCX_XML_BYTES, MAX_TABLE_CHARS, Budget, ExtractError, Full, LeftOut, Metered, Stopped, Tidied, doubled, opened,
                          read_xml, table_lines, tidy_lines, tidy_pieces)
 
 log = logging.getLogger(__name__)
@@ -544,6 +544,11 @@ class _Storage:
         return data[:size]
 
 
+def storage_names(file: BinaryIO, budget: Budget) -> set[str]:
+    """복합 파일의 맨 위에 있는 이름들. 암호가 걸린 엑셀과 파워포인트, 옛 형식을 가릴 때 쓴다(office.py)."""
+    return set(_Storage(file, budget).root)
+
+
 def _inflate(data: bytes, most: int, budget: Budget) -> tuple[bytes, bool]:
     """(푼 것, 끝까지 풀었는가). `most`보다 많이 풀지 않는다."""
     engine, out, size = zlib.decompressobj(-15), [], 0
@@ -901,7 +906,7 @@ def _hwpx(file: BinaryIO, cancelled: Callable[[], bool]) -> tuple[str, str | Non
                 return _preview(preview.decode("utf-8").encode("utf-16-le"), LOCKED)
             except UnicodeDecodeError:
                 raise LeftOut(LOCKED) from None
-        page, note, left = _Page(budget), None if complete else DAMAGED, [MAX_BODY_BYTES]
+        page, note, left = _Page(budget), None if complete and not doubled(archive.infolist()) else DAMAGED, [MAX_BODY_BYTES]
         try:
             for name in sections:
                 budget.spend(SECTION)

@@ -119,7 +119,7 @@ class IndexStore:
             CREATE TABLE segments(
                 id INTEGER PRIMARY KEY,
                 file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
-                kind TEXT NOT NULL,       -- name | image | ocr | page | page_image | chunk | audio | frame
+                kind TEXT NOT NULL,       -- name | image | ocr | page | page_image | chunk | around(짧은 조각들의 묶음, 글 없이 벡터만) | audio | frame
                 modality TEXT NOT NULL,   -- none | text | image | audio
                 loc REAL,                 -- PDF 페이지 번호, 문서 청크 번호, 음성·영상의 시작 초
                 loc_end REAL,
@@ -165,7 +165,7 @@ class IndexStore:
                     self.join([at[path] for path in paths], spelling.living(paths))
 
     # 내용 구간을 한 번에 읽는 단위와, files.info에서 그것을 말하는 것. 두 번 든 파일을 합칠 때 이 단위로 온전한 쪽을 통째로 남긴다
-    _READ_TOGETHER = {("page", "page_image"): ("pages", "scanned_pages", "ocr"), ("chunk",): ("chunks", "chars", "note"), ("image",): (),
+    _READ_TOGETHER = {("page", "page_image"): ("pages", "scanned_pages", "ocr"), ("chunk", "around"): ("chunks", "chars", "note", "places"), ("image",): (),
                       ("ocr",): ("ocr", "ocr_chars"), ("frame",): ("frames",), ("audio",): ("sound_windows",), ("lines", "cells"): ("lines", "cells")}
 
     def join(self, ids: list[int], path: str) -> int:
@@ -542,5 +542,5 @@ class IndexStore:
         for kind, state, n in self.db.execute("SELECT kind, state, COUNT(*) FROM files GROUP BY kind, state"):
             by_kind.setdefault(kind, {})[state] = n
         segments, vectors = self.db.execute(
-            "SELECT COUNT(*), COUNT(vec) FROM segments WHERE kind != 'name'").fetchone()
+            "SELECT COUNT(*), COUNT(vec) FROM segments WHERE kind NOT IN ('name', 'around')").fetchone()
         return {"files": by_kind, "segments": segments, "vectors": vectors}

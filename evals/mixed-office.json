@@ -1,0 +1,24 @@
+{
+  "base": "test_data_office",
+  "with": [
+    "test_data",
+    "test_data_holdout"
+  ],
+  "note": "엑셀과 파워포인트가 다른 문서와 섞였을 때의 새 질문(2027-01-03). 짧은 조각을 앞뒤와 함께 재는 방법(docs/architecture.md 2.4.23)을 정한 뒤에 만들었고 방법을 고르는 데 쓰지 않았다. scripts/eval_office.py --evals evals/mixed-office.json",
+  "queries": [
+    {"q": "직원들 혈액형", "expect": "회사/Book1.xlsx", "tag": ["new"]},
+    {"q": "자전거 세울 데가 부족하다는 의견", "expect": "학교/응답(1).xlsx", "tag": ["new"]},
+    {"q": "브레이크 패드 갈고 낸 돈", "expect": "집/K3.xlsx", "tag": ["new"]},
+    {"q": "비행기 예약 번호", "expect": "집/11월.xlsx", "tag": ["new"]},
+    {"q": "잎의 구멍은 언제 열리고 닫히나", "expect": "학교/3주차.pptx", "place": "슬라이드 3", "tag": ["new"]},
+    {"q": "무거운 상자를 허리 안 다치게 드는 방법", "expect": "회사/안내_2.pptx", "place": "슬라이드 3", "tag": ["new"]},
+    {"q": "지금 쓰는 프로그램이 너무 낡아서 바꾼다", "expect": "회사/kickoff.pptx", "place": "슬라이드 2", "tag": ["new"]},
+    {"q": "필터를 물에 빨아서 다시 쓰는 제품", "expect": "회사/0920.pptx", "place": "슬라이드 3", "tag": ["new"]},
+    {"q": "배너 광고를 누르는 사람이 줄었다", "expect": "회사/deck_final.pptx", "place": "슬라이드 2", "tag": ["new"]},
+    {"q": "결혼식에서 축가 부르는 사람들", "expect": "집/행사_순서.pptx", "place": "슬라이드 3", "tag": ["new"]},
+    {"q": "물려받은 논에서 농사짓는 손자 이야기", "expect": "집/읽은것.xlsx", "tag": ["new"]},
+    {"q": "학생 휴대전화는 언제 돌려주나", "expect": "학교/1학기_상담.pptx", "place": "슬라이드 4", "tag": ["new"]},
+    {"q": "우리 반 국어 점수", "expect": "학교/sheet_a.xlsx", "tag": ["new"]}
+  ],
+  "no_answer": []
+}

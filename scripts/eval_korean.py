@@ -90,7 +90,7 @@ def measure(db: Path, evals: dict, base: Path) -> dict:
     return {"summary": summary(rows), "by_tag": {tag: summary([r for r in rows if tag in r["tag"]])
                                                  for tag in sorted({tag for r in rows for tag in r["tag"]})},
             "no_answer": {"n": len(nothing), "quiet": sum(not row["hits"] for row in nothing),
-                          "hits_per_query": round(sum(row["hits"] for row in nothing) / len(nothing), 1),
+                          "hits_per_query": round(sum(row["hits"] for row in nothing) / max(1, len(nothing)), 1),
                           "best_score": [row["top"][0][1] if row["top"] else None for row in nothing]},
             "rows": rows, "no_answer_rows": nothing}
 

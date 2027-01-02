@@ -24,9 +24,9 @@ log = logging.getLogger("noseout")
 
 MODIFIED, CREATED, TAKEN = "modified", "created", "taken"
 
-WORD_FILES = frozenset({"doc", "docx", "docm"})
-EXCEL_FILES = frozenset({"xls", "xlsx", "xlsm", "xlsb"})
-SLIDE_FILES = frozenset({"ppt", "pptx", "pptm", "pps", "ppsx"})
+WORD_FILES = frozenset({"doc", "docx", "docm", "dotx", "dotm"})
+EXCEL_FILES = frozenset({"xls", "xlsx", "xlsm", "xlsb", "xltx", "xltm"})
+SLIDE_FILES = frozenset({"ppt", "pptx", "pptm", "pps", "ppsx", "ppsm", "potx", "potm"})
 IMAGES, VIDEOS = frozenset(rules.IMAGE_EXTENSIONS), frozenset(rules.VIDEO_EXTENSIONS)
 SHOTS = "screenshots"           # 스크린샷은 확장자가 아니라 이름으로 안다 (rules.is_screenshot)
 
@@ -58,11 +58,11 @@ class Kind:
 KINDS = (
     Kind("PDF", r"pdf|피디에프", frozenset({"pdf"}), plain=True),
     Kind("한글 문서", r"한글\s*(?:문서|파일)|hwpx?", frozenset(rules.HANGUL_EXTENSIONS), plain=True),
-    Kind("워드", r"워드|word|docx?", WORD_FILES),
-    Kind("엑셀", r"엑셀|excel|xlsx?", EXCEL_FILES, plain=True),
+    Kind("워드", r"워드|word|doc[xm]?|dot[xm]", WORD_FILES),
+    Kind("엑셀", r"엑셀|excel|xls[xmb]?|xlt[xm]", EXCEL_FILES, plain=True),
     Kind("발표자료", r"발표\s*자료", SLIDE_FILES, named="발표자료"),
     Kind("압축 파일", r"압축\s*파일|zip|rar|7z", frozenset("zip 7z rar alz egg tar gz tgz bz2 xz".split())),
-    Kind("파워포인트", r"파워\s*포인트|피피티|powerpoint|pptx?", SLIDE_FILES, plain=True),
+    Kind("파워포인트", r"파워\s*포인트|피피티|powerpoint|ppt[xm]?|pps[xm]?|pot[xm]", SLIDE_FILES, plain=True),
     Kind("스크린샷", r"스크린\s*샷|화면\s*캡처|캡처", IMAGES, shots=True),
     Kind("사진", r"사진", IMAGES, shots=False),
     Kind("그림", r"그림|이미지", IMAGES),

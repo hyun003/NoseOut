@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QStyledItemDelegate, QSystemTrayIcon, QVBoxLayout, QWidget, QToolButton)
 
 from . import captures, code as code_files, controls, devices, engine
-from . import (erase, firstrun, hangul, hotkey, logs, look, narrowing, opener, pace, parts, paths, places, prefs, recent, rules, runtime_setup, scope,
+from . import (erase, firstrun, hangul, hotkey, logs, look, narrowing, office, opener, pace, parts, paths, places, prefs, recent, rules, runtime_setup, scope,
                speech, start, stats, tight, updates, uses, when_line, when_what)
 from .controls import (Button, Copyable, Facts, Flow, Fold, Keys, Link, Page, PathList, Pick, Row as SettingRow, Switch, UndoLine, Words, button, buttons,
                        fit_to_screen, heading, into_view, line, on_press, scrolling, tab_order, words)
@@ -296,7 +296,7 @@ def code_line(hit) -> int | None:
 
 
 def location(hit) -> str:
-    """결과가 가리키는 자리: PDF 쪽, 음성·영상 시점, 문서의 몇 번째 부분, 코드의 줄·노트북의 셀."""
+    """결과가 가리키는 자리: PDF 쪽, 음성·영상 시점, 시트와 슬라이드, 문서의 몇 번째 부분, 코드의 줄·노트북의 셀."""
     if hit.loc is None:
         return ""
     if hit.segment == "lines":
@@ -307,8 +307,8 @@ def location(hit) -> str:
         return f"{int(hit.loc)}쪽"
     if hit.segment in ("audio", "frame", "speech", "capture"):
         return clock(open_target(hit)[1])              # 여는 곳과 같은 시각
-    if hit.segment == "chunk" and hit.loc > 1:
-        return f"{int(hit.loc)}번째 부분"
+    if hit.segment == "chunk":
+        return office.place(hit) or (f"{int(hit.loc)}번째 부분" if hit.loc > 1 else "")
     return ""
 
 
@@ -880,7 +880,7 @@ def result_row(hit, both: bool, words: list[str]) -> Row:
     return Row(path.name or hit.path, badge(hit.path, "folder" if getattr(hit, "is_dir", False) else hit.kind),
                " · ".join(t for t in ("이름" if getattr(hit, "named", False) else "이름·내용" if both else "", where, when_line.day(dated) if dated else "") if t), detail or str(path.parent), not detail,
                marks, moments, duration_of(hit),
-               at=location(hit) if hit.segment == "speech" and detail else "", held=words_held, lead=lead)
+               at=location(hit) if hit.segment == "speech" and detail else "", held=words_held, place=where, lead=lead)
 
 
 class Notice(QWidget):
@@ -2629,7 +2629,7 @@ class FoldersDialog(QWidget):
         self.exclude_button, self.unexclude_button = button("폴더 추가", "찾지 않을 폴더 추가"), button("빼기", "찾지 않는 폴더에서 빼기")
         self.add_code_button, self.remove_code_button = button("코드 폴더 추가"), button("빼기", "코드 폴더에서 빼기")
         self.remove_extra_button = button("빼기", "하나씩 고른 파일에서 빼기")
-        self.included = PathSection("내용으로 찾는 폴더", "이 폴더의 문서, 사진, PDF, 영상을 읽어 내용으로도 찾습니다.",
+        self.included = PathSection("내용으로 찾는 폴더", "이 폴더의 문서, 엑셀, 파워포인트, 사진, PDF, 영상을 읽어 내용으로도 찾습니다.",
                                     "고른 폴더가 없습니다", self.add_button, self.remove_button, folders)
         self.naming = PathSection("이름으로만 찾는 곳", "파일 이름만 모으고 내용은 열지 않습니다. 드라이브 전체도 고를 수 있습니다.",
                                   "고른 곳이 없습니다", self.add_name_button, self.remove_name_button, name_folders or [])

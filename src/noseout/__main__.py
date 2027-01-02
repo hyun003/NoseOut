@@ -17,7 +17,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import devices, engine, paths, prompts, search_text
+from . import devices, engine, office, paths, prompts, search_text
 from .indexer import IncompatibleIndex, Indexer
 from .searcher import Searcher, strong_count
 from .store import IndexStore
@@ -99,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
             where = f" p.{int(h.loc)}" if h.loc and h.segment in ("page", "page_image") else ""
             if h.loc is not None and h.segment in ("audio", "frame", "speech"):
                 where = f" @{int(h.loc) // 60}:{int(h.loc) % 60:02d}"
+            if h.segment == "chunk" and (place := office.place(h)):
+                where = f" {place}"
             fold = "" if rank <= strong else "  (weaker)"
             print(f"{rank:2}. {h.score:5.2f} [{h.kind}{where}] {h.path}{fold}")
             if h.excerpt:

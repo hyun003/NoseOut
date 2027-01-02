@@ -59,6 +59,7 @@ Microsoft 공식 설치 안내: <https://learn.microsoft.com/cpp/windows/latest-
 - PyInstaller: 부트로더 예외를 포함하는 고지를 보존한다.
 - 한글 문서 읽기: 추가 패키지는 없다. 한글과컴퓨터 공개 문서의 조건에 따라 정해진 문구를 설정 창의 '일반' 탭, README, `사용법.txt`,
   소스에 적는다(`licenses/Hancom-HWP/NOTICE.txt`). 이 문구를 지우지 않는다.
+- 엑셀과 파워포인트 읽기: 추가 패키지는 없다(표준 라이브러리). openpyxl과 python-pptx는 확인용 자료를 만드는 `scripts/make_office_data.py`에서만 쓰고 묶음에 넣지 않는다.
 - Inno Setup 7.1.1: 설치 파일과 제거 프로그램(`uninstall\unins000.exe`)이 이 도구의 실행 파일이다. 고치지 않고 쓰며 고지는
   `licenses/InnoSetup-7.1.1/license.txt`에 있다. ZIP에는 들어 있지 않다.
 

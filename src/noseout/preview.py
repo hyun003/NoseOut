@@ -14,14 +14,15 @@ import logging
 import re
 import sys
 import time
+from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (QAccessible, QAccessibleAnnouncementEvent, QColor, QFont, QFontMetrics, QImage, QPainter, QPixmap, QPolygon,
                            QTextCharFormat, QTextCursor, QTextLayout, QTextOption)
-from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QScrollArea,
+from PySide6.QtWidgets import (QAbstractButton, QAbstractScrollArea, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QScrollArea,
                                QSizePolicy, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from . import keywords, look, pathkey, rules, stats
+from . import keywords, look, office, office_view, pathkey, rules, stats
 from .controls import Button, Words, say_changed
 from .loading import Answer, FrameReader, Job, Loader
 from .results import Written, clock, held_enter, paint_strip, pressed, some_of, spans, whole_letters
@@ -271,7 +272,7 @@ def found_in(part: Part) -> str:
     if hit.segment in ("page", "page_image") and hit.loc is not None:
         return f"{int(hit.loc)}쪽"
     if hit.segment == "chunk":
-        return f"{int(hit.loc)}번째 부분" if hit.loc and hit.loc > 1 else "첫 부분"
+        return office.place(hit) or (f"{int(hit.loc)}번째 부분" if hit.loc and hit.loc > 1 else "첫 부분")
     return {"image": "그림에서 찾음", "ocr": "글자에서 찾음"}.get(hit.segment, "이름에서 찾음")
 
 
@@ -1038,6 +1039,58 @@ class Picture(QWidget):
         painter.drawPixmap(QRect(QPoint((self.width() - size.width()) // 2, 0), size), self.image)
 
 
+class Held(QObject):
+    """보여 준 곳(찾은 말)을 창의 크기가 바뀐 뒤에도 보이게 한다. 사용자가 직접 넘기거나 누른 뒤에는 옮기지 않는다."""
+
+    def __init__(self, view: QAbstractScrollArea):
+        super().__init__(view)
+        self.bring: Callable[[], None] | None = None
+        self._busy = False
+        view.viewport().installEventFilter(self)
+        for bar in (view.verticalScrollBar(), view.horizontalScrollBar()):
+            bar.actionTriggered.connect(self.let_go)           # 막대, 휠, 글쇠로 넘김. 코드가 옮길 때(setValue)는 오지 않는다
+
+    def show(self, bring: Callable[[], None] | None) -> None:
+        self.bring = bring
+        self.again()
+
+    def let_go(self, *_) -> None:
+        self.bring = None
+
+    def again(self) -> None:
+        if self.bring is not None and not self._busy:          # 옮기면 막대가 생기거나 없어져 크기가 또 바뀐다
+            self._busy = True
+            try:
+                self.bring()
+            finally:
+                self._busy = False
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        if event.type() in (QEvent.Type.Wheel, QEvent.Type.MouseButtonPress, QEvent.Type.TouchBegin):
+            self.let_go()
+        return False
+
+
+class TextArea(QTextEdit):
+    def __init__(self):
+        super().__init__()
+        self.held = Held(self)
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self.held.again()
+
+
+class CodeArea(QPlainTextEdit):
+    def __init__(self):
+        super().__init__()
+        self.held = Held(self)
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self.held.again()
+
+
 class PictureArea(QScrollArea):
     def __init__(self):
         super().__init__()
@@ -1045,11 +1098,12 @@ class PictureArea(QScrollArea):
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setWidget(self.picture)
+        self.held = Held(self)
 
     def show_image(self, image: QImage, fill_width: bool, at: float | None = None) -> None:
         self.picture.show_image(image, fill_width)
         self._fit()
-        self.verticalScrollBar().setValue(round((at or 0) * self.picture.height()) - self.viewport().height() // 3)
+        self.held.show(lambda: self.verticalScrollBar().setValue(round((at or 0) * self.picture.height()) - self.viewport().height() // 3))
 
     def _fit(self) -> None:
         width = self.viewport().width()
@@ -1059,6 +1113,7 @@ class PictureArea(QScrollArea):
     def resizeEvent(self, event):  # noqa: N802
         super().resizeEvent(event)
         self._fit()
+        self.held.again()
 
 
 class PathLine(QPlainTextEdit):
@@ -1101,6 +1156,7 @@ class Preview(QWidget):
         self.spot = None              # 쪽이나 부분을 보여 줄 것: 결과 자신, 또는 키워드의 줄을 눌렀으면 그 키워드로 찾은 것
         self.words: list[str] = []
         self.number = 0               # 마지막으로 고른 결과의 번호: 늦게 온 답은 버린다
+        self._drawn: tuple[office_view.Shown, int] | None = None      # 지금 그려 둔 시트와 슬라이드, 찾은 조각
         self._playable = None         # 확인이 끝나면 재생기를 열 결과
         self.message = Words()
         self.message.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
@@ -1117,12 +1173,12 @@ class Preview(QWidget):
         says_layout.addStretch(1)
         self.says = says
         self.area = PictureArea()
-        self.text = QTextEdit()
+        self.text = TextArea()
         self.text.setAccessibleName("미리보기 글")
         self.text.setReadOnly(True)
         self.text.setTabChangesFocus(True)
         self.text.document().setDocumentMargin(24)
-        self.code = QPlainTextEdit()
+        self.code = CodeArea()
         self.code.setAccessibleName("미리보기 코드")
         self.code.setReadOnly(True)
         self.code.setTabChangesFocus(True)
@@ -1167,9 +1223,16 @@ class Preview(QWidget):
         self.path._fit()
         self.code.setFont(look.code_font())
         self.text.setFont(look.font())
-        if self.hit is not None and self.stack.currentWidget() in (self.text, self.code):
+        if self.hit is not None and self._drawn is not None:       # 표의 선과 이름의 색은 글에 들어 있다
+            at, held = self.text.verticalScrollBar().value(), self.text.held.bring is not None
+            self._show_office(*self._drawn)
+            if not held:
+                self.text.held.let_go()
+                self.text.verticalScrollBar().setValue(at)
+        elif self.hit is not None and self.stack.currentWidget() in (self.text, self.code):
             view = self.stack.currentWidget()
             self._mark(view, Written(view.toPlainText()))
+            view.held.again()
 
     # 보여 주기
 
@@ -1179,7 +1242,7 @@ class Preview(QWidget):
         self.number += 1
         if self.loader is not None:
             self.loader.latest = self.number
-        self.hit = self.spot = self._playable = None
+        self.hit = self.spot = self._playable = self._drawn = None
         self.media.close_file()
         self.media.show_lines([], [])
         self.area.picture.clear()
@@ -1219,13 +1282,15 @@ class Preview(QWidget):
             self._say("이 파일이 있는 폴더를 지금 열 수 없습니다. 드라이브를 뺐거나 이름이 바뀌었을 수 있습니다.")
         elif hit.kind == "code" and body:
             self._show_code(hit, body)
+        elif hit.kind == "doc" and body and rules.extension(hit.path) in rules.OFFICE_EXTENSIONS:
+            self.settle.start()
         elif hit.kind == "doc" and body:
             self._show_text(body)
         elif hit.kind in ("image", "screenshot", "pdf", "audio", "video") and not getattr(hit, "is_dir", False):
             self.settle.start()
         else:
             self._say(self._about(hit))
-            if rules.extension(hit.path) in rules.HANGUL_EXTENSIONS and not getattr(hit, "is_dir", False):
+            if rules.extension(hit.path) in rules.HANGUL_EXTENSIONS | rules.OFFICE_EXTENSIONS and not getattr(hit, "is_dir", False):
                 self.settle.start()
         if turned is not None:
             self._turn_to(turned)
@@ -1242,7 +1307,12 @@ class Preview(QWidget):
         self.spot = self.hit.parts[number].hit
         self.places.mark(self.spot)
         self._show_place()
-        if self.hit.kind == "doc" and self.spot.body:
+        if self.hit.kind == "doc" and self.spot.body and rules.extension(self.hit.path) in rules.OFFICE_EXTENSIONS:
+            self.number += 1
+            if self.loader is not None:
+                self.loader.latest = self.number
+            self._load()
+        elif self.hit.kind == "doc" and self.spot.body:
             self._show_text(self.spot.body, terms(self.hit.parts[number].word))
         elif self.hit.kind == "pdf":
             self.number += 1
@@ -1263,11 +1333,11 @@ class Preview(QWidget):
             where = f"{total}쪽 중 {int(hit.loc)}쪽" if total else f"{int(hit.loc)}쪽"
         elif hit.kind == "pdf" and pages:
             where = f"{pages}쪽 중 1쪽"
-        elif hit.segment == "chunk" and hit.loc and hit.loc > 1:
-            where = f"{int(hit.loc)}번째 부분"
+        elif hit.segment == "chunk" and hit.loc:
+            where = office.place(hit) or (f"{int(hit.loc)}번째 부분" if hit.loc > 1 else "")
         elif hit.segment == "cells" and hit.loc:
             where = f"{int(hit.loc)}번째 셀"
-        note = (getattr(hit, "info", None) or {}).get("note") if getattr(hit, "body", None) else None
+        note = (getattr(hit, "info", None) or {}).get("note") if getattr(hit, "body", None) or hit.loc is not None else None
         self.place.setText("\n".join(filter(None, (where, note))))
         self.place.setVisible(bool(where or note))
 
@@ -1306,12 +1376,12 @@ class Preview(QWidget):
         ratio = self.devicePixelRatioF()
         size = QSize(max(320, round(self.stack.width() * ratio)), max(320, round(self.stack.height() * ratio)))
         what = {"pdf": "pdf", "audio": "check", "video": "check"}.get(hit.kind, "picture")
-        if rules.extension(hit.path) in rules.HANGUL_EXTENSIONS:
-            what = "why"
+        if rules.extension(hit.path) in rules.HANGUL_EXTENSIONS | rules.OFFICE_EXTENSIONS:
+            what = "office" if getattr(hit, "body", None) else "why"
         if what == "pdf":
             size.setWidth(min(2400, round(size.width() * 1.25)))
         at = self.spot
-        page = int(at.loc) if at.loc is not None and at.segment in ("page", "page_image") else 1
+        page = int(at.loc) if at.loc is not None and at.segment in ("page", "page_image", "chunk") else 1
         self._jobs.emit(Job(self.number, what, hit.path, size, page, words=self.words, found=look.on_paper(self.colors),
                             lined=bool(self.colors.found_line), several=bool(getattr(hit, "parts", None)), index=self.index))
 
@@ -1324,6 +1394,8 @@ class Preview(QWidget):
         elif answer.problem:
             self.media.close_file()
             self._say(answer.problem, offer_open=True)
+        elif answer.job.what == "office":
+            self._show_office(answer.shown, answer.job.page)
         elif answer.job.what == "check":
             self._play(self.hit, answer)
         else:
@@ -1357,6 +1429,32 @@ class Preview(QWidget):
         self.stack.setCurrentWidget(self.text)
         self._reveal(self.text, written.find(list(first)) or found)
 
+    def _show_office(self, shown: office_view.Shown, chunk: int) -> None:
+        """시트와 슬라이드. 찾은 자리의 이름이 맨 위에 오게 하고, 찾은 말이 그 아래 보이지 않는 곳에 있으면 거기까지 내린다."""
+        hit = self.spot
+        if not any(number == chunk for sheet in shown.sheets for number, _ in sheet.lines):       # 그 사이 색인이 바뀌었다
+            shown = office_view.arrange([(chunk, hit.body or "")], (hit.info or {}).get("places") or [])
+        self._drawn = shown, chunk
+        places = office_view.draw(self.text.document(), shown, self.colors)
+        text = self.text.toPlainText()
+        written = Written(text)
+        found = self._mark(self.text, written)
+        self.stack.setCurrentWidget(self.text)
+        start, end = places.get(chunk, (0, 0))
+        first = next((part.word for part in self.hit.parts if part.hit is hit), None) if hit is not self.hit else None
+        found = (written.find(terms(first)) if first else []) or found
+        marks = [mark for mark, (at, _) in zip(found, utf16(text, found)) if start <= at < end]
+        marks = utf16(text, marks[:1])
+
+        def bring() -> None:
+            _stand(self.text, start, start)
+            bar = self.text.verticalScrollBar()
+            bar.setValue(bar.value() + self.text.cursorRect().top() - look.PAD)
+            for at, size in marks:
+                _stand(self.text, at, at + size)
+
+        self.text.held.show(bring)
+
     def _show_code(self, hit, body: str) -> None:
         numbered = hit.segment == "lines" and hit.loc is not None
         lines = body.split("\n")
@@ -1370,9 +1468,11 @@ class Preview(QWidget):
         found = self._mark(self.code, Written(self.code.toPlainText()))
         self.stack.setCurrentWidget(self.code)
         if numbered:
-            block = self.code.document().findBlockByNumber(max(0, at - first))
-            self.code.setTextCursor(QTextCursor(block))
-            self.code.centerCursor()
+            def bring() -> None:
+                self.code.setTextCursor(QTextCursor(self.code.document().findBlockByNumber(max(0, at - first))))
+                self.code.centerCursor()
+
+            self.code.held.show(bring)
         else:
             self._reveal(self.code, found)
 
@@ -1417,10 +1517,8 @@ class Preview(QWidget):
 
     @staticmethod
     def _reveal(view, found: list[tuple[int, int]]) -> None:
-        cursor = QTextCursor(view.document())
-        cursor.setPosition(utf16(view.toPlainText(), found[:1])[0][0] if found else 0)
-        view.setTextCursor(cursor)
-        view.ensureCursorVisible()
+        start, size = utf16(view.toPlainText(), found[:1])[0] if found else (0, 0)
+        view.held.show(lambda: _stand(view, start, start + size))
 
     # 키보드
 
@@ -1446,6 +1544,15 @@ class Preview(QWidget):
             thread.quit()
         until = time.monotonic() + 5 if until is None else until
         return all([end_thread(thread, until) for thread in threads])
+
+
+def _stand(view, start: int, end: int) -> None:
+    """커서를 start에 놓고 거기서 end까지 보이게 한다. 다 들어가지 않으면 앞쪽을 보인다."""
+    for at in (end, start):
+        cursor = QTextCursor(view.document())
+        cursor.setPosition(at)
+        view.setTextCursor(cursor)
+        view.ensureCursorVisible()
 
 
 def _moments(hit) -> list[Moment]:

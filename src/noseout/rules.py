@@ -18,7 +18,10 @@ PROJECT_MARKERS = {
 }
 PROJECT_BUNDLE_EXTENSIONS = {"xcodeproj", "xcworkspace", "sln"}
 HANGUL_EXTENSIONS = {"hwp", "hwpx"}
-DOC_EXTENSIONS = {"txt", "text", "md", "markdown", "html", "htm", "docx"} | HANGUL_EXTENSIONS  # rtf, doc, odt: 이후 단계
+OFFICE_EXTENSIONS = {"xlsx", "xlsm", "xltx", "pptx", "pptm", "ppsx", "potx"}       # 옛 형식(xls, ppt)과 xlsb는 이름으로만 찾는다
+# Office가 여는 문서. 열어 둔 동안 앞에 ~$를 붙인 잠금 파일이 생긴다
+OFFICE_LOCKED = OFFICE_EXTENSIONS | {"xls", "xlt", "xlsb", "xltm", "xlam", "ppt", "pot", "pps", "ppsm", "potm", "doc", "dot", "docx", "docm", "dotx", "dotm", "rtf"}
+DOC_EXTENSIONS = {"txt", "text", "md", "markdown", "html", "htm", "docx"} | HANGUL_EXTENSIONS | OFFICE_EXTENSIONS  # rtf, doc, odt: 이후 단계
 CODE_EXTENSIONS = {
     "py", "ipynb", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "m", "mm", "swift", "ts", "tsx", "cts", "js", "jsx",
     "mjs", "cjs", "go", "rs", "java", "kt", "kts", "scala", "rb", "php", "cs", "fs", "sh", "bash", "zsh", "fish",
@@ -99,6 +102,8 @@ def classify(name: str) -> tuple[str, str]:
     if is_secret(name):
         return "skip", "key or password file"
     ext = extension(name)
+    if name.startswith("~$") and ext in OFFICE_LOCKED:
+        return "skip", "lock file"             # Office가 문서를 열어 둔 동안 만드는 것. 연 사람의 이름만 들어 있다
     if ext in DOC_EXTENSIONS:
         return "index", "doc"
     if ext == "pdf":

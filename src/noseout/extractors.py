@@ -111,15 +111,21 @@ class Metered:
     """zipfile에 넘기는 파일. zipfile이 안에서 읽는 것도 예산에 들고(2KB가 1) 그 사이에도 중지를 본다. 한 번에 크게 읽는 것은 항목의
     목록뿐이다. 너무 긴 목록은 읽기 전에 그만둔다."""
 
-    def __init__(self, file: BinaryIO, budget: Budget):
-        self.file, self.budget = file, budget
+    def __init__(self, file: BinaryIO, budget: Budget, listing: int | None = None):
+        self.file, self.budget, self.listing = file, budget, MAX_LISTING if listing is None else listing
         self.seek, self.tell, self.seekable = file.seek, file.tell, file.seekable
 
     def read(self, size: int = -1) -> bytes:
-        if not 0 <= size <= MAX_LISTING:
+        if not 0 <= size <= self.listing:
             raise Full
         self.budget.spend(1 + (size >> 11))
         return self.file.read(size)
+
+
+def doubled(parts: list[zipfile.ZipInfo]) -> bool:
+    """ZIP에 이름이 같고 내용이 다른 항목이 있는가. 뒤의 것만 읽게 되므로, 정상적인 프로그램이 만든 문서가 아니다."""
+    seen: dict[str, tuple[int, int]] = {}
+    return any(seen.setdefault(part.filename.replace("\\", "/").lstrip("/").lower(), (part.CRC, part.file_size)) != (part.CRC, part.file_size) for part in parts)
 
 
 def read_xml(part: BinaryIO, budget: Budget, left: list[int], start: Callable, end: Callable, text: Callable) -> None:
@@ -460,8 +466,8 @@ def _html_text(source: str) -> str:
     return " ".join(_HTMLText(source).parts)
 
 
-def _check_docx_size(file: BinaryIO) -> None:
-    """머리에 적힌 크기를 믿어도 된다: zipfile은 거기 적힌 만큼만 풀고, 실제가 더 길면 CRC 오류를 낸다."""
+def _check_docx_size(file: BinaryIO) -> bool:
+    """머리에 적힌 크기를 믿어도 된다: zipfile은 거기 적힌 만큼만 풀고, 실제가 더 길면 CRC 오류를 낸다. 같은 이름의 항목이 둘이면 True."""
     with zipfile.ZipFile(file) as archive:
         parts = archive.infolist()
     total = sum(part.file_size for part in parts)
@@ -471,6 +477,7 @@ def _check_docx_size(file: BinaryIO) -> None:
     for size, limit, what in ((total, MAX_DOCX_BYTES, "docx"), (xml, MAX_DOCX_XML_BYTES, "docx text")):
         if size > limit:
             raise ExtractError(f"{what} is too big when unpacked ({size >> 20} MB, limit {limit >> 20} MB)")
+    return doubled(parts)
 
 
 def docx_text(file: BinaryIO, cancelled: Callable[[], bool] = lambda: False) -> tuple[str, str | None]:
@@ -478,15 +485,16 @@ def docx_text(file: BinaryIO, cancelled: Callable[[], bool] = lambda: False) -> 
     import docx  # python-docx
 
     try:
-        _check_docx_size(file)
+        twice = _check_docx_size(file)
         document = docx.Document(file)
     except ExtractError:
         raise
     except Exception as error:  # 암호가 걸렸거나 깨진 파일
         raise ExtractError(f"unreadable docx: {error}") from None
-    from . import docx_text as word
+    from . import docx_text as word, hangul
 
-    return word.read(document, cancelled)
+    text, note = word.read(document, cancelled)
+    return text, note or (hangul.DAMAGED if twice else None)
 
 
 # PDF

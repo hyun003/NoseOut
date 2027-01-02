@@ -3,6 +3,7 @@
 import re
 import sys
 import tracemalloc
+import zipfile
 
 import docx
 import pytest
@@ -285,6 +286,27 @@ def test_footnotes_follow_their_paragraph_and_endnotes_come_last(tmp_path):
     put(broken, f"<w:p>{run('본문')}{mark('footnote', 2)}</w:p>")
     with_notes(broken, "footnote", {}, b"<w:footnotes")
     assert text_of(broken, tmp_path) == "본문"
+    with open(tmp_path / "a.docx", "rb") as file:
+        assert extractors.docx_text(file)[1] == hangul.DAMAGED           # 각주를 읽지 못했다고 알린다
+    missing = docx.Document()
+    put(missing, f"<w:p>{run('본문')}{mark('footnote', 2)}</w:p>")
+    missing.save(tmp_path / "b.docx")
+    with open(tmp_path / "b.docx", "rb") as file:
+        assert extractors.docx_text(file) == ("본문", hangul.DAMAGED)
+
+
+def test_two_parts_with_one_name_are_told(tmp_path):
+    document = docx.Document()
+    put(document, f"<w:p>{run('본문')}</w:p>")
+    document.save(tmp_path / "a.docx")
+    with zipfile.ZipFile(tmp_path / "a.docx") as archive:
+        body = archive.read("word/document.xml")
+    for again, note in ((body, None), (body.replace("본문".encode(), "다른 글".encode()), hangul.DAMAGED)):
+        document.save(tmp_path / "a.docx")
+        with pytest.warns(UserWarning), zipfile.ZipFile(tmp_path / "a.docx", "a") as archive:
+            archive.writestr("word/document.xml", again)
+        with open(tmp_path / "a.docx", "rb") as file:
+            assert extractors.docx_text(file)[1] == note
 
 
 def test_a_table_inside_a_cell_keeps_its_lines(tmp_path):
