@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -116,24 +117,41 @@ def gaps(store: IndexStore, allowed: Callable[[str], bool] = lambda path: True) 
 
 
 def find_gaps(store: IndexStore) -> None:
-    """비운 구간을 적지 않던 버전이 남긴 것: 몇 조각을 비웠다고만 적혀 있다. 문장 사이가 한 조각(20초)보다 오래 빈 곳을 그 구간으로 보고 다시 한다
-    (말이 없던 곳도 들어가지만 결과는 같다). 거듭 멈춰 그만둔 파일은 멈춘 자리부터도 이어진다. 한 번만 한다."""
+    """비운 구간을 적지 않던 버전이 남긴 것: 몇 조각을 비웠다고만 적혀 있다. 문장 사이가 한 조각(20초)보다 오래 비었고 소리도 있던 곳을 그 구간으로
+    보고 다시 한다(말이 아닌 소리도 들어가지만 결과는 같다). 거듭 멈춰 그만둔 파일은 멈춘 자리부터도 이어진다. 한 번만 한다."""
     if store.has_gaps() or not store.has_transcripts():
         return
     store.db.execute("BEGIN IMMEDIATE")
     try:
         store.db.execute(SPEECH_GAPS)
-        for file, read_to in store.db.execute(
-                f"SELECT t.file, t.read_to FROM {CURRENT_TRANSCRIPTS} WHERE t.detail LIKE 'left out %' OR t.detail = ?", (KEPT_STOPPING,)).fetchall():
-            heard = 0.0
+        for file, read_to, detail in store.db.execute(
+                f"SELECT t.file, t.read_to, t.detail FROM {CURRENT_TRANSCRIPTS} WHERE t.detail LIKE 'left out %' OR t.detail = ?", (KEPT_STOPPING,)).fetchall():
+            heard, empty = 0.0, []
             for start, stop, _ in [*store.lines(file), (read_to, read_to, "")]:
                 if start - heard >= (speech.LONGEST - speech.SEARCH if start < read_to else speech.PAUSE):
-                    store.set_gap(file, heard, start, 0, 0.0)
+                    empty.append((heard, start))
                 heard = max(heard, stop)
+            left_out = int(detail.split()[2]) if detail != KEPT_STOPPING else SKIPS
+            for start, stop in _with_sound(store, file, empty, left_out):
+                store.set_gap(file, start, stop, 0, 0.0)
         store.commit()
     except BaseException:
         store.db.rollback()
         raise
+
+
+def _with_sound(store: IndexStore, file: int, empty: list[tuple[float, float]], pieces: int) -> list[tuple[float, float]]:
+    """빈 곳(`empty`)에서 색인이 소리를 찾은 창과 겹치는 곳만. 그곳에 비운 조각 `pieces`개가 다 들어가지 않으면 아주 작은 소리의 조각도 있었던
+    것이므로 모두 돌려준다."""
+    sound: list[list[float]] = []
+    for start, stop in store.db.execute("SELECT loc, loc_end FROM segments WHERE file = ? AND kind = 'audio' ORDER BY loc", (file,)):
+        if sound and start <= sound[-1][1]:
+            sound[-1][1] = max(sound[-1][1], stop)
+        else:
+            sound.append([start, stop])
+    found = [(max(a, start), min(b, stop)) for a, b in empty for start, stop in sound if min(b, stop) - max(a, start) >= speech.PAUSE]
+    room = sum(math.ceil((stop - start) / (speech.LONGEST - speech.SEARCH)) for start, stop in found)
+    return found if room >= pieces else empty
 
 
 def counts(store, allowed: Callable[[str], bool] = lambda path: True) -> dict:
@@ -295,8 +313,10 @@ class Transcriber:
                 at += length
                 if file.skips >= SKIPS:
                     break
+            # 여기까지 오면 이 구간에 남은 것은 [at, stop)뿐이다. 끝까지 했으면 지울 것이 없다: at은 바로 이어진 다음 구간의 시작이다
             if file.skips < SKIPS:
-                self.store.drop_gap(file.id, at)          # 소리가 그 앞에서 끝났다
+                if at == start or at < stop - 0.1:        # 소리가 그 앞에서 끝났다
+                    self.store.drop_gap(file.id, at)
             elif at < stop - 0.1:
                 self._leave(file, at, stop - at, tries + 1)
             self.store.commit()

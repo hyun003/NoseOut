@@ -332,6 +332,42 @@ def test_only_the_part_left_out_is_heard_again_later(lab, monkeypatch):
     assert lab.run(voices) == transcripts.Report() and not voices.asked
 
 
+@pytest.mark.parametrize("how", ["whole", "stopped", "one is due", "three"])
+def test_parts_left_out_side_by_side_are_all_heard_again(lab, monkeypatch, how):
+    """이어진 구간 하나를 다시 한 뒤 어떻게 되든, 바로 뒤 구간의 예약은 그 구간을 들을 때까지 남는다."""
+    file = lab.record(content="100")
+    voices = Voices(SPOKEN, kills=lambda s: s in ((0, 20, 40) if how == "three" else (20, 40)))
+    lab.run(voices)
+    left = [gap[:2] for gap in lab.store.gaps(file)]
+    assert left == [(0, 20), (20, 40), (40, 60)][how != "three":]
+    if how == "one is due":
+        lab.store.db.execute("UPDATE speech_gaps SET after = after + 100 WHERE start = 40")
+        lab.store.commit()
+    later(monkeypatch)
+    voices.kills, voices.asked = lambda s: False, []
+    report = lab.run(voices, should_yield=lambda: bool(voices.asked) and how in ("stopped", "three"))
+    if how != "whole":
+        assert report.stopped == (how != "one is due") and voices.asked == [(left[0][0], 20.0)]
+        assert [gap[:2] for gap in lab.store.gaps(file)] == left[1:]
+        later(monkeypatch, 10000)
+        lab.run(voices)
+    assert [line[0] for line in lab.store.lines(file)] == [3, 23, 33, 47, 70]
+    assert not lab.store.gaps(file) and lab.store.transcript(file)[0] == "done"
+
+
+def test_sound_that_ends_inside_a_part_leaves_the_next_part(lab, monkeypatch):
+    """적힌 길이보다 소리가 먼저 끝난 구간도 자기 예약만 지운다."""
+    file = lab.record(content="100")
+    lab.run(Voices(SPOKEN, kills=lambda s: s in (20, 40)))
+    later(monkeypatch)
+    real = media.sound
+    monkeypatch.setattr(media, "sound", lambda source, duration, start=0.0, should_stop=None:
+                        real(source, min(duration, 30) if start < 30 else duration, start, should_stop))
+    voices = Voices(SPOKEN)
+    lab.run(voices, should_yield=lambda: bool(voices.asked))
+    assert [gap[:2] for gap in lab.store.gaps(file)][-1] == (40, 60)
+
+
 def test_a_part_that_never_works_is_given_up(lab, monkeypatch):
     lab.record(content="100")
     voices = Voices(SPOKEN, kills=lambda s: s == 20)
@@ -410,6 +446,29 @@ def test_parts_left_out_by_an_older_version_are_found_and_heard(lab):
     assert sum(n for _, n in voices.asked[1:]) == 400 - 19
     assert [line[0] for line in lab.store.lines(done)] == [3, 22, 45, 62, 101, 141]
     assert [line[0] for line in lab.store.lines(stopped)] == [2, 45, 150]
+
+
+@pytest.mark.parametrize("windows, pieces, parts", [
+    ([(0, 30)], 1, [(2, 30)]),
+    ([(0, 30), (25, 55), (1000, 1030)], 1, [(2, 55), (1000, 1030)]),
+    ([(0, 30)], 3, [(2, 3600)]),              # 소리가 있는 곳에 다 들어가지 않는다: 어딘지 모르므로 모두
+    ([], 1, [(2, 3600)]),
+])
+def test_only_places_with_sound_are_taken_for_parts_left_out(lab, windows, pieces, parts):
+    """예전 버전의 기록: 거의 말이 없는 한 시간짜리 녹음을 통째로 다시 듣지 않는다."""
+    file = lab.record(content="3600")
+    lab.store.ensure_transcripts()
+    lab.store.db.execute("DELETE FROM segments")
+    for at, (start, stop) in enumerate(windows):
+        lab.store.add_segment(file, "audio", "audio", loc=float(start), loc_end=float(stop), vector=vector(at))
+    lab.store.begin_transcript(file, speech.MODEL_NAME, 3600)
+    lab.store.add_line(file, 1, 2, "전에 받아쓴 문장입니다.", None)
+    lab.store.set_transcript(file, "done", 3600.0, f"left out {pieces} parts")
+    lab.store.db.execute("DROP TABLE IF EXISTS speech_gaps")
+    lab.store._gaps = False
+    lab.store.commit()
+    transcripts.find_gaps(lab.store)
+    assert [gap[:2] for gap in lab.store.gaps(file)] == parts
 
 
 def test_a_changed_or_removed_file_takes_its_gaps_with_it(lab):
