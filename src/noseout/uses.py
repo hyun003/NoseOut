@@ -651,18 +651,14 @@ def fit_menu(menu: QMenu, room: QSize) -> None:
             break
 
 
-_style = None
-
-
 def flat_menu(menu: QMenu) -> None:
-    """앱의 모양으로: 지금의 색, 각진 테두리. Windows의 모양은 투명한 바탕과 그림자를 더한다."""
-    menu.setStyle(_flat())
+    """앱의 모양으로: 지금의 색, 각진 테두리. Windows의 모양은 투명한 바탕과 그림자를 더한다.
+
+    모양(QStyle)은 메뉴마다 따로 둔다. PySide는 메뉴를 버릴 때 그 모양도 지우므로, 함께 쓰면 남은 메뉴가 지워진 모양을 가리킨다."""
+    if not menu.property("flat"):
+        style = QStyleFactory.create("Fusion")
+        style.setParent(menu)
+        menu.setStyle(style)
+        menu.setProperty("flat", True)
     menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
     menu.setStyleSheet(look.menu_sheet(look.current()))
-
-
-def _flat():
-    global _style
-    if _style is None:
-        _style = QStyleFactory.create("Fusion")
-    return _style

@@ -1,5 +1,6 @@
 """글자와 바탕의 대비(4.5:1, 큰 글자 3:1)와 고대비의 색."""
 
+import gc
 import re
 from collections import Counter
 
@@ -7,9 +8,9 @@ import numpy as np
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QColor, QImage, QPalette
-from PySide6.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QLineEdit, QPlainTextEdit, QToolButton, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QLineEdit, QMenu, QPlainTextEdit, QToolButton, QWidget
 
-from noseout import controls, loading, look, parts_panel, sentences, start
+from noseout import controls, loading, look, parts_panel, sentences, start, uses
 from test_look import opened  # noqa: F401
 from test_preview import pdf
 from test_settings import make_app, qt  # noqa: F401
@@ -176,3 +177,18 @@ def test_open_menus_do_not_keep_the_colors_before(opened, monkeypatch):  # noqa:
     seen = colors_in(opened.tray_menu.grab().toImage())
     assert seen.most_common(1)[0][0] == colors.ground.lower()
     opened.tray_menu.close()
+
+
+def test_a_menu_thrown_away_leaves_the_other_menus_alone(qt):  # noqa: F811
+    """메뉴 하나가 사라질 때 함께 쓰던 모양까지 지워지면, 늘 살아 있는 트레이 메뉴가 지워진 것을 가리킨다."""
+    kept, owner = QMenu(), QWidget()
+    kept.addAction("검색 창 열기")
+    other = QMenu(owner)
+    for menu in (kept, other):
+        uses.flat_menu(menu)
+    del menu, other, owner
+    gc.collect()
+    settle()
+    uses.flat_menu(QMenu())                                      # 다음 메뉴도 그대로 만든다
+    kept.setStyleSheet(look.menu_sheet(look.DARK))
+    assert look.DARK.ground.lower() in colors_in(kept.grab().toImage())
