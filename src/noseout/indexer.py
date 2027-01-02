@@ -78,6 +78,9 @@ COMPONENTS: dict[str, tuple[str, str]] = {
     "video.short": ("any1", """kind = 'video' AND (state = 'failed' AND detail LIKE 'ffmpeg failed (%) on video frames'
                     OR state = 'skipped' AND detail = 'no frames or sound' OR info LIKE '%"frames": "0"%'
                     OR info LIKE '%"sound_windows": "0"%' AND json_extract(info, '$.duration') + 0 < 4)"""),
+    # 표지 그림이 따로 든 영상. 전에는 그림 없는 것으로 보았다. 표지가 있었는지는 적혀 있지 않아, 그림 없이 끝난 것만 한 번 다시 읽는다
+    "video.cover": ("skip1", """kind = 'video' AND (state = 'failed' AND detail LIKE 'ffmpeg failed (%) on video frames'
+                    OR state = 'skipped' AND detail = 'no frames or sound' OR info LIKE '%"frames": "0"%')"""),
 }
 # 코드 색인(code.sqlite, 6단계)의 구성요소. 일반 색인의 표와 따로 둔다: 두 색인은 서로의 파일을 갖지 않는다.
 # "code1": 원본 IndexOptions.fingerprint와 같은 뜻(줄 묶음, 저장소 기준 경로를 제목으로). 읽는 방법을 바꾸면 올린다.

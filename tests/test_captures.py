@@ -506,6 +506,19 @@ def test_only_near_videos_are_read_to_the_end_once_the_original_is_found(shelf, 
     assert set(read) == {"가까운 것.mp4"}
 
 
+def test_the_last_few_seconds_are_read_even_if_the_original_is_found(shelf, monkeypatch):
+    """마지막 3초에만 나온 쪽은 전에 만든 색인에도, 키프레임에도 없을 수 있다. 원본 사진을 찾은 뒤에는 끝만 풀어 본다."""
+    shown, read = scene(7, (1280, 720)), []
+    shelf.film("발표.mp4", [(0.0, slide(50)), (35.0, shown)], 38.0, seed=3)
+    shelf.photo("기차.png", shown, seed=3)
+    monkeypatch.setattr(media, "scan", lambda path, start, length, step, side, keys_only, should_stop=None:
+                        (not keys_only and read.append((start, length)), shelf.scan(path, start, length, step, side, keys_only))[1])
+    found = shelf.find(shown, seed=3).ordered()
+    assert sorted(names(found)) == ["기차.png", "발표.mp4"]
+    assert next(hit for hit in found if hit.kind == "video").loc == pytest.approx(35, abs=1)
+    assert sum(length for start, length in read if start >= 30) <= 6 and all(length <= 6 for _, length in read)      # 오래 걸리지 않게
+
+
 def test_a_better_fit_found_in_another_scene_is_tried_on_the_best_one(shelf, monkeypatch):
     """가까운 장면의 둘레에서 잡은 자리 셋이 모두 조금씩 어긋나 있으면, 다른 장면에서 찾은 자리가 그 장면에 더 잘 맞을 수 있다."""
     path = str(shelf.folder / "강의.mp4")

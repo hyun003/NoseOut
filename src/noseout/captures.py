@@ -340,8 +340,10 @@ class Finder:
                 yield
         most = max((video.best for video in scanned), default=0.0)
         for video in sorted(scanned, key=lambda video: -video.best):
-            likely = video.best >= max(most - APART, HINT) or (most < SURE and not original and video.file.near[0][0] >= closest - CLOSE)
-            if likely and self._guarded(self._between, video.file, video):
+            near = video.file.near[0][0] >= closest - CLOSE
+            likely = video.best >= max(most - APART, HINT) or (most < SURE and not original and near)
+            # 원본 사진을 이미 찾았으면 영상은 끝만 풀어 본다: 마지막 몇 초에만 나온 장면은 전에 만든 색인에 없을 수 있다
+            if (likely or original and near) and self._guarded(self._between, video.file, video, not likely):
                 most = max(most, video.best)
                 self.hits = [hit for hit in self.hits if hit.path != video.file.path]
                 self._place_moments(video)
@@ -442,10 +444,13 @@ class Finder:
         video.seen = sorted([*video.seen, *looks], key=lambda look: (look[0], -look[1].score))
         video.best = max((match.score for _, match in video.seen), default=0.0)
 
-    def _between(self, file: _File, video: "_Video") -> bool:
-        """키프레임 사이가 멀면 그 사이에만 나온 장면이 있을 수 있다. 가장 맞은 곳(모르면 색인에서 가까운 곳)의 둘레부터 풀어 본다."""
+    def _between(self, file: _File, video: "_Video", ending: bool = False) -> bool:
+        """키프레임 사이가 멀면 그 사이에만 나온 장면이 있을 수 있다. 가장 맞은 곳(모르면 색인에서 가까운 곳)의 둘레부터 풀어 본다. `ending`: 끝만."""
         keys = [*video.keys, (video.duration, True)]
         gaps = [(a, b) for (a, _), (b, new) in zip(keys, keys[1:]) if new and b - a > SPARSE]
+        if ending:
+            end = video.duration - 2 * media.FRAME_INTERVAL
+            gaps = [(max(a, end), b) for a, b in gaps if b == video.duration]
         if not gaps:
             return False
         if video.best >= HINT:

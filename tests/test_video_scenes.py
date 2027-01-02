@@ -1,6 +1,7 @@
 """짧은 영상과 녹음 읽기, 영상의 장면 나누기, 전에 읽지 못한 것 다시 읽기 (모델 없이). ffmpeg가 없으면 건너뛴다."""
 
 import json
+import shutil
 import subprocess
 from collections import Counter
 
@@ -69,6 +70,48 @@ def test_a_video_without_a_written_length_is_measured(tmp_path, seconds):
     scenes, windows = read(tmp_path / "a.mkv", tmp_path)
     assert scenes and windows == [(0.0, float(seconds))]
     assert scenes[-1][1] == pytest.approx(seconds, abs=.3)
+
+
+@pytest.mark.parametrize("pictures, tones", [(0.1, 5), (4, 20), (20, 4)])
+def test_the_length_reaches_the_end_of_the_longer_of_picture_and_sound(tmp_path, pictures, tones):
+    """길이가 적혀 있지 않고 그림과 소리의 길이가 다른 영상(정지 화면에 말만 이어지는 녹화)."""
+    ffmpeg("-f", "lavfi", "-i", f"testsrc2=s=320x180:r=10:d={pictures}", "-f", "lavfi", "-i", f"sine=440:d={tones}", "-c:v", "mpeg4", "-live", "1",
+           tmp_path / "a.mkv")
+    frames, duration, has_audio = media.keyframes(str(tmp_path / "a.mkv"), tmp_path)
+    assert frames and has_audio and duration == pytest.approx(max(pictures, tones), abs=.3)
+    assert list(media.audio_windows(str(tmp_path / "a.mkv"), tmp_path, duration))[-1].end == pytest.approx(tones, abs=.3)
+
+
+def cover(path, *order, sound: bool = True):
+    """내려받은 영상에 흔한, 큰 표지 그림이 따로 든 MP4. 진짜 영상은 8초다."""
+    folder = path.parent
+    Image.new("RGB", (1280, 720), "#335577").save(folder / "cover.png")
+    clip(folder / "plain.mp4", 8, sound=True)
+    maps = {"video": ["-map", "0:v"], "sound": ["-map", "0:a"] if sound else [], "cover": ["-map", "1"]}
+    at = [name for name in order if name != "sound"].index("cover")
+    ffmpeg("-i", folder / "plain.mp4", "-i", folder / "cover.png", *(part for name in order for part in maps[name]), "-c", "copy",
+           f"-disposition:v:{at}", "attached_pic", path)
+    for name in ("cover.png", "plain.mp4"):
+        (folder / name).unlink()
+    return path
+
+
+@pytest.mark.parametrize("order", [("video", "sound", "cover"), ("cover", "video", "sound")])
+def test_a_video_with_a_cover_picture_is_read_as_a_video(tmp_path, order):
+    path = cover(tmp_path / "a.mp4", *order)
+    assert media.probe(str(path)) == (pytest.approx(8, abs=.1), True, True)
+    frames, *_ = media.keyframes(str(path), tmp_path)
+    assert len(frames) >= 2
+    for frame in frames:
+        assert Image.open(frame.path).size == (1024, 576) and len(np.unique(media.look(tmp_path / frame.path)[1])) > 50      # 표지가 아니다
+    assert all(picture.max() > picture.min() for _, picture, _ in media.scan(str(path), 0.0, 8.0, 2.0, 160, True))
+
+
+def test_a_song_with_a_cover_picture_is_still_only_sound(tmp_path):
+    Image.new("RGB", (640, 640), "#335577").save(tmp_path / "cover.png")
+    ffmpeg("-f", "lavfi", "-i", "sine=440:d=3", "-i", tmp_path / "cover.png", "-map", "0", "-map", "1", "-c:v", "png", "-disposition:v", "attached_pic",
+           tmp_path / "a.mp4")
+    assert media.probe(str(tmp_path / "a.mp4"))[1:] == (True, False)
 
 
 @pytest.mark.parametrize("name", ["a.mkv", "a.mp4"])
@@ -143,6 +186,27 @@ def test_only_the_short_files_an_older_version_could_not_read_are_read_again(tmp
         assert Indexer(store, embedder).sync([root]).results == {}
 
 
+def test_videos_with_a_cover_that_ended_without_pictures_are_read_once_more(tmp_path):
+    """표지 때문에 그림이 없는 것으로 본 영상. 소리가 있으면 소리만 읽고 끝났고, 없으면 건너뛰었다."""
+    root = tmp_path / "files"
+    root.mkdir()
+    cover(root / "소리도.mp4", "video", "sound", "cover")
+    cover(root / "그림만.mp4", "video", "cover", sound=False)
+    clip(root / "보통.mp4", 8, sound=True)
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, Counting()).sync([root])
+        kept = {name: version for name, version in json.loads(store.meta("components")).items() if name != "video.cover"}
+        store.db.execute("UPDATE meta SET value = ? WHERE key = 'components'", (json.dumps(kept),))
+        store.db.execute("""UPDATE files SET info = '{"duration": "8.0", "frames": "0", "sound_windows": "1"}' WHERE path LIKE '%소리도.mp4'""")
+        store.db.execute("UPDATE files SET state = 'skipped', detail = 'no frames or sound', info = NULL WHERE path LIKE '%그림만.mp4'")
+        store.db.execute("DELETE FROM segments WHERE kind = 'frame' AND file IN (SELECT id FROM files WHERE path NOT LIKE '%보통.mp4')")
+        store.commit()
+        report = Indexer(store, Counting()).sync([root])
+        assert {path.rsplit("\\", 1)[-1] for path in report.results} == {"소리도.mp4", "그림만.mp4"}
+        assert all(not result.startswith("done: 0 frames") and result.startswith("done") for result in report.results.values()), report.results
+        assert Indexer(store, Counting()).sync([root]).results == {}
+
+
 # 장면 나누기
 
 
@@ -183,6 +247,28 @@ def test_slides_with_the_same_layout_are_separate_scenes(tmp_path):
     hashes = [media.look(tmp_path / "shots" / f"{n}.png")[0] for n in range(len(pages))]
     assert all((a ^ b).bit_count() <= media.HASH_BITS_SAME for a in hashes for b in hashes)
     assert path.exists() and starts(tmp_path) == [0, 6, 15, 21, 27]
+
+
+@pytest.mark.parametrize("last", [1.5, 2.0, 3.0])
+@pytest.mark.parametrize("before", [9, 12, 13.5, 14])
+def test_a_slide_shown_only_at_the_very_end_is_a_scene(tmp_path, before, last):
+    """마지막 몇 초에만 나온 같은 틀의 끝 쪽. 3초마다 보아서는 한 번 걸리거나 아예 걸리지 않는다."""
+    film(tmp_path, [lecture(1)] * round(before * 2) + [lecture(2)] * round(last * 2), 0.5)
+    frames, duration, _ = media.keyframes(str(tmp_path / "a.mp4"), tmp_path)
+    assert len(frames) == 2 and before - 1.5 <= frames[1].start < duration == frames[1].end == pytest.approx(before + last, abs=.3)
+    assert frames[0].end == frames[1].start
+    last_page = media.look(tmp_path / "shots" / f"{round(before * 2)}.png")
+    assert not media.new_scene(media.look(tmp_path / frames[1].path), last_page, [])
+    assert not list(tmp_path.glob("end-*.jpg")) or frames[1].path.startswith(str(tmp_path / "end-"))
+
+
+def test_a_black_end_or_a_moving_end_is_not_one_more_scene(tmp_path):
+    """검게 끝나는 것과, 마지막까지 움직이는 영상."""
+    film(tmp_path, [lecture(1)] * 20 + [Image.new("RGB", (960, 540), "black")] * 4, 0.5)
+    assert len(starts(tmp_path)) == 1
+    shutil.rmtree(tmp_path / "shots")
+    film(tmp_path, [lecture(1, face) for face in range(24)], 0.5)
+    assert len(starts(tmp_path)) == 1
 
 
 def test_a_moving_face_beside_the_slide_does_not_make_scenes(tmp_path):
