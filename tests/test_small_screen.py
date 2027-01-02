@@ -325,6 +325,7 @@ def test_conditions_and_keywords_share_the_line_below_the_box(small):
 
     whole()
     assert [part.shown().split("(")[0] for part in when.parts.values() if part.isVisible()] == ["작년", "사진"]
+    assert window.folding.level == tight.ALL or area.width() < 800       # 보통 화면에서는 아무것도 접지 않는다
     when.switch()                                            # 날짜와 종류를 쓰지 않는다
     whole()
     when.switch()
@@ -391,10 +392,9 @@ def test_five_keywords_can_be_looked_at_on_a_small_screen(small):
 
 @pytest.mark.parametrize("small", [TIGHT], indirect=True, ids=IDS)
 def test_keywords_are_joined_from_the_menu(small):
-    """나누고 잇는 단추가 들어가지 않는 화면에서는 '메뉴'에서 한다."""
+    """아래의 단추 줄까지 접은 화면에서는 나누고 잇는 것을 '메뉴'에서도 한다. 그 단추가 들어가지 않을 수 있다(글꼴에 따라 다르다)."""
     window, _area = small  # noqa: F811
     divided(window, "작년 바다, 강아지 사진")
-    assert not window.when.join.isVisible()
     for word, other in (("한 문장으로 찾기", "따로 찾기"), ("따로 찾기", "한 문장으로 찾기")):
         window.folding.fill()
         next(action for action in window.folding.menu.actions() if action.text() == word).trigger()

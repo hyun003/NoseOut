@@ -16,7 +16,7 @@ from PySide6.QtMultimedia import QMediaMetaData, QMediaPlayer, QVideoFrame  # no
 from noseout import preview  # noqa: E402
 from noseout.searcher import Moment  # noqa: E402
 from test_keyword_window import film, mouse  # noqa: E402
-from test_ui import qt  # noqa: E402,F401
+from test_ui import press, qt  # noqa: E402,F401
 
 LOADED = QMediaPlayer.MediaStatus.LoadedMedia
 
@@ -195,3 +195,8 @@ def test_another_video_opened_while_dragging_starts_where_it_should(qt, view, ma
     send(view)
     qt.processEvents()
     assert view._pictures == 1 and not any(view.said)
+    if many:                                                  # 줄을 골라 옮기는 것도 새 영상의 것이다
+        press(bar, Qt.Key.Key_Down)
+        press(bar, Qt.Key.Key_Left)
+        qt.processEvents()
+        assert bar.row == 0 and bar.position == preview.shown_at(bar.parts[0].moments[0], 10) != 7.0 and view.used and not any(view.said)
