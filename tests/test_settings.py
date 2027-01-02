@@ -167,7 +167,7 @@ def test_startup_entry_only_for_the_exe_and_only_ours_is_removed():
     run = prefs.MemoryRun()
     source = prefs.Startup(run, exe="")
     assert not source.supported
-    with pytest.raises(prefs.StartupError, match="소스"):
+    with pytest.raises(prefs.StartupError, match="NoseOut.exe로 켰을 때만"):
         source.enable()
     startup = prefs.Startup(run, exe=EXE)
     assert startup.state() == "off"
@@ -313,7 +313,7 @@ def test_startup_failure_rolls_back_hotkey(make_app):
     application.hotkey.register()
     error = application.apply_preferences({"hotkey": "Ctrl+Alt+J", "launch_at_login": True, "start_in_tray": False,
                                            "theme": "system", "result_view": "list"})
-    assert error and "시작 프로그램" in error
+    assert error and "Windows와 함께" in error
     assert application.keys.combos() == {hotkey.parse("Ctrl+Shift+Space")}
     assert saved(base)["hotkey"] == "Ctrl+Shift+Space" and saved(base)["launch_at_login"] is False
 
@@ -326,8 +326,8 @@ def test_turning_off_removes_only_our_entry_and_source_run_cannot_turn_on(make_a
     assert application.apply_preferences({"launch_at_login": False}) is None
     assert run.values == {"Other": r'"C:\Other\other.exe"'} and saved(base)["launch_at_login"] is False
     source, _ = make_app(None, run=prefs.MemoryRun(), exe="")
-    assert not source.preferences.launch_box.isEnabled() and "설치한 NoseOut" in source.preferences.launch_note.text()
-    assert "소스" in source.apply_preferences({"launch_at_login": True})
+    assert not source.preferences.launch_box.isEnabled() and "NoseOut.exe로 켰을 때만" in source.preferences.launch_note.text()
+    assert "NoseOut.exe로 켰을 때만" in source.apply_preferences({"launch_at_login": True})
 
 
 def test_restore_defaults_can_be_undone_and_leaves_scope(make_app, tmp_path):
@@ -510,6 +510,7 @@ def test_job_states_and_empty_results(make_app, tmp_path, monkeypatch):
     monkeypatch.setattr(application.tray, "showMessage", lambda title, *rest: told.append((title, rest[0])))
     for left, stopped in (([], False), ([retries.Left("x", 0.0)], False), ([], True)):
         application._show_finished({**services.IndexService._summary(), "left": left, "stopped": stopped})
+    assert wait_for(lambda: len(told) == 3)          # 도중에 그만둔 것은 남은 파일을 센 뒤에 알린다
     assert [title for title, _ in told] == ["다 읽었습니다", "읽기를 마쳤지만 다 읽지 못한 파일이 있습니다", "읽기를 그만두었습니다"]
     assert told[1][1].endswith("다 읽지 못함 1")
     application._show_finished({**services.IndexService._summary(), "left": [retries.Left("x", 0.0)]})

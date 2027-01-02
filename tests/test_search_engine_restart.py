@@ -114,13 +114,13 @@ def test_start_gives_up_after_the_limit(lab, service):
     lab.launch = [EXITED] * 20
     service.start()
     assert lab.launches == LIMIT and not service.out["ready"]
-    assert "시작하지 못했습니다" in service.out["failed"][-1][1] and service.embedder is None
+    assert "켜지 못했습니다" in service.out["failed"][-1][1] and service.embedder is None
 
 
 def test_missing_engine_file_is_not_retried(lab, service):
     lab.launch = [FileNotFoundError(2, "engine file not found", "llama-server.exe")] * 5
     service.start()
-    assert lab.launches == 1 and "찾지 못했습니다" in service.out["failed"][-1][1]
+    assert lab.launches == 1 and "내용으로 찾는 데 쓰는 파일이 없습니다" in service.out["failed"][-1][1]
 
 
 def test_engine_that_keeps_dying_is_not_restarted_forever(lab, service):

@@ -178,7 +178,7 @@ def test_changes_during_registration_are_not_lost(setup):
 
 @pytest.mark.parametrize("change, why", [
     (lambda j: j.purge(), "지워짐"),
-    (lambda j: setattr(j, "journal_id", 8), "초기화"),
+    (lambda j: setattr(j, "journal_id", 8), "새로 시작됨"),
     (lambda j: setattr(j, "guid", "\\\\?\\Volume{other}\\"), "드라이브가 바뀜"),
 ])
 def test_lost_journal_or_new_volume_registers_again(setup, change, why):
@@ -599,10 +599,10 @@ def test_helper_denied_or_failed_falls_back_and_never_prompts_on_auto_start(setu
     engine.sync("ntfs", report, allow_prompt=True, walk=walk, force=True)   # 사용자가 '다시 등록'
     assert helper.calls == 1 and len(walks) == 2
     assert "거부" in engine.statuses[str(root)].detail and index.volume_state(volume_root)["complete"]
-    helper.error = ntfs.HelperFailed("MFT를 읽지 못했습니다: 5")
+    helper.error = ntfs.HelperFailed("드라이브의 파일 목록을 읽지 못했습니다: 5")
     engine, report, walk = make(helper=helper)
     engine.sync("ntfs", report, allow_prompt=True, walk=walk, force=True)
-    assert len(walks) == 3 and "MFT를 읽지 못했습니다" in engine.statuses[str(root)].detail
+    assert len(walks) == 3 and "드라이브의 파일 목록을 읽지 못했습니다" in engine.statuses[str(root)].detail
 
 
 # 관리자 도우미: 인자 검사와 파이프 규약 (UAC 없이, 같은 프로세스의 스레드로)

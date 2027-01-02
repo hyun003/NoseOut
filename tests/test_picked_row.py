@@ -165,7 +165,7 @@ def test_searching_again_lets_go_only_of_what_left_the_index(window, opened, fir
     ask(window, hits)
     window.show_results(window.request, QUERY, hits)
     at = see(window, hits[29].path)
-    window.engine_is_ready("검색할 수 있는 파일 31개")
+    window.engine_is_ready("찾을 수 있는 파일 31개")
     answer(window, "이름", [])
     (window.show_early if first == "early" else window.show_results)(window.request, QUERY, others(30))
     if still:

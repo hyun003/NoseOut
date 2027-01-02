@@ -184,3 +184,24 @@ def test_reading_is_quick_enough_for_every_keystroke():
     for text in texts * 5:
         read(text)
     assert time.perf_counter() - began < 1.0
+
+
+@pytest.mark.parametrize("text, without_date, without_kind", [
+    ("작년 영상", "작년", "영상"), ("작년에 찍은 바다 사진", "작년에 찍은 바다", "바다 사진"), ("바다 사진 작년", "바다 작년", "바다 사진"),
+    ("어제 받은 PDF 중 청구서", "어제 받은 청구서", "청구서 PDF"), ("지난달 계약서 PDF 찾아줘", "지난달 계약서", "계약서 PDF"),
+    ("작년 사진 파일을", "작년", "사진"), ("3월사진", "3월", "사진"), ("작년 가족사진", "작년 가족사진", "가족사진"),
+    ("지난달 계약서 받은 PDF", "지난달 계약서 받은", "계약서 PDF"), ("작년 한글 문서", "작년", "한글 문서"), ("지난달에 찍은 파일", "지난달에 찍은", ""),
+])
+def test_one_of_the_two_can_be_left_out_and_is_searched_as_a_word(text, without_date, without_kind):
+    reading = read(text)
+    undated, unkinded = reading.undated, reading.unkinded
+    assert undated.rest == without_date and undated.kind is reading.kind and not undated.dated
+    assert unkinded.rest == without_kind and unkinded.kind is None
+    assert (unkinded.start, unkinded.end, unkinded.by) == (reading.start, reading.end, reading.by)
+    assert f"{undated.label}" in reading.label and len({reading.key, undated.key, unkinded.key}) == 3
+
+
+@pytest.mark.parametrize("text", ["어제 파일", "지난달", "회의록 엑셀", "작년 계약서"])
+def test_what_was_read_alone_has_nothing_to_leave_out(text):
+    reading = read(text)
+    assert reading is not None and reading.undated is None and reading.unkinded is None

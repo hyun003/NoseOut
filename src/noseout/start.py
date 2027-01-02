@@ -11,7 +11,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
 
 from . import look, pace, when_what
-from .controls import GoLine, on_press, words
+from .controls import GoLine, Page, on_press, words
 
 EXAMPLES_UNTIL = 3        # 이만큼 찾아 보고 나면 예시를 보이지 않는다
 SMALL_JOB = 20            # 저절로 반영하는 작업은 이보다 많이 읽을 때만 알린다
@@ -164,7 +164,7 @@ class AskLine(GoLine):
         self.allow(self._allowed)
 
 
-class EmptyView(QWidget):
+class EmptyView(Page):
     """결과가 없는 자리의 안내와 단추, 예시."""
 
     chosen = Signal(str)          # 예시
@@ -175,6 +175,7 @@ class EmptyView(QWidget):
         super().__init__()
         self._link = link
         self.text = words()
+        self.text.setObjectName("plain")         # 크기를 look.sheet에서 정한다: 색이 바뀔 때 Qt가 처음 글꼴로 돌려놓는다
         self.button = QPushButton()
         self.button.setObjectName("plain")
         self.button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -191,7 +192,6 @@ class EmptyView(QWidget):
         layout.addWidget(self.button, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.head)
         layout.addStretch(1)
-        self.hide()
 
     def say(self, text: str, go: str = "", examples: list[str] = ()) -> None:
         self.text.setText(text)

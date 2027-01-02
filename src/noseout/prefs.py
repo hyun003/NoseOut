@@ -222,26 +222,26 @@ class Startup:
 
     def enable(self) -> None:
         if not self.supported:
-            raise StartupError("소스(python)로 실행 중이라 로그인 시 실행을 켤 수 없습니다. NoseOut.exe로 실행했을 때만 지원합니다.")
+            raise StartupError("NoseOut.exe로 켰을 때만 Windows와 함께 켤 수 있습니다.")
         if self.state() == "other":
-            raise StartupError(f"시작 항목에 이 앱이 만들지 않은 '{ENTRY}' 항목이 있어 바꾸지 않았습니다.")
+            raise StartupError(f"Windows와 함께 켜지는 것 가운데 이름이 '{ENTRY}'인 다른 프로그램이 있어 바꾸지 않았습니다.")
         try:
             self.backend.set(ENTRY, self.command())
         except OSError as error:
-            raise StartupError(f"시작 프로그램에 넣지 못했습니다: {error.strerror or error}") from error
+            raise StartupError(f"Windows와 함께 켜지게 하지 못했습니다: {error.strerror or error}") from error
         if self.state() != "on":
-            raise StartupError("시작 프로그램에 넣었지만 다시 읽은 값이 다릅니다.")
+            raise StartupError("Windows와 함께 켜지게 했지만 Windows에 그대로 저장되지 않았습니다.")
 
     def disable(self) -> None:
         value = self.backend.get(ENTRY)
         if value is None:
             return
         if self.target(value) is None:
-            raise StartupError(f"시작 항목의 '{ENTRY}'은 이 앱이 만든 항목이 아니라 지우지 않았습니다.")
+            raise StartupError(f"Windows와 함께 켜지는 '{ENTRY}'은 다른 프로그램이라 지우지 않았습니다.")
         try:
             self.backend.delete(ENTRY)
         except OSError as error:
-            raise StartupError(f"시작 항목을 지우지 못했습니다: {error.strerror or error}") from error
+            raise StartupError(f"Windows와 함께 켜지지 않게 하지 못했습니다: {error.strerror or error}") from error
 
 
 class MemoryRun:

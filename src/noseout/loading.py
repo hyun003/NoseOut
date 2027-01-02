@@ -77,8 +77,8 @@ def _qimage(source) -> QImage:
     return QImage(data, source.width, source.height, source.width * 4, QImage.Format.Format_RGBA8888).copy()
 
 
-def pdf_page(path: str, number: int, width: int, words: list[str], found: str) -> tuple[QImage, int, float | None]:
-    """(그 쪽의 그림, 전체 쪽 수, 첫 일치의 세로 위치 0~1). 일치한 단어에 노란색을 겹친다."""
+def pdf_page(path: str, number: int, width: int, words: list[str], found: str, lined: bool = False) -> tuple[QImage, int, float | None]:
+    """(그 쪽의 그림, 전체 쪽 수, 첫 일치의 세로 위치 0~1). 일치한 단어에 노란색을 겹친다. `lined`: 아래에 검은 선도 긋는다(고대비)."""
     import pypdfium2 as pdfium
     import pypdfium2.raw as raw
 
@@ -122,6 +122,8 @@ def pdf_page(path: str, number: int, width: int, words: list[str], found: str) -
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
         for box in boxes:
             painter.fillRect(box, QColor(found))
+            if lined:
+                painter.fillRect(QRectF(box.x(), box.bottom(), box.width(), max(2.0, box.height() / 10)), Qt.GlobalColor.black)
         painter.end()
     return image, total, min(b.top() for b in boxes) / image.height() if boxes else None
 
@@ -130,7 +132,7 @@ def video_still(path: str, second: float, size: QSize, should_stop: Callable[[],
     """영상의 한 장면. 목록의 작은 그림에만 쓴다(미리보기는 재생기가 그린다)."""
     tool = media.ready("ffmpeg")
     if tool is None:
-        raise CannotShow("ffmpeg가 없습니다.")
+        raise CannotShow("영상·녹음 읽기 부품이 없습니다.")
     data = b""
     scale = f"scale={size.width()}:{size.height()}:force_original_aspect_ratio=increase"
     with media._Tool([tool, "-v", "error", "-nostdin", "-threads", "2", "-ss", f"{second:.2f}", "-i", path, "-an", "-frames:v", "1",
@@ -155,6 +157,7 @@ class Job:
     second: float = 0.0
     words: list[str] = field(default_factory=list)
     found: str = look.LIGHT.found
+    lined: bool = False         # PDF: 일치한 단어에 밑줄도
     key: object = None          # 부른 쪽이 돌려받는 표시
     index: object = None        # 받아쓴 문장과 읽지 못한 까닭이 든 색인
 
@@ -195,7 +198,7 @@ class Loader(QObject):
                 elif job.what == "picture":
                     answer.image = picture(job.path, job.size)
                 elif job.what == "pdf":
-                    answer.image, answer.pages, answer.at = pdf_page(job.path, job.page, job.size.width(), job.words, job.found)
+                    answer.image, answer.pages, answer.at = pdf_page(job.path, job.page, job.size.width(), job.words, job.found, job.lined)
                 elif job.what == "still":
                     answer.image = video_still(job.path, job.second, job.size, lambda: job.number < self.latest)
         except CannotShow as error:

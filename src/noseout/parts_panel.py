@@ -12,12 +12,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, QSize, Qt, QThread, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QGuiApplication
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QProgressBar, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QMessageBox, QProgressBar, QVBoxLayout, QWidget
 
 from . import look, media, opener, parts
-from .controls import Button, Copyable, Flow, Words, heading, line, on_press, words
+from .controls import Beside, Button, Copyable, Flow, Words, heading, line, on_press, words
 from .fetch import fetch
 from .preview import end_thread
 
@@ -135,6 +135,17 @@ class Receiver(QObject):
         self.looked.emit()
 
 
+FOLD = "\u200b"            # 여기서 줄을 바꿔도 된다
+
+
+class Sources(QLabel):
+    """받는 곳과 라이선스. 링크가 있는 글이라 controls.Words를 쓸 수 없다. 긴 주소 때문에 창에 가로 스크롤이 생기지 않게 좁은 데서도 접힌다."""
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        hint = super().minimumSizeHint()
+        return QSize(min(hint.width(), look.least()), hint.height())
+
+
 class Card(QWidget):
     """묶음 하나: 이름과 상태, 쓰임, 크기와 출처, 진행, 알림, 단추."""
 
@@ -142,18 +153,14 @@ class Card(QWidget):
         super().__init__()
         self.bundle = bundle
         chosen = [parts.PARTS[name] for name in bundle.parts]
-        title = QLabel(bundle.title)
-        title.setObjectName("title")
-        self.state = QLabel()
-        self.state.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        head = QHBoxLayout()
-        head.addWidget(title)
-        head.addWidget(self.state, 1)
+        title = heading(bundle.title)
+        self.state = Beside()
+        head = Flow(title, self.state, lead=130)       # 좁으면 상태를 이름 아래에 둔다
         use = Words(bundle.use)
         sizes = QLabel(f"받는 크기 {megabytes(sum(p.size for p in chosen))} · 설치 뒤 {megabytes(sum(p.unpacked for p in chosen))}")
         sizes.setObjectName("sub")
         sizes.setWordWrap(True)
-        sources = QLabel()
+        sources = Sources()
         sources.setObjectName("sub")
         sources.setWordWrap(True)
         # 링크에도 Tab으로 갈 수 있게
@@ -162,6 +169,7 @@ class Card(QWidget):
         sources.linkActivated.connect(open_license)
         self.sources = sources
         self.bar = QProgressBar()
+        self.bar.setMinimumWidth(1)          # 좁으면 창을 넓히지 않고 막대가 짧아진다
         self.bar.setTextVisible(False)
         self.bar.setAccessibleName(f"{bundle.title} 진행")
         self.note = Copyable(f"{bundle.title} 안내")
@@ -182,8 +190,9 @@ class Card(QWidget):
         layout.addLayout(buttons)
 
     def paint_with(self, ink: str) -> None:
-        self.sources.setText("<br>".join(f"{p.name} · {p.source} · {p.license} (<a href='{p.key}' style='color: {ink}'>라이선스 보기</a>)"
+        self.sources.setText("<br>".join(f"{p.name} · {p.source.replace('/', f'/{FOLD}')} · {p.license} (<a href='{p.key}' style='color: {ink}'>라이선스 보기</a>)"
                                          for p in (parts.PARTS[name] for name in self.bundle.parts)))
+        self.sources.setAccessibleName(f"{self.bundle.title}: 받는 곳과 라이선스")
 
     def show_state(self, state: str, note: str = "", get: str = "", cancel: bool = False, percent: int | None = None, go: str = "",
                    folder: bool = False) -> None:
@@ -270,6 +279,7 @@ class PartsPanel(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        self.restyle()               # 링크의 색은 글에 적혀 있다: 만든 뒤 보이기 전에 밝기가 바뀌었으면 여기서 맞춘다
         self.refresh()
         if not self.busy and not self.receiver._closing.is_set():
             self._run()
@@ -436,7 +446,7 @@ class PartsPanel(QWidget):
         folder = bool(note) and key in self.folders
         if all(state == parts.READY for state in states):
             if own:
-                card.show_state("받음", f"환경 변수 {own}으로 정한 FFmpeg를 먼저 쓰고 있습니다. 받은 것을 쓰려면 그 환경 변수를 지우고 "
+                card.show_state("받음", f"환경 변수 {own}으로 정한 것을 먼저 쓰고 있습니다. 받은 것을 쓰려면 그 환경 변수를 지우고 "
                                 "NoseOut을 다시 켜세요.")
             elif key == "media" and parts.busy(chosen[0], self.root):
                 card.show_state("지금은 쓸 수 없음", "다른 프로그램이 이 파일을 쓰고 있습니다. 잠시 뒤에 다시 됩니다.")
@@ -445,8 +455,8 @@ class PartsPanel(QWidget):
             else:
                 card.show_state("받음", "'영상·녹음 읽기'도 받아야 시작합니다.")
         elif key == "media" and usable_ffmpeg():
-            card.show_state("사용 중", note or (f"환경 변수 {own}으로 정한 FFmpeg를 쓰고 있습니다. 받아도 그것을 먼저 씁니다." if own else
-                                            "이 PC에 따로 있는 FFmpeg를 쓰고 있습니다. 받으면 받은 것을 씁니다."), "받기", folder=folder)
+            card.show_state("사용 중", note or (f"환경 변수 {own}으로 정한 것을 쓰고 있습니다. 받아도 그것을 먼저 씁니다." if own else
+                                            "이 PC에 따로 있는 것을 쓰고 있습니다. 받으면 받은 것을 씁니다."), "받기", folder=folder)
         elif (received := sum(parts.part_received(p, self.root) for p, s in zip(chosen, states) if s != parts.READY)):
             share = int(100 * received / sum(p.size for p, s in zip(chosen, states) if s != parts.READY))
             card.show_state(f"받다가 멈춤 {share}%", note, "이어서 받기", cancel=True, percent=share, folder=folder)
@@ -458,9 +468,9 @@ class PartsPanel(QWidget):
         elif parts.READY in states:
             card.show_state("일부만 있음", note, "받기", folder=folder)
         elif key == "media" and media.too_old():
-            card.show_state("오래됨", note or (f"환경 변수 {own}으로 정한 FFmpeg가 6.0보다 오래되어 쓸 수 없습니다. 받은 것을 쓰려면 그 환경 변수를 "
+            card.show_state("오래됨", note or (f"환경 변수 {own}으로 정한 것이 오래되어 쓸 수 없습니다. 받은 것을 쓰려면 그 환경 변수를 "
                                           "지우고 NoseOut을 다시 켜세요." if own else
-                                          "이 PC에 있는 FFmpeg가 6.0보다 오래되어 쓸 수 없습니다. 받으면 받은 것을 씁니다."), "받기", folder=folder)
+                                          "이 PC에 따로 있는 것이 오래되어 쓸 수 없습니다. 받으면 받은 것을 씁니다."), "받기", folder=folder)
         else:
             card.show_state("없음", note, "받기", folder=folder)
 

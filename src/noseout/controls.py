@@ -8,11 +8,17 @@ from dataclasses import dataclass
 from typing import Callable, Iterable
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAccessible, QAccessibleEvent, QColor, QFontMetrics, QKeySequence, QPainter, QPen, QTextLayout, QTextOption
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QKeySequenceEdit, QLabel, QLayout, QLayoutItem, QListWidget, QPushButton, QScrollArea, QSizePolicy,
-                               QTextEdit, QVBoxLayout, QWidget)
+from PySide6.QtGui import QAccessible, QAccessibleAnnouncementEvent, QAccessibleEvent, QColor, QFontMetrics, QKeySequence, QPainter, QPen, QTextLayout, QTextOption
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QKeySequenceEdit, QLabel, QLayout, QLayoutItem, QLineEdit, QListWidget, QPushButton, QScrollArea, QSizePolicy,
+                               QStyle, QStyleOptionButton, QStylePainter, QTextEdit, QVBoxLayout, QWidget)
 
 from . import look
+
+
+def announce(widget: QWidget, text: str) -> None:
+    """화면 읽기 프로그램에 `text`를 읽게 한다. 초점은 옮기지 않고, 읽던 것을 끊지 않는다. 그런 프로그램이 없으면 아무 일도 없다."""
+    if text:
+        QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(widget, text))
 
 
 # 화면이 낮거나 배율이 높아도 창이 화면 안에 들어가게 한다: 내용은 스크롤하고 아래 단추는 늘 보인다
@@ -100,10 +106,10 @@ class Check(QCheckBox):
 
     def sizeHint(self) -> QSize:  # noqa: N802
         metrics = QFontMetrics(look.font())
-        return QSize(self._mark_width() + self._gap() + metrics.horizontalAdvance(self.text()) + 8, max(self._side(), metrics.height()) + 8)
+        return QSize(self._mark_width() + self._gap() + metrics.horizontalAdvance(self.text()) + 8, max(look.px(look.BUTTON), metrics.height() + 8))
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(min(self.sizeHint().width(), look.px(120)), self.sizeHint().height())
+        return QSize(min(self.sizeHint().width(), look.least()), self.sizeHint().height())
 
     def hitButton(self, pos: QPoint) -> bool:  # noqa: N802
         return self.rect().contains(pos)
@@ -169,7 +175,7 @@ class Switch(Check):
 
     def sizeHint(self) -> QSize:  # noqa: N802
         metrics = QFontMetrics(look.font())
-        return QSize(self._mark_width() + 9 + metrics.horizontalAdvance("켬") + 12, max(self._side(), metrics.height()) + 8)
+        return QSize(self._mark_width() + 9 + metrics.horizontalAdvance("켬") + 12, max(look.px(look.BUTTON), metrics.height() + 8))
 
     minimumSizeHint = sizeHint
 
@@ -197,6 +203,25 @@ class Button(QPushButton):
         self.setAutoDefault(False)           # 창의 기본 단추가 되면 다른 칸에서 누른 Enter로도 눌린다
         if name:
             self.setAccessibleName(name)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        """아주 좁은 창에서는 글의 뒤를 줄인다: 긴 단추 하나 때문에 창에 가로 스크롤이 생기지 않게."""
+        hint = self.sizeHint()
+        return QSize(min(hint.width(), look.least()), hint.height())
+
+    def shown(self) -> str:
+        """지금 폭에 보이는 글."""
+        over, metrics = self.sizeHint().width() - self.width(), QFontMetrics(self.font())
+        return self.text() if over <= 0 else metrics.elidedText(self.text(), Qt.TextElideMode.ElideRight, max(0, metrics.horizontalAdvance(self.text()) - over))
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        if (shown := self.shown()) == self.text():
+            super().paintEvent(event)
+            return
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.text = shown
+        QStylePainter(self).drawControl(QStyle.ControlElement.CE_PushButton, option)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -252,8 +277,6 @@ class Words(QLabel):
     """여러 줄로 접히는 글. 낱말 사이에서 접고, 한 줄보다 긴 낱말(공백 없는 폴더 이름, 경로)은 가운데에서 접는다. QLabel은 그런 낱말에 맞춰 스스로
     넓어져 창에 가로 스크롤을 만든다."""
 
-    LEAST = 120
-
     def __init__(self, text: str = ""):
         self._measured: tuple[tuple[str, str] | None, int] = (None, 0)
         super().__init__(text)
@@ -299,7 +322,7 @@ class Words(QLabel):
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         hint = super().minimumSizeHint()
-        return QSize(min(hint.width(), look.px(self.LEAST)), hint.height()) if self.wordWrap() else hint
+        return QSize(min(hint.width(), look.least()), hint.height()) if self.wordWrap() else hint
 
     def sizeHint(self) -> QSize:  # noqa: N802
         hint = super().sizeHint()
@@ -354,7 +377,7 @@ class Copyable(QTextEdit):
         self.setFixedHeight(max(math.ceil(self.document().size().height()), QFontMetrics(self.font()).height()))
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(look.px(Words.LEAST), self.minimumHeight())
+        return QSize(look.least(), self.minimumHeight())
 
     def sizeHint(self) -> QSize:  # noqa: N802
         return QSize(look.px(240), self.minimumHeight())
@@ -374,7 +397,7 @@ def words(text: str = "", sub: bool = False, name: str = "") -> Words:
 
 
 def heading(text: str) -> QLabel:
-    out = QLabel(text)
+    out = Words(text)
     out.setObjectName("title")
     return out
 
@@ -501,8 +524,9 @@ class GoLine(QWidget):
     def __init__(self, *buttons: QPushButton):
         super().__init__()
         self.text = words()
+        self.text.setContentsMargins(0, 3, 0, 3)        # 단추보다 높은 여러 줄의 글도 위의 선에 붙지 않게
         layout = self.row = QVBoxLayout(self)
-        layout.setContentsMargins(look.PAD, 5, look.PAD - 4, 5)
+        layout.setContentsMargins(look.PAD, look.BESIDE, look.PAD - 4, look.BESIDE)
         layout.addLayout(Flow(self.text, *buttons, lead=230))
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
 
@@ -511,13 +535,18 @@ class GoLine(QWidget):
         """글, 단추, 보이는지를 바꾸는 동안. 검색 창이 그 앞뒤를 보고 고른 결과를 가리지 않게 한다."""
         self.moving.emit()
         yield
+        self.layout().invalidate()
+        self._keep_room()              # 다음 차례의 이벤트를 기다리면 그사이 한 번 단추의 아래가 잘려 보인다
         self.moved.emit()
+
+    def _keep_room(self) -> None:
+        self.setMinimumHeight(self.layout().heightForWidth(self.width()))
 
     def event(self, event) -> bool:
         """글이 여러 줄이 되면 그만큼 자리를 지킨다: 창이 낮아도 글의 끝이 잘리지 않는다."""
         done = super().event(event)
         if event.type() in (event.Type.Resize, event.Type.LayoutRequest):
-            self.setMinimumHeight(self.layout().heightForWidth(self.width()))
+            self._keep_room()
         return done
 
 
@@ -528,6 +557,8 @@ class Keys(QKeySequenceEdit):
         super().__init__()
         self.setMaximumSequenceLength(1)
         self.setAccessibleName(name)
+        for inside in self.findChildren(QLineEdit):          # 화면 읽기 프로그램은 안쪽 칸을 읽는다
+            inside.setAccessibleName(name)
         self.keySequenceChanged.connect(lambda _: self.updateGeometry())
 
     def sizeHint(self) -> QSize:  # noqa: N802
@@ -535,7 +566,7 @@ class Keys(QKeySequenceEdit):
         return QSize(max(look.px(170), QFontMetrics(look.font()).horizontalAdvance(text) + 32), super().sizeHint().height())
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(look.px(100), super().minimumSizeHint().height())
+        return QSize(look.least(), super().minimumSizeHint().height())
 
 
 class Pick(QComboBox):
@@ -550,10 +581,10 @@ class Pick(QComboBox):
     def sizeHint(self) -> QSize:  # noqa: N802
         metrics = QFontMetrics(look.font())
         widest = max((metrics.horizontalAdvance(self.itemText(i)) for i in range(self.count())), default=0)
-        return QSize(widest + look.px(8) + 34, metrics.height() + 12)
+        return QSize(widest + look.px(8) + 34, max(look.px(look.BUTTON), metrics.height() + 12))
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(min(self.sizeHint().width(), look.px(120)), self.sizeHint().height())
+        return QSize(min(self.sizeHint().width(), look.least()), self.sizeHint().height())
 
     def paintEvent(self, _event):  # noqa: N802
         painter, colors = QPainter(self), look.current()
@@ -629,18 +660,121 @@ class PathList(QListWidget):
             painter.drawText(self.viewport().rect().adjusted(6, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter, self.nothing)
 
 
+class Beside(Words):
+    """이름의 오른쪽에 붙는 짧은 글(상태, 센 수). 자리가 있으면 한 줄로 두고, 모자랄 때만 접는다."""
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        metrics, lines = QFontMetrics(self.font()), self.text().split("\n")
+        return QSize(max(metrics.horizontalAdvance(one) for one in lines) + 2, max(metrics.height(), super().heightForWidth(100_000)))
+
+
 class Flow(QLayout):
     """단추들을 왼쪽부터 놓고, 자리가 모자라면 다음 줄로 넘긴다(큰 글자, 좁은 창). `lead`가 있으면 첫째 것이 남는 폭을 모두 쓰고 나머지는 오른쪽에
-    붙는다. 그렇게 했을 때 첫째 것이 `lead`보다 좁아지면 첫째 것만 한 줄에 두고 나머지를 그 아래에 놓는다."""
+    붙는다. 그렇게 했을 때 첫째 것이 `lead`보다 좁아지면 첫째 것만 한 줄에 두고 나머지를 그 아래에 놓는다. `right`는 오른쪽 끝에 붙일 것들이고, 모두 한
+    줄에 들어갈 때만 그렇게 한다. 그때의 높이는 쓰는 쪽이 정한다(SearchWindow.make_room): 늘 있는 줄이 폭에 따라 높이가 바뀐다고 하면 Qt가 창의 가장 작은
+    높이를 한 박자 늦게 고친다."""
 
-    def __init__(self, *items: QWidget, lead: int = 0):
+    def __init__(self, *items: QWidget, lead: int = 0, right: tuple[QWidget, ...] = ()):
         super().__init__()
         self._items: list[QLayoutItem] = []
-        self.lead = lead
+        self.lead, self.right = lead, right
         self.setSpacing(8)
         self.setContentsMargins(0, 0, 0, 0)
-        for item in items:
+        for item in (*items, *right):
             self.addWidget(item)
+
+    def addItem(self, item: QLayoutItem) -> None:  # noqa: N802
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, at: int) -> QLayoutItem | None:  # noqa: N802
+        return self._items[at] if 0 <= at < len(self._items) else None
+
+    def takeAt(self, at: int) -> QLayoutItem | None:  # noqa: N802
+        return self._items.pop(at) if 0 <= at < len(self._items) else None
+
+    def expandingDirections(self) -> Qt.Orientation:  # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return not self.right
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._place(QRect(0, 0, width, 0), False)
+
+    def setGeometry(self, room: QRect) -> None:  # noqa: N802
+        super().setGeometry(room)
+        self._place(room, True)
+
+    def _shown(self) -> list[QLayoutItem]:
+        return [item for item in self._items if not item.isEmpty()]
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        hints = [item.sizeHint() for item in self._shown()]
+        return QSize(sum(hint.width() for hint in hints) + 8 * max(0, len(hints) - 1), max((hint.height() for hint in hints), default=0))
+
+    def minimumSize(self) -> QSize:  # noqa: N802
+        """단추는 Qt가 글이 다 보이는 폭을 가장 좁은 폭으로 치지만, 여기서는 그보다 좁은 자리면 글을 줄여 넣는다(_place)."""
+        least = [item.minimumSize() for item in self._shown()]
+        widths = [min(one.width(), item.widget().minimumSizeHint().width()) if isinstance(item.widget(), Button) else one.width()
+                  for one, item in zip(least, self._shown())]
+        return QSize(max(widths, default=0), max((one.height() for one in least), default=0))
+
+    def _place(self, room: QRect, move: bool) -> int:
+        items, y = self._shown(), room.y()
+        if self.lead and items:
+            first, rest = items[0], items[1:]
+            beside = sum(item.sizeHint().width() + 8 for item in rest)
+            left = room.width() - beside
+            together = not rest or left >= min(look.px(self.lead), first.sizeHint().width())
+            width = left if together else room.width()
+            tall = first.heightForWidth(width) if first.hasHeightForWidth() else first.sizeHint().height()
+            if together:
+                tall = max(tall, max((item.sizeHint().height() for item in rest), default=0))
+            if move:
+                first.setGeometry(QRect(room.x(), y, width, tall))
+            if together:
+                x = room.x() + left + 8
+                for item in rest:
+                    hint = item.sizeHint()
+                    if move:
+                        item.setGeometry(QRect(QPoint(x, y + (tall - hint.height()) // 2), hint))
+                    x += hint.width() + 8
+                return tall
+            y += tall + 6
+            items = rest
+        x, row = room.x(), 0
+        spare = max(0, room.width() - self.sizeHint().width()) if self.right else 0
+        for item in items:
+            if spare and item.widget() in self.right:
+                x, spare = x + spare, 0
+            hint = item.sizeHint()
+            width = min(hint.width(), room.width())
+            if x > room.x() and x + width > room.x() + room.width():
+                x, y, row = room.x(), y + row + 6, 0
+            tall = item.heightForWidth(width) if width < hint.width() and item.hasHeightForWidth() else hint.height()
+            if move:
+                item.setGeometry(QRect(x, y, width, tall))
+            x, row = x + width + 8, max(row, tall)
+        return y + row - room.y()
+
+
+class Facts(QLayout):
+    """이름과 값의 줄들. 이름은 가장 긴 것에 맞춰 세로로 줄을 맞춘다. 값의 자리가 `LEAST`보다 좁아지면(큰 글자, 좁은 창) 값을 이름 아래에 둔다."""
+
+    LEAST = 180
+
+    def __init__(self):
+        super().__init__()
+        self._items: list[QLayoutItem] = []
+        self.setSpacing(8)
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def add(self, name: QWidget, value: QWidget) -> None:
+        self.addWidget(name)
+        self.addWidget(value)
 
     def addItem(self, item: QLayoutItem) -> None:  # noqa: N802
         self._items.append(item)
@@ -667,50 +801,28 @@ class Flow(QLayout):
         super().setGeometry(room)
         self._place(room, True)
 
-    def _shown(self) -> list[QLayoutItem]:
-        return [item for item in self._items if not item.isEmpty()]
-
     def sizeHint(self) -> QSize:  # noqa: N802
-        hints = [item.sizeHint() for item in self._shown()]
-        return QSize(sum(hint.width() for hint in hints) + 8 * max(0, len(hints) - 1), max((hint.height() for hint in hints), default=0))
+        names, values = self._items[::2], self._items[1::2]
+        return QSize(self._names() + look.GAP + max((value.sizeHint().width() for value in values), default=0),
+                     sum(max(name.sizeHint().height(), value.sizeHint().height()) + 8 for name, value in zip(names, values)))
 
     def minimumSize(self) -> QSize:  # noqa: N802
-        least = [item.minimumSize() for item in self._shown()]
-        return QSize(max((one.width() for one in least), default=0), max((one.height() for one in least), default=0))
+        return QSize(max((item.minimumSize().width() for item in self._items), default=0), 0)
+
+    def _names(self) -> int:
+        return max((name.sizeHint().width() for name in self._items[::2]), default=0)
 
     def _place(self, room: QRect, move: bool) -> int:
-        items, y = self._shown(), room.y()
-        if self.lead and items:
-            first, rest = items[0], items[1:]
-            beside = sum(item.sizeHint().width() + 8 for item in rest)
-            left = room.width() - beside
-            together = not rest or left >= min(look.px(self.lead), first.sizeHint().width())
-            width = left if together else room.width()
-            tall = first.heightForWidth(width) if first.hasHeightForWidth() else first.sizeHint().height()
-            if together:
-                tall = max(tall, max((item.sizeHint().height() for item in rest), default=0))
+        column, y = self._names() + look.GAP, room.y()
+        beside = room.width() - column >= look.px(self.LEAST)
+        for name, value in zip(self._items[::2], self._items[1::2]):
+            width = room.width() - column if beside else room.width()
+            said, tall = name.heightForWidth(room.width()) if name.hasHeightForWidth() and not beside else name.sizeHint().height(), value.sizeHint().height()
             if move:
-                first.setGeometry(QRect(room.x(), y, width, tall))
-            if together:
-                x = room.x() + left + 8
-                for item in rest:
-                    hint = item.sizeHint()
-                    if move:
-                        item.setGeometry(QRect(QPoint(x, y + (tall - hint.height()) // 2), hint))
-                    x += hint.width() + 8
-                return tall
-            y += tall + 6
-            items = rest
-        x, row = room.x(), 0
-        for item in items:
-            hint = item.sizeHint()
-            width = min(hint.width(), room.width())
-            if x > room.x() and x + width > room.x() + room.width():
-                x, y, row = room.x(), y + row + 6, 0
-            if move:
-                item.setGeometry(QRect(x, y, width, hint.height()))
-            x, row = x + width + 8, max(row, hint.height())
-        return y + row - room.y()
+                name.setGeometry(QRect(room.x(), y, column - look.GAP if beside else room.width(), said))
+                value.setGeometry(QRect(room.x() + (column if beside else 0), y + (0 if beside else said + 2), width, tall))
+            y += (max(said, tall) if beside else said + 2 + tall) + 8
+        return max(0, y - 8 - room.y())
 
 
 class Row(QWidget):

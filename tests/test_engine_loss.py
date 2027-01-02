@@ -238,7 +238,7 @@ def test_service_reports_an_unstable_engine_and_leaves_no_engine(tmp_path):
     service.failed.connect(failed.append)
     service.finished.connect(finished.append)
     service.run([str(root)])
-    assert not finished and "실패로 적지 않았습니다" in failed[0] and all(e.closed for e in lab.engines)
+    assert not finished and "이어서 읽습니다" in failed[0] and all(e.closed for e in lab.engines)
     lab.kills = lambda part, content: "KILL" in content
     (root / "0.txt").write_text("KILL", encoding="utf-8")
     service.run([str(root)])

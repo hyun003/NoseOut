@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -33,7 +34,7 @@ from PySide6.QtGui import QImage
 from . import code as code_files
 from . import captures, crawler, engine, erase, media, names, narrowing, ntfs, ocr, pace, parts, places, prompts, retries, rules, scope, speech, stats, transcripts, when_what
 from .crawler import root_problem, Stopped
-from .indexer import Chosen, CODE_COMPONENTS, disk_changed, EngineUnstable, IncompatibleIndex, Indexer, read_last, version_problem
+from .indexer import Chosen, CODE_COMPONENTS, disk_changed, EngineUnstable, INDEX_FORMAT, IncompatibleIndex, Indexer, read_last, version_problem
 from .reading import forget, ReadingNote
 from .searcher import Searcher
 from .store import IndexStore, SCHEMA_VERSION
@@ -68,27 +69,37 @@ def giving_way(db: sqlite3.Connection, over: Callable[[], bool]) -> Iterator[Non
         db.set_progress_handler(None, 0)
 
 
+def _why_incompatible(problem: str) -> str:
+    """읽어 둔 것을 함께 쓸 수 없는 까닭(indexer.version_problem). 아는 것만 말한다: 버전이 다르다는 것은 저장한 모양의 번호가 다를 때만 안다."""
+    if re.search(r"\bengine ", problem):
+        return "지금과 다른 모델이나 프로그램으로 만든 것이라"
+    made = re.search(r"\bformat '(\d+)'", problem)
+    if made:
+        return f"{'더 새 버전의' if int(made[1]) > int(INDEX_FORMAT) else '버전이 다른'} NoseOut이 만든 것이라"
+    return "무엇으로 만든 것인지 알 수 없어"
+
+
 def friendly(error: BaseException) -> str:
     """예외를 사용자용 한국어 안내로. traceback은 보여 주지 않는다(로그에만)."""
     if isinstance(error, IncompatibleIndex):
         name = "code.sqlite" if "code.sqlite" in str(error) else "index.sqlite"
         what = "코드에서 읽어 둔 내용" if name == "code.sqlite" else "읽어 둔 내용"
-        return (f"{what}은 다른 모델이나 엔진으로 만들어져 함께 쓸 수 없습니다. 그대로 두었습니다. "
-                f"설정 폴더의 {name}를 다른 곳으로 옮기거나 지운 뒤 다시 읽으세요.")
+        return (f"{what}은 {_why_incompatible(str(error))} 함께 쓸 수 없습니다. 지우지 않고 그대로 두었습니다. 다시 읽으려면 NoseOut을 끄고 "
+                f"설정 폴더의 {name} 파일을 다른 곳으로 옮긴 뒤, NoseOut을 켜고 '읽기 시작'을 누르세요.")
     if isinstance(error, FileNotFoundError) and str(getattr(error, "filename", "") or "").lower().endswith(
             ("llama-server.exe", ".gguf")):
-        return "검색 엔진 파일(llama.cpp 또는 모델)을 찾지 못했습니다. vendor\\llama와 models 폴더를 확인하세요."
+        return "내용으로 찾는 데 쓰는 파일이 없습니다. NoseOut을 다시 설치하거나, 받은 ZIP을 새 폴더에 모두 풀어 주세요."
     if isinstance(error, EngineGaveUp):
-        return "검색 엔진이 되풀이해서 멈춰 더 시작하지 않습니다. GPU 메모리나 엔진 파일을 확인한 뒤 NoseOut을 다시 시작하세요."
+        return "내용으로 찾는 기능이 되풀이해서 멈춰 더 켜지 않습니다. 그래픽카드를 많이 쓰는 다른 프로그램을 끈 뒤 NoseOut을 다시 시작하세요."
     if isinstance(error, EngineUnstable):
-        return ("파일을 읽는 엔진이 되풀이해서 멈춰 읽기를 그만두었습니다. 남은 파일은 실패로 적지 않았습니다. GPU 메모리나 엔진 파일을 "
-                "확인한 뒤 '읽기 시작'을 다시 누르면 이어서 읽습니다.")
+        return ("파일을 읽는 프로그램이 되풀이해서 멈춰 읽기를 그만두었습니다. 그래픽카드를 많이 쓰는 다른 프로그램을 "
+                "끈 뒤 '읽기 시작'을 다시 누르면 이어서 읽습니다.")
     if isinstance(error, engine.InputRejected):
-        return "검색 엔진이 이 검색어를 처리하지 못했습니다. 다른 검색어로 찾아 보세요."
+        return "이 검색어로는 내용을 찾을 수 없습니다. 다른 검색어로 찾아 보세요."
     if isinstance(error, (TimeoutError, RuntimeError)) and "llama-server" in str(error):
-        return "검색 엔진을 시작하지 못했습니다. GPU 메모리나 엔진 파일을 확인한 뒤 다시 시도하세요."
+        return "내용으로 찾는 기능을 켜지 못했습니다. 그래픽카드를 많이 쓰는 다른 프로그램을 끈 뒤 다시 시도하세요."
     if isinstance(error, requests.RequestException):
-        return "검색 엔진과의 연결이 끊겼습니다. 다시 시도하세요. 읽던 파일은 다음에 이어서 읽습니다."
+        return "내용을 읽고 찾는 기능이 도중에 멈췄습니다. 다시 시도하세요. 읽던 파일은 다음에 이어서 읽습니다."
     if isinstance(error, ValueError) and ("refusing to index" in str(error) or "not a folder" in str(error)):
         return folder_message(str(error))
     return "예상하지 못한 오류가 났습니다. 자세한 내용은 설정 폴더의 app.log에 남겼습니다."
@@ -143,7 +154,7 @@ FILE_PROBLEMS = {
     "link": "다른 곳으로 이어 주는 연결을 거친 파일은 읽지 않습니다.",
     "folder": "폴더는 통째로 고를 수 없습니다. 설정의 '폴더'에서 추가하세요.",
     "hidden": "숨김 파일은 읽지 않습니다.", "secret": "키·비밀번호 파일은 읽지 않습니다.",
-    "unsupported": "이 종류는 내용을 읽지 못합니다(문서·PDF·그림·음성·영상만).",
+    "unsupported": "이 종류는 내용을 읽지 못합니다(문서·PDF·그림·녹음·영상만).",
     "system": "Windows·프로그램·앱 데이터 폴더의 파일은 읽지 않습니다.",
     "developer": "개발·숨김 폴더(node_modules, .venv 등) 안의 파일은 읽지 않습니다.",
     "cloud": "인터넷(OneDrive 등)에만 있는 파일은 저절로 내려받지 않으므로 읽지 않습니다. 이 PC에 내려받은 뒤 다시 해 보세요.",
@@ -270,7 +281,7 @@ class SearchService(QObject):
                 if self._launches >= MAX_LAUNCHES:
                     raise
                 log.warning("search engine launch %d of %d failed", self._launches, MAX_LAUNCHES, exc_info=True)
-                self.failed.emit(-1, "검색 엔진을 시작하지 못해 다시 시도하는 중입니다.")
+                self.failed.emit(-1, "내용으로 찾는 기능을 켜지 못해 다시 시도하는 중입니다.")
                 self._stop.wait(LAUNCH_WAIT[self._launches - 1])
                 continue
             self._engine_down = False
@@ -366,7 +377,7 @@ class SearchService(QObject):
         except Exception:  # noqa: BLE001
             log.exception("search without the engine failed")       # 켜진 뒤의 검색이 오류를 알린다
         if not self._waking and not self._stop.is_set():
-            why = self._no_wake[1] if self._no_wake else "검색 엔진이 쉬고 있어 쓴 글자로만 찾았습니다."
+            why = self._no_wake[1] if self._no_wake else "내용으로 찾는 기능이 쉬고 있어 쓴 글자로만 찾았습니다."
             self.failed.emit(request, self._why_not() or f"{why} 다시 찾거나 창을 열면 켜 봅니다.")
 
     def _embed(self, request: int, prompt: str):
@@ -439,7 +450,7 @@ class SearchService(QObject):
         if self.code_searcher is not None:
             count = sum(state == "done" and (self.allowed_code is None or file in self.allowed_code)
                         for file, state in self.code_store.db.execute("SELECT id, state FROM files"))
-            code = f" · 코드 파일 {count}개 ('code:'로 검색)"
+            code = f" · 코드 파일 {count}개 ('code:'로 찾기)"
         if "main" in self.incompatible or "code" in self.incompatible:
             return " ".join(self.incompatible.values())
         if self.searcher is None and code:
@@ -448,7 +459,7 @@ class SearchService(QObject):
             return "아직 읽은 파일이 없습니다."
         files = sum(state == "done" and (self.allowed_files is None or file in self.allowed_files)
                     for file, state in self.store.db.execute("SELECT id, state FROM files"))
-        return f"검색할 수 있는 파일 {files}개" + code
+        return f"찾을 수 있는 파일 {files}개" + code
 
     def _scope_files(self) -> None:
         if self.store:
@@ -757,12 +768,12 @@ class CaptureService(QObject):
                 except captures.Stopped:
                     raise
                 except FileNotFoundError:
-                    lacking.append("그림을 읽는 모델이 없어 캡처의 글자가 든 PDF와 스크린샷만 찾았습니다.")
+                    lacking.append("그림을 읽는 데 쓰는 파일이 없어 캡처의 글자가 든 PDF와 스크린샷만 찾았습니다. NoseOut을 다시 설치하거나, 받은 ZIP을 새 폴더에 모두 풀어 주세요.")
                 except Exception:  # noqa: BLE001
                     if over():
                         raise captures.Stopped from None
                     log.warning("capture: image engine failed", exc_info=True)
-                    lacking.append("그림을 읽는 엔진을 시작하지 못해 캡처의 글자가 든 PDF와 스크린샷만 찾았습니다.")
+                    lacking.append("그림을 읽지 못해 캡처의 글자가 든 PDF와 스크린샷만 찾았습니다.")
                 return None
 
             allowed = (lambda path: True) if self.roots is None else \
@@ -1031,7 +1042,7 @@ class NameService(QObject):
                                 "seconds": report.seconds, "stopped": report.stopped, **self._open().counts()})
         except Exception as error:  # noqa: BLE001
             log.exception("name list update failed")
-            self.failed.emit("파일 이름 목록을 갱신하지 못했습니다. 자세한 내용은 app.log에 남겼습니다."
+            self.failed.emit("파일 이름 목록을 새로 맞추지 못했습니다. 자세한 내용은 설정 폴더의 app.log에 남겼습니다."
                              if not isinstance(error, (OSError, ValueError)) else friendly(error))
             if self.index is not None and self.index.db is not None and self.index.db.in_transaction:
                 self.index.db.rollback()
@@ -1991,12 +2002,12 @@ class IndexService(QObject):
                             store.empty_log()        # 이어 붙이다 버린 문장이 -wal에 남지 않게
         except speech.BadParts as error:
             log.warning("transcription parts were refused: %s", error)
-            problem = ("다른 프로그램이 FFmpeg를 쓰고 있어 받아쓰지 못했습니다. 다음에 켜거나 읽을 때 이어서 합니다."
-                       if str(error).endswith(parts.BUSY_TOOL) else "받아쓰기에 쓰는 부품이 없거나 정해 둔 파일과 다릅니다. 다시 받아야 합니다.")
+            problem = ("다른 프로그램이 영상·녹음 읽기 부품을 쓰고 있어 받아쓰지 못했습니다. 다음에 켜거나 읽을 때 이어서 합니다."
+                       if str(error).endswith(parts.BUSY_TOOL) else "말한 내용 찾기 부품이 없거나 손상되었습니다. 다시 받아야 합니다.")
         except (speech.SpeechError, transcripts.EngineTrouble) as error:
             log.warning("transcription stopped: %s", error)
             report = transcripts.Report(trouble=True)
-            problem = "받아쓰기 엔진이 멈췄습니다. PC가 한가해지면 이어서 합니다."
+            problem = "받아쓰기가 멈췄습니다. PC가 한가해지면 이어서 합니다."
         except Exception as error:  # noqa: BLE001
             log.exception("transcription failed")
             problem = friendly(error)
