@@ -60,9 +60,13 @@ def orders(find, words: list[str], vectors: list[np.ndarray], joined: list, size
 
 
 def together(held: dict, words: list[str]) -> bool:
-    """정답에서 모든 키워드가 NEAR초 안에 이어져 나오는가."""
-    spans = [held[word] for word in words]
-    return any(all(any(s - NEAR <= end and e + NEAR >= start for s, e in other) for other in spans) for start, end in spans[0]) if all(spans) else False
+    """정답에서 모든 키워드가 NEAR초 안의 사이로 이어져 나오는 곳이 있는가."""
+    group, end = set(), float("-inf")
+    for start, stop, word in sorted((start, stop, word) for word in words for start, stop in held[word]):
+        group, end = (group | {word}, max(end, stop)) if start <= end + NEAR else ({word}, stop)
+        if group == set(words):
+            return True
+    return False
 
 
 def measure(db: Path, sets: list[tuple[dict, dict, Path]], ns: tuple, ks: tuple) -> dict:
