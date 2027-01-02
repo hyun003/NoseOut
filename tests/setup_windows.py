@@ -88,6 +88,11 @@ class Window:
     def checked(self) -> bool:
         return self.ask(BM_GETCHECK) == 1
 
+    @property
+    def default(self) -> bool:
+        """Enter를 누르면 눌리는 단추인가(BS_DEFPUSHBUTTON)."""
+        return self.api.GetWindowLongW(self.handle, -16) & 0xF == 1
+
     def parts(self) -> list[Window]:
         return [part for part in map(Window, found(self.handle)) if part.visible]
 

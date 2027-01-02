@@ -26,8 +26,8 @@
      앱 폴더에 쓸 수 없으면(Program Files 등) `%LOCALAPPDATA%\NoseOut\runtime\`에 복사하고 그 폴더를 DLL 검색 경로에
      추가한다. 런타임이 없거나 오래되면 Microsoft 안내 페이지를 담은 메시지를 보이고 종료하며 이유를
      `startup-error.log`에 남긴다. 시스템 DLL은 수정하지 않는다.
-  3. `처음 실행.bat`은 런타임이 아예 없어 `python314.dll`부터 로드되지 않는 경우(앱 코드가 알릴 수 없음)를 위한 안내용이다.
-     System32에 `vcruntime140.dll`·`vcruntime140_1.dll`·`msvcp140.dll`이 없으면 안내 페이지를 열고, 있으면 `NoseOut.exe`를 실행한다.
+  3. `처음 실행.bat`은 런타임이 없어 `python314.dll`부터 로드되지 않는 경우(앱 코드가 알릴 수 없음)를 위한 안내용이다. EXE가 확인하는 것과 같은 파일 다섯 개가 있는지 보고, 버전은 EXE가 본다.
+     하나라도 없으면 안내 페이지를 열고, 있으면 `NoseOut.exe`를 실행한다.
   4. `런타임 준비.ps1`은 같은 규칙(추가로 Authenticode 서명 확인)의 수동 대안으로 남긴다.
   한 번 실행한 로컬 폴더에는 Microsoft DLL이 추가되므로 그 폴더를 다시 공개 배포하지 않는다.
 - 설정과 색인은 `%LOCALAPPDATA%\NoseOut`에 저장된다. 이전 이름의 `%LOCALAPPDATA%\DigUpWin`만 있으면 첫 실행 때
@@ -77,7 +77,7 @@ NoseOut은 Qt 교체를 막는 서명·무결성 검사를 두지 않는다. 앱
 
 실행 파일 ZIP이나 설치 파일과 **같은 공개 배포 위치에서** 같은 버전의 `NoseOut-<버전>-corresponding-sources.zip`도 제공해야 한다
 (현재 묶음 이름은 `licenses/corresponding-sources.json`의 `archive`). 설치 파일을 만든 커밋에서 아래 명령으로 만든다. 공식 소스를 받아 크기와
-해시를 확인하고 그 커밋의 NoseOut 소스와 묶어 `.tmp/installer`에 둔다. 어디에도 올리지는 않는다.
+해시를 확인하고 그 커밋의 NoseOut 소스와 묶은 뒤, 만든 ZIP을 다시 읽어 모든 파일이 목록의 해시와 같을 때만 `.tmp/installer`에 둔다. 이미 있는 파일은 바꾸지 않는다. 어디에도 올리지는 않는다.
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\build_sources.py

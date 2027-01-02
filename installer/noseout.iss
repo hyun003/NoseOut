@@ -29,6 +29,8 @@
 #define ListFile "installed-files.txt"
 ; 설치를 시작할 때 .setup에 가장 먼저 만드는 표식. 이것이 있고 내용도 같아야 끊긴 설치로 보고 정리한다.
 #define MarkFile "noseout-setup"
+; 설치 프로그램이 .setup에서 만든 파일의 기록. 여기 적힌 그 파일만 지운다.
+#define RecordFile "files.txt"
 ; 앱이 처음 켜질 때 만드는 런타임 사본(runtime_setup.py)이 있는 폴더
 #define RuntimeFolder "_internal\numpy.libs"
 
@@ -112,7 +114,8 @@ InstallingLabel=끝날 때까지 기다려 주세요.
 StatusExtractFiles=파일을 푸는 중...
 StatusCreateIcons=새 파일을 제자리에 넣는 중...
 StatusRollback=바꾼 것을 되돌리는 중...
-SetupAborted=설치를 마치지 못했습니다.%n%n바꾼 것은 되돌렸습니다.
+; 이 창이 닫힌 뒤에 되돌린다(DeinitializeSetup). 다 되돌리지 못하면 그때 따로 알린다.
+SetupAborted=설치를 마치지 못했습니다.%n%n[확인]을 누르면 바꾼 것을 되돌립니다. 되돌리지 못한 것이 있으면 이어서 알립니다.
 FinishedHeadingLabel=설치를 마쳤습니다
 FinishedLabelNoIcons=시작 메뉴에서 [name]을 열 수 있습니다.%n제거는 Windows 설정의 [앱 > 설치된 앱]에서 합니다.
 FinishedLabel=시작 메뉴에서 [name]을 열 수 있습니다.%n제거는 Windows 설정의 [앱 > 설치된 앱]에서 합니다.
@@ -136,7 +139,7 @@ Name: "{app}\.setup"; Attribs: hidden; Flags: uninsneveruninstall
 ; 자리를 옮기는 파일이라 Inno의 제거 기록에 넣지 않는다. 제거는 installed-files.txt를 보고 [Code]에서 한다.
 ; touch는 모든 파일의 고친 시각을 목록 파일과 같게 맞춘다. 그래서 그대로인 파일을 해시를 계산하지 않고 알아본다(IsIntact).
 ; Check가 있는 항목은 Inno가 필요한 공간으로 세지 않는다. 그래서 "그래도 계속할까요?"라는 Inno의 창이 뜨지 않고 SpaceEnough만 확인한다.
-#define PackFlags "Flags: ignoreversion touch uninsneveruninstall; Check: Always"
+#define PackFlags "Flags: ignoreversion touch uninsneveruninstall; Check: Always; BeforeInstall: Unpacking; AfterInstall: Unpacked"
 #include FilesSource
 Source: "{#ListSource}"; DestDir: "{app}\.setup\new"; DestName: "{#ListFile}"; {#PackFlags}
 
@@ -166,12 +169,14 @@ const
 
 #ifdef Testing
   #define WaitSeconds 3
+  #define UninstallerSeconds 15
   CloseSeconds = 4;
 #else
   #define WaitSeconds 15
+  #define UninstallerSeconds 15
   CloseSeconds = 20;
 #endif
-  RetrySeconds = {#WaitSeconds};       // 다른 프로그램이 잠깐 붙든 파일을 기다리는 시간
+  RetrySeconds = {#WaitSeconds};       // 한 단계에서 다른 프로그램이 붙든 파일을 기다리는 시간을 모두 합친 것
 
   // InstallRuntime의 결과
   rtDone = 0;
@@ -188,9 +193,18 @@ var
   HadStartMenu, HadDesktop: Boolean;
   AppDirExisted, Started, Swapped, Done: Boolean;
   Holding: THandle;           // 앱을 켜지 못하게 혼자 열어 둔 실행 파일(HoldApp). 없으면 0
+  Patience: Integer;          // 이 단계에서 더 기다릴 수 있는 시간(1000분의 1초, Allow)
+  Waits: Integer;             // 지금 파일을 몇 번 기다렸는가
+  WaitedFor: String;          // 화면에 적은, 기다리는 파일
   Waiting: Boolean;           // 기다리는 까닭을 보이는 중인가(Wait)
   StatusBefore: String;       // 그 전에 보이던 글
   Gathered: Boolean;          // 제자리에 둘 수 없어 '이전 파일'에 모은 것이 있는가
+  Recording: Boolean;         // .setup의 기록을 적을 수 있는가(StartRecord)
+  Unrecorded: Boolean;        // 끊긴 설치가 기록을 남기지 않았다(기록하지 않던 예전 설치 프로그램)
+  Interrupted: Boolean;       // 끊긴 설치가 남아 있었는가
+  Cleaned: Boolean;           // 제거하기 전에 끊긴 설치를 다 정리했는가
+  UninstallerMark: String;    // 지금 실행한 제거 프로그램 파일
+  WaitedFile: TNewStaticText; // 제거 화면에서 기다리는 파일을 보이는 자리
   Judged: TStringList;        // 내용을 확인한 실행 중인 파일과 그 결과(IsOurProgram)
   DesktopCheck: TNewCheckBox;
   FolderNote, UpdateText, UpdateNote: TNewStaticText;
@@ -248,6 +262,18 @@ function SetFileAttributes(Name: String; Attributes: DWORD): BOOL;
 external 'SetFileAttributesW@kernel32.dll stdcall';
 function GetFileInformationByHandleEx(Handle: THandle; Kind: Integer; Info: INT_PTR; Size: DWORD): BOOL;
 external 'GetFileInformationByHandleEx@kernel32.dll stdcall';
+function GetFileInformationByHandle(Handle: THandle; Info: INT_PTR): BOOL;
+external 'GetFileInformationByHandle@kernel32.dll stdcall';
+function SetFileInformationByHandle(Handle: THandle; Kind: Integer; Info: INT_PTR; Size: DWORD): BOOL;
+external 'SetFileInformationByHandle@kernel32.dll stdcall';
+function SetFilePointerEx(Handle: THandle; Distance: Int64; Moved: INT_PTR; From: DWORD): BOOL;
+external 'SetFilePointerEx@kernel32.dll stdcall';
+function ReadFile(Handle: THandle; Buffer: INT_PTR; Bytes: DWORD; var Used: DWORD; Overlapped: INT_PTR): BOOL;
+external 'ReadFile@kernel32.dll stdcall';
+function BCryptHash(Algorithm, Secret: INT_PTR; SecretSize: ULONG; Input: INT_PTR; InputSize: ULONG; Output: INT_PTR; OutputSize: ULONG): LONG;
+external 'BCryptHash@bcrypt.dll stdcall delayload';
+function GetTickCount: DWORD;
+external 'GetTickCount@kernel32.dll stdcall';
 function GetFinalPathNameByHandle(Handle: THandle; Name: String; Size, Flags: DWORD): DWORD;
 external 'GetFinalPathNameByHandleW@kernel32.dll stdcall';
 
@@ -308,6 +334,12 @@ begin
   for I := 1 to ParamCount do
     if CompareText(ParamStr(I), Name) = 0 then
       Result := True;
+end;
+
+// Part가 Text의 몇째 글자부터 나오는가. Pos에 글을 바로 적으면 한글을 바이트로 세어, 한글 뒤의 자리가 어긋난다.
+function Where(const Part, Text: String): Integer;
+begin
+  Result := Pos(Part, Text);
 end;
 
 function Exists(const Path: String): Boolean;
@@ -417,6 +449,16 @@ begin
   LocalFree(Msg);
 end;
 
+procedure ShowFile(const FileName: String);
+begin
+  if IsUninstaller then
+    WaitedFile.Caption := FileName
+  else if WizardForm.CurPageID = WaitPage.ID then
+    WaitPage.Msg2Label.Caption := FileName
+  else
+    WizardForm.FilenameLabel.Caption := FileName;
+end;
+
 // 지금 보이는 진행 화면에 무엇을 기다리는지 적는다.
 procedure ShowStatus(const Text, FileName: String; const Endless: Boolean);
 var
@@ -429,13 +471,12 @@ begin
   end else if WizardForm.CurPageID = WaitPage.ID then begin
     Gauge := WaitPage.ProgressBar;            // 늘 움직이는 막대다
     Line := WaitPage.Msg1Label;
-    WaitPage.Msg2Label.Caption := FileName;
   end else begin
     Gauge := WizardForm.ProgressGauge;
     Line := WizardForm.StatusLabel;
-    WizardForm.FilenameLabel.Caption := FileName;
     WizardForm.FilenameLabel.Visible := Endless;
   end;
+  ShowFile(FileName);
   StatusBefore := Line.Caption;
   Line.Caption := Text;
   if Endless then
@@ -444,26 +485,115 @@ begin
     Gauge.Style := npbstNormal;
 end;
 
-// 다른 프로그램이 붙들고 있는 파일을 다시 해 보기 전에 쉰다. 백신은 대개 1초 안에 놓으므로 그보다 길어질 때만 까닭을 보인다.
-procedure Wait(const Tries: Integer; const FileName: String);
+// 이 단계에서 잠긴 파일을 기다릴 수 있는 시간을 새로 정한다. 파일마다가 아니라 그 단계에서 기다린 시간을 모두 합친 것이다.
+procedure Allow(const Seconds: Integer);
 begin
-  if (Tries = 4) and not Waiting then begin
+  Patience := Seconds * 1000;
+end;
+
+// 다른 프로그램이 붙들고 있는 파일을 다시 해 보기 전에 쉰다. 기다릴 시간을 다 썼으면 쉬지 않고 False를 돌려준다.
+// 백신은 대개 1초 안에 놓으므로 그보다 길어질 때만 까닭을 보인다.
+function Wait(const FileName: String): Boolean;
+var
+  Before: DWORD;
+  Spent: Integer;
+begin
+  Result := Patience > 0;
+  if not Result then
+    Exit;
+  Waits := Waits + 1;
+  if (Waits >= 4) and (WaitedFor <> FileName) then begin
     Log('다른 프로그램이 쓰고 있어 기다림: ' + FileName);
     try
-      ShowStatus('다른 프로그램이 쓰고 있는 파일을 기다리는 중... (한 파일에 {#WaitSeconds}초까지)', FileName, True);
+      if Waiting then
+        ShowFile(FileName)
+      else
+        ShowStatus('다른 프로그램이 쓰고 있는 파일을 기다리는 중... (모두 합쳐 {#WaitSeconds}초까지)', FileName, True);
       Waiting := True;
     except
       // 화면이 아직 없거나 이미 닫혔다
     end;
+    WaitedFor := FileName;
   end;
+  Before := GetTickCount;
   Breathe(250);
+  Spent := GetTickCount - Before;
+  if Spent < 250 then
+    Spent := 250;
+  Patience := Patience - Spent;
 end;
 
 procedure WaitOver;
 begin
   if Waiting then
-    ShowStatus(StatusBefore, '', False);
+    try
+      ShowStatus(StatusBefore, '', False);
+    except
+    end;
   Waiting := False;
+  Waits := 0;
+  WaitedFor := '';
+end;
+
+// ---------------------------------------------------------------- 어느 파일인가
+
+// 연 파일의 번호와 만든 시각(16진수 32자). 이름이 같아도 이것이 다르면 다른 파일이다. 앱이 받는 임시 폴더의 기록(stash.py)과 같은 모양이다.
+// Full이면 고친 시각과 크기도 붙인다: 같은 파일이라도 그사이 내용이 바뀌었는지까지 본다. 폴더나 링크, 알 수 없는 것이면 ''이다.
+function KeyOf(const Handle: THandle; const Full: Boolean): String;
+var
+  Info: INT_PTR;
+  Number, Created, Written, Size: INT_PTR;
+  Low, Attributes, Tag: DWORD;
+  Known: Boolean;
+begin
+  Result := '';
+  Info := LocalAlloc($40, 64);
+  try
+    Tag := 0;
+    Known := GetFileInformationByHandleEx(Handle, 9, Info, 8);              // FILE_ATTRIBUTE_TAG_INFO
+    if Known then begin
+      GetDWORD(Attributes, Info, 4);
+      if (Attributes and $400) <> 0 then
+        GetDWORD(Tag, Info + 4, 4);
+      Known := ((Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and ((Tag and $20000000) = 0);
+    end;
+    if not Known then
+      Exit;
+    if GetFileInformationByHandleEx(Handle, 18, Info, 24) then               // FILE_ID_INFO: 드라이브, 번호 128비트
+      GetPointer(Number, Info + 8, 8)
+    else if GetFileInformationByHandle(Handle, Info) then begin              // exFAT에는 위의 것이 없다
+      GetDWORD(Low, Info + 48, 4);
+      PutDWORD(Info + 56, Low, 4);
+      GetDWORD(Low, Info + 44, 4);
+      PutDWORD(Info + 60, Low, 4);
+      GetPointer(Number, Info + 56, 8);
+    end else
+      Exit;
+    if not GetFileInformationByHandleEx(Handle, 0, Info, 40) then            // FILE_BASIC_INFO: 만든, 읽은, 고친, 바뀐 시각, 속성
+      Exit;
+    GetPointer(Created, Info, 8);
+    GetPointer(Written, Info + 16, 8);
+    if not GetFileInformationByHandleEx(Handle, 1, Info, 24) then            // FILE_STANDARD_INFO: 차지한 크기, 크기
+      Exit;
+    GetPointer(Size, Info + 8, 8);
+    Result := Format('%.16x%.16x', [Number, Created]);
+    if Full then
+      Result := Result + Format('.%.16x.%x', [Written, Size]);
+  finally
+    LocalFree(Info);
+  end;
+end;
+
+function MarkOf(const Path: String): String;
+var
+  Handle: THandle;
+begin
+  Result := '';
+  Handle := CreateFile(Path, $80, 7, 0, 3, $02200000, 0);     // 속성 읽기. 다른 프로그램이 혼자 쓰고 있어도 열린다. 링크는 링크 자체를 연다
+  if Handle = THandle(-1) then
+    Exit;
+  Result := KeyOf(Handle, True);
+  CloseHandle(Handle);
 end;
 
 // ---------------------------------------------------------------- 설치한 파일의 목록
@@ -502,22 +632,18 @@ function ReadList(const FileName: String; const Paths, Sums: TStringList; var Ve
 var
   Lines: TArrayOfString;
   Body, Installed: String;
-  I, Tries: Integer;
+  I: Integer;
 begin
   Result := False;
   Version := '';
   Paths.Clear;
   Sums.Clear;
   // 백신 등이 잠깐 붙들고 있으면 기다린다. 목록이 없는 것으로 잘못 보면 안 된다.
-  Tries := 1;
-  while not LoadStringsFromFile(FileName, Lines) do begin
-    if not FileExists(FileName) or (Tries > RetrySeconds * 4) then begin
+  while not LoadStringsFromFile(FileName, Lines) do
+    if not FileExists(FileName) or not Wait(FileName) then begin
       WaitOver;
       Exit;
     end;
-    Wait(Tries, FileName);
-    Tries := Tries + 1;
-  end;
   WaitOver;
   if GetArrayLength(Lines) < 2 then
     Exit;
@@ -539,6 +665,7 @@ begin
 end;
 
 // 설치한 뒤 앱의 설정에서 받는 파일. PartsSource는 build_installer.py가 src\noseout\assets\parts.json으로 만든다.
+// "begins|"로 시작하는 줄은 받을 파일의 처음 몇 바이트(16진수)이고 "folder|"로 시작하는 줄은 받을 때 쓰는 임시 폴더의 이름이다(ReadHeads).
 procedure ReadParts(const Paths, Sums: TStringList);
 begin
   Paths.Clear;
@@ -547,12 +674,33 @@ begin
 #define Part
 #sub AddPart
   #define Part Trim(FileRead(PartsFile))
-  #if Part != ""
+  #if (Part != "") && (Copy(Part, 1, 7) != "begins|") && (Copy(Part, 1, 7) != "folder|")
   AddFile('{#Part}', Paths, Sums);
   #endif
 #endsub
 #for {0; !FileEof(PartsFile); 0} AddPart
 #expr FileClose(PartsFile)
+end;
+
+procedure ReadHeads(const Heads, Folders: TStringList);
+begin
+#define PartsFile FileOpen(PartsSource)
+#sub AddHead
+  #define Part Trim(FileRead(PartsFile))
+  #if Copy(Part, 1, 7) == "begins|"
+  Heads.Add('{#Copy(Part, 8)}');
+  #elif Copy(Part, 1, 7) == "folder|"
+  Folders.Add('{#Copy(Part, 8)}');
+  #endif
+#endsub
+#for {0; !FileEof(PartsFile); 0} AddHead
+#expr FileClose(PartsFile)
+end;
+
+// Mark(MarkOf, KeyOf)의 크기가 목록의 한 줄 Sum과 같은가. 잡아 둔 실행 파일은 FileSize64로 크기를 알 수 없다.
+function SameSize(const Mark, Sum: String): Boolean;
+begin
+  Result := Copy(Mark, 51, 16) = Format('%x', [StrToInt64Def(Copy(Sum, 1, Pos('|', Sum) - 1), -1)]);
 end;
 
 // 파일이 설치한(받은) 그대로인가. Sum은 "크기|SHA-256"이고, 설치한 파일이면 뒤에 "|목록 파일의 고친 시각"이 붙는다.
@@ -561,7 +709,6 @@ function IsIntact(const FileName, Sum: String; var Unread: Boolean): Boolean;
 var
   Size: Int64;
   Digest: String;
-  Tries: Integer;
 begin
   Result := False;
   Unread := False;
@@ -572,7 +719,7 @@ begin
   if Result then
     Exit;
   Breathe(0);
-  for Tries := 1 to RetrySeconds * 4 do begin
+  repeat
     Unread := False;
     try
       Result := GetSHA256OfFile(FileName) = Copy(Digest, 1, 64);
@@ -580,10 +727,7 @@ begin
       Unread := True;
       Log('읽지 못함: ' + GetExceptionMessage);
     end;
-    if not Unread then           // Pascal Script에서는 try 안의 Break가 듣지 않는다
-      Break;
-    Wait(Tries, FileName);
-  end;
+  until not Unread or not Wait(FileName);
   WaitOver;
 end;
 
@@ -594,13 +738,13 @@ var
   First, Rest: String;
 begin
   Result := Path;
-  P := Pos('\', Path);
+  P := Where('\', Path);
   if P = 0 then
     Exit;
   First := Copy(Path, 1, P - 1);
   Rest := Copy(Path, P + 1, Length(Path));
   if (CompareText(First, 'models') = 0) or (CompareText(First, 'vendor') = 0) then begin
-    P := Pos('\', Rest);
+    P := Where('\', Rest);
     if P > 0 then
       Result := First + '\' + Copy(Rest, 1, P - 1);
   end else
@@ -670,40 +814,77 @@ begin
 end;
 
 // 실행 파일을 혼자 열어 둔다. 그동안 그 파일로 앱을 켤 수 없다(Windows가 다른 프로그램이 쓰고 있다고 알린다). 이름을 바꿔 옮기는 것은 된다.
-// 이미 켜진 앱이 있어도 열리므로, 켜졌는지는 연 뒤에 확인한다(CloseAndHold).
-procedure Hold(const FileName: String);
+// 이미 켜진 앱이 있어도 열리므로, 켜졌는지는 연 뒤에 확인한다(CloseAndHold). 끝내 열지 못하면 False다. 없는 파일이면 잡을 것이 없으므로 True다.
+function Hold(const FileName: String): Boolean;
 var
   Handle: THandle;
-  Error, I: Integer;
+  Error: Integer;
 begin
   LetGo;
-  for I := 1 to RetrySeconds * 4 do begin
-    Handle := CreateFile(FileName, $80000000, 4, 0, 3, 0, 0);     // 읽기, 지우기와 이름 바꾸기만 공유, OPEN_EXISTING
+  repeat
+    Handle := CreateFile(FileName, $80010000, 4, 0, 3, 0, 0);     // 읽기와 지우기, 지우기와 이름 바꾸기만 공유, OPEN_EXISTING
     Error := DLLGetLastError;
-    if Handle <> THandle(-1) then
-      Holding := Handle;
-    if (Handle <> THandle(-1)) or (Error <> ERROR_SHARING_VIOLATION) then
-      Break;
-    Wait(I, FileName);
-  end;
+  until (Handle <> THandle(-1)) or (Error = 2) or (Error = 3) or not Wait(FileName);
   WaitOver;
-  if (Holding = 0) and FileExists(FileName) then
-    Log('실행 파일을 잡아 두지 못함: ' + FileName);
+  Result := (Handle <> THandle(-1)) or (Error = 2) or (Error = 3);
+  if Handle <> THandle(-1) then
+    Holding := Handle;
+  if not Result then
+    Log(Format('실행 파일을 잡아 두지 못함(%d): %s', [Error, FileName]));
+end;
+
+// 잡아 둔 실행 파일의 SHA-256. 다른 이름으로 다시 열 수 없으므로 잡은 그대로 읽는다.
+function HeldSHA256: String;
+var
+  Info, Data, Digest: INT_PTR;
+  Size: INT_PTR;
+  Whole, At, Used, Part: DWORD;
+  I: Integer;
+begin
+  Result := '';
+  Info := LocalAlloc($40, 64);
+  Data := 0;
+  try
+    if not GetFileInformationByHandleEx(Holding, 1, Info, 24) then
+      Exit;
+    GetPointer(Size, Info + 8, 8);
+    if Size > 268435456 then
+      Exit;
+    GetDWORD(Whole, Info + 8, 4);
+    Data := LocalAlloc(0, Size + 1);
+    SetFilePointerEx(Holding, 0, 0, 0);
+    At := 0;
+    while At < Whole do begin
+      Used := 0;
+      if not ReadFile(Holding, Data + At, Whole - At, Used, 0) then
+        Exit;
+      if Used = 0 then
+        Exit;
+      At := At + Used;
+    end;
+    Digest := Info;
+    if BCryptHash($41, 0, 0, Data, Whole, Digest, 32) <> 0 then     // BCRYPT_SHA256_ALG_HANDLE
+      Exit;
+    for I := 0 to 7 do begin
+      GetDWORD(Part, Digest + I * 4, 4);
+      Result := Result + Format('%.2x%.2x%.2x%.2x', [Integer(Part and $FF), Integer((Part shr 8) and $FF), Integer((Part shr 16) and $FF),
+        Integer((Part shr 24) and $FF)]);
+    end;
+    Result := Lowercase(Result);
+  finally
+    LocalFree(Info);
+    if Data <> 0 then
+      LocalFree(Data);
+  end;
 end;
 
 function Move(const Source, Target: String): Boolean;
-var
-  I: Integer;
 begin
   ForceDirectories(ExtractFileDir(Target));
-  Result := False;
-  // 백신이나 탐색기가 잠깐 열어 둔 파일은 조금 기다리면 풀린다.
-  for I := 1 to RetrySeconds * 4 do begin
+  // 백신이나 탐색기가 잠깐 열어 둔 파일은 조금 기다리면 풀린다. 이름이 이미 있으면 옮겨지지 않는다.
+  repeat
     Result := RenameFile(Source, Target);
-    if Result then
-      Break;
-    Wait(I, Source);
-  end;
+  until Result or not Wait(Source);
   WaitOver;
   if not Result then
     Log('옮기지 못함: ' + Source + ' -> ' + Target);
@@ -732,8 +913,52 @@ begin
     SetFileAttributes(Folder, Attributes);
 end;
 
+// 연 파일을 지운다. 읽기 전용이어도 지운다. 이름이 아니라 연 그 파일이 지워지므로, 확인한 뒤에 이름이 바뀌어도 다른 파일은 지워지지 않는다.
+function Discard(const Handle: THandle): Boolean;
+var
+  Info: INT_PTR;
+  Value: DWORD;
+begin
+  Info := LocalAlloc($40, 64);
+  Value := $13;                                                    // 지우기, 이름부터 바로 없애기, 읽기 전용 무시
+  PutDWORD(Info, Value, 4);
+  Result := SetFileInformationByHandle(Handle, 21, Info, 4);       // FileDispositionInfoEx
+  if not Result then begin                                         // NTFS가 아니면 위의 것이 없다
+    Value := 0;
+    PutDWORD(Info, Value, 4);
+    Value := $80;
+    PutDWORD(Info + 32, Value, 4);
+    SetFileInformationByHandle(Handle, 0, Info, 40);               // FileBasicInfo: 읽기 전용 표시를 푼다
+    Value := 1;
+    PutDWORD(Info, Value, 4);
+    Result := SetFileInformationByHandle(Handle, 4, Info, 1);      // FileDispositionInfo
+  end;
+  LocalFree(Info);
+end;
+
+// Path가 Mark를 잰 그 파일일 때만 지운다. Mark는 MarkOf가 준 것(내용이 바뀌었는지까지 봄)이나 앞의 32자만(기록에 적힌 것)이다.
+// 지웠거나, 없거나, 그사이 다른 파일이 되어 남겼으면 True다. 쓰는 중이라 못 지웠을 때만 False다.
+function DeleteMarked(const Path, Mark: String): Boolean;
+var
+  Handle: THandle;
+  Error: Integer;
+begin
+  Handle := CreateFile(Path, $00010180, 7, 0, 3, $02200000, 0);     // 지우기, 속성 읽기와 쓰기, 모든 공유, OPEN_EXISTING, 링크 자체
+  if Handle = THandle(-1) then begin
+    Error := DLLGetLastError;
+    Result := (Error = 2) or (Error = 3);
+    Exit;
+  end;
+  if (Mark = '') or (KeyOf(Handle, Length(Mark) > 32) <> Mark) then begin
+    Log('그사이 다른 파일이 되어 남김: ' + Path);
+    Result := True;
+  end else
+    Result := Discard(Handle);
+  CloseHandle(Handle);
+end;
+
 // 이름이 틀과 꼭 맞는가. 틀에서 <h32>는 16진수 32자, <r8>은 a-z0-9_ 8자, <u10>은 A-Z0-9 10자, <d6>은 숫자 6자 이상이다.
-// Windows의 *와 ?는 짧은 이름(8.3)이나 없는 글자와도 맞으므로 지울 파일을 고르는 데 쓰지 않는다.
+// Windows의 *와 ?는 짧은 이름(8.3)이나 없는 글자와도 맞으므로 파일을 고르는 데 쓰지 않는다.
 function Fits(const Name, Shape: String): Boolean;
 var
   I, K, Last, Least, Count: Integer;
@@ -834,20 +1059,12 @@ begin
   end;
 end;
 
-// 읽기 전용이어도 지운다. 없는 파일과 링크 너머의 파일은 지울 것이 없으므로 성공으로 본다.
-function DeleteOne(const Root, Path: String): Boolean;
-begin
-  Result := True;
-  if FileExists(Root + '\' + Path) and not BehindLink(Root, Path) then
-    Result := DelTree(Root + '\' + Path, False, True, False);
-end;
-
 // 파일이 있던 폴더를 아래에서부터 비어 있을 때만 지운다.
 procedure RemoveEmptyParents(const Root, Path: String);
 var
   Folder: String;
 begin
-  if BehindLink(Root, Path) then
+  if (Pos('..\', Path) = 1) or BehindLink(Root, Path) then
     Exit;
   Folder := ExtractFileDir(Path);
   while Folder <> '' do begin
@@ -857,110 +1074,399 @@ begin
   end;
 end;
 
-// 방금 닫은 앱의 DLL은 백신이나 Windows가 잠깐 더 붙들고 있을 수 있어 조금 기다리며 다시 지운다.
-function DeleteFiles(const Root: String; const Paths: TStringList): Boolean;
+// Paths를 지운다. Marks는 지우기로 정할 때 잰 것이다. 방금 닫은 앱의 DLL은 백신이나 Windows가 잠깐 더 붙들고 있을 수 있어 조금 기다리며
+// 다시 지우는데, 그때는 못 지운 파일만 다시 본다. 이미 지운 자리에 그사이 생긴 파일은 다른 파일이다.
+function DeleteFiles(const Root: String; const Paths, Marks: TStringList): Boolean;
 var
-  Left: String;
-  I, Tries: Integer;
+  Names, Keys: TStringList;
+  I: Integer;
+  First: Boolean;
 begin
-  for Tries := 1 to RetrySeconds * 4 do begin
-    Result := True;
-    for I := 0 to Paths.Count - 1 do
-      if not DeleteOne(Root, Paths[I]) then begin
-        Left := Root + '\' + Paths[I];
-        if Result then
-          Log('아직 지우지 못함: ' + Left);
-        Result := False;
-      end;
-    if Result then
-      Break;
-    Wait(Tries, Left);
+  Names := TStringList.Create;
+  Keys := TStringList.Create;
+  try
+    Names.Assign(Paths);
+    Keys.Assign(Marks);
+    First := True;
+    repeat
+      I := 0;
+      while I < Names.Count do
+        if DeleteMarked(Root + '\' + Names[I], Keys[I]) then begin
+          Names.Delete(I);
+          Keys.Delete(I);
+        end else
+          I := I + 1;
+      Result := Names.Count = 0;
+      if First and not Result then
+        Log('아직 지우지 못함: ' + Root + '\' + Names[0]);
+      First := False;
+      if Result then
+        Break;
+    until not Wait(Root + '\' + Names[0]);
+    WaitOver;
+  finally
+    Names.Free;
+    Keys.Free;
   end;
-  WaitOver;
   for I := 0 to Paths.Count - 1 do
     RemoveEmptyParents(Root, Paths[I]);
 end;
 
-// Root\Folder에서 이름이 틀과 맞는 파일만 지우고, 비었으면 폴더도 지운다. Folder가 ''이면 Root에서 지운다.
-function DeleteOnly(const Root, Folder, Shapes: String): Boolean;
+// 함께 있어야 쓸 수 있는 파일들(색인과 딸린 파일)을 지운다. 모두 혼자 열 수 있을 때만 모두 지우고, 하나라도 다른 프로그램이 쓰고 있으면
+// 하나도 지우지 않고 False를 돌려준다. 하나라도 그사이 바뀌었으면 모두 남긴다.
+function DeleteTogether(const Root: String; const Paths, Marks: TStringList): Boolean;
 var
-  Find: TFindRec;
-  Paths: TStringList;
-  Prefix: String;
+  Handles: TStringList;
+  Handle: THandle;
+  I, Error: Integer;
+  Busy, Same: Boolean;
+  Name: String;
 begin
-  Paths := TStringList.Create;
+  Handles := TStringList.Create;
   try
-    if Folder <> '' then
-      Prefix := Folder + '\';
-    if FindFirst(Root + '\' + Prefix + '*', Find) then
-      try
-        repeat
-          if ((Find.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and FitsAny(Find.Name, Shapes) then
-            Paths.Add(Prefix + Find.Name);
-        until not FindNext(Find);
-      finally
-        FindClose(Find);
+    repeat
+      Handles.Clear;
+      Busy := False;
+      Same := True;
+      for I := 0 to Paths.Count - 1 do begin
+        if Busy then
+          Break;
+        Handle := CreateFile(Root + '\' + Paths[I], $80010180, 0, 0, 3, $02200000, 0);     // 읽기, 지우기, 속성, 공유 없음, 링크 자체
+        Error := DLLGetLastError;
+        if Handle <> THandle(-1) then begin
+          Handles.Add(IntToStr(Handle));
+          Same := Same and (KeyOf(Handle, True) = Marks[I]);
+        end else if (Error <> 2) and (Error <> 3) then begin
+          Busy := True;
+          Name := Root + '\' + Paths[I];
+        end;
       end;
-    Result := DeleteFiles(Root, Paths);
+      Result := not Busy;
+      for I := 0 to Handles.Count - 1 do begin
+        if not Busy and Same then
+          Result := Discard(StrToInt64(Handles[I])) and Result;
+        CloseHandle(StrToInt64(Handles[I]));
+      end;
+    until Result or not Busy or not Wait(Name);
+    WaitOver;
+    if not Result then
+      Log('쓰고 있어 함께 남김: ' + Root + '\' + Paths.CommaText)
+    else if not Same then
+      Log('그사이 바뀌어 함께 남김: ' + Root + '\' + Paths.CommaText);
   finally
-    Paths.Free;
+    Handles.Free;
   end;
-  if Folder = '' then
-    RemoveEmpty(Root)
-  else
-    RemoveEmptyParents(Root, Prefix + '*');
+  for I := 0 to Paths.Count - 1 do
+    RemoveEmptyParents(Root, Paths[I]);
 end;
 
-// 설치 프로그램이나 받기 스크립트가 만든 임시 폴더를 통째로 지운다. 안에 있는 링크는 링크만 지운다. 폴더 자리에 링크가 있으면 그대로 둔다.
-function DeleteTree(const Folder: String): Boolean;
+// 확인을 마친 파일 하나
+function DeleteOne(const Root, Path, Mark: String): Boolean;
 var
-  Tries: Integer;
+  Paths, Marks: TStringList;
 begin
-  Result := False;
-  if IsLink(Folder) then
-    Exit;
-  for Tries := 1 to RetrySeconds * 4 do begin
-    DelTree(Folder, True, True, True);
-    Result := not DirExists(Folder);
-    if Result then
-      Break;
-    Wait(Tries, Folder);
+  Paths := TStringList.Create;
+  Marks := TStringList.Create;
+  Paths.Add(Path);
+  Marks.Add(Mark);
+  Result := DeleteFiles(Root, Paths, Marks);
+  Paths.Free;
+  Marks.Free;
+end;
+
+// Names에서 Start로 시작하는 것만 지운다.
+function DeleteRecorded(const Root, Start: String; const Names, Marks: TStringList): Boolean;
+var
+  Paths, Keys: TStringList;
+  I: Integer;
+begin
+  Paths := TStringList.Create;
+  Keys := TStringList.Create;
+  try
+    for I := 0 to Names.Count - 1 do
+      if (Pos(Start, Names[I]) = 1) and FileExists(Root + '\' + Names[I]) and not BehindLink(Root, ExtractFileDir(Names[I])) then begin
+        Paths.Add(Names[I]);
+        Keys.Add(Marks[I]);
+      end;
+    Result := DeleteFiles(Root, Paths, Keys);
+  finally
+    Paths.Free;
+    Keys.Free;
   end;
-  WaitOver;
 end;
 
 const
-  PartsGo = '따로 받은 영상·녹음 부품과 받아쓰기 부품은 함께 지워집니다. 다시 설치해서 쓰려면 또 받아야 합니다.';
-  RuntimeCopies = 'msvcp140-<h32>.dll|msvcp140-<h32>.dll.<d1>-<h8>.tmp';
   Uninstaller = 'unins<d3>.exe|unins<d3>.dat|unins<d3>.msg';
 
-// 목록에 있고 내용도 그대로인 파일만 지운다. 내용이 바뀐 파일은 사용자의 것으로 보고 남긴다.
-function DeleteIntact(const Root: String; const Paths, Sums: TStringList): Boolean;
+// 목록에 있고 내용도 그대로인 파일을 Mine에 더한다. 내용이 바뀐 파일은 사용자의 것으로 보고 남긴다. 읽지 못한 것이 있으면 False다.
+function PickIntact(const Root: String; const Paths, Sums, Mine, Marks: TStringList): Boolean;
 var
-  Mine: TStringList;
+  Mark: String;
   Unread: Boolean;
   I: Integer;
 begin
   Result := True;
-  Mine := TStringList.Create;
-  try
-    for I := 0 to Paths.Count - 1 do
-      if FileExists(Root + '\' + Paths[I]) and not BehindLink(Root, Paths[I]) then begin
-        if IsIntact(Root + '\' + Paths[I], Sums[I], Unread) then
-          Mine.Add(Paths[I]);
-        Result := Result and not Unread;
-      end;
-    Result := DeleteFiles(Root, Mine) and Result;
-  finally
-    Mine.Free;
-  end;
   for I := 0 to Paths.Count - 1 do
-    RemoveEmptyParents(Root, Paths[I]);
+    if FileExists(Root + '\' + Paths[I]) and not BehindLink(Root, Paths[I]) then begin
+      Mark := MarkOf(Root + '\' + Paths[I]);          // 확인하기 전에 잰다. 그 뒤에 바뀌면 지우지 않는다
+      if IsIntact(Root + '\' + Paths[I], Sums[I], Unread) then begin
+        Mine.Add(Paths[I]);
+        Marks.Add(Mark);
+      end;
+      Result := Result and not Unread;
+    end;
+end;
+
+// ---------------------------------------------------------------- 파일의 머리로 앱이 만든 것인지 보기
+
+// 파일의 Offset부터 Count바이트까지. 읽지 못하면 ''이다.
+function Bytes(const FileName: String; const Offset: Int64; const Count: Integer): AnsiString;
+var
+  Stream: TFileStream;
+begin
+  Result := '';
+  if not FileExists(FileName) then
+    Exit;
+  try
+    Stream := TFileStream.Create(FileName, fmOpenRead or fmShareDenyNone);
+    try
+      Stream.Seek(Offset, soFromBeginning);
+      SetLength(Result, Count);
+      SetLength(Result, Stream.Read(Result, Count));
+    finally
+      Stream.Free;
+    end;
+  except
+    Log('읽지 못함: ' + GetExceptionMessage);
+    Result := '';
+  end;
+end;
+
+function Starts(const Text, With_: AnsiString): Boolean;
+begin
+  Result := (Text <> '') and (Copy(Text, 1, Length(With_)) = With_);
+end;
+
+// 16진수로 적은 바이트로 시작하는가. $80이 넘는 글자는 글로 적으면 Windows의 문자표에 따라 바뀌므로 수로 견준다.
+function StartsBytes(const Text: AnsiString; const Hex: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := Length(Text) >= Length(Hex) div 2;
+  for I := 1 to Length(Hex) div 2 do
+    Result := Result and (Ord(Text[I]) = StrToInt('$' + Copy(Hex, I * 2 - 1, 2)));
+end;
+
+// 앞의 큰 자리부터 적힌 수(SQLite의 모양). At은 1부터 센다.
+function Big(const Text: AnsiString; const At, Count: Integer): Int64;
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := At to At + Count - 1 do
+    if I <= Length(Text) then
+      Result := Result * 256 + Ord(Text[I]);
+end;
+
+// SQLite 파일이면 표를 만든 글이 적힌 쪽들. 첫 쪽에 있거나, 많으면 첫 쪽이 가리키는 쪽들에 있다.
+function Tables(const FileName: String): AnsiString;
+var
+  Head: AnsiString;
+  Size, I: Integer;
+begin
+  Result := '';
+  Head := Bytes(FileName, 0, 65536);
+  if Pos('SQLite format 3'#0, Head) <> 1 then
+    Exit;
+  Size := Big(Head, 17, 2);
+  if Size = 1 then
+    Size := 65536;
+  Head := Copy(Head, 1, Size);
+  Result := Head;
+  if (Length(Head) < 120) or (Ord(Head[101]) <> 5) then
+    Exit;
+  Result := Result + Bytes(FileName, (Big(Head, 109, 4) - 1) * Size, Size);
+  for I := 0 to Big(Head, 104, 2) - 1 do
+    if I < 64 then
+      Result := Result + Bytes(FileName, (Big(Head, Big(Head, 113 + I * 2, 2) + 1, 4) - 1) * Size, Size);
+end;
+
+// 파일 속성에 적힌 글(제품 이름 등)
+function VersionText(const FileName, Name: String): String;
+var
+  Info, Value: INT_PTR;
+  Ignored, Language: DWORD;
+  Size: UINT;
+  Table: String;
+begin
+  Result := '';
+  Size := GetFileVersionInfoSize(FileName, Ignored);
+  Info := LocalAlloc($40, Size + 2);
+  try
+    if GetFileVersionInfo(FileName, 0, Size, Info) then
+      if VerQueryValue(Info, '\VarFileInfo\Translation', Value, Size) then begin
+        GetDWORD(Language, Value, 4);
+        Table := Format('\StringFileInfo\%.4x%.4x\', [Integer(Language and $FFFF), Integer(Language shr 16)]);
+        if VerQueryValue(Info, Table + Name, Value, Size) then begin
+          SetLength(Result, Size);
+          GetText(Result, Value, Size);
+          Result := Copy(Result, 1, Size - 1);
+        end;
+      end;
+  finally
+    LocalFree(Info);
+  end;
+end;
+
+const
+  RuntimeCopies = 'msvcp140-<h32>.dll|msvcp140-<h32>.dll.<d1>-<h8>.tmp';
+
+// 앱이 만든 런타임 사본인가(runtime_setup.py). 이름이 맞고, 내용이 Microsoft의 msvcp140.dll이거나 그것을 쓰다 만 것이다.
+function IsRuntimeCopy(const Folder, Name: String): Boolean;
+var
+  Path, Head: String;
+begin
+  Path := Folder + '\' + Name;
+  Result := FitsAny(Name, RuntimeCopies) and not IsLink(Path);
+  if not Result then
+    Exit;
+  Result := CompareText(Trim(VersionText(Path, 'OriginalFilename')), 'msvcp140.dll') = 0;
+  if not Result and FitsAny(Name, 'msvcp140-<h32>.dll.<d1>-<h8>.tmp') then begin
+    Head := Bytes(Path, 0, 4096);
+    Result := (Head <> '') and (Pos(Head, Bytes(ExpandConstant('{sys}\msvcp140.dll'), 0, 4096)) = 1);
+  end;
+end;
+
+// Root\Folder에 있는 런타임 사본
+procedure PickRuntimeCopies(const Root, Folder: String; const Paths, Marks: TStringList);
+var
+  Find: TFindRec;
+  Mark: String;
+begin
+  if BehindLink(Root, Folder) or not FindFirst(Root + '\' + Folder + '\*', Find) then
+    Exit;
+  try
+    repeat
+      if (Find.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then begin
+        Mark := MarkOf(Root + '\' + Folder + '\' + Find.Name);
+        if IsRuntimeCopy(Root + '\' + Folder, Find.Name) then begin
+          Paths.Add(Folder + '\' + Find.Name);
+          Marks.Add(Mark);
+        end;
+      end;
+    until not FindNext(Find);
+  finally
+    FindClose(Find);
+  end;
+end;
+
+// ---------------------------------------------------------------- 만든 파일의 기록
+
+// 첫 줄은 "종류|..."이고 나머지는 "이름|번호와 시각"이다. 기록 자신도 적혀 있어, 통째로 복사해 온 기록은 번호가 달라 쓰지 않는다.
+// 앱이 받는 임시 폴더의 기록(src\noseout\stash.py)과 설치할 때 푼 파일의 기록(.setup)이 같은 모양이다.
+// Pending은 풀기 시작했다고 적고 끝내지 못한 마지막 파일의 폴더다(Unpacking).
+function ReadRecord(const Folder, Name, Kind: String; const Names, Marks: TStringList; var Pending: String): Boolean;
+var
+  Lines: TArrayOfString;
+  Path, Mark, Rest: String;
+  I, P: Integer;
+begin
+  Result := False;
+  Pending := #0;
+  Names.Clear;
+  Marks.Clear;
+  Mark := Copy(MarkOf(Folder + '\' + Name), 1, 32);
+  if (Mark = '') or not LoadStringsFromFile(Folder + '\' + Name, Lines) or (GetArrayLength(Lines) < 2) or (Pos(Kind + '|', Lines[0]) <> 1) then
+    Exit;
+  for I := 1 to GetArrayLength(Lines) - 1 do begin
+    P := Where('|', Lines[I]);
+    Path := Copy(Lines[I], 1, P - 1);
+    StringChangeEx(Path, '/', '\', True);
+    Rest := Copy(Lines[I], P + 1, Length(Lines[I]));
+    if Copy(Path, 1, 1) = '+' then begin
+      Pending := ExtractFileDir(Copy(Path, 2, Length(Path)));
+      Continue;
+    end;
+    // 폴더 밖은 앱이 다른 드라이브로 옮길 때 옮길 곳에 만든 임시 파일뿐이다
+    if (Length(Rest) < 32) or (Path = '') or (Path[1] = '\') or (Pos(':', Path) > 0) or (Pos('\\', Path) > 0) or
+       (Pos('\..\', Path + '\') > 0) or
+       ((Pos('..\', Path) = 1) and (Copy(Path, Length(Path) - 12, 13) <> '.noseout-part')) then
+      Continue;
+    Pending := #0;
+    Result := Result or ((Path = Name) and (Copy(Rest, 1, 32) = Mark));
+    Names.Add(Path);
+    Marks.Add(Rest);
+  end;
+  if not Result then begin
+    Log('이 폴더에서 만든 기록이 아님: ' + Folder + '\' + Name);
+    Names.Clear;
+    Marks.Clear;
+  end;
+end;
+
+// 설치를 시작했다는 표식. 내용까지 같아야 한다. 아니면 우리가 만든 .setup이 아니므로 건드리지 않는다.
+function HasMark(const Folder: String): Boolean;
+var
+  Text: AnsiString;
+begin
+  Result := not IsLink(Folder + '\.setup') and LoadStringFromLockedFile(Folder + '\.setup\{#MarkFile}', Text) and (Text = MarkText);
 end;
 
 // ---------------------------------------------------------------- 새 버전으로 바꾸기와 되돌리기
 
 // .setup에서 쓰는 폴더: new(방금 푼 새 버전), old(옛 버전), trash\1, trash\2...(지울 옛 파일)
+// .setup의 files.txt에는 푼 파일과 trash로 치운 파일을 적는다. new와 trash는 통째로 지우지 않고 여기 적힌 그 파일만 지운다.
+const
+  RecordKind = '{#AppName} setup';
+
+procedure PutRecord(const Name, Mark: String);
+begin
+  if Recording then
+    SaveStringsToUTF8FileWithoutBOM(Staging('{#RecordFile}'), [Name + '|' + Mark], True);
+end;
+
+// 기록을 새로 만들거나 이어서 쓴다. 우리 것이 아닌 파일이 그 이름을 차지했으면 False다.
+function StartRecord: Boolean;
+var
+  Names, Marks: TStringList;
+  Pending: String;
+  Handle: THandle;
+begin
+  Names := TStringList.Create;
+  Marks := TStringList.Create;
+  try
+    if not Exists(Staging('{#RecordFile}')) then begin
+      Handle := CreateFile(Staging('{#RecordFile}'), $40000000, 1, 0, 1, $80, 0);     // 쓰기, CREATE_NEW: 있으면 실패한다
+      if Handle <> THandle(-1) then
+        CloseHandle(Handle);
+      Recording := Handle <> THandle(-1);
+      if Recording then begin
+        SaveStringsToUTF8FileWithoutBOM(Staging('{#RecordFile}'), [RecordKind + '|{#AppVersion}'], True);
+        PutRecord('{#RecordFile}', Copy(MarkOf(Staging('{#RecordFile}')), 1, 32));
+      end;
+    end else
+      Recording := ReadRecord(AppDir + '\.setup', '{#RecordFile}', RecordKind, Names, Marks, Pending);
+    Result := Recording;
+  finally
+    Names.Free;
+    Marks.Free;
+  end;
+end;
+
+// [Files]의 항목마다 풀기 전과 뒤에 불린다.
+procedure Unpacking;
+begin
+  PutRecord('+' + Copy(CurrentFileName, Length('{app}\.setup\') + 1, 1000), '');
+end;
+
+procedure Unpacked;
+var
+  Name: String;
+begin
+  Name := Copy(CurrentFileName, Length('{app}\.setup\') + 1, 1000);
+  PutRecord(Name, MarkOf(Staging(Name)));
+end;
+
 function NewTrash: String;
 var
   I: Integer;
@@ -968,7 +1474,7 @@ begin
   I := 1;
   while Exists(Staging('trash\' + IntToStr(I))) do
     I := I + 1;
-  Result := Staging('trash\' + IntToStr(I));
+  Result := 'trash\' + IntToStr(I);
 end;
 
 function SameFile(const A, B: String): Boolean;
@@ -1009,23 +1515,22 @@ function GiveBack(const Source, Target: String): Boolean;
 var
   Tries: Integer;
 begin
-  Result := False;
-  for Tries := 1 to RetrySeconds * 4 do begin
+  Tries := 0;
+  repeat
+    Tries := Tries + 1;
     ForceDirectories(ExtractFileDir(Target));
     Result := RenameFile(Source, FreeName(Target));
-    if not Result and (Tries > 3) and ForceDirectories(GatherFolder) then begin
+    if not Result and ((Tries > 3) or (Patience <= 0) or not DirExists(ExtractFileDir(Target))) and ForceDirectories(GatherFolder) then begin
       Result := RenameFile(Source, FreeName(GatherFolder + '\' + ExtractFileName(Source)));
       Gathered := Gathered or Result;
       RemoveEmpty(GatherFolder);
     end;
-    if Result then
-      Break;
-    Wait(Tries, Source);
-  end;
+  until Result or not Wait(Source);
   WaitOver;
-  if Result then
-    Log('사용자 파일을 남김: ' + Target)
-  else
+  if Result then begin
+    Gathered := Gathered or (Pos(GatherFolder + '\', Target) = 1);
+    Log('사용자 파일을 남김: ' + Target);
+  end else
     Log('사용자 파일을 옮기지 못함: ' + Source);
 end;
 
@@ -1037,18 +1542,18 @@ begin
   Gathered := False;
 end;
 
-// .setup\new나 .setup\old(Stage)에 있는 것을 하나씩 본다. 설치한 그대로인 우리 파일은 Trash로 치우고(Trash가 없으면 그대로 두고),
+// .setup\new나 .setup\old(Stage)에 있는 것을 하나씩 본다. 설치한 그대로인 우리 파일은 Trash로 치우고(Trash가 없으면 기록만 하고 그대로 두고),
 // 나머지는 사용자가 넣거나 바꾸거나 연결한 것이므로 Home에 돌려놓는다. 이름이 겹치면 이름을 바꿔 남기고, 내용까지 같으면 하나만 둔다.
 // 하나라도 옮기지 못하면 False를 돌려준다. 그때는 Stage를 지우면 안 된다.
 function SortOut(const Stage, Folder, Home, Trash: String; const Paths, Sums: TStringList): Boolean;
 var
   Find: TFindRec;
-  Path: String;
+  Path, Mark: String;
   Unread: Boolean;
   I: Integer;
 begin
   Result := True;
-  if not FindFirst(Stage + Folder + '\*', Find) then
+  if not FindFirst(Staging(Stage) + Folder + '\*', Find) then
     Exit;
   try
     repeat
@@ -1057,22 +1562,56 @@ begin
       Path := Folder + '\' + Find.Name;
       if CompareText(Path, '\{#ListFile}') = 0 then
         Continue;
-      if IsFolder(Find, Stage + Path) then begin
+      if IsFolder(Find, Staging(Stage) + Path) then begin
         Result := SortOut(Stage, Path, Home, Trash, Paths, Sums) and Result;
-        RemoveEmpty(Stage + Path);
+        RemoveEmpty(Staging(Stage) + Path);
         Continue;
       end;
       I := Paths.IndexOf(Copy(Path, 2, Length(Path)));
-      if IsLink(Stage + Path) then
-        Result := GiveBack(Stage + Path, Home + Path) and Result
-      else if ((I >= 0) and IsIntact(Stage + Path, Sums[I], Unread)) or
-          ((CompareText(Folder, '\{#RuntimeFolder}') = 0) and FitsAny(Find.Name, RuntimeCopies)) then begin
-        if Trash <> '' then
-          Result := Move(Stage + Path, Trash + Path) and Result;
-      end else if SameFile(Stage + Path, AppDir + Path) then
-        Result := DeleteOne(Stage, Copy(Path, 2, Length(Path))) and Result     // 표: 이름이 겹친 사용자 파일
+      Mark := MarkOf(Staging(Stage) + Path);
+      if IsLink(Staging(Stage) + Path) then
+        Result := GiveBack(Staging(Stage) + Path, Home + Path) and Result
+      else if ((I >= 0) and IsIntact(Staging(Stage) + Path, Sums[I], Unread)) or
+          ((CompareText(Folder, '\{#RuntimeFolder}') = 0) and IsRuntimeCopy(Staging(Stage) + Folder, Find.Name)) then begin
+        if Trash <> '' then begin
+          PutRecord(Trash + Path, Mark);          // 옮기다 꺼져도 무엇인지 알게 먼저 적는다. 이름을 바꿔도 번호와 시각은 그대로다
+          Result := Move(Staging(Stage) + Path, Staging(Trash) + Path) and Result;
+        end else
+          PutRecord(Stage + Path, Mark);
+      end else if SameFile(Staging(Stage) + Path, AppDir + Path) then
+        Result := DeleteOne(Staging(Stage), Copy(Path, 2, Length(Path)), Mark) and Result     // 표: 이름이 겹친 사용자 파일
       else
-        Result := GiveBack(Stage + Path, Home + Path) and Result;
+        Result := GiveBack(Staging(Stage) + Path, Home + Path) and Result;
+    until not FindNext(Find);
+  finally
+    FindClose(Find);
+  end;
+end;
+
+// .setup의 Folder에 남은 것 가운데 기록에 없는 것은 사용자의 것이므로 Home으로 돌려준다. 기록에 있는데 남은 것은 지금 지울 수 없는 것이다.
+// Pending은 풀다가 꺼진 파일의 폴더다: Inno Setup이 그 폴더에 만든 임시 파일이 하나 남는다.
+procedure GiveBackRest(const Folder, Home, Pending: String; const Known: TStringList);
+var
+  Find: TFindRec;
+  Path, Mark: String;
+begin
+  if IsLink(Staging(Folder)) or not FindFirst(Staging(Folder) + '\*', Find) then
+    Exit;
+  try
+    repeat
+      if (Find.Name = '.') or (Find.Name = '..') then
+        Continue;
+      Path := Folder + '\' + Find.Name;
+      if IsFolder(Find, Staging(Path)) then begin
+        GiveBackRest(Path, Home + '\' + Find.Name, Pending, Known);
+        RemoveEmpty(Staging(Path));
+        Continue;
+      end;
+      Mark := MarkOf(Staging(Path));
+      if (CompareText(Folder, Pending) = 0) and Fits(Find.Name, 'is-<u10>.tmp') and (Mark <> '') then
+        DeleteOne(AppDir + '\.setup', Path, Mark)     // 표: 푼 새 버전과 치워 둔 옛 버전
+      else if (Mark = '') or ((Known.IndexOf(Path + '|' + Mark) < 0) and (Known.IndexOf(Path + '|' + Copy(Mark, 1, 32)) < 0)) then
+        GiveBack(Staging(Path), Home + '\' + Find.Name);
     until not FindNext(Find);
   finally
     FindClose(Find);
@@ -1082,6 +1621,11 @@ end;
 // .setup을 치운다. 도중에 끊겨도 다음에 이어서 할 수 있게 old, new의 목록, new, 표식 순서로 지운다.
 // old는 앞에서 하나씩 정리해 비어 있어야 한다. 남은 것이 있으면 지우지 않고 False를 돌려준다.
 function ClearSetup: Boolean;
+var
+  Names, Marks, Known: TStringList;
+  Pending, Home: String;
+  Ours: Boolean;
+  I: Integer;
 begin
   RemoveEmpty(Staging('old\models'));
   RemoveEmpty(Staging('old\vendor'));
@@ -1090,14 +1634,41 @@ begin
   if not Result then
     Exit;
   TestPoint('cleared-old');
-  DeleteOne(AppDir, '.setup\new\{#ListFile}');     // 표: 푼 새 버전의 목록
-  TestPoint('cleared-list');
-  Result := DeleteTree(Staging('new'));     // 표: 푼 새 버전
-  DeleteTree(Staging('trash'));     // 표: 치워 둔 옛 버전
-  // 아직 지울 수 없는 것이 trash에 있으면 표식과 함께 두고 다음에 지운다.
-  if OnlyHas(AppDir + '\.setup', '{#MarkFile}') then begin
-    DeleteOne(AppDir, '.setup\{#MarkFile}');     // 표: 표식 파일
-    RemoveEmpty(AppDir + '\.setup');
+  Names := TStringList.Create;
+  Marks := TStringList.Create;
+  Known := TStringList.Create;
+  try
+    Ours := ReadRecord(AppDir + '\.setup', '{#RecordFile}', RecordKind, Names, Marks, Pending);
+    for I := 0 to Names.Count - 1 do
+      Known.Add(Names[I] + '|' + Marks[I]);
+    Known.Sorted := True;
+    DeleteRecorded(AppDir + '\.setup', 'new\{#ListFile}', Names, Marks);     // 표: 푼 새 버전과 치워 둔 옛 버전
+    TestPoint('cleared-list');
+    DeleteRecorded(AppDir + '\.setup', 'new\', Names, Marks);     // 표: 푼 새 버전과 치워 둔 옛 버전
+    Home := AppDir;
+    if Unrecorded then          // 무엇인지 알 수 없는 새 버전의 파일이 섞이지 않게 한곳에 모은다
+      Home := GatherFolder;
+    GiveBackRest('new', Home, Pending, Known);
+    RemoveEmpty(Staging('new'));
+    Result := not Exists(Staging('new'));
+    DeleteRecorded(AppDir + '\.setup', 'trash\', Names, Marks);     // 표: 푼 새 버전과 치워 둔 옛 버전
+    GiveBackRest('trash', GatherFolder, Pending, Known);
+    RemoveEmpty(Staging('trash'));
+    // 아직 지울 수 없는 것이 trash에 있으면 기록, 표식과 함께 두고 다음에 지운다.
+    if OnlyHas(AppDir + '\.setup', '{#MarkFile}|{#RecordFile}') then begin
+      Recording := False;
+      if Ours then
+        DeleteRecorded(AppDir + '\.setup', '{#RecordFile}', Names, Marks)     // 표: 표식과 기록
+      else if Exists(Staging('{#RecordFile}')) then
+        GiveBack(Staging('{#RecordFile}'), GatherFolder + '\{#RecordFile}');
+      if HasMark(AppDir) then
+        DeleteOne(AppDir, '.setup\{#MarkFile}', MarkOf(Staging('{#MarkFile}')));     // 표: 표식과 기록
+      RemoveEmpty(AppDir + '\.setup');
+    end;
+  finally
+    Names.Free;
+    Marks.Free;
+    Known.Free;
   end;
 end;
 
@@ -1107,10 +1678,11 @@ end;
 function RollBack: Boolean;
 var
   Paths, Sums, NewUnits, OldUnits, Saved: TStringList;
-  Version, Name: String;
+  Version, Name, Mark: String;
   I: Integer;
 begin
   Result := True;
+  Allow(RetrySeconds);
   Paths := TStringList.Create;
   Sums := TStringList.Create;
   NewUnits := TStringList.Create;
@@ -1128,8 +1700,13 @@ begin
       if ReadList(AppDir + '\{#ListFile}', Paths, Sums, Version) or
          ReadList(Staging('old\{#ListFile}'), Paths, Sums, Version) then
         AddUnits(OldUnits, Paths);
-      ReadList(Staging('new\{#ListFile}'), Paths, Sums, Version);
-      AddUnits(NewUnits, Paths);
+    end;
+    Mark := MarkOf(Staging('new\{#ListFile}'));
+    if ReadList(Staging('new\{#ListFile}'), Paths, Sums, Version) then
+      AddUnits(NewUnits, Paths)
+    else
+      Mark := '';
+    if DirExists(Staging('old')) then begin
       PutAppExe(NewUnits, True);
       PutAppExe(Saved, False);
       for I := 0 to NewUnits.Count - 1 do begin
@@ -1145,8 +1722,11 @@ begin
     LetGo;
     Swapped := False;
     // 새 버전의 폴더에 그 사이 사용자가 넣은 파일이 있으면 제자리에 돌려놓는다. Paths는 새 버전의 목록이다.
-    if Result and DirExists(Staging('old')) and (Paths.Count > 0) then
-      Result := SortOut(Staging('new'), '', AppDir, '', Paths, Sums);
+    if Result and (Paths.Count > 0) then begin
+      Result := SortOut('new', '', AppDir, '', Paths, Sums);
+      if Mark <> '' then          // 기록을 남기지 않던 설치 프로그램이 끊긴 것이어도, 온전한 목록은 우리 것이다
+        PutRecord('new\{#ListFile}', Mark);
+    end;
     if Result then
       Result := ClearSetup
     else
@@ -1165,28 +1745,34 @@ end;
 function RemoveOldVersion: Boolean;
 var
   Paths, Sums: TStringList;
-  Version, Home: String;
+  Version, Home, Mark: String;
+  Known: Boolean;
 begin
+  Allow(RetrySeconds);
   Paths := TStringList.Create;
   Sums := TStringList.Create;
   try
     if DirExists(Staging('old')) then begin
       Home := AppDir;
-      // 옛 버전의 목록이 없으면 무엇이 우리 것인지 알 수 없다. 지우지 않고 한곳에 모아 둔다.
-      if not ReadList(Staging('old\{#ListFile}'), Paths, Sums, Version) then
+      Mark := MarkOf(Staging('old\{#ListFile}'));
+      // 옛 버전의 목록이 없으면 무엇이 우리 것인지 알 수 없다. 지우지 않고 한곳에 모아 둔다. 온전하지 않은 목록도 지우지 않는다.
+      Known := ReadList(Staging('old\{#ListFile}'), Paths, Sums, Version);
+      if not Known then
         Home := GatherFolder;
-      SortOut(Staging('old'), '', Home, NewTrash, Paths, Sums);
+      SortOut('old', '', Home, NewTrash, Paths, Sums);
       TestPoint('sorted-old');
       if OnlyHas(Staging('old'), '{#ListFile}') then
-        DeleteOne(AppDir, '.setup\old\{#ListFile}');     // 표: 옛 버전의 목록
-      Gathered := Gathered or ((Home <> AppDir) and DirExists(Home));
-      TellGathered;
+        if Known then
+          DeleteOne(AppDir, '.setup\old\{#ListFile}', Mark)     // 표: 옛 버전의 목록
+        else if Exists(Staging('old\{#ListFile}')) then
+          GiveBack(Staging('old\{#ListFile}'), GatherFolder + '\{#ListFile}');
     end;
   finally
     Paths.Free;
     Sums.Free;
   end;
   Result := ClearSetup;
+  TellGathered;
 end;
 
 // Folders 가운데 다른 곳을 가리키는 것이 있으면 알리고 True를 돌려준다.
@@ -1210,19 +1796,21 @@ const
   WorkFolders = 'uninstall|models|vendor|.setup|.setup\new|.setup\new\models|.setup\new\vendor|' +
     '.setup\old|.setup\old\models|.setup\old\vendor|.setup\trash';
 
-// 설치를 시작했다는 표식. 내용까지 같아야 한다. 아니면 우리가 만든 .setup이 아니므로 건드리지 않는다.
-function HasMark(const Folder: String): Boolean;
-var
-  Text: AnsiString;
-begin
-  Result := not IsLink(Folder + '\.setup') and LoadStringFromLockedFile(Folder + '\.setup\{#MarkFile}', Text) and (Text = MarkText);
-end;
-
+// 있는 파일을 덮어쓰지 않는다. 지난번 설치가 남긴 것(아직 못 지운 옛 버전)이 있으면 그 표식과 기록을 이어 쓴다.
 function PutMark: Boolean;
+var
+  Handle: THandle;
 begin
-  Result := ForceDirectories(AppDir + '\.setup');
-  MakeWritable(Staging('{#MarkFile}'));
-  Result := Result and SaveStringToFile(Staging('{#MarkFile}'), MarkText, False);
+  Result := ForceDirectories(AppDir + '\.setup') and not Exists(Staging('new')) and not Exists(Staging('old'));
+  if Result and not HasMark(AppDir) then begin
+    Handle := CreateFile(Staging('{#MarkFile}'), $40000000, 1, 0, 1, $80, 0);     // 쓰기, CREATE_NEW: 있으면 실패한다
+    Result := Handle <> THandle(-1);
+    if Result then begin
+      CloseHandle(Handle);
+      Result := SaveStringToFile(Staging('{#MarkFile}'), MarkText, False);
+    end;
+  end;
+  Result := Result and StartRecord;
 end;
 
 // 앞선 설치가 도중에 끊겼으면 정리한다. 바꾸던 중이었으면 옛 버전으로 되돌린다.
@@ -1232,6 +1820,8 @@ begin
   if not HasMark(AppDir) then
     Exit;
   Log('끊긴 설치를 정리함');
+  Unrecorded := not Exists(Staging('{#RecordFile}'));
+  StartRecord;
   // 목록은 맨 나중에 옮기므로, .setup\new에 목록이 없고 .setup\old만 있으면 새 버전이 다 들어간 뒤에 끊긴 것이다.
   if DirExists(Staging('old')) and not FileExists(Staging('new\{#ListFile}')) then
     Result := RemoveOldVersion
@@ -1239,16 +1829,86 @@ begin
     Result := RollBack;
 end;
 
+// uninstall의 제거 기록이 이 앱의 것인가. Inno Setup의 제거 기록은 앞 64자가 종류, 그다음 128자가 AppId다.
+function IsOurLog(const FileName: String): Boolean;
+var
+  Text: AnsiString;
+begin
+  Result := not IsLink(FileName) and LoadStringFromLockedFile(FileName, Text) and (Pos('Inno Setup Uninstall Log', Text) = 1) and
+    (Copy(Text, 65, Length('{#AppName}') + 1) = '{#AppName}'#0);
+end;
+
+// 없거나 비어 있는 파일인가. Inno Setup은 제거 기록을 빈 파일로 먼저 만들고 설치가 끝날 때 적는다.
+function NotWritten(const FileName: String): Boolean;
+var
+  Size: Int64;
+begin
+  Result := not Exists(FileName) or (not IsLink(FileName) and FileSize64(FileName, Size) and (Size = 0));
+end;
+
+// uninstall에 있는 이 앱의 제거 프로그램 파일. 기록(dat)이 이 앱의 것이면 번호가 같은 exe와 msg도 이 앱의 것이다.
+// Broken이면(설치가 끊겼다) 기록이 아직 없거나 비어 있는 것도 고른다.
+procedure PickUninstaller(const Broken: Boolean; const Paths, Marks: TStringList);
+var
+  Find: TFindRec;
+  Folder, Path, Mark: String;
+  Ours: Boolean;
+begin
+  Folder := AppDir + '\uninstall\';
+  if IsLink(AppDir + '\uninstall') or not FindFirst(Folder + '*', Find) then
+    Exit;
+  try
+    repeat
+      if ((Find.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) or not FitsAny(Find.Name, Uninstaller) then
+        Continue;
+      Path := Folder + Find.Name;
+      Mark := MarkOf(Path);
+      Ours := IsOurLog(ChangeFileExt(Path, '.dat')) or (Broken and NotWritten(ChangeFileExt(Path, '.dat')));
+      if CompareText(ExtractFileExt(Path), '.exe') = 0 then
+        Ours := Ours and (Trim(VersionText(Path, 'FileDescription')) = 'Setup/Uninstall')
+      else if CompareText(ExtractFileExt(Path), '.msg') = 0 then
+        Ours := Ours and Starts(Bytes(Path, 0, 64), 'Inno Setup Messages (');
+      if Ours and (Mark <> '') then begin
+        Paths.Add('uninstall\' + Find.Name);
+        Marks.Add(Mark);
+      end;
+    until not FindNext(Find);
+  finally
+    FindClose(Find);
+  end;
+end;
+
 // 끊긴 설치가 uninstall에 남긴 것을 지운다. 새로 설치하는 중이면 못 쓰게 된 제거 프로그램도 지워야 Inno가 같은 이름으로 다시 만든다.
-// 이때 폴더에 무엇이 있다면 우리가 설치한 폴더다(FolderAllowed).
 procedure CleanUninstaller;
 var
-  Leftover: String;
+  Find: TFindRec;
+  Paths, Marks: TStringList;
+  Mark: String;
 begin
-  Leftover := 'is-<u10>.tmp';
-  if not Updating then
-    Leftover := Leftover + '|' + Uninstaller;
-  DeleteOnly(AppDir, 'uninstall', Leftover);     // 표: 끊긴 설치가 남긴 제거 프로그램
+  Paths := TStringList.Create;
+  Marks := TStringList.Create;
+  try
+    if not Updating then
+      PickUninstaller(Interrupted, Paths, Marks);
+    // Inno Setup이 제거 프로그램을 쓰다가 꺼진 것. 설치가 끊긴 것이 확인되었고, 이름이 맞고, 실행 파일의 앞부분이다
+    if Interrupted and not IsLink(AppDir + '\uninstall') and FindFirst(AppDir + '\uninstall\*', Find) then
+      try
+        repeat
+          Mark := MarkOf(AppDir + '\uninstall\' + Find.Name);
+          if Fits(Find.Name, 'is-<u10>.tmp') and (Mark <> '') and
+             ((Find.SizeLow = 0) or (Bytes(AppDir + '\uninstall\' + Find.Name, 0, 2) = 'MZ')) then begin
+            Paths.Add('uninstall\' + Find.Name);
+            Marks.Add(Mark);
+          end;
+        until not FindNext(Find);
+      finally
+        FindClose(Find);
+      end;
+    DeleteFiles(AppDir, Paths, Marks);     // 표: 끊긴 설치가 남긴 제거 프로그램
+  finally
+    Paths.Free;
+    Marks.Free;
+  end;
 end;
 
 // ---------------------------------------------------------------- 켜져 있는 앱
@@ -1594,30 +2254,40 @@ begin
 end;
 
 // 앱을 닫고, LetGo를 부를 때까지 다시 켜지 못하게 한다. 파일을 바꾸거나 지우는 동안, 특히 잠긴 파일을 기다리는 몇 초 사이에 켜면 앱은 켜진 채
-// 파일만 바뀌기 때문이다.
-function CloseAndHold(const Reason: String; const Silent: Boolean): Boolean;
+// 파일만 바뀌기 때문이다. 실행 파일을 잡지 못하면 False다: 부른 쪽은 아무것도 바꾸지 않아야 한다.
+// Kept는 [취소]를 누르면 어떻게 되는지 알리는 글이다.
+function CloseAndHold(const Reason, Kept: String; const Silent: Boolean): Boolean;
 var
   Apps, Parts: TStringList;
-  Started: Boolean;
+  Held: Boolean;
 begin
   Apps := TStringList.Create;
   Parts := TStringList.Create;
   try
-    repeat
+    while True do begin
       Result := EnsureClosed(Reason, Silent);
       if not Result then
         Exit;
-      Hold(AppDir + '\{#AppExe}');
-      Started := AppIsRunning;
-      if Started then begin
-        // 잡기 바로 전에 켠 앱이면 다시 닫는다. 그 이름으로 도는 사용자의 프로그램이면 그대로 둔다(IsOurProgram).
-        LetGo;
-        FindRunning(Apps, Parts);
-        Started := (Apps.Count > 0) or (Parts.Count > 0);
-        if not Started then
-          Hold(AppDir + '\{#AppExe}');
-      end;
-    until not Started;
+      // 제거를 시작하기 전에는 무엇을 기다리는지 보일 화면이 없다. 말없이 오래 기다리지 않고 곧 아래에서 묻는다.
+      if IsUninstaller and not Silent then
+        Allow(3)
+      else
+        Allow(RetrySeconds);
+      Held := Hold(AppDir + '\{#AppExe}');
+      if Held and not AppIsRunning then
+        Exit;
+      // 잡기 전에 켠 앱이면 다시 닫는다. 그 이름으로 도는 사용자의 프로그램이면 그대로 두고 잡는다(IsOurProgram).
+      LetGo;
+      FindRunning(Apps, Parts);
+      if (Apps.Count > 0) or (Parts.Count > 0) then
+        Continue;
+      if Held and Hold(AppDir + '\{#AppExe}') then
+        Exit;
+      Result := not Silent and AskRetry('{#AppName}의 실행 파일을 다른 프로그램이 쓰고 있습니다',
+        '백신이나 백업 프로그램이 검사하는 중일 수 있습니다. 잠시 기다린 뒤 [다시 시도]를 누르세요. ' + Kept + #13#10#13#10 + AppDir + '\{#AppExe}');
+      if not Result then
+        Exit;
+    end;
   finally
     Apps.Free;
     Parts.Free;
@@ -1709,40 +2379,13 @@ begin
   end;
 end;
 
-// 파일 속성의 제품 이름
-function ProductName(const FileName: String): String;
-var
-  Info, Value: INT_PTR;
-  Ignored, Language: DWORD;
-  Size: UINT;
-  Table: String;
-begin
-  Result := '';
-  Size := GetFileVersionInfoSize(FileName, Ignored);
-  Info := LocalAlloc($40, Size + 2);
-  try
-    if GetFileVersionInfo(FileName, 0, Size, Info) then
-      if VerQueryValue(Info, '\VarFileInfo\Translation', Value, Size) then begin
-        GetDWORD(Language, Value, 4);
-        Table := Format('\StringFileInfo\%.4x%.4x\', [Integer(Language and $FFFF), Integer(Language shr 16)]);
-        if VerQueryValue(Info, Table + 'ProductName', Value, Size) then begin
-          SetLength(Result, Size);
-          GetText(Result, Value, Size);
-          Result := Copy(Result, 1, Size - 1);
-        end;
-      end;
-  finally
-    LocalFree(Info);
-  end;
-end;
-
 // Microsoft가 서명한 14.44 이상의 Visual C++ 재배포 패키지인가. 이름은 "Microsoft Visual C++ v14 Redistributable (x64) - 14.50.35719" 모양이다.
 function RuntimeFileTrusted(const FileName: String): Boolean;
 var
   Major, Minor: Cardinal;
   Product: String;
 begin
-  Product := ProductName(FileName);
+  Product := VersionText(FileName, 'ProductName');
   Log('제품 이름: ' + Product);
   Result := SignedByMicrosoft(FileName) and GetVersionNumbers(FileName, Major, Minor) and (Major >= (14 shl 16) or 44) and
     (Pos('Microsoft Visual C++ ', Product) = 1) and (Pos('Redistributable (x64)', Product) > 0);
@@ -1859,13 +2502,32 @@ end;
 
 // ---------------------------------------------------------------- 설치 화면
 
+// 이 폴더의 앱을 가리키는 바로 가기인가. 바로 가기에는 대상이 있는 폴더가 UTF-16으로 적혀 있다.
+function PointsHere(const Link, Folder: String): Boolean;
+var
+  Text: AnsiString;
+  At, I: Integer;
+begin
+  Result := False;
+  Text := Bytes(Link, 0, 65536);
+  if Folder <> '' then
+    for At := 1 to Length(Text) - Length(Folder) * 2 + 1 do begin
+      I := 0;
+      while (I < Length(Folder)) and (Ord(Text[At + I * 2]) + Ord(Text[At + I * 2 + 1]) * 256 = Ord(Folder[I + 1])) do
+        I := I + 1;
+      Result := I = Length(Folder);
+      if Result then
+        Exit;
+    end;
+end;
+
 function WantsDesktopIcon: Boolean;
 begin
   // 덮어 설치할 때는 있던 바로 가기만 새로 고친다.
   if Updating then
     Result := HadDesktop
-  else
-    Result := DesktopCheck.Checked;
+  else        // 같은 이름으로 직접 만든 바로 가기가 있으면 바꾸지 않는다
+    Result := DesktopCheck.Checked and not FileExists(ExpandConstant('{userdesktop}\{#AppName}.lnk'));
 end;
 
 function CleanFolder(const Text: String): String;
@@ -1888,15 +2550,12 @@ begin
 end;
 
 // 우리가 설치한 폴더인가. 이름이 아니라 내용을 본다: 온전한 목록, 끊긴 설치의 표식, 이 앱의 제거 기록 가운데 하나가 있어야 한다.
-// Inno Setup의 제거 기록은 앞 64자가 종류, 그다음 128자가 AppId다. 목록이 없어진 폴더를 덮어 설치해 고칠 때 이것으로 알아본다.
+// 목록이 없어진 폴더를 덮어 설치해 고칠 때 이것으로 알아본다.
 function IsOurs(const Folder: String): Boolean;
 var
   Version: String;
-  Text: AnsiString;
 begin
-  Result := HasList(Folder, Version) or HasMark(Folder) or
-    (LoadStringFromLockedFile(Folder + '\uninstall\unins000.dat', Text) and (Pos('Inno Setup Uninstall Log', Text) = 1) and
-     (Copy(Text, 65, Length('{#AppName}') + 1) = '{#AppName}'#0));
+  Result := HasList(Folder, Version) or HasMark(Folder) or IsOurLog(Folder + '\uninstall\unins000.dat');
 end;
 
 // 비어 있거나 없는 폴더인가
@@ -1979,7 +2638,7 @@ begin
   if Updating then
     WizardForm.DirEdit.Text := CleanFolder(WizardForm.PrevAppDir);
   HadStartMenu := FileExists(ExpandConstant('{userprograms}\{#AppName}.lnk'));
-  HadDesktop := FileExists(ExpandConstant('{userdesktop}\{#AppName}.lnk'));
+  HadDesktop := PointsHere(ExpandConstant('{userdesktop}\{#AppName}.lnk'), CleanFolder(WizardForm.PrevAppDir));
 
   DownloadPage := CreateDownloadPage('필요한 Microsoft 파일 받기',
     'Microsoft에서 {#RuntimeName} 파일을 받습니다.', nil);
@@ -2091,8 +2750,30 @@ begin
   end;
 end;
 
+// Folder 안에서 설치할 수 있는 새 폴더. 첫 이름도 차 있으면 뒤에 번호를 붙인다. 100자를 넘거나 쓸 수 없으면 ''이다.
+function FreeFolder(const Folder: String): String;
+var
+  I: Integer;
+begin
+  for I := 1 to 99 do begin
+    Result := Folder + '\{#AppName}';
+    if I > 1 then
+      Result := Result + ' ' + IntToStr(I);
+    if Length(Result) > MaxAppDir then
+      Break;
+    if not FileExists(Result) and IsEmpty(Result) then begin
+      if not CanWrite(Result) then
+        Break;
+      Exit;
+    end;
+  end;
+  Result := '';
+end;
+
 // 여기서는 아무것도 지우거나 바꾸지 않는다. 비어 있거나 우리가 설치한 폴더에만 설치한다.
 function FolderAllowed: Boolean;
+var
+  Other: String;
 begin
   Result := False;
   if Length(AppDir) > MaxAppDir then begin
@@ -2100,7 +2781,13 @@ begin
     Exit;
   end;
   if not IsEmpty(AppDir) and not IsOurs(AppDir) then begin
-    WizardForm.DirEdit.Text := AppDir + '\{#AppName}';
+    Other := FreeFolder(AppDir);
+    if Other = '' then begin
+      Tell('다른 파일이 있는 폴더입니다', Format('파일이 섞이지 않게 이 폴더에는 설치하지 않습니다. 그 안에 새 폴더를 만들 수도 없습니다(경로가 %d자를 넘거나 쓸 수 없는 폴더입니다). ' +
+        '다른 폴더를 고르세요. 처음에 적혀 있던 폴더를 쓰면 됩니다.', [MaxAppDir]) + #13#10#13#10 + AppDir);
+      Exit;
+    end;
+    WizardForm.DirEdit.Text := Other;
     Tell('다른 파일이 있는 폴더입니다', '파일이 섞이지 않게 그 안의 새 폴더로 바꿔 적었습니다. 맞으면 [설치]를 다시 누르고, 아니면 다른 폴더를 고르세요. ' +
       '압축을 풀어 쓰던 {#AppName} 폴더에는 덮어 설치하지 않습니다. 설정과 색인(미리 읽어 둔 검색 자료)은 다른 곳에 있어 그대로 이어집니다.'#13#10#13#10 +
       '고른 폴더: ' + AppDir + #13#10'설치할 폴더: ' + WizardForm.DirEdit.Text);
@@ -2147,11 +2834,13 @@ begin
   end;
   AppDir := ExpandFileName(AppDir);
   WizardForm.DirEdit.Text := AppDir;
+  Allow(RetrySeconds);
   if not FolderAllowed then
     Exit;
   WaitPage.SetText('{#AppName}이 닫히기를 기다리고 있습니다.', '');
   // 끊긴 설치를 되돌리면 파일이 바뀌므로 그때는 앱부터 닫는다.
-  if HasMark(AppDir) and not CloseAndHold(CloseReason, WizardSilent) then
+  Interrupted := Interrupted or HasMark(AppDir);
+  if HasMark(AppDir) and not CloseAndHold(CloseReason, '[취소]를 누르면 아무것도 바꾸지 않습니다.', WizardSilent) then
     Exit;
   WaitPage.SetText('지난번에 끝내지 못한 설치를 정리하고 있습니다.', '');
   WaitPage.Show;
@@ -2209,21 +2898,19 @@ begin
 end;
 
 // Inno는 맨 끝에 제거 프로그램을 새것으로 바꾼다. 4초 안에 못 바꾸면 다시 할지 묻고, 화면 없이 설치할 때는 그만둔다. 방금 실행한 제거 프로그램은
-// 끝난 뒤에도 Windows가 더 붙들고 있을 수 있어(ARM64의 x64 변환 캐시, 백신) 아무도 쓰지 않을 때까지 15초까지 먼저 기다린다. 그 뒤는 Inno에 맡긴다.
+// 끝난 뒤에도 Windows가 더 붙들고 있을 수 있어(ARM64의 x64 변환 캐시, 백신) 아무도 쓰지 않을 때까지 먼저 기다린다. 그 뒤는 Inno에 맡긴다.
+// 여기서 기다린 시간은 파일을 바꾸며 기다리는 시간과 합쳐 {#WaitSeconds}초까지다.
 procedure WaitForUninstaller;
 var
   Handle: THandle;
-  Error, I: Integer;
+  Error: Integer;
 begin
-  for I := 1 to 60 do begin
+  repeat
     Handle := CreateFile(ExpandConstant('{uninstallexe}'), $40010000, 0, 0, 3, 0, 0);     // 쓰기와 지우기, 공유 없음, OPEN_EXISTING
     Error := DLLGetLastError;
     if Handle <> THandle(-1) then
       CloseHandle(Handle);
-    if (Handle <> THandle(-1)) or (Error <> ERROR_SHARING_VIOLATION) then
-      Break;
-    Wait(I, ExpandConstant('{uninstallexe}'));
-  end;
+  until (Handle <> THandle(-1)) or (Error <> ERROR_SHARING_VIOLATION) or not Wait(ExpandConstant('{uninstallexe}'));
   WaitOver;
 end;
 
@@ -2237,9 +2924,17 @@ begin
   // 여기부터는 그만둘 수 없다. 기다리는 동안 창은 움직이지만 [취소]는 눌리지 않는다.
   WizardForm.CancelButton.Enabled := False;
   // 푸는 동안 앱을 켰을 수 있다.
-  if not CloseAndHold('설치를 마치려면 {#AppName}을 닫아야 합니다. 설정과 색인(미리 읽어 둔 검색 자료)은 그대로 남습니다.', WizardSilent) then
+  if not CloseAndHold('설치를 마치려면 {#AppName}을 닫아야 합니다. 설정과 색인(미리 읽어 둔 검색 자료)은 그대로 남습니다.',
+      '[취소]를 누르면 설치를 그만두고 전에 쓰던 것을 그대로 둡니다.', WizardSilent) then
     Abort;
+#ifdef Testing
+  Allow({#UninstallerSeconds});
   WaitForUninstaller;
+  Allow(RetrySeconds);
+#else
+  Allow(RetrySeconds);
+  WaitForUninstaller;
+#endif
   NewPaths := TStringList.Create;
   NewSums := TStringList.Create;
   OldPaths := TStringList.Create;
@@ -2270,7 +2965,8 @@ begin
       TestPoint('lifted ' + Units[I]);
       // 새 실행 파일도 목록까지 다 바꿀 때까지 켜지 못하게 한다.
       if CompareText(Units[I], '{#AppExe}') = 0 then
-        Hold(Staging('new\{#AppExe}'));
+        if not Hold(Staging('new\{#AppExe}')) then
+          SwapFailed('새 실행 파일을 다른 프로그램이 쓰고 있습니다. 백신이 검사하는 중일 수 있으니 잠시 뒤 다시 실행하세요.'#13#10#13#10 + Staging('new\{#AppExe}'));
       if (NewUnits.IndexOf(Units[I]) >= 0) and not Move(Staging('new\' + Units[I]), AppDir + '\' + Units[I]) then
         SwapFailed('파일을 옮기지 못했습니다. 백신 프로그램이 막았는지 확인하세요.'#13#10#13#10 + AppDir + '\' + Units[I]);
     end;
@@ -2302,27 +2998,28 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  Find: TFindRec;
+  Paths, Marks: TStringList;
+  I: Integer;
 begin
   if CurStep = ssInstall then begin
     AppDirExisted := DirExists(AppDir);
     Started := True;
+    Allow(RetrySeconds);
     // 파일을 풀기 전에 표식부터 만든다. 끊긴 뒤에 이 표식을 보고 정리한다.
     if not PutMark then begin
-      Tell('설치 폴더에 쓸 수 없습니다', AppDir);
+      Tell('설치를 시작하지 못했습니다', '아래 폴더에 쓸 수 없거나, 이 프로그램이 만들지 않은 파일이 들어 있습니다. 폴더를 열어 확인하고 다른 곳으로 옮긴 뒤 다시 실행하세요.'#13#10#13#10 +
+        AppDir + '\.setup');
       Abort;
     end;
     CleanUninstaller;
     // Inno는 이 파일들을 고쳐 쓴다. 읽기 전용이 되어 있으면 업데이트도 제거도 실패한다.
-    if FindFirst(AppDir + '\uninstall\*', Find) then
-      try
-        repeat
-          if FitsAny(Find.Name, Uninstaller) then
-            MakeWritable(AppDir + '\uninstall\' + Find.Name);
-        until not FindNext(Find);
-      finally
-        FindClose(Find);
-      end;
+    Paths := TStringList.Create;
+    Marks := TStringList.Create;
+    PickUninstaller(False, Paths, Marks);
+    for I := 0 to Paths.Count - 1 do
+      MakeWritable(AppDir + '\' + Paths[I]);
+    Paths.Free;
+    Marks.Free;
   end else if CurStep = ssPostInstall then begin
     Done := True;
     RemoveOldVersion;
@@ -2336,9 +3033,10 @@ var
 begin
   if not Started or Done then
     Exit;
-  // 취소했거나 실패했다. Inno가 되돌린 뒤에 불린다. 새 버전을 다 넣은 뒤였으면 그 사이 앱을 켰을 수 있다.
-  if Swapped then
-    Closed := CloseAndHold('설치를 마치지 못해 전에 쓰던 버전으로 되돌립니다. 그러려면 {#AppName}을 닫아야 합니다.', WizardSilent)
+  // 취소했거나 실패했다. Inno가 되돌린 뒤에 불린다. 파일을 바꾼 뒤인데 실행 파일을 잡고 있지 않으면 그 사이 앱을 켰을 수 있다.
+  if Swapped or (DirExists(Staging('old')) and (Holding = 0)) then
+    Closed := CloseAndHold('설치를 마치지 못해 전에 쓰던 버전으로 되돌립니다. 그러려면 {#AppName}을 닫아야 합니다.',
+      '[취소]를 누르면 지금은 되돌리지 않고, 설치 파일을 다시 실행할 때 되돌립니다.', WizardSilent)
   else
     Closed := True;
   if not Closed or not RollBack then
@@ -2374,6 +3072,8 @@ var
 begin
   Result := False;
   AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  UninstallerMark := MarkOf(ExpandConstant('{uninstallexe}'));
+  Allow(RetrySeconds);
   if CheckForMutexes('{#AppName}Setup') then begin
     Tell('{#AppName} 설치 창이 열려 있습니다', '설치를 마치거나 닫은 뒤 다시 제거하세요.');
     Exit;
@@ -2424,25 +3124,6 @@ begin
     end;
 end;
 
-// 앱에서 따로 받은 부품이 설치 폴더에 있는가
-function HasParts: Boolean;
-var
-  Paths, Sums: TStringList;
-  I: Integer;
-begin
-  Result := False;
-  Paths := TStringList.Create;
-  Sums := TStringList.Create;
-  try
-    ReadParts(Paths, Sums);
-    for I := 0 to Paths.Count - 1 do
-      Result := Result or FileExists(AppDir + '\' + Paths[I]);
-  finally
-    Paths.Free;
-    Sums.Free;
-  end;
-end;
-
 // 앱이 등록한 로그인 시 실행 항목. 다른 폴더의 NoseOut이나 다른 프로그램이 만든 항목은 두고 나온다.
 procedure RemoveStartup;
 var
@@ -2455,84 +3136,441 @@ begin
   end;
 end;
 
-// 받은 부품과, 받다가 끊긴 임시 폴더를 지운다.
-// 받다가 끊긴 폴더에서는 앱과 같이 앱이 만드는 이름만 지운다(parts.py의 INSIDE). 모르는 파일이나 연결이 있으면 그것과 폴더는 남는다.
+// 앱이 부품을 받다가 남긴 임시 폴더에서 앱이 만든 파일. 앱의 기록(stash.py의 record)에 적힌 그 파일만이다.
+// 기록을 남기지 않던 예전 버전의 폴더면 내용으로 확인한다(parts.py의 _proven과 같다): 받을 파일의 앞부분이나 부품 목록의 내용과 같은 것.
+// 하나도 확인되지 않으면 False다. 모르는 파일은 어느 쪽이든 고르지 않는다.
 const
-  StashFiles = 'in-use|download|ffmpeg.zip|engine.tar.gz|model.gguf';
+  Archives = 'download|ffmpeg.zip|engine.tar.gz|model.gguf';
 
-function RemoveDownloads: Boolean;
+procedure PickListed(const Root, Folder: String; const Sums, Names, Marks: TStringList);
 var
-  Paths, Sums: TStringList;
-  Inner: TArrayOfString;
-  Folder: String;
-  I, K: Integer;
+  Find: TFindRec;
+  Path, Mark: String;
+  Unread: Boolean;
+  I: Integer;
 begin
-  Inner := ['files', 'expanded'];
+  if IsLink(Root + '\' + Folder) or not FindFirst(Root + '\' + Folder + '\*', Find) then
+    Exit;
+  try
+    repeat
+      if (Find.Name = '.') or (Find.Name = '..') then
+        Continue;
+      Path := Folder + '\' + Find.Name;
+      if (Find.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then begin
+        PickListed(Root, Path, Sums, Names, Marks);
+        Continue;
+      end;
+      Mark := MarkOf(Root + '\' + Path);
+      for I := 0 to Sums.Count - 1 do
+        if (Mark <> '') and (Pos(IntToStr(Int64(Find.SizeHigh) * 4294967296 + Find.SizeLow) + '|', Sums[I]) = 1) and
+           IsIntact(Root + '\' + Path, Sums[I], Unread) then begin
+          Names.Add(Path);
+          Marks.Add(Mark);
+          Break;
+        end;
+    until not FindNext(Find);
+  finally
+    FindClose(Find);
+  end;
+end;
+
+function PickStash(const Name: String; const Names, Marks: TStringList): Boolean;
+var
+  Folder, Pending, Mark: String;
+  Paths, Sums, Heads, Folders: TStringList;
+  Files: TArrayOfString;
+  I, K: Integer;
+  Size: Int64;
+begin
+  Folder := AppDir + '\' + Name;
+  if Exists(Folder + '\record') then begin
+    Result := ReadRecord(Folder, 'record', 'NoseOut parts', Names, Marks, Pending);
+    Exit;
+  end;
+  Result := False;
+  Names.Clear;
+  Marks.Clear;
   Paths := TStringList.Create;
   Sums := TStringList.Create;
+  Heads := TStringList.Create;
+  Folders := TStringList.Create;
   try
     ReadParts(Paths, Sums);
-    Result := DeleteIntact(AppDir, Paths, Sums);     // 표: 받은 부품
-    ListFolders(AppDir, '.ffmpeg-download-<h32>|.transcribe-download-<h32>', Paths);
-    for I := 0 to Paths.Count - 1 do begin
-      Result := DeleteOnly(AppDir, Paths[I], StashFiles) and Result;     // 표: 받다가 끊긴 폴더
-      for K := 0 to GetArrayLength(Inner) - 1 do begin
-        Folder := AppDir + '\' + Paths[I] + '\' + Inner[K];
-        if DirExists(Folder) and not IsLink(Folder) then
-          Result := DeleteTree(Folder) and Result;     // 표: 받다가 끊긴 폴더
+    ReadHeads(Heads, Folders);
+    Files := StringSplit(Archives, ['|'], stAll);
+    for I := 0 to GetArrayLength(Files) - 1 do begin
+      Mark := MarkOf(Folder + '\' + Files[I]);
+      if (Mark = '') or not FileSize64(Folder + '\' + Files[I], Size) or (Size = 0) then
+        Continue;
+      for K := 0 to Heads.Count - 1 do
+        if StartsBytes(Bytes(Folder + '\' + Files[I], 0, Length(Heads[K]) div 2), Heads[K]) then begin
+          Names.Add(Files[I]);
+          Marks.Add(Mark);
+          Break;
+        end;
+      // 앱이 받던 자리에 다른 파일이 있으면 앱도 이 폴더를 쓰지 않는다
+      if (Files[I] = 'download') and (Names.Count = 0) then
+        Exit;
+    end;
+    PickListed(Folder, 'files', Sums, Names, Marks);
+    PickListed(Folder, 'expanded', Sums, Names, Marks);
+    Result := (Names.Count > 0) or (Folders.IndexOf(Name) >= 0);
+    // 빈 파일은 앱의 폴더라는 것이 확인되었을 때만
+    if Result then
+      for I := 0 to 1 do begin
+        Files := ['in-use', 'download'];
+        Mark := MarkOf(Folder + '\' + Files[I]);
+        if (Mark <> '') and FileSize64(Folder + '\' + Files[I], Size) and (Size = 0) then begin
+          Names.Add(Files[I]);
+          Marks.Add(Mark);
+        end;
       end;
-      RemoveEmpty(AppDir + '\' + Paths[I]);
+    Result := Names.Count > 0;
+  finally
+    Paths.Free;
+    Sums.Free;
+    Heads.Free;
+    Folders.Free;
+  end;
+end;
+
+const
+  StashFolders = '.ffmpeg-download-<h32>|.transcribe-download-<h32>';
+
+// 받은 부품과, 받다가 끊긴 임시 폴더를 지운다. 모르는 파일이나 연결이 있으면 그것과 폴더는 남는다.
+function RemoveDownloads: Boolean;
+var
+  Folders, Paths, Sums, Names, Marks: TStringList;
+  Own: String;
+  I, K: Integer;
+begin
+  Folders := TStringList.Create;
+  Paths := TStringList.Create;
+  Sums := TStringList.Create;
+  Names := TStringList.Create;
+  Marks := TStringList.Create;
+  try
+    ReadParts(Paths, Sums);
+    Result := PickIntact(AppDir, Paths, Sums, Names, Marks);
+    Result := DeleteFiles(AppDir, Names, Marks) and Result;     // 표: 받은 부품
+    for I := 0 to Paths.Count - 1 do
+      RemoveEmptyParents(AppDir, Paths[I]);
+    ListFolders(AppDir, StashFolders, Folders);
+    for I := 0 to Folders.Count - 1 do
+      if PickStash(Folders[I], Names, Marks) then begin
+        // 기록은 적힌 것을 다 지운 뒤에 지운다. 남은 것이 있으면 기록이 있어야 다음에도 앱의 것인 줄 안다.
+        Own := '';
+        K := Names.IndexOf('record');
+        if K >= 0 then begin
+          Own := Marks[K];
+          for K := Names.Count - 1 downto 0 do
+            if Names[K] = 'record' then begin
+              Names.Delete(K);
+              Marks.Delete(K);
+            end;
+        end;
+        if not DeleteFiles(AppDir + '\' + Folders[I], Names, Marks) then     // 표: 받다가 끊긴 폴더
+          Result := False
+        else if Own <> '' then
+          Result := DeleteOne(AppDir + '\' + Folders[I], 'record', Own) and Result;     // 표: 받다가 끊긴 폴더
+        RemoveEmpty(AppDir + '\' + Folders[I]);
+      end;
+  finally
+    Folders.Free;
+    Paths.Free;
+    Sums.Free;
+    Names.Free;
+    Marks.Free;
+  end;
+end;
+
+// Names 가운데 설치 폴더에 받은 그대로 있는 프로그램이 하나라도 있는가. 작은 것부터 읽는다.
+function HasPart(const Start: String): Boolean;
+var
+  Paths, Sums, Sizes: TStringList;
+  Unread: Boolean;
+  I, K: Integer;
+begin
+  Result := False;
+  Paths := TStringList.Create;
+  Sums := TStringList.Create;
+  Sizes := TStringList.Create;
+  try
+    ReadParts(Paths, Sums);
+    for I := 0 to Paths.Count - 1 do
+      if (Pos(Start, Paths[I]) = 1) and (Pos(ExtractFileExt(Paths[I]), '.exe.dll.gguf') > 0) and FileExists(AppDir + '\' + Paths[I]) and
+         not BehindLink(AppDir, Paths[I]) then
+        Sizes.Add(Format('%.12d', [StrToInt64(Copy(Sums[I], 1, Pos('|', Sums[I]) - 1))]) + '|' + IntToStr(I));
+    Sizes.Sorted := True;
+    for I := 0 to Sizes.Count - 1 do begin
+      K := StrToInt(Copy(Sizes[I], 14, 10));
+      Result := Result or IsIntact(AppDir + '\' + Paths[K], Sums[K], Unread);
+      if Result then
+        Break;
     end;
   finally
     Paths.Free;
     Sums.Free;
+    Sizes.Free;
   end;
 end;
 
-// 앱이 설정 폴더에 만드는 이름만 지운다. 이 틀이 src와 맞는지는 tests/test_installer.py가 확인한다.
+// 함께 지워지는 부품을 알리는 글. 실제로 지울 것이 있을 때만 적는다.
+function PartsText: String;
+var
+  Folders, Names, Marks: TStringList;
+  Kinds: String;
+  Unfinished: Boolean;
+  I: Integer;
+begin
+  Result := '';
+  if HasPart('vendor\ffmpeg\') then
+    Kinds := '영상·녹음 읽기';
+  if HasPart('vendor\transcribe\') or HasPart('models\') then begin
+    if Kinds <> '' then
+      Kinds := Kinds + ', ';
+    Kinds := Kinds + '말한 내용 찾기';
+  end;
+  Unfinished := False;
+  Folders := TStringList.Create;
+  Names := TStringList.Create;
+  Marks := TStringList.Create;
+  try
+    ListFolders(AppDir, StashFolders, Folders);
+    for I := 0 to Folders.Count - 1 do
+      Unfinished := Unfinished or PickStash(Folders[I], Names, Marks);
+  finally
+    Folders.Free;
+    Names.Free;
+    Marks.Free;
+  end;
+  if Kinds <> '' then
+    Result := '따로 받은 부품(' + Kinds + ')은 함께 지워집니다. 다시 설치해서 쓰려면 또 받아야 합니다.'
+  else if Unfinished then
+    Result := '받다가 멈춘 부품은 함께 지워집니다.';
+end;
+
+// 설정 폴더에 앱이 만드는 이름. 이름이 맞아도 IsMade가 내용까지 확인한 것만 지운다. 이 틀이 src와 맞는지는 tests/test_installer.py가 확인한다.
+// 쉼표로 나눈 것은 함께 있어야 쓸 수 있는 묶음이라 모두 지우거나 모두 남긴다.
 const
-  DataFiles = 'settings.json|settings.json.<r8>.tmp|settings.json.bad|settings.json.bad-<d1>|' +
-    'index.sqlite|index.sqlite-wal|index.sqlite-shm|index.sqlite-journal|index.sqlite.reading|' +
+  DataFiles = 'index.sqlite|index.sqlite-wal|index.sqlite-shm|index.sqlite-journal|index.sqlite.reading|' +
     'code.sqlite|code.sqlite-wal|code.sqlite-shm|code.sqlite-journal|code.sqlite.reading|' +
     'names.sqlite|names.sqlite-wal|names.sqlite-shm|names.sqlite-journal|' +
+    'settings.json|settings.json.<r8>.tmp|settings.json.bad|settings.json.bad-<d1>|' +
     'app.log|app.log.1|app.log.2|app.lock|startup-error.log|migrated-from-DigUpWin.json';
 
-function RemoveSettings(const Dir: String): Boolean;
+// 앱의 색인인가: SQLite 파일이고 앱의 표가 있다. 방금 만든 색인은 표가 아직 -wal에만 있을 수 있다.
+function IsIndex(const Path: String): Boolean;
 var
-  Folders: TStringList;
-  Kinds, Shapes: TArrayOfString;
-  I, K: Integer;
+  Text: AnsiString;
+  One, Two: String;
 begin
-  Result := True;
-  // 소리·장면·PDF를 읽을 때 만드는 임시 폴더(workdir.py). 앱과 같이, 모르는 파일이 하나라도 있으면 통째로 둔다.
-  Kinds := ['audio', 'video', 'pdf', 'check'];
-  Shapes := ['<h32>.wav', '<h32>.wav|frame-<h32>-<d6>.jpg', 'page-<d1>.png', 'control.png|control.wav'];
+  One := 'CREATE TABLE files';
+  Two := 'CREATE TABLE segments';
+  if CompareText(ExtractFileName(Path), 'names.sqlite') = 0 then begin
+    One := 'CREATE TABLE entries';
+    Two := 'CREATE TABLE roots';
+  end;
+  Text := Tables(Path);
+  Result := Text <> '';
+  if Result and ((Pos(One, Text) = 0) or (Pos(Two, Text) = 0)) then begin
+    Text := Bytes(Path + '-wal', 0, 1048576);
+    Result := StartsBytes(Text, '377F06') and (Pos(One, Text) > 0) and (Pos(Two, Text) > 0);
+  end;
+end;
+
+// 이름이 DataFiles와 맞는 파일을 정말 앱이 만들었는가. Certain은 이 폴더에 앱의 색인이나 설정이 있다는 것이 이미 확인되었는가이다.
+// 비어 있거나 깨진 파일은 그때만 앱의 것으로 본다.
+function IsMade(const Dir, Name: String; const Certain: Boolean): Boolean;
+var
+  Head: AnsiString;
+  Index: String;
+  Blank: Boolean;
+  P: Integer;
+begin
+  Head := Bytes(Dir + '\' + Name, 0, 65536);
+  Blank := (Head = '') or (Head[1] = #0);
+  P := Pos('.sqlite', Name);
+  if P > 0 then begin
+    Index := Copy(Name, 1, P + 6);
+    Result := IsIndex(Dir + '\' + Index);
+    if not Result or (Name = Index) then
+      Exit;
+    case Copy(Name, P + 7, 10) of
+      '-wal': Result := (Head = '') or StartsBytes(Head, '377F06');
+      '-shm': Result := Blank or StartsBytes(Head, '18E22D00');
+      '-journal': Result := Blank or StartsBytes(Head, 'D9D505F9');
+    else
+      Result := Blank or (Starts(Head, '{"path": ') and (Pos('"mtime": ', Head) > 0));
+    end;
+  end else if Pos('settings.json', Name) = 1 then begin
+    Result := Starts(Head, '{') and (Pos('"folders": ', Head) > 0) and (Pos('"hotkey": ', Head) > 0) and (Pos('"exclusions": ', Head) > 0);
+    // 깨져서 따로 둔 것과 쓰다 만 것은 끝까지 적혀 있지 않을 수 있다
+    if not Result and (Name <> 'settings.json') then
+      Result := (Blank and Certain) or (Starts(Head, '{') and (Pos('"folders": ', Head) > 0));
+  end else if Pos('app.log', Name) = 1 then
+    Result := (Blank and Certain) or FitsAny(Copy(Head, 1, Pos(',', Head) + 4), '<d4>-<d2>-<d2> <d2>:<d2>:<d2>,<d3> ') and
+      FitsAny(Copy(Head, Pos(',', Head) + 5, 5), 'INFO |WARNI|ERROR|CRITI|DEBUG')
+  else if Name = 'app.lock' then begin       // QLockFile: 첫 줄은 프로세스 번호, 둘째 줄은 앱 이름
+    P := Pos(#10, Head);
+    Result := (Blank and Certain) or ((P > 1) and Fits(Trim(Copy(Head, 1, P - 1)), '<d1>') and (Length(Head) > P));
+  end else if Name = 'startup-error.log' then
+    Result := Starts(Head, 'Microsoft Visual C++ runtime missing') or Starts(Head, 'runtime setup failed')
+  else
+    Result := Starts(Head, '{') and (Pos('"verified": ', Head) > 0) and (Pos('"old_folder_kept": ', Head) > 0);
+end;
+
+// 소리·장면·PDF를 읽을 때 만드는 임시 폴더(workdir.py)인가. 모르는 파일이 하나라도 있으면 아니다. 표식이 없으면(옛 버전) 파일마다 머리를 본다.
+function IsWorking(const Folder, Shapes: String): Boolean;
+var
+  Find: TFindRec;
+  Head: AnsiString;
+begin
+  Result := OnlyHas(Folder, 'noseout-working|' + Shapes) and not IsEmpty(Folder);
+  if not Result or (Bytes(Folder + '\noseout-working', 0, 100) = 'NoseOut working folder'#10) then
+    Exit;
+  if FindFirst(Folder + '\*', Find) then
+    try
+      repeat
+        if (Find.Name <> '.') and (Find.Name <> '..') then begin
+          Head := Bytes(Folder + '\' + Find.Name, 0, 16);
+          Result := Result and (Starts(Head, 'RIFF') or StartsBytes(Head, 'FFD8FF') or StartsBytes(Head, '89504E47'));
+        end;
+      until not FindNext(Find);
+    finally
+      FindClose(Find);
+    end;
+end;
+
+// 설정 폴더에서 앱이 만든 것으로 확인된 파일을 묶음마다 한 줄로(이름을 |로 나눠) 모은다. Marks는 같은 차례다.
+// 돌려주는 값은 색인이나 설정이 있는가이다. 기록(app.log)만 있는 것은 아니다.
+function FindSettings(const Dir: String; const Groups, Marks: TStringList): Boolean;
+var
+  Find: TFindRec;
+  Folders, Names: TStringList;
+  Kinds, Shapes: TArrayOfString;
+  Group, Keys, Last, Kind, Mark: String;
+  I, K: Integer;
+
+begin
+  Groups.Clear;
+  Marks.Clear;
+  Result := False;
   Folders := TStringList.Create;
+  Names := TStringList.Create;
   try
+    Kinds := StringSplit(DataFiles, ['|'], stAll);
+    for K := 0 to GetArrayLength(Kinds) - 1 do
+      if FindFirst(Dir + '\*', Find) then
+        try
+          repeat
+            if ((Find.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and Fits(Find.Name, Kinds[K]) then begin
+              Mark := MarkOf(Dir + '\' + Find.Name);
+              if (Mark <> '') and IsMade(Dir, Lowercase(Find.Name), Result) then begin
+                Kind := Kinds[K];
+                if Pos('.sqlite', Kind) > 0 then
+                  Kind := Copy(Kind, 1, Pos('.sqlite', Kind))
+                else
+                  Kind := Find.Name;
+                if Kind = Last then begin
+                  Groups[Groups.Count - 1] := Groups[Groups.Count - 1] + '|' + Find.Name;
+                  Marks[Marks.Count - 1] := Marks[Marks.Count - 1] + '|' + Mark;
+                end else begin
+                  Groups.Add(Find.Name);
+                  Marks.Add(Mark);
+                end;
+                Last := Kind;
+                Result := Result or (Pos('.sqlite', Kinds[K]) > 0) or (Kinds[K] = 'settings.json');
+              end;
+            end;
+          until not FindNext(Find);
+        finally
+          FindClose(Find);
+        end;
+    Kinds := ['audio', 'video', 'pdf', 'check'];
+    Shapes := ['<h32>.wav', '<h32>.wav|frame-<h32>-<d6>.jpg', 'page-<d1>.png', 'control.png|control.wav'];
     for K := 0 to GetArrayLength(Kinds) - 1 do begin
       ListFolders(Dir, 'noseout-' + Kinds[K] + '-<r8>', Folders);
       for I := 0 to Folders.Count - 1 do
-        if OnlyHas(Dir + '\' + Folders[I], 'noseout-working|' + Shapes[K]) then
-          Result := DeleteOnly(Dir, Folders[I], 'noseout-working|' + Shapes[K]) and Result;     // 표: 설정 폴더의 임시 폴더
+        if IsWorking(Dir + '\' + Folders[I], Shapes[K]) and FindFirst(Dir + '\' + Folders[I] + '\*', Find) then
+          try
+            Group := '';
+            Keys := '';
+            repeat
+              if (Find.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then begin
+                Group := Group + '|' + Folders[I] + '\' + Find.Name;
+                Keys := Keys + '|' + MarkOf(Dir + '\' + Folders[I] + '\' + Find.Name);
+              end;
+            until not FindNext(Find);
+            Groups.Add(Copy(Group, 2, Length(Group)));
+            Marks.Add(Copy(Keys, 2, Length(Keys)));
+          finally
+            FindClose(Find);
+          end;
     end;
+    PickRuntimeCopies(Dir, 'runtime', Groups, Marks);
   finally
     Folders.Free;
+    Names.Free;
   end;
-  Result := DeleteOnly(Dir, 'runtime', RuntimeCopies) and Result;     // 표: 설정과 색인
-  Result := DeleteOnly(Dir, '', DataFiles) and Result;     // 표: 설정과 색인
 end;
 
-// 폴더에 앱이 만든 설정이나 색인이 있는가. 폴더가 연결이면 그 너머를 읽기만 한다.
-function HasSettings(const Dir: String): Boolean;
+function RemoveSettings(const Dir: String): Boolean;
+var
+  Groups, Marks, Paths, Keys: TStringList;
+  Parts: TArrayOfString;
+  I, K: Integer;
+begin
+  Result := True;
+  Groups := TStringList.Create;
+  Marks := TStringList.Create;
+  Paths := TStringList.Create;
+  Keys := TStringList.Create;
+  try
+    FindSettings(Dir, Groups, Marks);
+    for I := 0 to Groups.Count - 1 do begin
+      Paths.Clear;
+      Keys.Clear;
+      Parts := StringSplit(Groups[I], ['|'], stAll);
+      for K := 0 to GetArrayLength(Parts) - 1 do
+        Paths.Add(Parts[K]);
+      Parts := StringSplit(Marks[I], ['|'], stAll);
+      for K := 0 to GetArrayLength(Parts) - 1 do
+        Keys.Add(Parts[K]);
+      Result := DeleteTogether(Dir, Paths, Keys) and Result;     // 표: 설정과 색인
+    end;
+  finally
+    Groups.Free;
+    Marks.Free;
+    Paths.Free;
+    Keys.Free;
+  end;
+  RemoveEmpty(Dir + '\runtime');
+  RemoveEmpty(Dir);
+end;
+
+// 지우고 나면 폴더에 무엇이 남는가. 하나라도 남으면 폴더가 없어지지 않는다.
+function KeepsSomething(const Dir, Folder: String; const Groups: TStringList): Boolean;
 var
   Find: TFindRec;
+  I: Integer;
+  Ours: Boolean;
 begin
   Result := False;
-  if FindFirst(Dir + '\*', Find) then
+  if FindFirst(Dir + '\' + Folder + '*', Find) then
     try
       repeat
-        Result := ((Find.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and FitsAny(Find.Name, DataFiles) and
-          (CompareText(Find.Name, 'app.lock') <> 0);
+        if (Find.Name = '.') or (Find.Name = '..') then
+          Continue;
+        if IsFolder(Find, Dir + '\' + Folder + Find.Name) then
+          Result := IsEmpty(Dir + '\' + Folder + Find.Name) and (Find.Name <> 'runtime') or
+            KeepsSomething(Dir, Folder + Find.Name + '\', Groups)
+        else begin
+          Ours := False;
+          for I := 0 to Groups.Count - 1 do
+            Ours := Ours or (Pos('|' + Folder + Find.Name + '|', '|' + Groups[I] + '|') > 0);
+          Result := not Ours;
+        end;
       until Result or not FindNext(Find);
     finally
       FindClose(Find);
@@ -2561,14 +3599,24 @@ end;
 var
   EraseChoice: TNewRadioButton;
   OldCheck: TNewCheckBox;
+  GoButton, StopButton: TNewButton;
 
+// 지우기를 고른 채 Enter를 눌러 지나치지 않게, 지울 것이 하나라도 골라져 있으면 [취소]가 기본 단추다.
 procedure ChoiceChanged(Sender: TObject);
+var
+  Erasing: Boolean;
 begin
-  if OldCheck = nil then
-    Exit;
-  OldCheck.Enabled := EraseChoice.Checked;
-  if not EraseChoice.Checked then
-    OldCheck.Checked := False;
+  Erasing := (EraseChoice <> nil) and EraseChoice.Checked;
+  if (OldCheck <> nil) and (EraseChoice <> nil) then begin
+    OldCheck.Enabled := Erasing;
+    if not Erasing then
+      OldCheck.Checked := False;
+  end;
+  Erasing := Erasing or ((OldCheck <> nil) and OldCheck.Checked);
+  if StopButton <> nil then begin
+    GoButton.Default := not Erasing;
+    StopButton.Default := Erasing;
+  end;
 end;
 
 // Form의 Top 자리에 글을 놓고 그 아래의 자리를 돌려준다.
@@ -2601,64 +3649,109 @@ begin
   Result.OnClick := @ChoiceChanged;
 end;
 
-// 설정과 색인을 남길지 묻는다. 예전 이름으로 쓰던 폴더는 있는 사람에게만, 지우기를 골랐을 때만 묻고 처음에는 꺼 둔다.
+// 설정과 색인을 남길지 묻는다. 앱이 만든 것으로 확인되어 실제로 지울 것이 있을 때만 그것을 묻는다.
+// 예전 이름으로 쓰던 폴더도 거기에 앱의 색인이나 설정이 있는 사람에게만 묻고 처음에는 꺼 둔다.
 // 설정 폴더가 연결이면 지울 수 있는 것처럼 묻지 않고, 지우지 않는다고 처음부터 알린다.
 procedure AskAboutData;
 var
   Form: TSetupForm;
   KeepChoice: TNewRadioButton;
-  Go, Stop: TNewButton;
-  Y, W: Integer;
+  Groups, OldGroups, Marks: TStringList;
+  Linked, Own, Old, OldLinked, Returns: Boolean;
+  Y, W, Left: Integer;
   Size: Int64;
-  Text, Parts: String;
+  Title, Text, Parts: String;
 begin
   RemoveData := HasSwitch('/REMOVEDATA');
 #ifdef Testing
   RemoveOld := RemoveData and HasSwitch('/TESTREMOVEOLD');
 #endif
-  if RemoveData or UninstallSilent or not (DirExists(DataDir) or HasSettings(OldDataDir)) then
+  if RemoveData or UninstallSilent then
     Exit;
-  if HasParts then
-    Parts := PartsGo;
-  if IsLink(DataDir) then begin
-    if Parts <> '' then
-      Parts := #13#10#13#10 + Parts;
-    Log('설정과 색인은 지우지 않습니다: ' + LinkText(DataDir));
-    if SuppressibleTaskDialogMsgBox('설정과 색인은 지우지 않습니다', '설정과 색인(미리 읽어 둔 검색 자료)이 든 폴더가 다른 곳으로 연결되어 있어, {#AppName}을 제거해도 그곳의 파일은 그대로 남습니다. ' +
-        '필요 없으면 제거한 뒤 실제 폴더를 열어 확인하고 직접 지우세요.'#13#10#13#10 + LinkText(DataDir) + Parts,
-        mbInformation, MB_OKCANCEL, ['제거', '취소'], 0, IDOK) <> IDOK then
-      Abort;
-    Exit;
+  Groups := TStringList.Create;
+  OldGroups := TStringList.Create;
+  Marks := TStringList.Create;
+  try
+    Linked := IsLink(DataDir);
+    if not Linked then
+      FindSettings(DataDir, Groups, Marks);
+    Own := Groups.Count > 0;
+    Old := FindSettings(OldDataDir, OldGroups, Marks);
+    OldLinked := Old and IsLink(OldDataDir);
+    Old := Old and not OldLinked;
+    // 앱은 설정 폴더가 없을 때만 예전 폴더에서 옮겨 온다(paths.py). 남는 것이 있으면 폴더가 없어지지 않아 예전 것은 돌아오지 않는다.
+    if Linked then
+      Returns := RealPath(DataDir) = ''
+    else
+      Returns := not DirExists(DataDir) or (Own and not KeepsSomething(DataDir, '', Groups));
+    Parts := PartsText;
+  finally
+    Groups.Free;
+    OldGroups.Free;
+    Marks.Free;
   end;
+  if not (Linked or Own or Old or (Parts <> '')) then
+    Exit;
   Form := CreateCustomForm(ScaleX(460), ScaleY(300), False, True);
   Form.ClientWidth := ScaleX(460);      // 만들 때 적은 너비는 화면 배율만큼 한 번 더 늘어난다
   try
     Form.Caption := SetupMessage(msgUninstallAppTitle);
-    Y := AddText(Form, '설정과 색인을 남길까요?', ScaleX(20), ScaleY(18));
+    Left := ScaleX(20);
+    if Own then
+      Title := '설정과 색인을 남길까요?'
+    else if Linked then
+      Title := '설정과 색인은 지우지 않습니다'
+    else if Old then
+      Title := '예전 이름({#OldName})으로 쓰던 설정과 색인이 남아 있습니다'
+    else
+      Title := '받은 부품도 함께 지워집니다';
+    Y := AddText(Form, Title, Left, ScaleY(18));
     TNewStaticText(Form.Controls[0]).Font.Style := [fsBold];
-    Y := AddText(Form, '색인은 {#AppName}이 빨리 찾으려고 미리 읽어 둔 검색 자료입니다. 어느 쪽을 골라도 내 파일은 그대로입니다.', ScaleX(20), Y + ScaleY(6));
-
-    KeepChoice := AddChoice(Form, '남기기(&K)', Y + ScaleY(14));
-    KeepChoice.Checked := True;
-    Y := AddText(Form, '다시 설치하면 이어서 씁니다.', ScaleX(38), KeepChoice.Top + KeepChoice.Height);
-    EraseChoice := AddChoice(Form, '지우기(&D)', Y + ScaleY(10));
-    Y := AddText(Form, '다시 설치하면 검색할 폴더를 다시 고르고, 색인도 처음부터 만들어야 합니다.', ScaleX(38), EraseChoice.Top + EraseChoice.Height);
-    if HasSettings(OldDataDir) then
-      if IsLink(OldDataDir) then
-        Y := AddText(Form, '예전 이름({#OldName})으로 쓰던 색인은 폴더가 다른 곳으로 연결되어 있어 지우지 않습니다. 남아 있으면 다시 설치했을 때 ' +
-          '예전 설정과 색인이 돌아옵니다. 필요 없으면 직접 지우세요.'#13#10 + LinkText(OldDataDir), ScaleX(38), Y + ScaleY(8))
-      else begin
+    Y := Y + ScaleY(6);
+    if Own then begin
+      Y := AddText(Form, '색인은 {#AppName}이 빨리 찾으려고 미리 읽어 둔 검색 자료입니다. 어느 쪽을 골라도 내 파일은 그대로입니다.', Left, Y);
+      KeepChoice := AddChoice(Form, '남기기(&K)', Y + ScaleY(14));
+      KeepChoice.Checked := True;
+      Y := AddText(Form, '다시 설치하면 이어서 씁니다.', ScaleX(38), KeepChoice.Top + KeepChoice.Height);
+      EraseChoice := AddChoice(Form, '지우기(&D)', Y + ScaleY(10));
+      EraseChoice.TabOrder := KeepChoice.TabOrder + 1;      // 화살표를 누르면 사이의 글이 아니라 다음 항목으로 간다
+      Text := '다시 설치하면 검색할 폴더를 다시 고르고, 색인도 처음부터 만들어야 합니다.';
+      if (Old or OldLinked) and Returns then
+        Text := '지금 쓰는 설정과 색인, 작업 기록(로그)을 지웁니다.';
+      Y := AddText(Form, Text, ScaleX(38), EraseChoice.Top + EraseChoice.Height);
+      Left := ScaleX(38);
+    end else if Linked then begin
+      Log('설정과 색인은 지우지 않습니다: ' + LinkText(DataDir));
+      Y := AddText(Form, '설정과 색인(미리 읽어 둔 검색 자료)이 든 폴더가 다른 곳으로 연결되어 있어, {#AppName}을 제거해도 그곳의 파일은 그대로 남습니다. ' +
+        '필요 없으면 제거한 뒤 실제 폴더를 열어 확인하고 직접 지우세요.'#13#10#13#10 + LinkText(DataDir), Left, Y);
+    end;
+    if Old or OldLinked then begin
+      if Returns then
+        Text := '남겨 두면 다시 설치했을 때 예전 설정과 색인이 돌아옵니다.'
+      else
+        Text := '남겨 두어도 다시 설치한 {#AppName}은 읽지 않습니다. 지금 설정 폴더가 남아 있으면 예전 것을 가져오지 않기 때문입니다.';
+      if OldLinked then begin
+        if Own or Linked or (Parts <> '') then
+          Y := AddText(Form, '예전 이름({#OldName})으로 쓰던 설정과 색인은 폴더가 다른 곳으로 연결되어 있어 지우지 않습니다. ' + Text +
+            ' 필요 없으면 직접 지우세요.'#13#10 + LinkText(OldDataDir), Left, Y + ScaleY(8));
+      end else begin
         OldCheck := TNewCheckBox.Create(Form);
         OldCheck.Parent := Form;
-        OldCheck.Caption := '예전 이름({#OldName})으로 쓰던 색인도 지우기(&O)';
-        OldCheck.Left := ScaleX(38);
-        OldCheck.Top := Y + ScaleY(8);
-        OldCheck.Width := Form.ClientWidth - ScaleX(58);
+        OldCheck.Caption := '예전 이름({#OldName})으로 쓰던 설정과 색인도 지우기(&O)';
+        if not Own then
+          OldCheck.Caption := '예전 이름({#OldName})으로 쓰던 설정과 색인 지우기(&O)';
+        OldCheck.Left := Left;
+        OldCheck.Top := Y + ScaleY(10);
+        OldCheck.Width := Form.ClientWidth - Left - ScaleX(20);
         OldCheck.Height := ScaleY(20);
-        OldCheck.Enabled := False;
-        Y := AddText(Form, '남겨 두면 다시 설치했을 때 예전 설정과 색인이 돌아옵니다.', ScaleX(56), OldCheck.Top + OldCheck.Height);
+        OldCheck.Enabled := not Own;
+        OldCheck.OnClick := @ChoiceChanged;
+        Y := AddText(Form, Text, Left + ScaleX(18), OldCheck.Top + OldCheck.Height);
+        if not Own then
+          Y := AddText(Form, '있는 곳: ' + OldDataDir, Left + ScaleX(18), Y + ScaleY(4));
       end;
-    if DirExists(DataDir) then begin
+    end;
+    if Own then begin
       Size := FolderBytes(DataDir);
       if Size < 1048576 then
         Text := '1MB 미만'
@@ -2668,31 +3761,42 @@ begin
         Text := Gigabytes(Size, True);
       Y := AddText(Form, '있는 곳: ' + DataDir + ' (' + Text + ')', ScaleX(20), Y + ScaleY(16));
     end;
-    if Parts <> '' then
-      Y := AddText(Form, '어느 쪽을 골라도 ' + Parts, ScaleX(20), Y + ScaleY(8));
+    if Parts <> '' then begin
+      if Own then
+        Parts := '어느 쪽을 골라도 ' + Parts;
+      Y := AddText(Form, Parts, ScaleX(20), Y + ScaleY(8));
+    end;
 
-    Go := TNewButton.Create(Form);
-    Go.Parent := Form;
-    Go.Caption := '제거(&R)';
-    Go.ModalResult := mrOk;
-    Go.Default := True;
-    Stop := TNewButton.Create(Form);
-    Stop.Parent := Form;
-    Stop.Caption := SetupMessage(msgButtonCancel);
-    Stop.ModalResult := mrCancel;
-    Stop.Cancel := True;
-    W := Form.CalculateButtonWidth([Go.Caption, Stop.Caption]);
-    Go.SetBounds(Form.ClientWidth - ScaleX(26) - 2 * W, Y + ScaleY(20), W, ScaleY(23));
-    Stop.SetBounds(Form.ClientWidth - ScaleX(20) - W, Go.Top, W, ScaleY(23));
-    Form.ClientHeight := Go.Top + Go.Height + ScaleY(14);
-    Form.ActiveControl := KeepChoice;
+    GoButton := TNewButton.Create(Form);
+    GoButton.Parent := Form;
+    GoButton.Caption := '제거(&R)';
+    GoButton.ModalResult := mrOk;
+    StopButton := TNewButton.Create(Form);
+    StopButton.Parent := Form;
+    StopButton.Caption := SetupMessage(msgButtonCancel);
+    StopButton.ModalResult := mrCancel;
+    StopButton.Cancel := True;
+    ChoiceChanged(nil);
+    W := Form.CalculateButtonWidth([GoButton.Caption, StopButton.Caption]);
+    GoButton.SetBounds(Form.ClientWidth - ScaleX(26) - 2 * W, Y + ScaleY(20), W, ScaleY(23));
+    StopButton.SetBounds(Form.ClientWidth - ScaleX(20) - W, GoButton.Top, W, ScaleY(23));
+    Form.ClientHeight := GoButton.Top + GoButton.Height + ScaleY(14);
+    if Own then
+      Form.ActiveControl := KeepChoice
+    else if OldCheck <> nil then
+      Form.ActiveControl := OldCheck
+    else
+      Form.ActiveControl := GoButton;
     Form.FlipAndCenterIfNeeded(False, nil, False);
     if Form.ShowModal <> mrOk then
       Abort;
-    RemoveData := EraseChoice.Checked;
-    RemoveOld := RemoveData and (OldCheck <> nil) and OldCheck.Checked;
+    RemoveData := Own and EraseChoice.Checked;
+    RemoveOld := (OldCheck <> nil) and OldCheck.Checked;
   finally
+    EraseChoice := nil;
     OldCheck := nil;
+    GoButton := nil;
+    StopButton := nil;
     Form.Free;
   end;
 end;
@@ -2724,79 +3828,125 @@ end;
 
 const
   RemoveReason = '제거하려면 {#AppName}을 닫아야 합니다.';
+  RemoveKept = '[취소]를 누르면 제거하지 않고 그대로 둡니다.';
+
+// 기다리는 동안 무엇을 기다리는지 막대 아래에 보인다.
+procedure InitializeUninstallProgressForm;
+begin
+  WaitedFile := TNewStaticText.Create(UninstallProgressForm);
+  WaitedFile.Parent := UninstallProgressForm.InnerPage;
+  WaitedFile.AutoSize := False;
+  WaitedFile.WordWrap := True;
+  WaitedFile.ShowAccelChar := False;
+  WaitedFile.Left := UninstallProgressForm.ProgressBar.Left;
+  WaitedFile.Top := UninstallProgressForm.ProgressBar.Top + UninstallProgressForm.ProgressBar.Height + ScaleY(10);
+  WaitedFile.Width := UninstallProgressForm.ProgressBar.Width;
+  WaitedFile.Height := ScaleY(48);
+end;
+
+// 설치한 앱 파일을 지운다. 실행 파일은 잡아 둔 채로 확인하고 가장 먼저 지운다. 바로 지울 수 없으면 나머지를 지우는 동안에도 잡고 있어 켤 수 없다.
+function RemoveProgram(const Paths, Sums: TStringList): Boolean;
+var
+  Names, Marks: TStringList;
+  Stamped: String;
+  I: Integer;
+begin
+  Names := TStringList.Create;
+  Marks := TStringList.Create;
+  try
+    I := Paths.IndexOf('{#AppExe}');
+    if (I >= 0) and (Holding <> 0) then begin
+      Names.Add(Paths[I]);
+      Marks.Add(KeyOf(Holding, True));
+      Stamped := Copy(Sums[I], Pos('|', Sums[I]) + 1, 1000);
+      // 크기와 고친 시각이 그대로이거나 내용이 그대로여야 한다(IsIntact와 같다)
+      if not SameSize(Marks[0], Sums[I]) or
+         ((Copy(Stamped, 65, 1000) <> '|' + Stamp(AppDir + '\' + Paths[I])) and (HeldSHA256 <> Copy(Stamped, 1, 64))) then begin
+        Names.Clear;
+        Marks.Clear;
+      end;
+      Paths.Delete(I);
+      Sums.Delete(I);
+    end;
+    PickRuntimeCopies(AppDir, '{#RuntimeFolder}', Names, Marks);
+    Result := PickIntact(AppDir, Paths, Sums, Names, Marks);
+    Result := DeleteFiles(AppDir, Names, Marks) and Result;     // 표: 설치한 앱 파일과 런타임 사본
+    LetGo;
+    for I := 0 to Paths.Count - 1 do
+      RemoveEmptyParents(AppDir, Paths[I]);
+    RemoveEmpty(AppDir + '\{#RuntimeFolder}');
+    RemoveEmpty(AppDir + '\_internal');
+  finally
+    Names.Free;
+    Marks.Free;
+  end;
+end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Paths, Sums, Exe, ExeSum: TStringList;
-  Version, Left: String;
+  Paths, Sums: TStringList;
+  Version, Left, Mark: String;
   Clean: Boolean;
-  I: Integer;
 begin
   if CurUninstallStep = usAppMutexCheck then begin
     if not EnsureClosed(RemoveReason, UninstallSilent) then
       Abort;
     AskAboutData;
     // 묻는 동안 앱을 켰을 수 있다.
-    if not CloseAndHold(RemoveReason, UninstallSilent) then
+    if not CloseAndHold(RemoveReason, RemoveKept, UninstallSilent) then
       Abort;
-  end else if CurUninstallStep = usUninstall then begin
-    RemoveStartup;
-    // 끊긴 설치가 남긴 것도 함께 지운다. 바꾸던 중이었다면 먼저 되돌려야 사용자 파일을 가려낼 수 있다.
+    // 끊긴 설치가 남긴 것도 함께 지운다. 바꾸던 중이었다면 먼저 되돌려야 사용자 파일을 가려낼 수 있다. 되돌리면서 놓은 실행 파일은 다시 잡는다.
     Updating := True;
-    Clean := CleanInterrupted and not HasMark(AppDir);
-    if Holding = 0 then
-      Hold(AppDir + '\{#AppExe}');     // 되돌리면서 놓았다
+    Interrupted := HasMark(AppDir);
+    Cleaned := True;
+    if Interrupted then begin
+      Cleaned := CleanInterrupted and not HasMark(AppDir);
+      if not CloseAndHold(RemoveReason, RemoveKept, UninstallSilent) then
+        Abort;
+    end;
+  end else if CurUninstallStep = usUninstall then begin
+    Allow(RetrySeconds);
+    RemoveStartup;
+    Clean := Cleaned;
     CleanUninstaller;
     Clean := RemoveDownloads and Clean;
     Paths := TStringList.Create;
     Sums := TStringList.Create;
     try
+      Mark := MarkOf(AppDir + '\{#ListFile}');
       if ReadList(AppDir + '\{#ListFile}', Paths, Sums, Version) then begin
-        // 실행 파일부터 지워 그 뒤로는 켤 수 없게 한다.
-        LetGo;
-        Exe := TStringList.Create;
-        ExeSum := TStringList.Create;
-        I := Paths.IndexOf('{#AppExe}');
-        if I >= 0 then begin
-          Exe.Add(Paths[I]);
-          ExeSum.Add(Sums[I]);
-          Clean := DeleteIntact(AppDir, Exe, ExeSum) and Clean;     // 표: 설치한 앱 파일
-        end;
-        Exe.Free;
-        ExeSum.Free;
-        Clean := DeleteOnly(AppDir, '{#RuntimeFolder}', RuntimeCopies) and Clean;     // 표: 런타임 사본
-        Clean := DeleteIntact(AppDir, Paths, Sums) and Clean;     // 표: 설치한 앱 파일
+        Clean := RemoveProgram(Paths, Sums) and Clean;
+        // 못 지운 것이 있으면 목록도 남긴다. 그래야 다음 설치나 제거가 우리 파일인 것을 안다.
+        if Clean then
+          DeleteOne(AppDir, '{#ListFile}', Mark);     // 표: 설치 목록
       end else begin
         // 앱을 손으로 지운 뒤다. 제거 프로그램 말고 남은 것이 있으면 알린다.
         ScanUnits(Paths, AppDir);
         Clean := Clean and (Paths.Count <= 1);
       end;
     finally
+      LetGo;
       Paths.Free;
       Sums.Free;
     end;
-    // 못 지운 것이 있으면 목록도 남긴다. 그래야 다음 설치나 제거가 우리 파일인 것을 안다.
-    if Clean then
-      DeleteOne(AppDir, '{#ListFile}')     // 표: 설치 목록
-    else
+    if not Clean then
       Left := #13#10 + AppDir;
     if RemoveData and IsLink(DataDir) then
       TellLinkedSettings
     else if RemoveData and not RemoveSettings(DataDir) then
       Left := Left + #13#10 + DataDir;
-    if RemoveOld and not RemoveOldSettings then     // 표: 예전 이름의 설정과 색인
+    if RemoveOld and not RemoveOldSettings then
       Left := Left + #13#10 + OldDataDir;
     ToldLeft := Left;
     if Left <> '' then
-      Tell('지우지 못한 파일이 있습니다', '다른 프로그램이 쓰고 있거나 무엇인지 알 수 없는 파일이 남았습니다. ' +
+      Tell('지우지 못한 파일이 있습니다', '다른 프로그램이 쓰고 있거나 무엇인지 알 수 없는 파일이 남았습니다. 색인은 딸린 파일 하나라도 쓰고 있으면 함께 남깁니다. ' +
         'Windows를 다시 시작한 뒤 아래 폴더를 열어 필요 없는 것을 직접 지우세요.'#13#10 + Left);
   end else if CurUninstallStep = usPostUninstall then begin
-    // Inno는 제거 프로그램 자신을 3초쯤만 지워 본다. PC가 바쁘거나 백신이 검사하는 동안에는 모자라서 15초까지 더 해 본다.
-    for I := 1 to 60 do begin
-      if not FileExists(ExpandConstant('{uninstallexe}')) or DeleteFile(ExpandConstant('{uninstallexe}')) then     // 표: 제거 프로그램 자신
+    // Inno는 제거 프로그램 자신을 3초쯤만 지워 본다. PC가 바쁘거나 백신이 검사하는 동안에는 모자라서 더 해 본다.
+    Allow({#UninstallerSeconds});
+    while not DeleteMarked(ExpandConstant('{uninstallexe}'), UninstallerMark) do     // 표: 제거 프로그램 자신
+      if not Wait(ExpandConstant('{uninstallexe}')) then
         Break;
-      Wait(I, ExpandConstant('{uninstallexe}'));
-    end;
     WaitOver;
     RemoveEmpty(AppDir + '\uninstall');
     RemoveEmpty(AppDir);
@@ -2811,6 +3961,7 @@ var
   Target, Answer: String;
 #endif
 begin
+  Allow(RetrySeconds);
   // 첫 단추가 기본이다. Enter를 눌러 지나치면 그만두게 한다.
   Result := not IsAdmin or WizardSilent or (SuppressibleTaskDialogMsgBox('관리자 권한으로 실행했습니다',
     '[취소]를 누른 뒤 설치 파일을 두 번 눌러 그냥 실행하세요.'#13#10#13#10 +
