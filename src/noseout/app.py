@@ -914,6 +914,7 @@ class SearchWindow(QWidget):
         # 무엇으로 찾은 결과인가: (캡처, 말, 알아들은 것). 결과와 함께 받아 두고, 그릴 때 줄마다(INDEX 번호) 적는다
         self._names_for: tuple = (None, "", None)
         self._content_for: tuple = (None, "", None)
+        self._more_to_come = 0           # 내용의 답을 일부만 받은 요청. 같은 번호로 이어서 온다(show_early, show_capture_results)
         self._found_for: dict[int, tuple] = {}
         self.capture: QImage | str | None = None     # 찾는 캡처. 이것이 있는 동안 검색 칸은 비어 있다
         self.capture_note = ""           # 캡처를 찾는 동안 하는 일, 끝난 뒤에는 찾지 못한 종류의 안내
@@ -1020,6 +1021,7 @@ class SearchWindow(QWidget):
         self.analyze_button = FootButton("", "내용 분석")
         self.analyze_button.setToolTip("분석 범위 밖의 이 파일만 내용 분석에 추가합니다(폴더 전체는 추가하지 않음).")
         self.analyzable = lambda hit: False      # 앱이 정한다: 분석 범위 밖이고 분석할 수 있는 이름 결과인가
+        self.indexed = lambda hit: False         # 앱이 정한다: 내용 색인에 아직 있는 파일인가
         self.settings_button = FootButton("", "설정…")
         self.menu_button = FootButton("", "메뉴")
         self.close_button = FootButton("Esc", "미리보기 닫기")
@@ -1191,7 +1193,7 @@ class SearchWindow(QWidget):
         self.capture_note = note
         self.content_state = "done" if done else "waiting"
         if done or hits != self.content_hits:
-            self.content_hits, self._content_for = list(hits), (self.capture, "", None)
+            self._take_content(request, hits, (self.capture, "", None), partial=not done)
             self._render()
         else:
             self._say_capture()
@@ -1308,7 +1310,7 @@ class SearchWindow(QWidget):
             return
         self._hold.stop()
         self.shown_request, self.waking, self.content_error = request, False, ""
-        self.content_hits, self._content_for = list(hits), (None, text, self._read_as)
+        self._take_content(request, hits, (None, text, self._read_as))
         self.content_state = "done" if text else "idle"
         self.text = text
         self._render()
@@ -1319,8 +1321,33 @@ class SearchWindow(QWidget):
             return
         self._hold.stop()
         self.waking, self.content_state = True, "waiting"
-        self.content_hits, self._content_for = list(hits), (None, text, self._read_as)
+        self._take_content(request, hits, (None, text, self._read_as), partial=True)
         self._render()
+
+    def _take_content(self, request: int, hits: list, found_for: tuple, partial: bool = False) -> None:
+        """내용의 답을 받는다. 보고 있는 줄은 답이 이어서 와도 잃지 않는다: 글자로 먼저 찾은 것이 뜻까지 찾은 답의 순위 밖이어도, 분석이 끝나
+        저절로 다시 찾은 답에서 밀려났어도(색인에서 지워진 것은 놓는다) 고른 줄은 같은 묶음의 그 차례에 남는다. 다른 줄의 차례는 받은 그대로다."""
+        shown = next((hit for hit in self.hits if _key(hit) == self.picked), None) if self.picked else None
+        at = next((i for i, hit in enumerate(self.content_hits) if hit is shown), None)
+        hits = list(hits)
+        if at is not None and found_for == self._content_for:
+            listed = getattr(shown, "listed", False)        # 날짜와 종류가 맞는 것과 아닌 것은 따로 보인다
+
+            def beside(some: list) -> list[int]:
+                return [i for i, hit in enumerate(some) if getattr(hit, "listed", False) == listed]
+
+            now = [i for i, hit in enumerate(hits) if _key(hit) == self.picked]
+            same = next((i for i in now if i in beside(hits)), None)
+            stays = None
+            if same is not None:
+                stays = hits.pop(same)
+            elif not now and (request == self._more_to_come or self.indexed(shown)):
+                stays = shown
+            if stays is not None:
+                places = beside(hits)
+                places.append(places[-1] + 1 if places else 0 if listed else len(hits))
+                hits.insert(places[min(len(beside(self.content_hits[:at])), len(places) - 1)], stays)
+        self.content_hits, self._content_for, self._more_to_come = hits, found_for, request if partial else 0
 
     def show_name_results(self, request: int, text: str, hits: list) -> None:
         if request < self.request or text != self.text:
@@ -1369,9 +1396,10 @@ class SearchWindow(QWidget):
         self._found_for.update({group.more: self._names_for for group in groups if group.hidden})
         self.words = search_words(text)
         self.narrow_words = search_words(reading.rest) if reading is not None else self.words
-        again, self._drawn = self._drawn == (text, reading), (text, reading)
         view = self.views.currentWidget()
         in_sight = self._in_sight(view)
+        top = view.visualItemRect(view.currentItem()).top() if in_sight and self.touched and self._drawn == (text, reading) else None
+        again, self._drawn = self._drawn == (text, reading), (text, reading)
         on_more = self.list.currentItem().data(INDEX) if self.list.currentItem() is not None else None
         scrolled = [view.verticalScrollBar().value() for view in (self.list, self.grid)]
         self._drop_thumb_jobs()
@@ -1434,13 +1462,16 @@ class SearchWindow(QWidget):
             for item in self.nav:
                 if item.data(INDEX) == on_more:
                     self.list.setCurrentItem(item)
+                    found = max(found, 0)
         self._repaint_rows()
         self._place_status()
         self._set_buttons(self.current_hit())
         for bar, value in zip((self.list.verticalScrollBar(), self.grid.verticalScrollBar()), scrolled):
             bar.setValue(value if found >= 0 or again else 0)
-        if found >= 0 and in_sight and not self._in_sight(view):
-            view.scrollToItem(view.currentItem())           # 위에 줄이 늘어 보던 줄이 밀려났다
+        if found >= 0 and top is not None:
+            view.keep_at(view.currentItem(), top)           # 위에 줄이 늘거나 줄어도 보던 줄은 화면의 그 자리에 있다
+        elif found >= 0 and in_sight and not self._in_sight(view):
+            view.scrollToItem(view.currentItem())
         if self.expanded:
             if self.picked is None:
                 self.preview.clear()
@@ -2974,6 +3005,7 @@ class App(QObject):
             self.setup.accepted.connect(self._setup_accepted)
             self.setup.rejected.connect(lambda: self._persist())   # 다시 묻지 않는다
         self.window.analyzable = self._analyzable
+        self.window.indexed = lambda hit: stats.holds(self.code_db if hit.kind == "code" else self.db, hit.path)
         self.window.analyze.connect(self.analyze_file)
         self.window.code_editor = self.settings.code_editor
         self.folders.code_changed.connect(self._save_code_folders)
