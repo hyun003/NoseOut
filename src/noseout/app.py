@@ -56,7 +56,8 @@ LISTED_PREVIEW = 3        # 날짜와 상관없이 찾은 것이 있을 때, 그
 REFRESH_MS = 3000         # AI 색인 중 의미 검색 벡터를 다시 읽는 간격 (다시 읽기 시간은 docs/progress.md)
 SPEECH_REFRESH_MS = 20_000   # 받아쓰는 중 새 문장을 검색에 반영하는 간격
 QUIT_SECONDS = 30.0          # 앱을 끌 때 누른 순간부터 프로세스가 끝날 때까지 모두 합친 시간. 창은 먼저 숨긴다. 보통은 1초 안에 끝난다
-SPEECH_AGAIN = (300, 900, 3600)     # 받아쓰기 엔진이 멈추면 이만큼(초) 지나 다시 해 본다. 거듭 멈추면 점점 뜸하게
+SPEECH_AGAIN = (300, 900)     # 받아쓰기 엔진이 멈추면 이만큼(초) 지나 다시 해 본다. 한 조각도 받아쓰지 못한 채 이어서 한 번 더 멈추면 그만둔다
+SPEECH_GAVE_UP = "받아쓰기 엔진이 이 PC에서 자꾸 멈춰 그만두었습니다. 앱을 다시 켜거나 부품을 다시 받으면 다시 해 봅니다."
 SPEECH_LOOK_MS = 30_000      # 다시 할 때가 되었고 PC가 한가한지 보는 간격
 SPEECH_WAIT_MS = 5000        # 앱을 켠 뒤 놓친 변경 확인을 기다렸다 받아쓰기를 시작하는 시간
 STATUS_LABELS = {"unavailable": "접근 불가", "unknown": "상태 미확인"}
@@ -3731,6 +3732,7 @@ class App(QObject):
         return None
 
     def _speech_toggled(self) -> None:
+        self._speech_troubles = 0
         self.speech_job = {"state": "idle", "progress": None, "error": ""}
         if self.settings.transcribe:
             self._start_speech()
@@ -4010,7 +4012,7 @@ class App(QObject):
                 for path in left:
                     self.watch.batcher.add(path)      # 다른 분석이 도는 중이면 끝난 뒤에 시작한다
         self.preferences._show_speech_state()
-        self._parts_came = True
+        self._parts_came, self._speech_troubles = True, 0
         if self.speech_job["state"] == "failed":      # 없거나 틀린 부품 때문에 멈췄을 수 있다. 사용자가 멈춘 것은 그대로 둔다
             self.speech_job = {"state": "idle", "progress": None, "error": ""}
         self._start_speech()
@@ -4073,6 +4075,10 @@ class App(QObject):
                 or self.speech_job["state"] in ("paused", "stopped", "failed") or self.speech_missing():
             self._show_speech()
             return
+        if self._speech_troubles > len(SPEECH_AGAIN):        # 다음 색인 때마다 다시 띄우지 않는다
+            self.speech_job = {"state": "failed", "progress": None, "error": SPEECH_GAVE_UP}
+            self._show_speech()
+            return
         self.speech_active, self._parts_came, self._speech_due = True, False, None
         self._speech_look.stop()
         self.indexing.prepare_transcripts()
@@ -4098,6 +4104,11 @@ class App(QObject):
             self._speech_refresh.stop()
             self.search_refresh.emit()
         again = bool(problem) and self._parts_came      # 받기 전의 부품으로 시작했다가 안 된 것이다: 받은 것으로 다시 한다
+        if report is not None and report.trouble and not again:
+            self._speech_troubles += 1
+            if self._speech_troubles > len(SPEECH_AGAIN):
+                log.warning("the speech engine keeps stopping; not trying again")
+                problem = SPEECH_GAVE_UP
         if problem and not again:
             self.speech_job = {"state": "failed", "progress": None, "error": problem}
         elif self.speech_job["state"] == "running":
@@ -4107,8 +4118,8 @@ class App(QObject):
         if again or report is not None and report.stopped:
             self._start_speech()     # 물러난 까닭이 그 사이 없어졌으면(껐다 켬, 이어하기) 바로 잇는다
         elif report is not None and report.trouble:
-            self._speech_later(SPEECH_AGAIN[min(self._speech_troubles, len(SPEECH_AGAIN) - 1)])
-            self._speech_troubles += 1
+            if self._speech_troubles <= len(SPEECH_AGAIN):
+                self._speech_later(SPEECH_AGAIN[self._speech_troubles - 1])
         elif report is not None and report.left is not None:
             self._speech_later(report.left)
 

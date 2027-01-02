@@ -342,6 +342,30 @@ def test_a_stopped_engine_is_tried_again_when_the_pc_is_idle(home, monkeypatch):
     assert wait_for(lambda: application.speech_job["state"] == "idle" and not application._speech_look.isActive())
 
 
+def test_an_engine_that_never_works_is_given_up_after_three_times(home, monkeypatch):
+    """시험용 소리도 받아쓰지 못하는 PC에서 한 시간마다 끝없이 띄우지 않는다. 앱을 다시 켜거나 부품을 받으면 다시 해 본다."""
+    monkeypatch.setattr(app, "_pc_seconds", lambda: None)
+    monkeypatch.setattr(app, "SPEECH_AGAIN", (0.05, 0.05))
+    monkeypatch.setattr(app, "SPEECH_LOOK_MS", 30)
+    home.lab.record()
+    home.voices.dead = True
+    application = home.start()
+    ended = []
+    application.indexing.transcribed.connect(lambda report, problem: ended.append(report.trouble))
+    assert wait_for(lambda: len(ended) >= 3 or application._speech_troubles >= 3)
+    assert wait_for(lambda: application.speech_job["error"] == app.SPEECH_GAVE_UP)
+    assert not wait_for(lambda: application.speech_active, 0.5) and not application._speech_look.isActive()
+    assert "자꾸 멈춰" in application.window.jobs.text() and "앱을 다시 켜" in application._speech_text()
+    count = len(ended)
+    home.voices.dead = False
+    application._begin_job()                       # 새로 색인해도 그대로다
+    application.index_active = False
+    application._start_speech()
+    assert not wait_for(lambda: application.speech_active, 0.3) and len(ended) == count and application.speech_job["state"] == "failed"
+    application._part_ready("speech")              # 부품이 바뀌었다
+    assert wait_for(lambda: home.done() == [(1,)]) and application._speech_troubles == 0
+
+
 def test_a_part_left_out_is_heard_again_by_itself(home, monkeypatch):
     monkeypatch.setattr(app, "_pc_seconds", lambda: None)
     monkeypatch.setattr(app, "SPEECH_LOOK_MS", 50)

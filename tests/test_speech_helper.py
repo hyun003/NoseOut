@@ -135,6 +135,38 @@ def test_an_engine_that_works_forever_without_an_answer_is_ended(fake, tmp_path,
     assert gone(tmp_path)
 
 
+class Clock:
+    """시계, 도우미가 쓴 CPU, PC의 논 시간을 시험이 정한다."""
+
+    def __init__(self, monkeypatch, full: bool):
+        self.now, self.cpu, self.moved, self.idle = 1000.0, 0.0, 0, 0.0
+        self.full = full
+        monkeypatch.setattr(speech.time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(speech, "_work", lambda job: (self.cpu, self.moved))
+        monkeypatch.setattr(speech, "_pc_seconds", lambda: (self.idle, self.now * 16))
+
+    def over_after(self, patience, limit: int, cpu: float = 0.0) -> int | None:
+        """1초씩 `limit`초까지. 멈췄다고 한 때(초). `cpu`: 1초마다 쓰는 CPU 시간."""
+        for second in range(1, limit + 1):
+            self.now += 1
+            self.cpu += cpu
+            self.idle += 0 if self.full else 8
+            if patience.over():
+                return second
+
+
+def test_time_limits_of_the_helper(monkeypatch):
+    """꽉 찬 PC: 30분 동안 한 일이 전혀 없을 때만 멈춘 것이다. 한가한 PC: 2분. 일하고 있으면 CPU를 40분 쓸 때까지."""
+    def after(full, limit, cpu=0.0):
+        clock = Clock(monkeypatch, full)
+        return clock.over_after(speech._Patience(None, speech.ANSWER_SECONDS), limit, cpu)
+    assert speech.ANSWER_SECONDS == 120 and after(False, 200) == 121
+    assert after(True, 2000) == 1801
+    assert after(True, 20_000, cpu=0.01) is None                    # 아주 조금씩이라도 차례를 얻는다
+    assert after(False, 2399, cpu=1.0) is None and after(True, 2500, cpu=1.0) == 2401
+    assert after(False, 700, cpu=4.0) == 601                        # 여러 스레드로 쓴 것은 더한다
+
+
 @windows_only
 @pytest.mark.parametrize("how", ["stop", "hang"])
 def test_an_engine_that_does_not_take_the_sound_is_not_waited_for_forever(tmp_path, monkeypatch, how):

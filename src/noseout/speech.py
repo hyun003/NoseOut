@@ -39,6 +39,7 @@ THREADS = 4
 START_SECONDS = 120.0      # 켜질 때 이만큼 아무 일도 하지 않으면 멈춘 것이다. 해시 확인(약 0.6 GB 읽기)과 모델 열기가 있다
 ANSWER_SECONDS = 120.0     # 조각 하나를 받아쓰는 동안
 WORK_SECONDS = 2400.0      # CPU를 이만큼 쓰고도 답이 없으면 헛돌고 있는 것이다. 30초 조각 하나에 물리 코어 2개짜리 서버에서 약 10초를 썼다
+TURN_SECONDS = 1800.0      # PC가 계속 꽉 차 있어도 이만큼 한 일이 전혀 없으면 멈춘 것이다. 차례가 아무리 뜸해도 그동안 1초는 쓴다
 
 LONGEST = 30.0             # 한 번에 받아쓰는 길이
 SEARCH = 10.0              # 자를 곳을 찾는 마지막 구간
@@ -104,11 +105,12 @@ def _work(job: _ServerJob | None) -> tuple[float, int] | None:
 
 class _Patience:
     """도우미가 느린 것인지 멈춘 것인지. over()를 1초쯤마다 부른다. 아무 일도 하지 않은 채 `idle`초가 지났거나 CPU를 WORK_SECONDS 넘게 썼으면 참.
-    PC의 CPU가 거의 다 차 있는 동안은 차례를 얻지 못하는 것일 수 있어 세지 않는다. 절전에서 깨어나면 시계가 몇 시간을 건너뛰므로 한 번에 2초까지만 센다."""
+    PC의 CPU가 거의 다 차 있는 동안은 차례를 얻지 못하는 것일 수 있어 TURN_SECONDS까지 기다린다. 절전에서 깨어나면 시계가 몇 시간을 건너뛰므로 한 번에 2초까지만 센다."""
 
     def __init__(self, job: _ServerJob | None, idle: float):
         self._job, self._idle = job, idle
-        self.still = self.used = 0.0
+        self.still = self.used = self.waited = 0.0          # waited: 마지막으로 CPU 1초나 1MB를 쓴 뒤로 기다린 시간
+        self._since = 0.0, 0
         self._at, self._work, self._pc = time.monotonic(), _work(job), _pc_seconds()
 
     def over(self) -> bool:
@@ -121,8 +123,12 @@ class _Patience:
             self.still = 0.0
         elif not full:
             self.still += passed
+        self._since = self._since[0] + used, self._since[1] + moved
+        self.waited += passed
+        if self._since[0] >= 1.0 or self._since[1] >= 1e6:
+            self._since, self.waited = (0.0, 0), 0.0
         self._at, self._work, self._pc = now, work, pc
-        return self.still > self._idle or self.used > WORK_SECONDS
+        return self.still > self._idle or self.used > WORK_SECONDS or self.waited > max(TURN_SECONDS, self._idle)
 
 
 class Recognizer:
@@ -185,7 +191,7 @@ class Recognizer:
                 if time.monotonic() - looked >= 1:
                     looked = time.monotonic()
                     if patience.over():
-                        raise SpeechError(f"the speech engine gave no answer (idle for {patience.still:.0f} s, "
+                        raise SpeechError(f"the speech engine gave no answer (idle for {max(patience.still, patience.waited):.0f} s, "
                                           f"worked for {patience.used:.0f} s)") from None
                 continue
             if answer is None:
