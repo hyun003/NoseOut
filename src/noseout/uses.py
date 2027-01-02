@@ -391,7 +391,9 @@ class Uses(QObject):
         if state:
             note = QWidgetAction(menu)           # 쓸 수 없는 항목의 옅은 색이 아니라 읽을 수 있는 색으로
             note.setText(NOTES[state])
-            note.setDefaultWidget(QLabel(NOTES[state]))
+            label = QLabel(NOTES[state])
+            label.setIndent(0)
+            note.setDefaultWidget(label)
             note.setEnabled(False)
             menu.addAction(note)
             menu.setAccessibleDescription(NOTES[state])

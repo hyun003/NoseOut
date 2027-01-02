@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+import warnings
 from ctypes import wintypes
 from pathlib import Path
 
@@ -141,7 +142,8 @@ def test_a_path_longer_than_260(folders):
     found = clipboard()
     assert found["files"] == [str(path)] and found["text"] == str(path) == text_box()
     pasted = paste_in_explorer(into, "끝.txt")
-    print("탐색기가 긴 경로를 붙여 넣었다:", pasted.exists())
+    # 받는 쪽의 일이라 맞고 틀림을 정하지 않는다. 통과한 시험에서도 로그에 남게 경고로 적는다
+    warnings.warn(f"탐색기가 긴 경로를 붙여 넣었다: {pasted.exists()}", stacklevel=1)
 
 
 # 진짜 창, 키, 마우스
