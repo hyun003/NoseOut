@@ -43,7 +43,7 @@ from .searcher import doubtful, look_at, shown_at, terms
 from .services import (CaptureService, IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
                        check_folder, check_name_folder, said)
 from .watcher import WatchService
-from . import pathkey
+from . import pathkey, spelling
 from .engine import _pc_seconds
 
 log = logging.getLogger("noseout")
@@ -237,9 +237,9 @@ def setup_candidates() -> list[tuple[str, str]]:
     candidates = [(label, known_folder(guid)) for label, guid in KNOWN_FOLDERS.items()]
     candidates += [(f"작업 폴더 ({name})", str(Path.home() / name)) for name in WORK_FOLDER_NAMES]
     for label, path in candidates:
-        if not path or not os.path.isdir(path) or os.path.normcase(path) in seen or check_folder(path):
+        if not path or not os.path.isdir(path) or pathkey.key(path) in seen or check_folder(path):
             continue
-        seen.add(os.path.normcase(path))
+        seen.add(pathkey.key(path))
         out.append((label, os.path.normpath(path)))
     return out
 
@@ -440,9 +440,10 @@ def merge(name_hits: list, content_hits: list, expanded: bool) -> tuple[list, li
     """(보일 이름 결과, 내용 결과, 이름도 맞은 내용 결과의 경로 키, 숨긴 이름 결과 수). 내용(AI) 결과의 순서·위치는 그대로
     두고, 같은 파일이 이름으로도 맞았으면 이름 칸에서 빼고 내용 칸의 그 줄에 '이름·내용'으로 표시한다. 내용은 맞지 않은 것(암호가 걸려
     읽지 못한 문서)은 '이름'이다(Hit.named)."""
-    content_keys = {os.path.normcase(h.path) for h in content_hits}
-    names_only = [h for h in name_hits if os.path.normcase(h.path) not in content_keys]
-    both = {os.path.normcase(h.path) for h in name_hits} & content_keys
+    tell_apart([*name_hits, *content_hits])
+    content_keys = {_key(h) for h in content_hits}
+    names_only = [h for h in name_hits if _key(h) not in content_keys]
+    both = {_key(h) for h in name_hits} & content_keys
     limit = len(names_only) if expanded or not content_hits else NAME_PREVIEW
     return names_only[:limit], list(content_hits), both, max(0, len(names_only) - limit)
 
@@ -459,7 +460,19 @@ class Group:
 
 
 def _key(hit) -> str:
-    return os.path.normcase(hit.path)
+    """같은 파일의 결과는 같은 키다."""
+    return hit.path if getattr(hit, "twin", False) else pathkey.key(hit.path)
+
+
+def tell_apart(hits: list) -> None:
+    """대소문자를 구별하는 폴더의 École.txt와 école.txt는 다른 파일이다: 그런 결과는 적힌 경로 그대로 견주게 표시한다(_key). 표기만 다른 것이
+    함께 나왔을 때만 디스크를 본다."""
+    first: dict[str, object] = {}
+    disk = spelling.Spelling()
+    for hit in hits:
+        other = first.setdefault(pathkey.key(hit.path), hit)
+        if other.path != hit.path and disk.apart(other.path, hit.path):
+            other.twin = hit.twin = True
 
 
 def _once(hits: list, seen: set[str]) -> list:
@@ -485,6 +498,7 @@ def arranged(reading: when_what.Reading, name_hits: list, content_hits: list, op
     def split(hits: list, listed: bool) -> list:
         return [hit for hit in hits if getattr(hit, "listed", False) == listed]
 
+    tell_apart([*name_hits, *content_hits])
     # 이름과 내용이 모두 맞은 파일은 찾은 문장과 자리를 아는 내용 결과로 보인다
     plain, found = ({_key(hit): hit for hit in split(content_hits, listed)} for listed in (False, True))
     typed = [plain.get(_key(hit), hit) for hit in split(name_hits, False)]
@@ -1336,7 +1350,7 @@ class SearchWindow(QWidget):
     def _render(self) -> None:
         text, selected = self.text, self.current_hit()
         # 고른 줄은 결과가 더 와도 지킨다. 아직 고르지 않았으면 Enter로 열리는 것은 늘 첫 결과다
-        keep = self.picked or (os.path.normcase(selected.path) if selected is not None and self.touched else None)
+        keep = self.picked or (_key(selected) if selected is not None and self.touched else None)
         reading = self.when.reading
 
         def row_in(groups: list[Group]) -> int:
@@ -1501,7 +1515,7 @@ class SearchWindow(QWidget):
         hit = self.current_hit()
         if hit is None:
             return
-        self.touched, self.picked = True, os.path.normcase(hit.path)
+        self.touched, self.picked = True, _key(hit)
         self._repaint_rows()
         self.open_preview()
         self.preview.show_hit(hit, self._preview_words(hit))
@@ -2230,7 +2244,7 @@ class FoldersDialog(QWidget):
         if problem:
             self.warn_folder(problem)
             return False
-        if os.path.normcase(path) in {os.path.normcase(f) for f in self.name_folders()}:
+        if pathkey.key(path) in {pathkey.key(f) for f in self.name_folders()}:
             return False
         self.name_list.addItem(path)
         self.name_folders_changed.emit(self.name_folders())
@@ -2309,7 +2323,7 @@ class FoldersDialog(QWidget):
         if problem:
             self.warn_folder(problem)
             return False
-        if os.path.normcase(path) in {os.path.normcase(f) for f in self.code_folders()}:
+        if pathkey.key(path) in {pathkey.key(f) for f in self.code_folders()}:
             return False
         self.code_list.addItem(path)
         self.code_changed.emit(self.code_folders())
@@ -2335,7 +2349,7 @@ class FoldersDialog(QWidget):
         if problem or not inside:
             self.warn_folder(problem or "AI 분석 폴더·코드 폴더·이름 검색 범위로 고른 폴더의 하위 폴더만 제외할 수 있습니다.")
             return False
-        if any(os.path.normcase(path) == os.path.normcase(p) for p in self.exclusions()):
+        if any(pathkey.key(path) == pathkey.key(p) for p in self.exclusions()):
             return False
         self.excluded_list.addItem(path)
         self.exclusions_changed.emit(self.exclusions())
@@ -2355,7 +2369,7 @@ class FoldersDialog(QWidget):
         if problem:
             self.warn_folder(problem)
             return False
-        if os.path.normcase(path) in {os.path.normcase(f) for f in self.folders()}:
+        if pathkey.key(path) in {pathkey.key(f) for f in self.folders()}:
             return False
         self.list.addItem(path)
         self.changed.emit(self.folders())
@@ -3086,6 +3100,7 @@ class App(QObject):
         self.name_scan_with.connect(self.names.scan_with)
         self.name_poll.connect(self.names.poll)
         self.names.method_state.connect(self._name_method_state)
+        self.names.respelled.connect(self._folders_respelled)
         self.names.stage.connect(self._name_stage)
         self.names.dating.connect(self.window.set_dating)
         self.folders.name_method_changed.connect(self._save_name_method)
@@ -3434,9 +3449,14 @@ class App(QObject):
     def _save_name_folders(self, folders: list) -> None:
         self._change_scope(name_folders=list(folders))
 
+    def _folders_respelled(self, folders: list) -> None:
+        """고른 폴더(나 그 상위)의 이름이 대소문자만 바뀌었다. 이름 목록은 벌써 맞췄다. 내용 색인도 한 번 훑어 경로를 고쳐 적게 한다(다시 읽지는 않는다)."""
+        self.watch.reconcile([folder for folder in self._watched()
+                              if any(scope.contains(folder, now) or scope.contains(now, folder) for now in folders)])
+
     def _ai_scope(self, path: str) -> bool:
         return scope.allows(path, self.settings.folders + self.settings.code_folders, self.settings.exclusions) or \
-            os.path.normcase(os.path.abspath(path)) in {os.path.normcase(f) for f in self.settings.extra_files}
+            pathkey.key(os.path.abspath(path)) in {pathkey.key(f) for f in self.settings.extra_files}
 
     def _analyzable(self, hit) -> bool:
         """'내용 분석' 버튼: 이름 결과이고, 분석 범위 밖이며, 분석할 수 있는 종류의 파일."""
@@ -3450,8 +3470,9 @@ class App(QObject):
         if problem:
             self.window.status.setText(f"내용 분석에 추가하지 않았습니다: {problem}")
             return
-        path = os.path.normpath(os.path.abspath(path))
-        if os.path.normcase(path) not in {os.path.normcase(f) for f in self.settings.extra_files}:
+        path = pathkey.plain(os.path.abspath(path))
+        disk = spelling.Spelling()
+        if not any(pathkey.key(f) == pathkey.key(path) and not disk.apart(f, path) for f in self.settings.extra_files):
             if not self._change_settings(extra_files=[*self.settings.extra_files, path]):
                 self.window.status.setText("설정을 저장하지 못해 내용 분석에 추가하지 않았습니다.")
                 return
@@ -3539,7 +3560,7 @@ class App(QObject):
 
     def _index_progress(self, done: int = 0, total: int = 0, path: str = "", result: str = "") -> None:
         if parts.NEEDED in result and usable_ffmpeg():
-            self.missed[os.path.normcase(path)] = path      # 받기 바로 전에 차례였던 파일: 이 색인이 끝에서 다시 읽는다
+            self.missed[pathkey.key(path)] = path      # 받기 바로 전에 차례였던 파일: 이 색인이 끝에서 다시 읽는다
         if self.ai_job["state"] in ("running", "paused"):
             self.ai_job.update(done=done, total=total, planned=True)
             self._update_jobs()
@@ -3584,8 +3605,8 @@ class App(QObject):
             for name, value in values.items():
                 if isinstance(value, list):
                     saved = getattr(self.settings, name)
-                    known = {os.path.normcase(p) for p in saved + getattr(before, name)}
-                    values[name] = saved + [p for p in value if os.path.normcase(p) not in known]
+                    known = {pathkey.key(p) for p in saved + getattr(before, name)}
+                    values[name] = saved + [p for p in value if pathkey.key(p) not in known]
         new = replace(self.settings, **values)
         if self._persist(new, "바꾸려던 검색 범위는 적용하지 않았습니다. 잠시 뒤 다시 해 보세요."):
             self.settings = new
@@ -3878,8 +3899,8 @@ class App(QObject):
         """감시할 폴더: 검색 폴더와 코드 폴더 (같은 폴더는 한 번)."""
         seen, out = set(), []
         for folder in self.settings.folders + self.settings.code_folders:
-            if os.path.normcase(folder) not in seen:
-                seen.add(os.path.normcase(folder))
+            if pathkey.key(folder) not in seen:
+                seen.add(pathkey.key(folder))
                 out.append(folder)
         return out
 
@@ -3981,7 +4002,7 @@ class App(QObject):
         if what == "media":
             self.folders.parts_button.hide()
             left = [path for path in stats.unread_media(self.db) if self._ai_scope(path)]
-            self.missed.update((os.path.normcase(path), path) for path in left)
+            self.missed.update((pathkey.key(path), path) for path in left)
             if self.settings.watch and not self.watch.held:
                 for path in left:
                     self.watch.batcher.add(path)      # 다른 분석이 도는 중이면 끝난 뒤에 시작한다

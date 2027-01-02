@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import atexit
 import logging
-import os
 import sys
 import time
 
@@ -19,7 +18,7 @@ from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPixmap, QPoly
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea,
                                QSizePolicy, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from . import look, rules, stats
+from . import look, pathkey, rules, stats
 from .loading import Answer, FrameReader, Job, Loader
 from .results import clock, find_words, held_enter, paint_strip, spans
 from .searcher import Moment, look_at, shown_at
@@ -721,7 +720,7 @@ class Preview(QWidget):
 
     def _using(self, hit) -> bool:
         """사용자가 재생하거나 자리를 옮긴 파일이다."""
-        return self.media.used and os.path.normcase(self.media.path) == os.path.normcase(hit.path) \
+        return self.media.used and pathkey.key(self.media.path) == pathkey.key(hit.path) \
             and getattr(hit, "status", None) != "unavailable"
 
     def _show_place(self, pages: int = 0) -> None:

@@ -8,10 +8,10 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from noseout import names, ntfs, pathkey, scope, searcher, services, stats, transcripts, watcher  # noqa: E402
+from noseout import crawler, names, narrowing, ntfs, pathkey, scope, searcher, services, stats, transcripts, watcher  # noqa: E402
 from noseout.indexer import Indexer  # noqa: E402
 from noseout.narrowing import files as narrowed  # noqa: E402
-from noseout.store import IndexStore  # noqa: E402
+from noseout.store import SPEECH_GAPS, IndexStore  # noqa: E402
 from noseout.when_what import TAKEN, Reading  # noqa: E402
 from test_path_index import nocase_plans, uses_index  # noqa: E402
 
@@ -162,6 +162,35 @@ def test_photo_dates_do_not_mix_different_names(tmp_path):
         assert narrowed(store, january, None, None) == {1}
 
 
+def test_photo_dates_are_found_under_another_spelling(tmp_path):
+    """내용 색인과 이름 목록에 표기가 다르게 적혀 있어도 찍은 날로 찾는다. 다른 파일의 날짜는 쓰지 않는다."""
+    with IndexStore(tmp_path / "index.sqlite") as store, names.NameIndex(tmp_path / "names.sqlite") as index:
+        for number, (name, shot) in enumerate([("École", "2026:01:05 10:00:00"), ("autre", "2026:07:05 10:00:00")], 1):
+            store.finish(store.upsert_file(rf"C:\{name}.jpg", "image", 1, 1.0, number, 1), "done", info={"shot": shot})
+        store.commit()
+        for name in ("école", "autre"):
+            index.db.execute("INSERT INTO entries(path, parent, name, is_dir, kind, mtime, created, name_fold, stem_fold, dir_fold, path_key) VALUES(?, 'C:\\', ?, 0, 'image', 1, 1, ?, ?, '', ?)",
+                             (rf"C:\{name}.jpg", f"{name}.jpg", f"{name}.jpg", name, pathkey.stored(rf"C:\{name}.jpg")))
+        index.db.commit()
+        from datetime import datetime
+        january = Reading("", "", "", datetime(2026, 1, 1).timestamp(), datetime(2026, 2, 1).timestamp(), by=TAKEN)
+        for _ in range(2):
+            assert [hit.name for hit in narrowing.find_names(index, january, content=tmp_path / "index.sqlite")] == ["école.jpg"]
+            index._keyed = pathkey.NONE                              # 채워졌는지 모르는 목록
+            index.db.execute("UPDATE entries SET path_key = '?'")
+            index.db.execute("DELETE FROM meta WHERE key LIKE 'path_keys.%'")
+            index.db.commit()
+
+
+def test_results_of_different_files_are_not_merged(qt, tmp_path):
+    """U+10400과 U+10428은 Windows에서 다른 이름이다."""
+    from noseout import app
+    from types import SimpleNamespace as Hit
+    one, other = Hit(path="C:\\\U00010400.txt"), Hit(path="C:\\\U00010428.txt")
+    assert app.merge([one, other], [other], True)[::2] == ([one], {app._key(other)})
+    assert app.merge([Hit(path="C:\\École.txt")], [Hit(path="C:\\école.txt")], True)[0] == []
+
+
 # 이미 두 번 든 색인
 
 def doubled(tmp_path) -> tuple[Path, Path]:
@@ -174,9 +203,9 @@ def doubled(tmp_path) -> tuple[Path, Path]:
     with IndexStore(db) as store:
         Indexer(store, CountingEmbedder()).sync([root])
         as_before(store.db, "files")
-        store._keyed = False
+        store._keyed = pathkey.NONE
         now = store.file_at(str(file))[1]
-        old = store.upsert_file(str(root / "École.txt"), "doc", 5, 1.0, now[3], 1)
+        old = store.upsert_file(str(root / "École.txt"), "doc", 5, 1.0, now[3], 1, old=None)
         store.add_segment(old, "chunk", "none", text="파란고래 옛 내용")
         store.finish(old, "done")
         store.commit()
@@ -209,6 +238,264 @@ def test_older_version_can_use_the_index_in_between(tmp_path):
         assert sorted(rows(store)) == sorted(str(root / name) for name in ("plain.txt", "école.txt", "Été.txt"))
         assert store.file_at(str(root / "ÉTÉ.TXT"))
         assert not pathkey.ensure(store.db, "files")           # 다시 살피지 않는다
+
+
+def content(store, file=None) -> list:
+    """읽어 둔 것 모두(이름 구간은 빼고): 종류, 자리, 글, 벡터의 바이트, 단어 색인의 글."""
+    only = "" if file is None else f"AND s.file = {file}"
+    out = list(store.db.execute(f"""SELECT s.kind, s.modality, s.loc, s.loc_end, s.excerpt, s.vec, f.body FROM segments s LEFT JOIN fts f ON f.rowid = s.id
+                                    WHERE s.kind != 'name' {only} ORDER BY 1, 3, 4, 5"""))
+    if store.has_transcripts():
+        only = "" if file is None else f"AND l.file = {file}"
+        out += store.db.execute(f"SELECT l.start, l.stop, l.text, l.vec, f.body FROM lines l JOIN lines_fts f ON f.rowid = l.id WHERE 1 {only} ORDER BY 1")
+        out += store.db.execute(f"SELECT state, read_to, detail, model FROM transcripts {'' if file is None else f'WHERE file = {file}'}")
+    if store.has_gaps():
+        out += store.db.execute(f"SELECT start, stop, tries, after FROM speech_gaps {'' if file is None else f'WHERE file = {file}'} ORDER BY 1")
+    return out
+
+
+def video(store, path, state, scenes=0, sound=0, spoken=None, indexed=100.0, **about) -> int:
+    """`path`의 영상을 읽은 행 하나. 벡터는 구간마다 다르다."""
+    import numpy as np
+    now = os.stat(path)
+    file = store.upsert_file(str(about.pop("spelled", path)), "video", now.st_size, now.st_mtime, now.st_ino, now.st_dev, old=None)
+    chance = np.random.default_rng(scenes)          # 같은 만큼 읽었으면 벡터도 같다
+    for at in range(scenes):
+        store.add_segment(file, "frame", "image", loc=at * 3.0, loc_end=at * 3.0 + 3, vector=chance.random(768))
+    for at in range(sound):
+        store.add_segment(file, "audio", "audio", loc=at * 25.0, loc_end=at * 25.0 + 30, vector=chance.random(768))
+    store.finish(file, state, info={"duration": "60.0", "frames": str(scenes), "sound_windows": str(sound), **about})
+    if state == "pending":
+        store.db.execute("UPDATE files SET info = NULL WHERE id = ?", (file,))
+    store.db.execute("UPDATE files SET indexed_at = ? WHERE id = ?", (indexed, file))
+    if spoken:
+        store.begin_transcript(file, "m", 60.0)
+        for at, text in enumerate(spoken):
+            store.add_line(file, at * 5.0, at * 5.0 + 4, text, chance.random(768))
+        store.set_transcript(file, "done", 60.0, "left out 1 parts")
+        store.db.execute(SPEECH_GAPS)
+        store.set_gap(file, 20.0, 40.0, 1, 5.0)
+    return file
+
+
+SPOKEN = ["얼룩말 이야기입니다.", "두 번째 문장입니다."]
+WHOLE = dict(state="done", scenes=4, sound=3, spoken=SPOKEN)
+OTHERS = {
+    "no transcript": dict(state="done", scenes=4, sound=3),
+    "reading": dict(state="partial", scenes=1),
+    "not read": dict(state="pending"),
+    "failed": dict(state="failed"),
+    "to be read again": dict(state="pending", scenes=4, sound=3),
+}
+
+
+@pytest.mark.parametrize("whole_first", [True, False])
+@pytest.mark.parametrize("other", OTHERS)
+def test_the_more_complete_side_of_a_double_is_kept(tmp_path, other, whole_first):
+    """한 파일이 두 번 들었으면, 나중 것이 덜 읽은 것이어도 읽어 둔 것은 하나도 없어지지 않는다."""
+    root = (tmp_path / "data").resolve()
+    root.mkdir()
+    file = root / "école.mp4"
+    file.write_bytes(b"video")
+    sides = [(WHOLE, root / "École.mp4"), (OTHERS[other], file)][::1 if whole_first else -1]
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, CountingEmbedder())
+        store.ensure_transcripts()
+        made = [video(store, file, **side, spelled=spelled, indexed=100.0 + at) for at, (side, spelled) in enumerate(sides)]
+        before = content(store, made[sides.index((WHOLE, root / "École.mp4"))])
+        as_before(store.db, "files")
+        store.commit()
+    embedder = CountingEmbedder()
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        indexer = Indexer(store, embedder)
+        assert content(store) == before and len(rows(store)) == 1
+        assert found(store, "얼룩말") or store.db.execute("SELECT 1 FROM lines_fts WHERE lines_fts MATCH '얼룩말'").fetchone()
+        report = indexer.sync([root])
+        assert (report.unchanged, report.planned) == (1, 0) and rows(store) == [str(file)]
+        assert store.db.execute("SELECT state FROM files").fetchone() == ("done",) and content(store) == before
+        assert store.db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_each_kind_of_content_is_taken_from_the_side_that_has_it(tmp_path):
+    root = (tmp_path / "data").resolve()
+    root.mkdir()
+    file = root / "école.mp4"
+    file.write_bytes(b"video")
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        store.ensure_path_index()
+        store.ensure_transcripts()
+        video(store, file, "done", sound=3, spoken=SPOKEN, spelled=root / "École.mp4", frames="0")
+        video(store, file, "done", scenes=4, indexed=200.0)
+        before = content(store)
+        assert len(before) == 4 + 3 + 2 + 1 + 1
+        store.db.execute("DELETE FROM meta WHERE key LIKE 'path_keys.%'")
+        store.ensure_path_index()
+        assert content(store) == before and len(rows(store)) == 1
+        about = store.info(store.file_at(str(file))[1][0])
+        assert (about["frames"], about["sound_windows"]) == ("4", "3")
+
+
+def test_a_double_of_an_older_version_of_the_file_is_not_mixed_in(tmp_path):
+    """파일이 바뀌기 전에 읽은 장면을 지금의 파일에 붙이지 않는다."""
+    root = (tmp_path / "data").resolve()
+    root.mkdir()
+    file = root / "école.mp4"
+    file.write_bytes(b"video")
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        store.ensure_path_index()
+        old = video(store, file, "done", scenes=9, sound=3, spelled=root / "École.mp4", indexed=900.0)
+        store.db.execute("UPDATE files SET size = 1 WHERE id = ?", (old,))
+        now = video(store, file, "done", scenes=2)
+        before = content(store, now)
+        store.db.execute("DELETE FROM meta WHERE key LIKE 'path_keys.%'")
+        store.ensure_path_index()
+        assert content(store) == before
+
+
+def test_tidying_that_fails_midway_changes_nothing(tmp_path, monkeypatch):
+    root = (tmp_path / "data").resolve()
+    root.mkdir()
+    file = root / "école.mp4"
+    file.write_bytes(b"video")
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        store.ensure_path_index()
+        store.ensure_transcripts()
+        video(store, file, **WHOLE, spelled=root / "École.mp4")
+        video(store, file, "partial", scenes=1)
+        store.db.execute("DELETE FROM meta WHERE key LIKE 'path_keys.%'")
+        store.commit()
+        before = list(store.db.iterdump())
+        monkeypatch.setattr(store, "remove_file", lambda file: (_ for _ in ()).throw(sqlite3.OperationalError("database or disk is full")))
+        with pytest.raises(sqlite3.OperationalError):
+            store.ensure_path_index()
+        assert list(store.db.iterdump()) == before
+        monkeypatch.undo()
+        store.ensure_path_index()
+        assert len(rows(store)) == 1 and len(content(store)) == 4 + 3 + 2 + 1 + 1
+
+
+def test_doubles_on_a_missing_drive_wait_until_it_is_back(tmp_path):
+    """지금 볼 수 없는 드라이브의 것은 합치지도 지우지도 않는다. 다시 보이면 그때 합친다."""
+    root, away = (tmp_path / "data").resolve(), tmp_path / "away"
+    root.mkdir()
+    file = root / "école.mp4"
+    file.write_bytes(b"video")
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, CountingEmbedder())
+        store.ensure_transcripts()
+        whole = video(store, file, **WHOLE, spelled=root / "École.mp4")
+        before = content(store, whole)
+        video(store, file, "partial", scenes=1)
+        store.db.execute("DELETE FROM meta WHERE key LIKE 'path_keys.%'")
+        root.rename(away)
+        store.ensure_path_index()
+        assert len(rows(store)) == 2
+        away.rename(root)
+        embedder = CountingEmbedder()
+        report = Indexer(store, embedder).sync([root])
+        assert (report.unchanged, report.planned) == (1, 0) and rows(store) == [str(file)] and content(store) == before
+
+
+# 여러 가지로 적은 한 경로
+
+def spelled(path: Path) -> list[str]:
+    return [str(path), str(path).replace("\\", "/"), "\\\\?\\" + str(path), "//?/" + str(path).replace("\\", "/"), str(path).swapcase()]
+
+
+def test_plain_spelling():
+    for odd, plain in [("C:/a/b.txt", r"C:\a\b.txt"), (r"\\?\C:\a\b.txt", r"C:\a\b.txt"), ("//?/C:/a", r"C:\a"), (r"\\?\UNC\pc\share\a", r"\\pc\share\a"),
+                       (r"\\?\unc\pc\share", r"\\pc\share"), ("//pc/share/a", r"\\pc\share\a"), ("\\\\?\\C:\\", "C:\\")]:
+        assert pathkey.plain(odd) == plain and pathkey.key(odd) == pathkey.key(plain)
+    for other in (r"\\?\C:\a\b.", "\\\\?\\C:\\a\\b ", r"\\?\C:\a\..\b", r"\\?\Volume{0-1}\a"):           # 떼면 다른 곳이 된다
+        assert pathkey.plain(other) == other
+
+
+@pytest.mark.parametrize("name", ["Ab", "École", "자료"])
+def test_every_spelling_of_a_folder_is_the_same_folder(tmp_path, name):
+    """고른 폴더, 제외, 코드, 직접 부르는 SQL이 모두 같은 곳으로 본다. 이름이 비슷한 옆 폴더는 남는다."""
+    root = (tmp_path / "data").resolve()
+    for folder in (name, name + "c"):
+        (root / folder).mkdir(parents=True)
+        (root / folder / "memo.txt").write_text("파란고래", encoding="utf-8")
+        (root / folder / "code.py").write_text("x = 1", encoding="utf-8")
+    (root / "top.txt").write_text("위", encoding="utf-8")
+    inside, beside = str(root / name / "memo.txt"), str(root / (name + "c") / "memo.txt")
+    with IndexStore(tmp_path / "index.sqlite") as store, names.NameIndex(tmp_path / "names.sqlite") as index:
+        indexer = Indexer(store, CountingEmbedder())
+        for one in spelled(root)[:4]:
+            report = indexer.sync([one])
+            assert (report.added, report.removed) == ((3, 0) if one == str(root) else (0, 0)), one
+            index.scan([one], [])
+            assert {inside, beside} <= set(listed(index)) and len(listed(index)) == 7 and len(index.counts()["roots"]) == 1
+        for one in spelled(root / name):
+            assert list(store.files_under(one)) == [inside] and scope.contains(one, inside) and not scope.contains(one, beside)
+            assert not any(name + "\\" in f.path for code in (False, True) for f in crawler.crawl([root], [one], code=code).files)
+            for kinds in (None, {"doc"}):
+                assert [hit.path for hit in index.search("memo", kinds=kinds, roots=[str(root)], exclusions=[one])] == [beside]
+                assert [hit.path for hit in index.search("memo", kinds=kinds, roots=[one])] == [inside]
+            before = len(rows(store))
+            assert indexer.sync_paths([root], [one]).removed == 0 and len(rows(store)) == before
+            index.set_scope([root], [one])
+            assert inside not in listed(index) and beside in listed(index)
+            index.scan([root], [])
+        for one in spelled(Path(inside)):
+            assert store.file_at(one)[0] == inside
+            assert store.upsert_file(one, "doc", 1, 1.0, 1, 1) == store.file_at(inside)[1][0]
+            assert len(rows(store)) == 3 and indexer.sync_files([one]).removed == 0
+            store.respell(store.file_at(one)[1][0], inside)
+
+
+def test_an_index_with_such_paths_is_tidied(tmp_path):
+    root = (tmp_path / "data").resolve()
+    root.mkdir()
+    for name in ("one.txt", "two.txt"):
+        (root / name).write_text("파란고래", encoding="utf-8")
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, CountingEmbedder()).sync([root])
+        store.db.execute("UPDATE files SET path = ? WHERE path = ?", ("\\\\?\\" + str(root / "one.txt"), str(root / "one.txt")))
+        now = store.db.execute("SELECT size, mtime, inode, device FROM files WHERE path = ?", (str(root / "two.txt"),)).fetchone()
+        store.db.execute("INSERT INTO files(path, kind, size, mtime, inode, device) VALUES(?, 'doc', ?, ?, ?, ?)", (str(root / "two.txt").replace("\\", "/"), *now))
+        before = content(store)
+        store.db.execute("DELETE FROM meta WHERE key LIKE 'path_keys.%'")
+        store.ensure_path_index()
+        assert sorted(rows(store)) == [str(root / "one.txt"), str(root / "two.txt")] and content(store) == before
+        assert Indexer(store, CountingEmbedder()).sync([root]).unchanged == 2
+
+
+# 아직 채우지 못한 행
+
+@pytest.mark.parametrize("keys", ["none", "older version wrote"])
+def test_rows_without_keys_are_compared_one_by_one(tmp_path, qt, keys):
+    """예전 버전이 쓴 뒤, 채우다 멈춘 뒤, 디스크가 가득 차 채우지 못한 동안: 정리하기 전에 읽어도 답이 틀리지 않는다."""
+    root = r"C:\data"
+    inside, beside = root + r"\École\aB\private.txt", root + r"\École\aBc\public.txt"
+    with IndexStore(tmp_path / "index.sqlite") as store, names.NameIndex(tmp_path / "names.sqlite") as index:
+        store.ensure_path_index()
+        store.ensure_transcripts()
+        index.roots = index.name_roots = [root]
+        if keys == "none":
+            as_before(store.db, "files"), as_before(index.db, "entries")
+        for path in (inside, beside):
+            store.db.execute("INSERT INTO files(path, kind, size, mtime, inode, device, state, info) VALUES(?, 'doc', 1, 1, 1, 1, 'done', '{\"note\": \"일부만\"}')", (path,))
+            store.begin_transcript(store.db.execute("SELECT MAX(id) FROM files").fetchone()[0], "m", 1)
+            store.add_line(store.db.execute("SELECT MAX(id) FROM files").fetchone()[0], 0, 1, "말", None)
+            index.db.execute("INSERT INTO entries(path, parent, name, is_dir, kind, name_fold, stem_fold, dir_fold) VALUES(?, ?, ?, 0, 'doc', ?, ?, '')",
+                             (path, os.path.dirname(path), *[os.path.basename(path)] * 2, os.path.basename(path)[:-4]))
+        store.commit(), index.db.commit()
+        other = root + r"\école\AB"
+        assert store.file_at(other + r"\PRIVATE.txt")[0] == inside and list(store.files_under(other)) == [inside]
+        assert stats.unread_reason(tmp_path / "index.sqlite", other + r"\private.txt") == "일부만"
+        assert transcripts.read(tmp_path / "index.sqlite", other + r"\private.txt")[0] == [(0, 1, "말")]
+        watch = watcher.WatchService([], [], index=tmp_path / "index.sqlite")
+        assert watch._known(other) and not watch._known(root + r"\école\zz")
+        watch.shutdown()
+        with names.NameIndex(tmp_path / "names.sqlite", readonly=True) as reader:
+            assert reader.ready()
+            for kinds in (None, {"doc"}):
+                assert [hit.path for hit in reader.search("txt", kinds=kinds, roots=[root], exclusions=[other])] == [beside]
+                assert [hit.path for hit in reader.search("txt", kinds=kinds, roots=[other])] == [inside]
+            hits = narrowing.find_names(reader, Reading("", "", "", 0.0, 2.0), roots=[root], exclusions=[other])
+            assert [hit.path for hit in hits] == []                                       # 날짜가 없는 행이다. 조건이 오류 없이 돌아간다
 
 
 # 이름 목록
@@ -249,6 +536,53 @@ def test_renamed_folder_is_listed_once(tmp_path, before, after):
         index.scan([root / after], [])                             # 고른 폴더 자체가 바뀐 표기로
         index.scan([root / before], [])
         assert len(index.counts()["roots"]) == 1 and len(listed(index)) == 2
+
+
+@pytest.mark.parametrize("before, after", [*PAIRS, ("Report", "REPORT")])
+@pytest.mark.parametrize("inner", ["search", "code", "name"])
+@pytest.mark.parametrize("outer_first", [True, False])
+def test_a_folder_chosen_inside_another_keeps_its_names_when_respelled(tmp_path, monkeypatch, before, after, inner, outer_first):
+    """이름만 보는 폴더 안에 따로 고른 폴더가 있고 그 표기가 바뀌었다. 어느 쪽을 먼저 걷든 한 번에 맞는다."""
+    outer = (tmp_path / "outer").resolve()
+    (outer / before / "sub").mkdir(parents=True)
+    for folder in (outer, outer / before, outer / before / "sub"):
+        (folder / "memo.txt").write_text("x", encoding="utf-8")
+    options = {"code_roots": [outer / before]} if inner == "code" else {}
+    roots, name_roots = [outer / before] if inner == "search" else [], [outer, *([outer / before] if inner == "name" else [])]
+    if outer_first:
+        real = names.outer_roots
+        monkeypatch.setattr(names, "outer_roots", lambda paths: [str(outer)] if [*paths] == roots + options.get("code_roots", []) and paths else real(paths))
+    with names.NameIndex(tmp_path / "names.sqlite") as index:
+        index.scan(roots, [], name_roots=name_roots, **options)
+        ids = {id_ for (id_,) in index.db.execute("SELECT id FROM entries")}
+        (outer / before).rename(outer / after)
+        report = index.scan(roots, [], name_roots=name_roots, **options)
+        there = sorted(str(path) for path in outer.rglob("*"))
+        assert listed(index) == there and report.removed == 0
+        assert {id_ for (id_,) in index.db.execute("SELECT id FROM entries")} == ids
+        assert len(index.search("memo")) == 3 and index.db.execute("SELECT COUNT(*) FROM search").fetchone()[0] == len(there)
+        (outer / after).rename(outer / before)
+        index.scan(roots, [], name_roots=name_roots, only=[str(outer)], **options)              # 안쪽은 변경 기록으로 맞춘다
+        assert listed(index) == sorted(str(path) for path in outer.rglob("*"))
+
+
+@pytest.mark.parametrize("before, after", [*PAIRS, ("Report", "REPORT")])
+def test_a_chosen_folder_takes_its_new_spelling(tmp_path, before, after):
+    """고른 폴더 자체의 이름이 바뀌었다는 알림만 와도 결과는 새 표기다."""
+    root = (tmp_path / before).resolve()
+    (root / "sub").mkdir(parents=True)
+    (root / "sub" / "memo.txt").write_text("x", encoding="utf-8")
+    with names.NameIndex(tmp_path / "names.sqlite") as index:
+        index.scan([root], [])
+        root.rename(tmp_path / after)
+        report = names.ScanReport()
+        index.refresh_folders([], report, whole=[str(root)])
+        now = str(tmp_path.resolve() / after)
+        assert report.respelled == [now] and report.removed == 0
+        assert [hit.path for hit in index.search("memo")] == [now + r"\sub\memo.txt"] and listed(index) == [now + r"\sub", now + r"\sub\memo.txt"]
+        (root / "sub" / "new.txt").write_text("x", encoding="utf-8")
+        index.apply([str(root / "sub" / "new.txt")])              # 감시는 아직 옛 표기로 알려 온다
+        assert listed(index) == [now + r"\sub", now + r"\sub\memo.txt", now + r"\sub\new.txt"]
 
 
 def test_names_from_the_file_table_follow_the_new_spelling(tmp_path):

@@ -47,7 +47,7 @@ def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None 
             taken = _taken(db)
         if taken:
             folded = {pathkey.key(path): when for path, when in taken.items()}
-            index.db.create_function("noseout_taken", 2, lambda path, mtime: folded.get(pathkey.key(path), mtime))
+            index.db.create_function("noseout_taken", 2, lambda path, mtime: taken.get(path) or folded.get(pathkey.key(path), mtime))
             date = "noseout_taken(e.path, e.mtime)"
     where, params = ["e.is_dir = 0"], []
     if kinds is not None:
@@ -69,9 +69,14 @@ def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None 
         when, at = f"{date} BETWEEN ? AND ?", [reading.start, math.nextafter(reading.end, 0)]
         if date.startswith("noseout_taken"):
             # 경로는 적힌 그대로 준다: SQLite는 ASCII 밖의 대소문자를 접지 않는다
-            there = json.dumps([path for path, moment in taken.items() if reading.within(moment)])
-            where = ["(e.mtime BETWEEN ? AND ? OR e.path IN (SELECT value FROM json_each(?)))", *where, when]
-            params = [*at, there, *params, *at]
+            there = [path for path, moment in taken.items() if reading.within(moment)]
+            named, which = "e.path IN (SELECT value FROM json_each(?))", [json.dumps(there)]
+            if other := [pathkey.key(path) for path in there if pathkey.stored(path)]:
+                # 이름 목록에는 영어 밖의 글자가 다른 표기로 적혀 있을 수 있다. NOCASE는 그것을 접지 않는다
+                named, which = f"{named} OR (e.path_key > '{pathkey.UNKNOWN}' AND e.path_key IN (SELECT value FROM json_each(?)))" if index.keyed() == pathkey.ALL \
+                    else f"{named} OR noseout_key(e.path) IN (SELECT value FROM json_each(?))", [*which, json.dumps(other)]
+            where = [f"(e.mtime BETWEEN ? AND ? OR {named})", *where, when]
+            params = [*at, *which, *params, *at]
         else:
             where, params = [when, *where], at + params
     where += ["instr(s.f, ?) > 0"] * len(words)
@@ -99,12 +104,12 @@ def find_names(index: names.NameIndex, reading: Reading, kinds: set[str] | None 
 def files(store: IndexStore, reading: Reading, allowed: set[int] | None, names_db: Path | None) -> set[int]:
     """내용 색인에서 날짜와 종류에 맞는 파일의 번호."""
     created = _created(names_db, reading) if reading.by == CREATED else set()
-    taken = {pathkey.key(path): when for path, when in _taken(store.db).items()} if reading.by == TAKEN else {}
+    taken = _taken(store.db) if reading.by == TAKEN else {}
     out = set()
     for file, path, mtime in store.db.execute("SELECT id, path, mtime FROM files"):
         if (allowed is not None and file not in allowed) or not reading.holds(os.path.basename(path)):
             continue
-        if pathkey.key(path) in created if reading.by == CREATED else reading.within(taken.get(pathkey.key(path), mtime)):
+        if pathkey.key(path) in created if reading.by == CREATED else reading.within(taken.get(path, mtime)):
             out.add(file)
     return out
 
