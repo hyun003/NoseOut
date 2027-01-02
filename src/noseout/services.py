@@ -182,7 +182,7 @@ class SearchService(QObject):
         self.exclusions = exclusions or []
         self.allowed_files: set[int] | None = None
         self.refresh_ms: list[float] = []   # 색인 중 다시 읽는 데 걸린 시간 (측정용)
-        self.extra_files: set[str] = set()  # '내용 분석'으로 하나씩 고른 파일 (normcase)
+        self.extra_files: set[str] = set()  # '내용 분석'으로 하나씩 고른 파일 (pathkey.key)
 
     @Slot()
     def start(self) -> None:
@@ -607,6 +607,7 @@ class NameService(QObject):
     failed = Signal(str)
     method_state = Signal(dict)   # 이름 목록 방식(자동·빠른 NTFS·폴더 순회)과 볼륨별 상태 (설정 화면, 감시)
     dating = Signal(bool)         # 파일의 날짜를 채우는 중인가 (그동안 날짜로 찾은 결과는 일부다)
+    respelled = Signal(list)      # 이름의 대소문자만 바뀐 고른 폴더들 (지금의 표기)
     _more = Signal()
     stage = Signal(str)           # "checking"(저장된 목록으로 검색하며 변경 확인) | "registering"
 
@@ -755,6 +756,8 @@ class NameService(QObject):
             if not report.stopped:
                 index.reveal(report, self._should_stop, self._progress)
             statuses = engine.statuses
+        if report.respelled:
+            self.respelled.emit(report.respelled)
         report.trouble = index.db.execute("SELECT COUNT(*) FROM trouble").fetchone()[0]
         report.seconds = time.perf_counter() - started
         self._emit_method(index, statuses)
@@ -820,6 +823,8 @@ class NameService(QObject):
         except Exception:  # noqa: BLE001
             log.exception("USN poll failed")
             return
+        if report.respelled:
+            self.respelled.emit(report.respelled)
         if lost and not self._stop.is_set():
             self.scan_with(self.roots, self.exclusions, self.code_roots, self.name_roots, {"method": self.method})
 
@@ -1173,7 +1178,7 @@ class IndexService(QObject):
             if self._stop.is_set():
                 summary["stopped"] = True
                 return
-            if not indexer.store.files_under(str(Path(folder).resolve())) or not scope.allows(folder, usable, self.exclusions):
+            if not indexer.store.files_under(pathkey.plain(Path(folder).resolve())) or not scope.allows(folder, usable, self.exclusions):
                 continue
             if any(scope.contains(folder, r) and scope.contains(r, folder) for r in usable):
                 self.status.emit("놓친 변경이 있는지 확인하는 중…")
