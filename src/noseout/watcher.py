@@ -30,7 +30,7 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from . import rules, scope
+from . import logs, places, rules, scope
 from .crawler import root_problem
 
 log = logging.getLogger("noseout")
@@ -187,7 +187,7 @@ class DirectoryWatcher:
                 failures = 0 if started else failures + 1
                 self._stop.wait(min(60.0, REOPEN_SECONDS * 2 ** max(0, failures - 1)))
         except Exception:  # noqa: BLE001
-            log.exception("watcher failed: %s", self.root)
+            log.exception("watcher failed")
             self.sink("error", self.root, "watcher failed", time.perf_counter())
         finally:
             k.CloseHandle(event)
@@ -384,6 +384,7 @@ class WatchService(QObject):
         self.indexes = [Path(i) for i in indexes]
         self.index = self.indexes[0] if self.indexes else None
         self._readers: dict[Path, sqlite3.Connection] = {}
+        self._hides: tuple | None = None       # _hidden의 답과 무엇으로 헤아렸는가
         self.roots, self.exclusions = list(roots), list(exclusions)
         # 이름만 검색하는 범위(드라이브 전체 등): 이름 목록에만 반영한다. AI 갱신은 고른 폴더와 '내용 분석'으로 고른 파일만.
         self.name_roots = list(name_roots or [])
@@ -409,6 +410,7 @@ class WatchService(QObject):
         self.name_written_at = 0.0
         self.events: queue.Queue = queue.Queue()
         self.watchers: dict[str, DirectoryWatcher] = {}
+        self._retiring: list[DirectoryWatcher] = []      # 멈추라고 했고 아직 끝나지 않은 것. 화면 스레드에서 기다리지 않는다
         self.errors: dict[str, str] = {}
         self.timeline: dict[str, dict[str, float]] = {}   # 경로 → 첫·마지막 감지, 작업 시작 시각 (측정 스크립트용)
         self.state = ""
@@ -434,6 +436,18 @@ class WatchService(QObject):
         self._sync_watchers()
         self._update_state()
 
+    def forget(self) -> None:
+        """저장된 내용을 모두 지운다: 색인 연결을 놓고 모아 둔 경로를 버린다."""
+        for reader in self._readers.values():
+            reader.close()
+        self._readers.clear()
+        self.batcher.clear()
+        for paths in (self.name_paths, self.name_rescans, self.name_written, self.timeline, self._name_rescanned, self.errors):
+            paths.clear()
+        self.usn_roots = []
+        while not self.events.empty():
+            self.events.get_nowait()
+
     def shutdown(self) -> None:
         self.closed = True
         self.timer.stop()
@@ -443,9 +457,10 @@ class WatchService(QObject):
         self._readers.clear()
         for watcher in self.watchers.values():
             watcher._stop.set()
-        for watcher in self.watchers.values():
+        for watcher in [*self.watchers.values(), *self._retiring]:
             watcher.stop()
         self.watchers.clear()
+        self._retiring.clear()
 
     @property
     def name_roots(self) -> list[str]:
@@ -486,8 +501,11 @@ class WatchService(QObject):
     def _sync_watchers(self) -> None:
         wanted = {os.path.normcase(r): r for r in self._watched()} if self.enabled and not self.closed else {}
         for key in [k for k in self.watchers if k not in wanted]:
-            self.watchers.pop(key).stop()
+            watcher = self.watchers.pop(key)
+            watcher._stop.set()            # 끝나기까지 0.5초쯤 걸린다. 그 사이 온 알림은 범위 밖이라 버려진다
+            self._retiring.append(watcher)
             self.errors.pop(key, None)
+        self._retiring = [watcher for watcher in self._retiring if watcher.alive]
         for key, root in wanted.items():
             if key not in self.watchers:
                 watcher = self.factory(root, self._sink)
@@ -506,7 +524,7 @@ class WatchService(QObject):
         if self.enabled:
             added = [r for r in self.roots if not any(os.path.normcase(r) == os.path.normcase(o) for o in old_roots)]
             revealed = [e for e in old_exclusions
-                        if not scope.excluded(e, self.exclusions) and scope.excluded(e, self.roots)]
+                        if not scope.excluded(e, self.exclusions) and scope.excluded(e, self.roots + self._resolved_roots)]
             for folder in added + revealed:
                 self.batcher.rescan(self._resolved(folder))
         self._update_state()
@@ -548,17 +566,25 @@ class WatchService(QObject):
         self._roots = list(roots)
         self._resolved_roots = [self._resolved(r) for r in self._roots]   # 이벤트마다 resolve하지 않게
 
+    def _hidden(self) -> list[str]:
+        """제외한 폴더를, 고른 폴더가 실제로 가리키는 곳의 꼴로도(places.moved). 이벤트마다 부르므로 바뀔 때만 헤아린다."""
+        given = (self._roots + self._name_roots, self._resolved_roots + self._resolved_name_roots, self.exclusions)
+        if self._hides is None or self._hides[0] != given:
+            shaped = [place for e in self.exclusions for root, real in zip(*given[:2]) if (place := places.moved(e, root, real))]
+            self._hides = given, list(dict.fromkeys([*self.exclusions, *shaped]))
+        return self._hides[1]
+
     def allows(self, path: str) -> bool:
         """이름 목록의 범위(고른 폴더 + 이름 범위). 무시 목록(설정 폴더, 시스템 폴더)은 이벤트 단계에서 버린다."""
         if any(scope.contains(i, path) for i in self.ignore):
             return False
-        return scope.allows(path, self._resolved_roots + self._resolved_name_roots, self.exclusions)
+        return scope.allows(path, self._resolved_roots + self._resolved_name_roots, self._hidden())
 
     def ai_allows(self, path: str) -> bool:
         """AI 갱신의 범위: 고른 폴더와 '내용 분석'으로 고른 파일만(이름 범위의 나머지는 이름 목록에만)."""
         if any(scope.contains(i, path) for i in self.ignore):
             return False
-        return scope.allows(path, self._resolved_roots, self.exclusions) or \
+        return scope.allows(path, self._resolved_roots, self._hidden()) or \
             os.path.normcase(os.path.abspath(path)) in self.extra
 
     def _root_of(self, path: str) -> str | None:
@@ -659,7 +685,7 @@ class WatchService(QObject):
                     self.name_last = at
             elif kind == "error":
                 self.errors[key] = path or ""
-                log.warning("watch problem %s: %s", root, path)
+                log.warning("a chosen folder is not watched now: %s", logs.without_paths(path or ""))
             elif kind == "ok":
                 self.errors.pop(key, None)
         self.batcher.collapse(self._root_of)

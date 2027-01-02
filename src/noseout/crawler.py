@@ -131,6 +131,8 @@ def crawl_files(paths: list[str | Path]) -> CrawlResult:
         path = Path(os.path.abspath(raw))
         problem = file_problem(path)
         if problem == "missing":
+            if not os.path.exists(path.anchor):          # 드라이브가 끊겼다: 파일이 없어진 것이 아니다
+                result.unreadable.add(str(path))
             continue
         if problem:
             result.skipped[str(path)] = problem
@@ -269,14 +271,16 @@ def _visit(path: Path, st: os.stat_result, root: Path, place: Place, result: Cra
 
 
 def crawl_targets(roots: list[str | Path], targets: list[str | Path],
-                  exclusions: list[str | Path] | None = None, code: bool = False) -> tuple[CrawlResult, set[str]]:
+                  exclusions: list[str | Path] | None = None, code: bool = False,
+                  watching: Callable[[CrawlResult], None] | None = None) -> tuple[CrawlResult, set[str]]:
     """감시가 알려 준 경로만 살핀다(6단계). 결과와 함께 '살핀 범위'(normcase 경로)를 준다: 그 경로(폴더면 그 아래)의
     기존 색인만 찾은 결과와 맞춘다. 전체 걷기와 같은 판정을 쓰려고 고른 폴더에서 대상까지의 상위 폴더도 다시 확인한다.
     - 없어진 경로(FileNotFoundError)만 살핀 범위에 넣는다: 지워진 것으로 맞춘다.
     - 접근이 안 되는 경로·고른 폴더 자체의 문제는 unreadable로 두어 기존 색인을 지우지 않는다.
-    - 상위 폴더가 링크·정션·숨김·건너뛸 폴더가 되었으면 전체 걷기처럼 그 아래 파일을 색인 대상에서 뺀다."""
+    - 상위 폴더가 링크·정션·숨김·건너뛸 폴더가 되었으면 전체 걷기처럼 그 아래 파일을 색인 대상에서 뺀다.
+    `watching`: crawl과 같다."""
     exclusions = exclusions or []
-    result = CrawlResult(roots=_keys(roots))
+    result = CrawlResult(roots=_keys(roots), watching=watching)
     covered: set[str] = set()
     whole: list[Path] = []   # 하위까지 다 걸은 폴더 (데이터셋 판정에 폴더 전체가 들어 있다)
     resolved_roots = [Path(r).resolve() for r in roots]
@@ -329,6 +333,11 @@ def crawl_targets(roots: list[str | Path], targets: list[str | Path],
             whole.append(target)
         if _visit(target, st, root, place, result, code):
             _walk(target, root, place, result, exclusions, code=code)
+    for root in {owner for owner in resolved_roots if any(scope.contains(owner, path) for path in covered)}:
+        if root_problem(root):          # 살피는 사이 드라이브가 끊겼다: 없어 보인 것은 지워진 것이 아니다
+            lost = {path for path in covered if scope.contains(root, path)}
+            covered -= lost
+            result.unreadable |= lost
     if not code:
         _drop_datasets(result, {str(r) for r in resolved_roots}, whole, exclusions)
     _leave_out_ignored(result, code)
@@ -494,13 +503,13 @@ def _git(folder: str, args: tuple[str, ...], text: str = "", rules_file: str | N
     reply = subprocess.run([GIT, *options, "-C", folder, *args], input=text.encode("utf-8"), capture_output=True, timeout=60,
                            env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if reply.returncode == 128:
-        log.warning("git %s refused %s", args[0], folder)
+        log.warning("git %s refused a folder", args[0])
         return None
     if reply.returncode not in (0, 1):       # 1: 무시하는 것이 없다
         raise subprocess.CalledProcessError(reply.returncode, f"git {args[0]}")
     unread = [found[1] or found[2] for found in _UNREAD.finditer(reply.stderr.decode("utf-8", "replace"))]
     if unread:
-        log.warning("git %s could not read ignore rules in %s", args[0], folder)
+        log.warning("git %s could not read some ignore rules", args[0])
     return _Reply(reply.stdout.decode("utf-8", "replace").split("\0")[:-1],
                   tuple(os.path.normcase(file[:-len(".gitignore")]) if re.fullmatch(r"(?:[^/:][^:]*/)?\.gitignore", file) else ""
                         for file in unread), bool(reply.stderr.strip()))
@@ -585,7 +594,7 @@ class _GitRules:
                 try:
                     found = self._ask(top, paths, root)
                 except (OSError, subprocess.SubprocessError):
-                    log.warning("git failed in %s", top, exc_info=True)
+                    log.warning("git failed", exc_info=True)
                     unknown.update(paths)
                     continue
                 if not found.heard:
@@ -663,7 +672,7 @@ class _GitRules:
                 try:
                     self._written[file] = _written_rules(file)
                 except (OSError, ValueError):
-                    log.warning("cannot read ignore rules in %s", file, exc_info=True)
+                    log.warning("cannot read ignore rules", exc_info=True)
                     self._written[file] = None
             written = self._written[file]
             if written is None:
@@ -715,7 +724,7 @@ def _private_rules(repo: str) -> tuple[tuple[str, str | None], ...]:
         if any(re.search(rb"excludesfile|\[\s*include", _small(file), re.IGNORECASE) for file in settings if os.path.isfile(file)):
             return ((repo, None),)
     except (OSError, ValueError):
-        log.warning("cannot find ignore rules of %s", repo, exc_info=True)
+        log.warning("cannot find the ignore rules of a repository", exc_info=True)
         return ((repo, None),)
     rules_file = os.path.join(place, "info", "exclude")
     return ((repo, rules_file),) if os.path.isfile(rules_file) else ()
