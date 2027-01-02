@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QLineEdit, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget,
                                QStyledItemDelegate, QSystemTrayIcon, QVBoxLayout, QWidget, QToolButton)
 
-from . import captures, code as code_files
+from . import captures, code as code_files, devices, engine
 from . import (erase, firstrun, hangul, hotkey, logs, look, narrowing, opener, pace, parts, paths, places, prefs, rules, runtime_setup, scope,
                speech, start, stats, updates, when_line, when_what)
 from .controls import (Button, Copyable, Flow, Fold, Keys, Link, Page, PathList, Pick, Row as SettingRow, Switch, UndoLine, Words, button, buttons,
@@ -115,6 +115,7 @@ class Settings:
     name_method: str = "auto"
     # 영상·녹음에서 말한 내용 받아쓰기 (2단계, transcripts.py). 부품이 없으면 켜져 있어도 아무 일도 하지 않는다
     transcribe: bool = True
+    device: str = "auto"      # 파일을 읽는 장치 (devices.MODES): auto(그래픽카드가 나으면 그것) | cpu
     # 새 버전 알림 (updates.py). "ask"(아직 묻지 않음) | "on" | "off". "on"이 아니면 저절로 접속하지 않는다
     update_check: str = "ask"
     update_tried: float = 0.0    # 마지막으로 시도한 때. 접속하기 전에 적는다
@@ -165,6 +166,7 @@ class Settings:
                             window_large=_rect(data.get("window_large")),
                             name_method=data.get("name_method") if data.get("name_method") in NAME_METHODS else "auto",
                             transcribe=data.get("transcribe", True) is not False,
+                            device="cpu" if data.get("device") == "cpu" else "auto",
                             searches=_count(data.get("searches", start.EXAMPLES_UNTIL)),     # 이 값이 없으면 이미 쓰던 사람이다
                             parts_later=[key for key in _listed(data.get("parts_later")) if key in BUNDLES],
                             **updates.stored(data))
@@ -2705,9 +2707,9 @@ class FoldersDialog(QWidget):
 
 
 GENERAL_DEFAULTS = {"hotkey": hotkey.DEFAULT, "launch_at_login": False, "start_in_tray": False, "transcribe": True,
-                    "update_check": "off", "theme": "system", "result_view": "list"}
+                    "device": "auto", "update_check": "off", "theme": "system", "result_view": "list"}
 FIELD_LABELS = {"hotkey": "단축키", "launch_at_login": "Windows와 함께 켜기", "start_in_tray": "켤 때", "transcribe": "말한 내용 받아쓰기",
-                "update_check": "새 버전 알리기", "theme": "밝기", "result_view": "찾은 것 보기"}
+                "device": "파일을 읽는 장치", "update_check": "새 버전 알리기", "theme": "밝기", "result_view": "찾은 것 보기"}
 ISSUES = "https://github.com/hyun003/NoseOut/issues"
 
 
@@ -2888,9 +2890,10 @@ class SettingsDialog(QDialog):
         layout.addLayout(foot)
 
         self.rows = {"hotkey": self.hotkey_row, "launch_at_login": self.launch_row, "start_in_tray": self.start_row, "theme": self.theme_row,
-                     "result_view": self.view_row, "transcribe": self.speech_row, "update_check": self.update_row}
+                     "result_view": self.view_row, "transcribe": self.speech_row, "device": self.device_row, "update_check": self.update_row}
         for name, signal in (("hotkey", self.hotkey_edit.editingFinished), ("launch_at_login", self.launch_box.toggled),
-                             ("transcribe", self.speech_box.toggled), ("start_in_tray", self.start_mode.currentIndexChanged),
+                             ("transcribe", self.speech_box.toggled), ("device", self.device_box.currentIndexChanged),
+                             ("start_in_tray", self.start_mode.currentIndexChanged),
                              ("theme", self.theme_box.currentIndexChanged), ("result_view", self.view_box.currentIndexChanged),
                              ("update_check", self.update_row.box.toggled)):
             signal.connect(lambda *_args, name=name: self._edited(name))
@@ -2938,11 +2941,16 @@ class SettingsDialog(QDialog):
         self.reset_window_button = button("처음 크기로")
         self.defaults_button = button("모두 처음 값으로")
         self.general_undo = UndoLine()
+        self.device_box = Pick("파일을 읽는 장치", [(label, key) for key, label in devices.MODES.items()])
+        self.device_row = SettingRow("파일을 읽는 장치", self.device_box, note=(
+            "'CPU만'을 고르면 그래픽카드를 쓰지 않습니다. 파일을 읽는 데 더 오래 걸릴 수 있지만 찾는 결과는 같습니다."))
         self.general_fold = Fold()
+        self.general_fold.inside.addWidget(self.device_row)
+        self.general_fold.inside.addWidget(line())
         self.general_fold.inside.addWidget(SettingRow("검색 창의 크기와 자리", self.reset_window_button))
         self.general_fold.inside.addWidget(line())
         self.general_fold.inside.addWidget(SettingRow("위의 설정과 받아쓰기", self.defaults_button, note=(
-            "단축키부터 새 버전 알리기까지와 '영상·녹음'의 받아쓰기를 처음 값으로 바꿉니다. 받아쓰기는 켜지고 새 버전 알리기는 꺼집니다. "
+            "단축키부터 새 버전 알리기까지와 '영상·녹음'의 받아쓰기, 파일을 읽는 장치를 처음 값으로 바꿉니다. 받아쓰기는 켜지고 새 버전 알리기는 꺼집니다. "
             "폴더, 저절로 읽기, 읽은 내용, 창의 크기와 자리는 그대로 둡니다.")))
         self.general_fold.inside.addWidget(self.general_undo)
         layout.addSpacing(look.GAP)
@@ -2982,8 +2990,8 @@ class SettingsDialog(QDialog):
         grid.setHorizontalSpacing(look.GAP)
         grid.setVerticalSpacing(8)
         grid.setColumnStretch(1, 1)
-        for at, (key, label) in enumerate((("ai", "내용"), ("names", "파일 이름"), ("speech", "말한 내용"), ("code", "코드"), ("updated", "읽은 때"),
-                                           ("storage", "쓰는 공간"))):
+        for at, (key, label) in enumerate((("ai", "내용"), ("names", "파일 이름"), ("speech", "말한 내용"), ("code", "코드"), ("device", "읽는 장치"),
+                                           ("updated", "읽은 때"), ("storage", "쓰는 공간"))):
             value = Copyable(label)
             value.setText("세는 중입니다…")
             self.stats_labels[key] = value
@@ -3109,6 +3117,7 @@ class SettingsDialog(QDialog):
         self.launch_box.setChecked(settings.launch_at_login)
         self.start_mode.setCurrentIndex(1 if settings.start_in_tray else 0)
         self.speech_box.setChecked(settings.transcribe)
+        self.device_box.setCurrentIndex(max(0, self.device_box.findData(settings.device)))
         self.theme_box.setCurrentIndex(max(0, self.theme_box.findData(settings.theme)))
         self.view_box.setCurrentIndex(max(0, self.view_box.findData(settings.result_view)))
         self.update_row.box.setChecked(settings.update_check == "on")
@@ -3128,7 +3137,8 @@ class SettingsDialog(QDialog):
         sequence = self.hotkey_edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
         return {"hotkey": prefs.hotkey_from_sequence(sequence), "launch_at_login": self.launch_box.isChecked(),
                 "start_in_tray": bool(self.start_mode.currentData()), "transcribe": self.speech_box.isChecked(),
-                "update_check": "on" if self.update_row.box.isChecked() else "off", "theme": self.theme_box.currentData(),
+                "device": self.device_box.currentData(), "update_check": "on" if self.update_row.box.isChecked() else "off",
+                "theme": self.theme_box.currentData(),
                 "result_view": self.view_box.currentData()}
 
     def applied_values(self) -> dict:
@@ -3272,8 +3282,9 @@ class SettingsDialog(QDialog):
 
     def forget(self) -> None:
         """저장된 내용을 모두 지우는 중: 지난 현황에는 파일의 이름이 있다."""
-        for label in self.stats_labels.values():
-            label.setText("지우는 중")
+        for key, label in self.stats_labels.items():
+            if key != "device":              # 지우지 않는다: 그래픽카드의 이름뿐이다
+                label.setText("지우는 중")
         self.stats_state.clear()
         self._failure_rows = []
         self.failures.clear()
@@ -3287,6 +3298,7 @@ class SettingsDialog(QDialog):
 
     def show_stats(self, data: dict, jobs: dict) -> None:
         """data: stats.collect 결과(아직 없으면 빈 dict), jobs: App._job_texts (이름 모으기와 읽기의 상태)."""
+        self.stats_labels["device"].setText(jobs.get("device", "세는 중입니다…"))
         if not data:
             self.stats_state.setText("세는 중입니다…")
             return
@@ -3380,7 +3392,10 @@ class App(QObject):
     let_go = Signal()                            # 다른 스레드의 색인 연결 닫기
 
     speech_missing = staticmethod(speech.missing)     # 받아쓰기에 없는 부품. 테스트가 바꾼다
+    choose_device = True                              # 테스트는 끈다: 이 PC의 그래픽카드를 재지 않는다
     ask_pace = Signal()                          # 이 PC의 빠르기 재기 (SearchService.measure)
+    settle_device = Signal()                     # 무엇으로 읽을지 정해 두기 (IndexService.settle_device)
+    device_changed = Signal()                    # 무엇으로 읽을지 정했거나 바뀌었다 (Chooser.changed)
 
     def __init__(self, qt_app: QApplication, base: Path, search_config=None, index_factory=None,
                  register_hotkey: bool = True, setup: bool = True, hotkey_backend=None, startup=None,
@@ -3390,6 +3405,8 @@ class App(QObject):
         super().__init__()
         self.qt = qt_app
         self.base = base
+        self.chooser: devices.Chooser | None = None      # 엔진을 어느 장치로 돌릴지 정하는 것 (start). 엔진을 받아서 쓰면 없다
+        self._own_engines = self.choose_device and search_config is None and index_factory is None
         self.settings_path = base / "settings.json"
         # settings.json을 읽지 못했고 그 뒤로 사용자가 설정을 저장한 적이 없다: "locked"(열지 못함) | "damaged"(내용이 깨짐)
         self.settings_lost = ""
@@ -3517,7 +3534,9 @@ class App(QObject):
         self.search_probe.connect(self.search.probe)
         self.search.probed.connect(self.examples.answer)
         self.search.ready.connect(self._search_ready)
-        self._pace_asked = False
+        self._pace_asked = self._pace_waits = self._pace_known = False
+        self._search_pace: float | None = None  # 글로 찾는 엔진의 빠르기 (pace.probe)
+        self.device_changed.connect(self._device_changed)
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(REFRESH_MS)
@@ -3611,6 +3630,8 @@ class App(QObject):
         # 말한 내용 받아쓰기: 색인 스레드가 비었을 때만 돈다
         self.run_transcripts.connect(self.indexing.transcribe)
         self.tidy_index.connect(self.indexing.tidy)
+        self.settle_device.connect(self.indexing.settle_device)
+        self.indexing.pace = self._pace
         self.indexing.heard.connect(self._speech_progress)
         self.indexing.transcribed.connect(self._speech_ended)
         self.folders.pause_speech.connect(self._pause_speech)
@@ -3778,6 +3799,7 @@ class App(QObject):
         self._scope_changed()
         if self.settings.watch != before.watch:
             self.watch.set_enabled(self.settings.watch)
+        self._choose_device()
         if saved.transcribe != before.transcribe:
             self._speech_toggled()
         self.updates.regained(self._newcomer(saved))
@@ -3856,6 +3878,9 @@ class App(QObject):
         self.window.notice.say("hotkey", f"{self.hotkey.error} 트레이 아이콘을 눌러 검색 창을 열 수 있습니다.", "hotkey")
 
     def start(self) -> None:
+        if self._own_engines:
+            self.chooser = engine.chooser = devices.Chooser(self.base, only_cpu=self.settings.device == "cpu")
+            self.chooser.changed = self.device_changed.emit
         if self._still is not None:          # 스레드보다 먼저: 아직 지우지 못한 색인을 열지 않는다
             self.settings = replace(self.settings, **erase.FRESH)
             self._seal({"old": bool((erase.asked(self.base) or {}).get("old")), "had_old": False})
@@ -3885,6 +3910,7 @@ class App(QObject):
             self.erase_request.emit(True)
         else:
             self._all_erased(self._still)
+        self.settle_device.emit()    # 켤 때의 지우기보다 뒤에: 처음이면 몇십 초 걸리기도 한다
         self.updates.start(note_day=not self.settings_lost)
         self.watch.start()
         if parts.state(parts.PARTS["ffmpeg"], self.preferences.parts.root) == parts.READY:
@@ -3941,15 +3967,46 @@ class App(QObject):
             self.go("folders")
 
     def _ask_pace(self) -> None:
-        """이 PC의 빠르기를 한 번 잰다. 검색 엔진이 준비된 다음 차례라 기다리지 않아도 된다."""
-        if not self._pace_asked:
+        """이 PC의 빠르기를 한 번 잰다. 검색 엔진이 준비된 다음 차례라 기다리지 않아도 된다. 무엇으로 읽을지 정하느라 재는 중이면 서로 느려지므로
+        정한 뒤에 한다 (_device_changed)."""
+        self._pace_waits = not self._pace_asked and self.chooser is not None and self.chooser.undecided
+        if not self._pace_asked and not self._pace_waits:
             self._pace_asked = True
             self.ask_pace.emit()
 
     def _paced(self, probe: float | None) -> None:
-        self.indexing.probe = probe
+        self._search_pace, self._pace_known = probe, True
+        self._tell_pace()
+
+    def _pace(self) -> float | None:
+        """파일을 읽는 빠르기. 모르면 None. 색인 스레드에서도 부른다."""
+        return self._search_pace if self.chooser is None else self.chooser.pace(self._search_pace)
+
+    def _tell_pace(self) -> None:
         if self.setup is not None:
-            self.setup.set_probe(probe)
+            pace = self._pace()
+            self.setup.set_probe(pace, pace is None and (not self._pace_known or self.chooser is not None and self.chooser.undecided))
+
+    def _device_changed(self) -> None:
+        if self.quitting:
+            return
+        if self._pace_waits:
+            self._ask_pace()
+        self._tell_pace()
+        self._update_jobs()
+
+    def _choose_device(self) -> None:
+        """설정의 '파일을 읽는 장치'를 따른다. 떠 있는 엔진은 다음 요청부터 바뀐다."""
+        only_cpu = self.settings.device == "cpu"
+        if self.chooser is None or self.chooser.only_cpu == only_cpu:
+            return
+        self.chooser.only_cpu = only_cpu
+        self._search_pace, self._pace_known, self._pace_asked = None, False, False
+        if not only_cpu:
+            self.settle_device.emit()
+        if self.setup is not None:
+            self._ask_pace()
+        self._device_changed()
 
     def _nothing_chosen(self) -> bool:
         return not (self.settings.folders or self.settings.name_folders or self.settings.code_folders or self.settings.extra_files)
@@ -3961,8 +4018,8 @@ class App(QObject):
         if where == "folders" and self.may_setup and self._nothing_chosen() and not self.settings_lost:
             if self.setup is None:
                 self.setup = self._new_setup()
-                self.setup.set_probe(self.indexing.probe)
             self._ask_pace()
+            self._tell_pace()
             self.setup.show()
             self.setup.raise_()
             self.setup.activateWindow()
@@ -4631,6 +4688,7 @@ class App(QObject):
             return f"설정 파일을 저장하지 못했습니다({error.strerror or error}). 전의 설정을 그대로 둡니다."
         speech_changed = new.transcribe != self.settings.transcribe
         self.settings = new
+        self._choose_device()
         if speech_changed:
             self._speech_toggled()
         self.updates.settled()
@@ -4724,7 +4782,7 @@ class App(QObject):
                 if counts.get("unchecked_roots"):
                     remaining += f", 아직 읽지 않은 폴더 {counts['unchecked_roots']}개"
         return {"names": name_text, "ai": ai_text, "searchable": searchable, "remaining": remaining,
-                "speech": self._speech_text()}
+                "speech": self._speech_text(), "device": self.chooser.said() if self.chooser else "알 수 없음"}
 
     def _remaining(self) -> int | None:
         """다 분석하지 못한 파일의 수. 작업이 읽을 파일을 아직 정하지 않았으면 모른다."""
@@ -5212,6 +5270,8 @@ class App(QObject):
             thread.wait(10000)
         self.stats_thread.quit()      # 세는 중이면 그 한 번이 끝난 뒤 멈춘다(읽기만 함)
         self.stats_thread.wait(10000)
+        if engine.chooser is self.chooser:
+            engine.chooser = None
         self.qt.quit()
 
 

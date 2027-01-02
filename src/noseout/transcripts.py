@@ -20,16 +20,17 @@ import numpy as np
 import requests
 
 from . import media, original, parts, prompts, search_text, speech
-from .engine import InputRejected
+from .engine import BadAnswer, InputRejected, doubts
 from .extractors import ExtractError, Stopped
 from .indexer import priority
 from .original import Original
-from .store import CURRENT_TRANSCRIPTS, IndexStore
+from .store import CURRENT_TRANSCRIPTS, DIM, IndexStore
 
 log = logging.getLogger("noseout")
 
 SHORT = 4                 # 글자가 이보다 적은 문장("네.")은 뜻 벡터를 만들지 않는다. 어떤 검색어와도 비슷하게 나온다
 SKIPS = 3                 # 한 파일에서 엔진을 거듭 멈추게 한 조각이 이만큼이면 그 파일은 그만둔다
+NO_VECTOR = np.zeros(0, np.float16)      # 벡터를 아직 만들지 못한 문장. 잘못된 벡터와 같이 다음에 다시 만든다(store.ODD)
 BACKGROUND_KEY = "transcripts.background"
 # 문장의 뜻 점수에서 뺄 기준. 짧은 문장은 어떤 검색어와도 코사인이 높아(1차 실험 0.590 대 0.556, docs/progress.md) 문서·그림과 그대로 견줄 수 없다.
 # 녹음의 내용과 관계없는 평범한 문장들의 평균을 빼면 받아쓴 문장이 하나뿐이어도 같은 기준이 된다(results/u1-asr2.json).
@@ -90,6 +91,11 @@ def waiting(store, allowed: Callable[[str], bool] = lambda path: True) -> list[t
     return [(row[0], row[1]) for row in rows]
 
 
+def odd(store: IndexStore, allowed: Callable[[str], bool] = lambda path: True) -> list[tuple[int, str]]:
+    """벡터를 다시 만들 문장 (번호, 글). 범위에서 뺀 파일의 것은 엔진에 보내지 않는다."""
+    return [(line, text) for line, text, path in store.odd_lines() if allowed(path)]
+
+
 def counts(store, allowed: Callable[[str], bool] = lambda path: True) -> dict:
     """설정의 색인 현황: 받아쓴 파일, 남은 파일, 받아쓰지 못한 파일."""
     out = {"done": 0, "waiting": len(waiting(store, allowed)), "failed": 0}
@@ -125,11 +131,14 @@ class Transcriber:
         self._engines: dict[str, object] = {}
         self._stop, self._yield = should_stop, should_yield
         self._progress, self._allowed = progress, allowed
+        self._doubted: set[bytes] = set()      # 이미 적었는데 믿을 수 없게 된 벡터 (engine.doubts)
         store.ensure_transcripts()
+        store.ensure_odd_index()
 
     def run(self) -> Report:
         report = Report()
         try:
+            self._mend()
             files = waiting(self.store, self._allowed)
             for number, (file_id, path) in enumerate(files, 1):
                 if self._stop() or self._yield():
@@ -137,12 +146,34 @@ class Transcriber:
                     break
                 state = self._file(_File(file_id, path), number, len(files))
                 setattr(report, state, getattr(report, state) + 1)
+            if self._doubted and not report.stopped:
+                self._mend()
         except Stopped:
             report.stopped = True
         finally:
             self.store.db.rollback()
+            self._forget_doubted()
             self.close()
         return report
+
+    def _mend(self) -> None:
+        """벡터가 잘못된 문장은 받아쓴 글을 그대로 두고 벡터만 다시 만든다."""
+        self._forget_doubted()
+        lines = odd(self.store, self._allowed)
+        for start in range(0, len(lines), 16):
+            if self._stop() or self._yield():
+                raise Stopped
+            part = lines[start:start + 16]
+            for (line, _), vector in zip(part, self._vectors([text for _, text in part])):
+                self.store.set_line_vector(line, vector)
+            self.store.commit()
+
+    def _forget_doubted(self) -> None:
+        """엔진이 다른 문장에도 똑같은 벡터를 냈다: 그 벡터로 이미 적은 문장도 다시 만들 것으로 남긴다."""
+        for vector in self._doubted:
+            self.store.doubt_lines(vector)
+        self._doubted.clear()
+        self.store.commit()
 
     def close(self) -> None:
         for name in list(self._engines):
@@ -334,6 +365,7 @@ class Transcriber:
 
     def _embed(self, texts: list[str]) -> list:
         for last_try in (False, True):
+            text_engine = None
             try:
                 text_engine = self._engine("text")
                 self._background(text_engine)
@@ -347,14 +379,28 @@ class Transcriber:
                 if self._stop():
                     raise Stopped from None
                 self._drop("text")
+                if last_try and isinstance(error, BadAnswer) and self._works():
+                    # 이 글에만 쓸 수 없는 답을 한다. 하나씩 보내 그 문장만 벡터를 비워 두고(NO_VECTOR) 다음에 다시 만든다
+                    return [NO_VECTOR] if len(texts) == 1 else [vector for text in texts for vector in self._embed([text])]
                 if last_try:
                     raise EngineTrouble("the text engine stopped") from error
                 log.warning("the text engine stopped while adding a transcript; launching it again")
+            finally:
+                self._doubted.update(doubts(text_engine))
         raise AssertionError
+
+    def _works(self) -> bool:
+        """새로 띄운 글 엔진이 평범한 문장에는 맞는 답을 하는가."""
+        try:
+            self._engine("text").embed_texts([prompts.document(text) for text in BACKGROUND[:2]])
+            return True
+        except (requests.RequestException, InputRejected):
+            self._drop("text")
+            return False
 
     def _background(self, text_engine) -> None:
         """평범한 문장들의 평균 벡터를 한 번 만들어 색인에 적어 둔다. 검색은 이 벡터 하나만 읽는다."""
-        if self.store.meta(BACKGROUND_KEY) is None:
+        if background(self.store) is None:
             vectors = text_engine.embed_texts([prompts.document(text) for text in BACKGROUND])
             self.store.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
                                   (BACKGROUND_KEY, np.mean(vectors, axis=0).astype("<f4").tobytes().hex()))
@@ -384,5 +430,9 @@ def read(index, path: str) -> tuple[list[tuple[float, float, str]], float | None
 
 
 def background(store: IndexStore) -> np.ndarray | None:
-    value = store.meta(BACKGROUND_KEY)
-    return np.frombuffer(bytes.fromhex(value), "<f4") if value else None
+    """잘못 적힌 것이면 없는 것과 같다: 받아쓸 때 다시 만든다."""
+    try:
+        found = np.frombuffer(bytes.fromhex(store.meta(BACKGROUND_KEY) or ""), "<f4")
+    except ValueError:
+        return None
+    return found if found.shape == (DIM,) and np.isfinite(found).all() and found.any() else None

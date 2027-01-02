@@ -24,7 +24,7 @@ from PIL import Image, ImageOps
 
 from . import extractors, matching, media, rules, scope, search_text
 from .searcher import Hit, Moment
-from .store import IndexStore
+from .store import ODD, IndexStore
 
 log = logging.getLogger("noseout")
 
@@ -247,7 +247,7 @@ class Finder:
         for kind in KINDS:
             top: list[tuple] = []
             rows = self.store.db.execute("SELECT file, coalesce(loc, 0), vec, coalesce(loc_end, loc, 0) FROM segments "
-                                         "WHERE kind = ? AND vec IS NOT NULL", (kind,))
+                                         f"WHERE kind = ? AND vec IS NOT NULL AND NOT ({ODD})", (kind,))
             while part := rows.fetchmany(8192):
                 if self.should_stop():
                     raise Stopped

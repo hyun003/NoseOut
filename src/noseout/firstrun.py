@@ -317,9 +317,9 @@ class SetupDialog(QDialog):
     def chosen(self) -> list[str]:
         return [row.path for row in self.rows if row.box.isChecked()]
 
-    def set_probe(self, probe: float | None) -> None:
-        """이 PC의 빠르기를 쟀다. 재지 못했으면 None."""
-        self.probe, self.probing = probe, False
+    def set_probe(self, probe: float | None, probing: bool = False) -> None:
+        """이 PC의 빠르기를 쟀다. 재지 못했으면 None. `probing`: 아직 재는 중이다."""
+        self.probe, self.probing = probe, probing
         self._tell()
 
     # 세기

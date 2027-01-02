@@ -17,7 +17,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import engine, paths, prompts
+from . import devices, engine, paths, prompts
 from .indexer import IncompatibleIndex, Indexer
 from .searcher import Searcher, strong_count
 from .store import IndexStore
@@ -45,6 +45,8 @@ def main(argv: list[str] | None = None) -> int:
 
         return app_main()
     db = args.db or default_db()
+    if args.command != "status":
+        engine.chooser = devices.Chooser(db.parent)          # 앱과 같이 맞는 답을 내는 장치만 쓴다
 
     if args.command == "index":
         with IndexStore(db) as store:
@@ -52,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
 
             def start():
                 nonlocal embedder
-                embedder = engine.Embedder()
+                embedder = engine.launch(decide=True)
                 return embedder
 
             try:
@@ -81,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
         if not db.exists():
             print(f"no index at {db}", file=sys.stderr)
             return 1
-        with IndexStore(db) as store, engine.Embedder(engine.ServerConfig(media_model=None)) as embedder:
+        with IndexStore(db) as store, engine.launch(False) as embedder:
             vector = embedder.embed_texts([prompts.query(args.query)])[0]
             hits = Searcher(store).search(args.query, vector, limit=args.limit)
         if args.json:

@@ -26,7 +26,7 @@ class Handler(BaseHTTPRequestHandler):
             end = time.time() + float(sys.argv[2])
             while time.time() < end:
                 if sys.argv[1] == "sleeps": time.sleep(0.1)
-            answer = [{"index": i, "embedding": [[1.0] * 768]} for i in range(len(content))]
+            answer = [{"index": i, "embedding": [[float(n == len(tokens) % 768) for n in range(768)]]} for i, tokens in enumerate(content)]
         data = json.dumps(answer).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
     def log_message(self, *args): pass
@@ -118,7 +118,7 @@ def test_waiting_time_follows_the_measured_speed(pace, tokens, limit, monkeypatc
     asked = []
     embedder = engine.Embedder.__new__(engine.Embedder)
     embedder._pace = pace
-    monkeypatch.setattr(embedder, "_post", lambda path, body, limit: asked.append(limit) or [{"index": 0, "embedding": [1.0]}])
+    monkeypatch.setattr(embedder, "_post", lambda path, body, limit: asked.append(limit) or [{"index": 0, "embedding": [1.0] + [0.0] * 767}])
     embedder._embed([[1] * tokens] if tokens else {"multimodal_data": []})      # None: 그림이나 소리
     assert asked == [pytest.approx(limit, rel=0.01)]
 

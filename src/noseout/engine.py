@@ -1,4 +1,4 @@
-"""EmbeddingGemma 2 추론 엔진: llama.cpp의 llama-server(CUDA)를 127.0.0.1에만 띄우고 HTTP로 벡터를 받는다.
+"""EmbeddingGemma 2 추론 엔진: llama.cpp의 llama-server를 127.0.0.1에만 띄우고 HTTP로 벡터를 받는다. 어느 장치로 띄울지는 devices.py가 정한다.
 
 원본 DigUp은 llama.cpp를 라이브러리로 직접 링크하지만(LlamaEmbedder.swift), Windows용 Python 버전에서는 공식
 릴리스의 CUDA 빌드를 그대로 쓰기 위해 서버 프로세스로 돌린다. 원본과 같은 점:
@@ -32,6 +32,8 @@ from . import image_sizing
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER_EXE = ROOT / "vendor" / "llama" / "llama-server.exe"
+# 같은 폴더에 두면 엔진이 늘 불러와 NVIDIA PC에서도 그래픽카드가 둘로 보인다. 따로 두고 쓸 때만 알려 준다(GGML_BACKEND_PATH)
+VULKAN_DLL = SERVER_EXE.parent / "vulkan" / "ggml-vulkan.dll"
 TEXT_MODEL = ROOT / "models" / "embeddinggemma-2-Q8_0.gguf"
 MEDIA_MODEL = ROOT / "models" / "mmproj-embeddinggemma-2-Q8_0.gguf"
 MEDIA_MARKER = "<__media__>"  # mtmd_default_marker()
@@ -46,6 +48,10 @@ SLOWEST_SECONDS = 1800.0    # CPU를 쓰고 있어도 요청 하나를 이보다
 PATIENCE = 30.0             # 앞 요청들의 속도로 셈한 시간의 이 배까지 기다린다. IDLE_SECONDS보다 짧게, SLOWEST_SECONDS보다 길게 잡지는 않는다
 MEDIA_WORK = 8000           # 그림 한 장·30초 소리를 글로 치면 몇 토큰만큼 걸리는가 (위 측정에서 가장 오래 걸린 소리를 넉넉히 덮는다)
 STARTUP_IDLE_SECONDS = 120.0
+RECENT = 32                 # 다른 입력에 똑같은 답이 오는지 견줄 앞 답의 수
+# 엔진과 그래픽 드라이버의 설정은 앱이 정한 것만 넘긴다. 어느 그래픽카드를 보일지는 PC에 정해 둔 대로 둔다
+NOT_PASSED = ("GGML_", "LLAMA_", "VK_", "OMP_TOOL", "CUDA_INJECTION", "NVTX_INJECTION")
+PASSED = ("GGML_VK_VISIBLE_DEVICES",)
 
 
 @dataclass
@@ -53,13 +59,14 @@ class ServerConfig:
     exe: Path = SERVER_EXE
     text_model: Path = TEXT_MODEL
     media_model: Path | None = MEDIA_MODEL
-    gpu_layers: int = 999  # 0이면 CPU 전용
+    gpu_layers: int = 999  # 0이어도 CUDA가 보이면 큰 계산은 그래픽카드가 한다. CPU만 쓰려면 device="none"
+    device: str = ""       # 비었으면 CUDA가 되면 CUDA, 아니면 CPU. "none"은 CPU만, "Vulkan0" 등은 그 그래픽카드
     threads: int = min(os.cpu_count() or 4, 8)
     log: Path | None = None
 
 
 class BadAnswer(requests.RequestException):
-    """엔진이 답은 했지만 벡터가 아니다."""
+    """엔진이 답은 했지만 쓸 수 없다: 벡터가 아니거나, 잘못 셈한 것이다."""
 
 
 class InputRejected(RuntimeError):
@@ -169,12 +176,37 @@ class _Patience:
         return self.still > self.idle or self.waited > self.limit
 
 
+def start(args: list[str], own: dict[str, str], stdout, stderr) -> tuple[subprocess.Popen, _ServerJob | None]:
+    """엔진 프로그램을 실행하는 곳은 여기뿐이다: (프로세스, 작업 개체). 앱이 정한 환경(environment와 `own`)만 넘기고, 멈춘 채로 띄워 작업 개체에 묶은
+    뒤에 돌게 한다. 묶지 못하면 돌리지 않고 끝낸 뒤 오류를 낸다."""
+    job = _ServerJob() if os.name == "nt" else None
+    process = None
+    try:
+        process = subprocess.Popen(
+            args, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, cwd=Path(args[0]).parent, env={**environment(), **own},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | (_ServerJob.PAUSED if job else 0))
+        if job:
+            job.assign(process)
+        return process, job
+    except BaseException:
+        if process is not None:
+            process.kill()
+            process.wait(10)
+            if process.stdout:
+                process.stdout.close()
+        if job:
+            job.close()
+        raise
+
+
 class Embedder:
     """llama-server 하나를 소유하는 임베더. `with Embedder() as e:` 로 쓰면 끝날 때 서버를 종료한다."""
 
     process = None
     closed = False
     cancelled: Callable[[], bool] = staticmethod(lambda: False)     # 앱을 끄는 중인가. 부른 쪽이 넣는다
+    doubted: tuple[bytes, ...] = ()      # 맞는 답으로 받았는데 뒤에 다른 입력에도 똑같이 온 벡터 (doubts)
+    _recent: dict[bytes, set[int]] | None = None     # 최근의 답 → 그 답이 나온 입력들
     _pace = 0.0              # 지금까지 가장 느렸던 요청이 글 한 토큰에 쓴 시간(초). 아직 재지 못했으면 0
 
     def __init__(self, config: ServerConfig | None = None, startup_timeout: float = 600,
@@ -204,22 +236,16 @@ class Embedder:
                      "--image-min-tokens", "1", "--image-max-tokens", "1120"]
             if self.config.gpu_layers == 0:
                 args.append("--no-mmproj-offload")
+        if self.config.device:
+            args += ["--device", self.config.device]
         # 환경변수의 프록시 설정(HTTP_PROXY 등)을 무시한다: 파일 내용이 127.0.0.1 밖으로 나가면 안 된다.
         self.http = requests.Session()
         self.http.trust_env = False
         self._log = open(self.config.log, "ab") if self.config.log else None
         # 서버는 실행마다 무작위 media marker를 쓴다: 프롬프트에 넣을 수 있게 고정한다.
-        env = {**os.environ, "LLAMA_MEDIA_MARKER": MEDIA_MARKER}
+        own = {"LLAMA_MEDIA_MARKER": MEDIA_MARKER, **(device_env(self.config.device) if self.config.device else {})}
         try:
-            if os.name == "nt":
-                self._job = _ServerJob()
-            self.process = subprocess.Popen(
-                args, stdout=self._log or subprocess.DEVNULL, stderr=self._log or subprocess.DEVNULL,
-                cwd=self.config.exe.parent, env=env,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | (_ServerJob.PAUSED if self._job else 0),
-            )
-            if self._job:
-                self._job.assign(self.process)
+            self.process, self._job = start(args, own, self._log or subprocess.DEVNULL, self._log or subprocess.DEVNULL)
             self.load_seconds = self._wait_ready(startup_timeout)
             self.eos = self._tokenize("")[-1]  # add_special=True면 <bos> … <eos>
         except BaseException:
@@ -302,10 +328,36 @@ class Embedder:
         reply.raise_for_status()
         try:
             return reply.json()
-        except ValueError as error:
+        except Exception as error:      # 끝없이 겹친 괄호는 RecursionError다
             raise BadAnswer("the engine sent something that is not JSON") from error
 
     def _embed(self, content) -> np.ndarray:
+        """엔진의 답을 받는 한 곳. 여기서 돌려주는 벡터는 모두 그대로 색인에 적을 수 있다. 아니면 BadAnswer."""
+        out, recent = self._vectors(content), self._recent if self._recent is not None else {}
+        asked = [hash(one if isinstance(one, str) else tuple(one)) for one in (
+            content if isinstance(content, list) else [content.get("multimodal_data", ())])]
+        rows = list(zip([row.tobytes() for row in out], asked))
+        now: dict[bytes, set[int]] = {}
+        for vector, key in rows:
+            now.setdefault(vector, set()).add(key)
+        same = [vector for vector, keys in now.items() if len(keys | recent.get(vector, set())) > max(1, len(recent.get(vector, ())))]
+        if same and not self._differs(content, same):
+            self.doubted += tuple(np.frombuffer(vector, np.float32).astype(np.float16).tobytes() for vector in same if vector in recent)
+            raise BadAnswer("the engine gives the same vector for different inputs")
+        for vector, key in rows:
+            recent[vector] = recent.pop(vector, set()) | {key}
+        while len(recent) > RECENT:
+            del recent[next(iter(recent))]
+        self._recent = recent
+        return out
+
+    def _differs(self, content, same: list[bytes]) -> bool:
+        """다른 입력에 바이트까지 같은 답이 왔다. 소리 없는 녹음 둘처럼 정말 같은 답일 수 있어 평범한 글과 이 입력을 한 번씩 더 보낸다:
+        평범한 글에는 다른 답을, 이 입력에는 같은 답을 해야 맞다."""
+        other = self._vectors(["ok" if content != ["ok"] else "no"])[0].tobytes()
+        return other not in same and set(same) <= {row.tobytes() for row in self._vectors(content)}
+
+    def _vectors(self, content) -> np.ndarray:
         # 일의 양(글은 토큰 수)과 앞 요청들의 속도로 얼마나 기다릴지 정한다. 짧은 요청은 오가는 시간이 대부분이라 속도를 알 수 없다
         work = max(sum(map(len, content)), MAX_TOKENS // 4) if isinstance(content, list) else MEDIA_WORK
         limit = min(max(PATIENCE * self._pace * work, IDLE_SECONDS), SLOWEST_SECONDS) if self._pace else SLOWEST_SECONDS
@@ -313,15 +365,19 @@ class Embedder:
         rows = self._ask("/embedding", {"content": content, "embd_normalize": 2}, limit)
         self._pace = max(self._pace, (time.perf_counter() - started) / work)
         try:
-            vectors, asked = [], len(content) if isinstance(content, list) else 1
-            if sorted(row["index"] for row in rows) != list(range(asked)):
+            rows = sorted(rows, key=lambda row: row["index"])
+            if [row["index"] for row in rows] != list(range(len(content) if isinstance(content, list) else 1)):
                 raise BadAnswer("the engine sent the wrong number of vectors")
-            for row in sorted(rows, key=lambda r: r["index"]):
-                embedding = np.asarray(row["embedding"], dtype=np.float32)
-                vectors.append(embedding.reshape(-1, embedding.shape[-1])[0])  # pooled: 한 행
-            out = np.stack(vectors)
-        except (KeyError, IndexError, TypeError, ValueError) as error:
+            with np.errstate(all="ignore"):
+                out = np.stack([np.asarray(row["embedding"], dtype=np.float32).reshape(DIM) for row in rows])
+                stored = out.astype(np.float16)         # 색인에 적는 꼴. 엔진은 길이를 1로 맞춰 보낸다: 여기서 1이 아니면 잘못 셈한 것이다
+                right = np.abs(np.linalg.norm(stored.astype(np.float32), axis=1) - 1) <= 0.01
+        except BadAnswer:
+            raise
+        except Exception as error:      # 어떤 모양의 답이 와도 이 오류 하나로 바꾼다
             raise BadAnswer("the engine sent something that is not a vector") from error
+        if not right.all() or (stored == stored[:, :1]).all(axis=1).any():      # 이대로 적으면 그 파일은 영영 찾을 수 없다
+            raise BadAnswer("the engine sent a vector that was not computed right")
         return out / np.linalg.norm(out, axis=1, keepdims=True)
 
     def _embed_or_reject(self, send: Callable[[], np.ndarray], probe: Callable[[], object]) -> np.ndarray:
@@ -338,10 +394,10 @@ class Embedder:
 
     def _tokenize(self, text: str) -> list[int]:
         answer = self._ask("/tokenize", {"content": text, "add_special": True, "parse_special": True}, SLOWEST_SECONDS)
-        try:
-            return list(answer["tokens"])
-        except (KeyError, TypeError) as error:
-            raise BadAnswer("the engine sent something that is not tokens") from error
+        tokens = answer.get("tokens") if isinstance(answer, dict) else None
+        if not isinstance(tokens, list) or not tokens or not all(type(token) is int and 0 <= token < 1 << 31 for token in tokens):
+            raise BadAnswer("the engine sent something that is not tokens")
+        return tokens
 
     def tokens(self, text: str) -> list[int]:
         """`<bos> text <eos>`, MAX_TOKENS를 넘으면 원본(transformers)처럼 앞부분 + `<eos>`로 자른다."""
@@ -369,10 +425,36 @@ class Embedder:
         return self._embed_or_reject(lambda: self._embed(payload(data)), lambda: payload(probe()))[0]
 
 
-def launch(pictures: bool = True, should_stop: Callable[[], bool] | None = None, config: ServerConfig | None = None) -> Embedder:
+chooser = None      # 어느 장치로 띄울지 정하는 것(devices.Chooser). 앱이 켜질 때 넣는다. 없으면 CUDA가 되면 CUDA, 아니면 CPU
+
+
+def launch(pictures: bool = True, should_stop: Callable[[], bool] | None = None, config: ServerConfig | None = None,
+           decide: bool = False):
     """앱이 엔진을 띄우는 한 길. 글로 찾기와 받아쓴 문장은 글만(메모리를 덜 쓴다), 색인과 캡처로 찾기는 그림과 소리까지 쓴다(`pictures`).
-    어느 장치로, 어떤 설정으로 띄울지를 고르는 일은 여기에만 둔다."""
+    어느 장치로, 어떤 설정으로 띄울지를 고르는 일은 여기에만 둔다. `decide`: 아직 정하지 않았으면 재어 보고 정한다(1분쯤 걸리기도 한다)."""
+    if config is None and chooser is not None:
+        return chooser.launch(pictures, should_stop, decide)
     return Embedder(config or ServerConfig(media_model=MEDIA_MODEL if pictures else None), should_stop=should_stop)
+
+
+def doubts(running) -> tuple[bytes, ...]:
+    """앞서 맞는 답으로 받았지만 믿을 수 없게 된 벡터들, 색인에 적은 꼴로. 한 번만 준다: 받은 쪽은 그 벡터를 적은 곳을 다시 읽는다."""
+    if found := getattr(running, "doubted", ()):
+        running.doubted = ()
+    return found
+
+
+def environment() -> dict[str, str]:
+    """엔진에 넘길 환경 변수."""
+    return {name: value for name, value in os.environ.items() if name.upper() in PASSED or not name.upper().startswith(NOT_PASSED)}
+
+
+def device_env(device: str) -> dict[str, str]:
+    """장치를 정해 띄울 때의 환경 변수. CUDA는 숨긴다: 보이면 쓰지 않아도 그래픽 메모리를 잡고, 죽은 드라이버를 또 건드린다."""
+    env = {"CUDA_VISIBLE_DEVICES": "-1"}
+    if device != "none":         # 게임 화면에 겹쳐 그리는 프로그램들이 끼워 넣는 층(implicit layer)은 계산에 쓸모없고 가끔 죽는다
+        env.update(GGML_BACKEND_PATH=str(VULKAN_DLL), VK_LOADER_LAYERS_DISABLE="~implicit~")
+    return env
 
 
 def _parts(texts: list[list[int]]) -> Iterator[list[list[int]]]:

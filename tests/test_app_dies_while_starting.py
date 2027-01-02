@@ -10,11 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from noseout import engine, media, speech
+from noseout import devices, engine, media, speech
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows 작업 개체")
 STARTS = {
     "engine": "engine.Embedder(engine.ServerConfig(exe=Path(sys.executable), text_model=Path(sys.executable), media_model=None))",
+    "cards": "devices.cards()",
     "speech": "speech.Recognizer(command=['speech'])",
     "media": "media._Tool(['ffmpeg'], 60, lambda: False)",
 }
@@ -23,7 +24,8 @@ import os, subprocess, sys, time
 from pathlib import Path
 sys.path.insert(0, {src!r})
 import PySide6.QtCore
-from noseout import engine, media, speech
+from noseout import devices, engine, media, speech
+engine.SERVER_EXE = Path(sys.executable)
 real = subprocess.Popen
 subprocess.Popen = lambda args, **options: real([sys._base_executable, "-I", "-c", {tool!r}], **options)
 def dies(self, process, *rest, **more):
@@ -85,4 +87,6 @@ def test_an_engine_that_cannot_be_tied_is_ended(monkeypatch):
         engine.Embedder(engine.ServerConfig(exe=Path(sys.executable), text_model=Path(sys.executable), media_model=None))
     with pytest.raises(OSError):
         speech.Recognizer(command=["speech"])
-    assert len(started) == 2 and all(process.poll() is not None for process in started)
+    monkeypatch.setattr(engine, "SERVER_EXE", Path(sys.executable))
+    assert devices.cards() == []                 # 그래픽카드를 모르면 CPU로 읽는다
+    assert len(started) == 3 and all(process.poll() is not None for process in started)

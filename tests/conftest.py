@@ -56,6 +56,17 @@ def no_real_transcription(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_device_choice(monkeypatch):
+    """앱을 띄우는 테스트가 이 PC의 그래픽카드를 재지 않는다. 장치 고르기의 테스트(test_devices.py)는 가짜 그래픽카드를 주고 되돌린다."""
+    monkeypatch.setattr(engine, "chooser", None)
+    try:
+        from noseout.app import App
+    except ImportError:
+        return
+    monkeypatch.setattr(App, "choose_device", False)
+
+
+@pytest.fixture(autouse=True)
 def no_real_update_check(monkeypatch):
     """어떤 테스트도 진짜 GitHub에 새 버전을 묻지 않는다. 새 버전 테스트는 컴퓨터 안의 서버로 바꿔 쓴다. 코드에 적힌 진짜 주소를 준다."""
     try:

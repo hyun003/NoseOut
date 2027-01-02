@@ -1,11 +1,13 @@
 """파일 하나의 실패가 색인 전체를 멈추지 않는지, 엔진·DB 장애와 파일 탓을 가르는지 (모델 없이)."""
 
+import hashlib
 import json
 import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import numpy as np
 import pytest
 import requests
 
@@ -133,6 +135,12 @@ def test_engine_that_does_not_start_is_not_blamed_on_files(tmp_path, error):
 # 엔진: 입력 거절과 엔진 장애의 구분 (llama-server 대신 작은 HTTP 서버)
 
 
+def unit(content) -> list[float]:
+    """입력마다 다른, 길이 1인 벡터."""
+    vector = np.random.default_rng(list(hashlib.sha256(json.dumps(content).encode()).digest())).standard_normal(DIM)
+    return (vector / np.linalg.norm(vector)).tolist()
+
+
 @pytest.fixture
 def fake_server():
     """`refuse(payload)`가 참인 요청에 500을 준다. "cut"을 돌려주면 응답 없이 연결을 끊는다."""
@@ -148,8 +156,8 @@ def fake_server():
             if self.path == "/tokenize":
                 body = {"tokens": [2, len(payload["content"]), 1]}
             else:
-                count = len(payload["content"]) if isinstance(payload["content"], list) else 1
-                body = [{"index": i, "embedding": [[1.0] * DIM]} for i in range(count)]
+                asked = payload["content"] if isinstance(payload["content"], list) else [payload["content"]]
+                body = [{"index": i, "embedding": [unit(one)]} for i, one in enumerate(asked)]
             data = json.dumps({"error": "refused"} if verdict else body).encode()
             self.send_response(500 if verdict else 200)
             self.send_header("Content-Length", str(len(data)))

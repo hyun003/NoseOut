@@ -20,7 +20,7 @@ SIZE, BACKUPS = 1_000_000, 2
 DAYS = 30
 # 글에 사용자의 것이 들어가지 않는, 앱이 만든 예외
 SAFE = {"EngineUnstable", "EngineGaveUp", "EngineTrouble", "IncompatibleIndex", "InputRejected", "SpeechError", "BadParts",
-        "EnoughLaunches", "JournalGap", "HelperDenied", "HelperFailed"}
+        "EnoughLaunches", "JournalGap", "HelperDenied", "HelperFailed", "BadAnswer", "WrongAnswers", "NotNow"}
 _PATH = re.compile(r"(?:\b[A-Za-z]:[\\/]|\\\\|\bfile:/).*", re.S)        # http://는 경로가 아니다
 _DATE = re.compile(r"\d{4}-\d\d-\d\d ")
 
