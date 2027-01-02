@@ -3405,12 +3405,221 @@ begin
   end;
 end;
 
-// 앱의 기록인가(logs.py): 첫 줄의 표지, 또는 표지가 없던 때의 줄 모양.
-function IsLog(const Head: AnsiString): Boolean;
+// 파일을 끝까지 읽는다. 전원이 나가 못 쓴 자리는 0으로 읽히므로 끝의 0은 뺀다. 읽지 못했거나 0 뒤에 다른 것이 있으면 False다.
+function ReadWhole(const FileName: String; var Text: AnsiString): Boolean;
+var
+  Size: Int64;
+  P: Integer;
 begin
-  Result := Starts(Head, 'NoseOut log 2'#13) or Starts(Head, 'NoseOut log 2'#10) or
-    FitsAny(Copy(Head, 1, Pos(',', Head) + 4), '<d4>-<d2>-<d2> <d2>:<d2>:<d2>,<d3> ') and
-    FitsAny(Copy(Head, Pos(',', Head) + 5, 5), 'INFO |WARNI|ERROR|CRITI|DEBUG');
+  Text := '';
+  Result := FileSize64(FileName, Size) and (Size < 2147483647);
+  if not Result or (Size = 0) then
+    Exit;
+  Text := Bytes(FileName, 0, Size);
+  P := Pos(#0, Text + #0);
+  Result := (Length(Text) = Size) and (Copy(Text, P, Size) = StringOfChar(#0, Size - P + 1));
+  Text := Copy(Text, 1, P - 1);
+end;
+
+function LinesOf(const Text: AnsiString): TArrayOfString;
+var
+  I: Integer;
+begin
+  Result := StringSplit(Utf8Decode(Text), [#10], stAll);
+  for I := 0 to GetArrayLength(Result) - 1 do
+    if Copy(Result[I], Length(Result[I]), 1) = #13 then
+      Result[I] := Copy(Result[I], 1, Length(Result[I]) - 1);
+end;
+
+// 기록(app.log)에 첫 줄의 표지가 없던 때 앱이 적던 글 모두. *는 그때그때 다른 것이다. 이제는 늘지 않는다.
+const
+  OldLog = '* file(s) in the place of a part are not what the app received and were left alone|' +
+    '* is deprecated; using it because * is not set. Rename it to *.|* is in use by a running NoseOut; not migrating this time|' +
+    'a chosen folder cannot be reached; only files in excluded folders are erased for now|a download stopped: *|' +
+    'a download was sent to an address that is not https|a download will be tried again (*)|' +
+    'a downloaded part (*) did not match the list and was deleted|a folder could not be counted|a license text was not put in place|' +
+    'a received program could not be opened for checking|a recording could not be opened for transcription|' +
+    'a temporary folder for parts could not be opened for clearing|a temporary folder for parts could not be removed now|' +
+    'an example could not be checked|analysing chosen files failed|app folder not writable (*), using *|automatic indexing failed|' +
+    'cannot find ignore rules of *|cannot read ignore rules in *|capture search failed|capture: could not read a candidate|' +
+    'capture: image engine failed|code search failed|color scheme is not supported by this Qt|could not create a job for media tools|' +
+    'could not let a media tool run|could not note the file being read|could not put a part in place: * (*)|could not remove the reading note|' +
+    'could not tie a media tool to the app|counting a folder failed|damaged settings could not be copied: *|damaged settings kept as *|' +
+    'engine lost while reading a * file; launching it again|filling file dates failed|git * could not read ignore rules in *|git * exited * in *|' +
+    'git * refused *|git check-ignore failed in *|git failed in *|index * not usable for search: *|index stats failed|indexing failed|' +
+    'Korean Qt translation not found|media player has no backend|media player is not available|media player: * *|MFT registration failed: *|' +
+    'name list update failed|name search failed|narrowed name search failed|narrowed search failed|no picture from the video decoder (*)|' +
+    'open failed|parts were not received (*: *)|photo date not checked: *|places of a part are taken: *|preview failed|' +
+    'reading dates in the query failed|receiving parts did not stop in time|receiving parts failed|refreshing file dates failed|' +
+    'removed * working folders left by an earlier run|reveal failed|rewrote * in * s (* MB)|' +
+    'runtime alias differs from installed *, kept as is: *|runtime alias prepared in app folder: *|search engine closed: not used for a while|' +
+    'search engine connection lost; launching it again|search engine launch * of * failed|search engine start failed|search failed|' +
+    'search index refresh failed|search index reload failed|search without the engine failed|' +
+    'settings and indexes copied from * to * and verified; the old folder was kept|settings applied: *|settings apply failed|' +
+    'settings became readable|settings could not be read again: *|settings migration from * failed, keeping the old folder: *|' +
+    'settings rollback step failed|settings save failed|settings unreadable: *|something in a temporary folder for parts was left as it is|' +
+    'startup entry moved to the current exe|startup entry update failed|the app ended while reading a file (*)|' +
+    'the archive of * does not hold the listed files|the download server answered *|the engine failed on a * input|' +
+    'the pace could not be measured|the received * is not the expected file and was not started|the search engine did not start again|' +
+    'the search engine was found dead|the speech engine stopped: *|the text engine stopped while adding a transcript; launching it again|' +
+    'transcription failed|transcription parts were refused: *|transcription stopped: *|unexpected error in a hangul document|' +
+    'unexpected error while indexing a * file|unhandled error|unreadable settings could not be copied: *|unreadable settings kept as *|' +
+    'update check failed|update check: status *, *|update settings save failed|USN poll failed|USN poll failed for *: *|' +
+    'watch could not read the index|watch problem *: *|watcher failed: *|window position save failed|Windows OCR could not be prepared|' +
+    'Windows OCR failed on a picture';
+  Traced = 'Traceback (most recent call last):';
+
+// 첫 줄의 표지가 없던 때의 기록인가: 처음부터 끝까지 앱이 적던 글과, 앱의 코드를 지나간 오류뿐이다.
+function IsOldLog(const Text: AnsiString): Boolean;
+var
+  Lines, Known: TArrayOfString;
+  Line: String;
+  InTrace, Ours: Boolean;
+  I, K, Count: Integer;
+begin
+  Result := True;
+  InTrace := False;
+  Ours := True;
+  K := 0;
+  Known := StringSplit(OldLog, ['|'], stAll);
+  Lines := LinesOf(Text);
+  for I := 0 to GetArrayLength(Lines) - 1 do begin
+    Line := Lines[I];
+    if (I > 0) and (I = GetArrayLength(Lines) - 1) and (Line = '') then
+      Break;
+    if WildcardMatch(Line, '????-??-?? ??:??:??,??? *') then begin
+      Result := Ours and FitsAny(Copy(Line, 1, 24), '<d4>-<d2>-<d2> <d2>:<d2>:<d2>,<d3> ');
+      Line := Copy(Line, 25, Length(Line));
+      Result := Result and (Where('|' + Copy(Line, 1, Where(' ', Line) - 1) + '|', '|INFO|WARNING|ERROR|') > 0);
+      Line := Copy(Line, Where(' ', Line) + 1, Length(Line));
+      Count := 0;                       // 같은 글이 이어질 때가 많아 앞에서 맞은 것부터 견준다
+      while (Count < GetArrayLength(Known)) and not WildcardMatch(Line, Known[K]) do begin
+        K := (K + 1) mod GetArrayLength(Known);
+        Count := Count + 1;
+      end;
+      Result := Result and (Count < GetArrayLength(Known));
+      InTrace := False;
+      Ours := True;
+    end else if (Line = Traced) and (I > 0) then begin
+      Ours := Ours and InTrace;
+      InTrace := True;
+    end else begin
+      Result := InTrace;
+      Ours := Ours or (Where('noseout\', Line) > 0);
+    end;
+    if not Result then
+      Exit;
+  end;
+  Result := Ours;
+end;
+
+// 첫 줄의 표지가 없던 때의, 앱을 켜지 못한 까닭인가: 한 줄이거나, run_app.py에서 시작한 오류다.
+function IsOldStartupError(const Text: AnsiString): Boolean;
+var
+  Lines: TArrayOfString;
+  I, Count: Integer;
+begin
+  Result := False;
+  Lines := LinesOf(Text);
+  Count := GetArrayLength(Lines);
+  if (Count > 1) and (Lines[Count - 1] = '') then
+    Count := Count - 1;
+  if Count = 1 then
+    Result := WildcardMatch(Lines[0], 'Microsoft Visual C++ runtime missing or older than 14.44: ?*') or WildcardMatch(Lines[0], 'runtime setup failed: ?*')
+  else if (Count > 1) and (Lines[0] = Traced) and (Where('  File "', Lines[1]) = 1) then
+    for I := 1 to Count - 1 do
+      Result := Result or WildcardMatch(Lines[I], '  File "*run_app.py", line *');
+end;
+
+// 앱의 설정에 있는 항목과 그 값의 모양: S 글, B 참과 거짓, N 수, [S와 [N은 그것의 목록. v0.1.0부터 쓴 것이 모두 있다.
+const
+  SettingKeys = '|folders=[S|hotkey=S|exclusions=[S|watch=B|code_folders=[S|code_editor=S|name_folders=[S|extra_files=[S|' +
+    'launch_at_login=B|start_in_tray=B|theme=S|large_view=S|result_view=S|window_small=[N|window_large=[N|name_method=S|transcribe=B|' +
+    'update_check=S|update_tried=N|update_checked=N|update_latest=S|update_skipped=S|update_asks=N|first_day=S|searches=N|parts_later=[S|';
+
+// 값 하나가 그 모양인가. Cut이면 적다가 끝난 것인가이다.
+function IsValue(const Kind, Value: String; const Cut: Boolean): Boolean;
+var
+  Text: String;
+  I: Integer;
+begin
+  Text := Value;
+  Result := Cut and (Text = '');
+  if Kind = 'S' then begin
+    StringChangeEx(Text, '\\', '__', True);
+    StringChangeEx(Text, '\"', '__', True);
+    I := Where('"', Copy(Text, 2, Length(Text)));
+    Result := Result or (Copy(Text, 1, 1) = '"') and ((I > 0) and (I = Length(Text) - 1) or Cut and (I = 0));
+  end else if Kind = 'B' then
+    Result := Result or (Text = 'true') or (Text = 'false') or Cut and ((Where(Text, 'true') = 1) or (Where(Text, 'false') = 1))
+  else if Kind = 'N' then begin
+    Result := Result or (Text <> '');
+    for I := 1 to Length(Text) do
+      Result := Result and (Pos(Copy(Text, I, 1), '0123456789+-.e') > 0);
+  end else
+    Result := Result or (Text = '[]');
+end;
+
+// 앱이 저장한 설정인가(app.py의 Settings.save). 앱은 항목과 값을 한 줄에 하나씩 적는다. 모르는 항목이나 다른 모양이 한 줄이라도 있으면 아니다.
+// Cut이면 쓰다가 꺼져 중간에서 끝난 것도 맞다. 그때도 첫 항목(folders)은 있어야 한다.
+function IsSettings(const Text: AnsiString; const Cut: Boolean): Boolean;
+var
+  Lines: TArrayOfString;
+  Line, Value, Key, Kind, Seen: String;
+  State, Next, I, P: Integer;                 // 다음 줄에 올 것. 0 항목, 1 끝의 }, 2 목록의 값, 3 목록의 ], 4 없음
+  Comma: Boolean;
+begin
+  Lines := LinesOf(Text);
+  Result := Lines[0] = '{';
+  Seen := '|';
+  State := 0;
+  for I := 1 to GetArrayLength(Lines) - 1 do begin
+    if not Result then
+      Exit;
+    Line := Lines[I];
+    Comma := Copy(Line, Length(Line), 1) = ',';
+    Value := Copy(Line, 1, Length(Line) - Ord(Comma));
+    Next := -1;
+    P := 0;
+    if State = 0 then begin
+      P := Where('": ', Line);
+      Key := Copy(Line, 4, P - 4);
+      if (P > 4) and (Copy(Line, 1, 3) = '  "') and (Where('|' + Key + '=', SettingKeys) > 0) and (Where('|' + Key + '|', Seen) = 0) then begin
+        Kind := Copy(SettingKeys, Where('|' + Key + '=', SettingKeys) + Length(Key) + 2, 2);
+        Value := Copy(Value, P + 3, Length(Value));
+        if (Copy(Kind, 1, 1) = '[') and (Value = '[') and not Comma then
+          Next := 2
+        else if IsValue(Copy(Kind, 1, 1), Value, False) then
+          Next := 1 - Ord(Comma);
+        if Next >= 0 then
+          Seen := Seen + Key + '|';
+      end else
+        P := 0;
+    end else if (State = 1) and (Line = '}') then
+      Next := 4
+    else if (State = 2) and (Copy(Line, 1, 4) = '    ') and IsValue(Copy(Kind, 2, 1), Copy(Value, 5, Length(Value)), False) then
+      Next := 3 - Ord(Comma)
+    else if (State = 3) and (Value = '  ]') then
+      Next := 1 - Ord(Comma);
+    if (Next < 0) and Cut and (I = GetArrayLength(Lines) - 1) then begin      // 적다가 끝난 줄
+      Result := Trim(Line) = '';
+      if State = 2 then
+        Result := Result or (Copy(Line, 1, 4) = '    ') and IsValue(Copy(Kind, 2, 1), Copy(Line, 5, Length(Line)), True)
+      else if P > 0 then
+        Result := IsValue(Copy(Kind, 1, 1), Value, True)
+      else if (State = 0) and (Copy(Line, 1, 3) = '  "') then begin
+        Key := Copy(Line, 4, Length(Line));
+        if (Copy(Key, Length(Key), 1) = '"') or (Copy(Key, Length(Key) - 1, 2) = '":') then
+          Key := Copy(Key, 1, Where('"', Key) - 1) + '=';
+        Result := Where('|' + Key, SettingKeys) > 0;
+      end;
+      Next := State;
+    end;
+    Result := Result and (Next >= 0);
+    State := Next;
+  end;
+  Result := Result and (Where('|folders|', Seen) > 0) and
+    (Cut or (State = 4) and (Where('|hotkey|', Seen) > 0) and (Where('|exclusions|', Seen) > 0));
 end;
 
 // Text의 P번째부터 What인가. 맞으면 P를 그 뒤로 옮긴다. 글이 What의 중간에서 끝났으면 쓰다 만 것이라 맞는 것으로 본다.
@@ -3426,20 +3635,42 @@ begin
     P := P + Count;
 end;
 
+// 글의 나머지와 닫는 따옴표. json.dumps는 영어 밖의 글자를 \u로 적는다.
+function EatText(const Text: AnsiString; var P: Integer): Boolean;
+begin
+  Result := True;
+  while Result and (P <= Length(Text)) and (Text[P] <> '"') do begin
+    Result := (Ord(Text[P]) >= 32) and (Ord(Text[P]) < 127);
+    if Text[P] = '\' then
+      P := P + 1;
+    P := P + 1;
+  end;
+  Result := Result and Eat(Text, P, '"');
+end;
+
+// 모두 지우는 중이라는 표시인가(erase.py의 begin, _remains): {"old": true}나 {"old": false, "only": ["…", "…"]}. 쓰다가 중간에서 끝난 것도 맞다.
+function IsEraseMark(const Text: AnsiString): Boolean;
+var
+  P: Integer;
+begin
+  P := 1;
+  Result := Starts(Text, '{"old": ') and Eat(Text, P, '{"old": ') and (Eat(Text, P, 'true') or Eat(Text, P, 'false'));
+  if Result and Eat(Text, P, ', "only": [') and not Eat(Text, P, ']') then begin
+    repeat
+      Result := Eat(Text, P, '"') and EatText(Text, P);
+    until not Result or (P > Length(Text)) or not Eat(Text, P, ', ');
+    Result := Result and Eat(Text, P, ']');
+  end;
+  Result := Result and Eat(Text, P, '}') and (P > Length(Text));
+end;
+
 // 쪽지에 적힌 파일 하나: {"path": "…", "size": 1, "mtime": 2.0, "inode": 3}. 파일 번호는 없을 수 있다. 닫는 }는 부른 쪽이 본다.
 function EatNoted(const Text: AnsiString; var P: Integer): Boolean;
 var
   Keys: TArrayOfString;
   First, K: Integer;
 begin
-  Result := Eat(Text, P, '{"path": "');
-  while Result and (P <= Length(Text)) and (Text[P] <> '"') do begin
-    Result := (Ord(Text[P]) >= 32) and (Ord(Text[P]) < 127);      // json.dumps는 나머지를 \u로 적는다
-    if Text[P] = '\' then
-      P := P + 1;
-    P := P + 1;
-  end;
-  Result := Result and Eat(Text, P, '"');
+  Result := Eat(Text, P, '{"path": "') and EatText(Text, P);
   Keys := [', "size": ', ', "mtime": ', ', "inode": '];
   for K := 0 to 2 do begin
     First := P;
@@ -3472,10 +3703,10 @@ begin
 end;
 
 // 이름이 DataFiles와 맞는 파일을 정말 앱이 만들었는가. Certain은 이 폴더에 앱의 색인, 설정, 지우기 표시가 있다는 것이 이미 확인되었는가이다.
-// 비어 있거나 깨진 파일은 그때만 앱의 것으로 본다.
+// 비어 있는 파일은 그때만 앱의 것으로 본다. 설정, 표시, 기록, 쪽지는 끝까지 읽어 처음부터 끝까지 앱이 적는 모양일 때만 앱의 것이다.
 function IsMade(const Dir, Name: String; const Certain: Boolean): Boolean;
 var
-  Head: AnsiString;
+  Head, Text: AnsiString;
   Index: String;
   Blank: Boolean;
   Size: Int64;
@@ -3497,27 +3728,29 @@ begin
       '-shm': Result := Blank or StartsBytes(Head, '18E22D00');
       '-journal': Result := Blank or StartsBytes(Head, 'D9D505F9');
     else
-      Result := IsNote(Copy(Head, 1, Pos(#0, Head + #0) - 1));      // 전원이 나가 못 쓴 자리는 0으로 읽힌다
+      Result := ReadWhole(Dir + '\' + Name, Text) and IsNote(Text);
     end;
-  end else if Pos('settings.json', Name) = 1 then begin
-    Result := Starts(Head, '{') and (Pos('"folders": ', Head) > 0) and (Pos('"hotkey": ', Head) > 0) and (Pos('"exclusions": ', Head) > 0);
-    // 깨져서 따로 둔 것과 쓰다 만 것은 끝까지 적혀 있지 않을 수 있다
-    if not Result and (Name <> 'settings.json') then
-      Result := (Blank and Certain) or (Starts(Head, '{') and (Pos('"folders": ', Head) > 0));
-  end else if Pos('erase-all.json', Name) = 1 then
-    Result := (Blank and Certain) or Starts(Head, '{"old": ')
-  else if Pos('etilqs_', Name) = 1 then
+  end else if (Pos('settings.json', Name) = 1) or (Pos('erase-all.json', Name) = 1) or (Pos('app.log', Name) = 1) or (Name = 'startup-error.log') then begin
+    Result := ReadWhole(Dir + '\' + Name, Text);
+    if Text = '' then
+      Result := Result and Certain and (Name <> 'settings.json')
+    else if Pos('settings.json', Name) = 1 then
+      Result := Result and IsSettings(Text, Name <> 'settings.json')        // 깨져서 따로 둔 것과 쓰다 만 것은 중간에서 끝날 수 있다
+    else if Pos('erase-all.json', Name) = 1 then
+      Result := Result and IsEraseMark(Text) and ((Name <> 'erase-all.json') or (Text[Length(Text)] = '}'))
+    else if Starts(Text, 'NoseOut log 2'#13) or Starts(Text, 'NoseOut log 2'#10) then
+      Result := True                                                       // 지금의 기록(logs.py)은 첫 줄의 표지로 안다
+    else if Name = 'startup-error.log' then
+      Result := Result and IsOldStartupError(Text)
+    else
+      Result := Result and IsOldLog(Text);
+  end else if Pos('etilqs_', Name) = 1 then
     // SQLite가 색인을 다시 쓸 때의 사본. 내용은 색인의 조각이라 모양이 없지만, SQLite는 만들 때 숨김과 임시 표시를 함께 붙인다
     Result := (GetFileAttributes(Dir + '\' + Name) and $102) = $102
-  else if Pos('app.log', Name) = 1 then
-    Result := (Blank and Certain) or IsLog(Head)
   else if Name = 'app.lock' then begin       // QLockFile: 첫 줄은 프로세스 번호, 둘째 줄은 앱 이름
     P := Pos(#10, Head);
     Result := (Blank and Certain) or ((P > 1) and Fits(Trim(Copy(Head, 1, P - 1)), '<d1>') and (Length(Head) > P));
-  end else if Name = 'startup-error.log' then
-    Result := (Blank and Certain) or IsLog(Head) or Starts(Head, 'Microsoft Visual C++ runtime missing') or Starts(Head, 'runtime setup failed') or
-      (Starts(Head, 'Traceback (most recent call last):') and (Pos('run_app.py', Head) > 0))
-  else
+  end else
     Result := Starts(Head, '{') and (Pos('"verified": ', Head) > 0) and (Pos('"old_folder_kept": ', Head) > 0);
 end;
 

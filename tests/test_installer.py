@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import hashlib
 import importlib.util
@@ -86,6 +87,15 @@ def test_removing_settings_covers_every_file_the_app_creates():
     for mine in ("settings.json.backup.tmp", "settings.json.bad-mine", "index.sqlite-backup", "index.sqlite.new", "names.sqlite.reading.new",
                  "app.log.bak", "my.sqlite", "etilqs_mine"):
         assert not fits(mine, shapes), mine
+
+
+def test_removing_settings_knows_every_setting():
+    """모르는 항목이 있는 설정은 지우지 않는다. 그래서 설정에 항목을 더하거나 뺄 때 제거 프로그램의 목록에도 더하고, 뺀 것은 남겨 둔다."""
+    from noseout.app import Settings
+
+    kinds = {"str": "S", "bool": "B", "int": "N", "float": "N", "list[str]": "[S", "list[int]": "[N"}
+    known = dict(item.split("=") for item in constant("SettingKeys").strip("|").split("|"))
+    assert known == {field.name: kinds[field.type] for field in dataclasses.fields(Settings)} | {"large_view": "S"}
 
 
 def test_removing_settings_knows_the_working_folders():
@@ -2035,7 +2045,7 @@ def test_what_an_unfinished_erase_left_is_removed(kit, place, tmp_path):
         put(half, "mine.txt")
         put_real(beside, "index.sqlite")
         put_real(OLD, "settings.json", "index.sqlite")
-        (OLD / "app.log").write_bytes(b"2026-10-31 12:34:56,789 INFO started\n")                 # 기록에 표지가 없던 버전
+        (OLD / "app.log").write_bytes(b"2026-10-31 12:34:56,789 INFO startup entry moved to the current exe\n")                 # 기록에 표지가 없던 버전
         (OLD / "startup-error.log").write_bytes(b'Traceback (most recent call last):\n  File "run_app.py", line 34, in <module>\n')
         assert kit.uninstall(place, "/REMOVEDATA", "/TESTREMOVEOLD") == 0
         assert set(everything(DATA)) == {f"{working}/", f"{working}/내 영상.mp4"} and not OLD.exists()
@@ -2108,6 +2118,97 @@ def test_every_shape_of_the_reading_note_is_known(kit, place, tmp_path):
         assert kit.uninstall(place, "/REMOVEDATA") == 0
         assert {folder.name: tree(folder) for folder in ours if folder.exists()} == {}
         assert {folder: tree(folder) for folder in kept} == kept
+    finally:
+        for folder in beside:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+@installs
+def test_files_are_judged_by_everything_in_them(kit, place, tmp_path):
+    """앱이 쓰는 모양은 v0.1.0의 것이든 쓰다 만 것이든 모두 지운다. 한 군데라도 다르면 앱의 색인이 곁에 있어도 남긴다."""
+    from noseout import erase
+    from noseout.app import Settings
+
+    def settings(data: dict) -> bytes:
+        return json.dumps(data, ensure_ascii=False, indent=2).replace("\n", "\r\n").encode()
+
+    # 앱이 쓴 것
+    made = tmp_path / "made"
+    some = Settings(folders=["C:\\문서", 'D:\\"따옴표"\\끝\\'], window_small=[-5, 0, 560, 460], update_tried=1767312000.25, parts_later=["ffmpeg"])
+    some.save(made / "some")
+    dataclasses.replace(some, folders=[f"C:\\자료\\{'긴 이름 ' * 30}{n}" for n in range(1500)]).save(made / "many")
+    first = {"folders": ["C:\\문서"], "hotkey": "Ctrl+Shift+Space", "exclusions": [], "watch": True, "code_folders": [], "code_editor": "", "name_folders": ["C:\\"],
+             "extra_files": [], "launch_at_login": False, "start_in_tray": False, "theme": "system", "large_view": "grid", "window_small": [],
+             "window_large": [1, 2, 3, 4], "name_method": "auto"}                            # v0.1.0
+    some, many = (made / "some").read_bytes(), (made / "many").read_bytes()
+    assert b"\r\n" in some and len(many) > 500_000
+    marks = []
+    for old, only in ((True, None), (False, None), (True, ["app.log", "etilqs_aB3dE6gH9jK2mN5"]), (False, ["내 것"]), (False, [])):
+        erase.begin(made, old) if only is None else erase._remains(made, old, only)
+        marks.append((made / "erase-all.json").read_bytes())
+    stamp, trace = "2026-10-31 12:34:56,789 ", "Traceback (most recent call last):\r\n"
+    frame = '  File "noseout\\services.py", line 12, in search\r\n'
+    known = [f"{stamp}{level} {text}\r\n" for level, text in zip(("INFO", "WARNING", "ERROR") * 99, constant("OldLog").replace("*", "C:\\문서").split("|"))]
+    assert len(known) > 100
+    failed = (f"{stamp}ERROR search failed\r\n{trace}{frame}httpx.HTTPStatusError: Server error\r\nFor more information check: http\r\n\r\n"
+              f"During handling of the above exception, another exception occurred:\r\n\r\n{trace}{frame}RuntimeError: 글\r\n")
+    logs = ["".join(known) + failed + known[3], failed, failed * 2000, known[0].strip()]
+    started = f'  File "run_app.py", line 34, in <module>\r\n'
+    stops = ["runtime setup failed: 런타임\r\n", "Microsoft Visual C++ runtime missing or older than 14.44: msvcp140.dll\r\n",
+             f"{trace}{started}{frame}OSError: [WinError 5]\r\n", f"{trace}{frame}KeyError: 1\r\n\r\nDuring handling\r\n\r\n{trace}{started}ValueError: 2\r\n"]
+    ours = [{"settings.json": data} for data in (some, many, settings(first), settings({**first, "update_check": "on", "update_tried": 1e-07, "searches": 3}))]
+    ours += [{"erase-all.json": data, "settings.json": some, "settings.json.bad": b"", "app.log.1": b"\0" * 70000, "startup-error.log": b"\0"} for data in marks]
+    ours += [{"app.log": text.encode(), "app.log.2": real("app.log") + b"\0" * 9 + b"more"} for text in logs]
+    ours += [{"startup-error.log": text.encode()} for text in stops]
+    begun = some.index(b"[") + 1
+    ours += [{f"settings.json.bad-{end}": some[:end] + b"\0" * (end % 3) for end in range(begun, len(some) + 1)},
+             {f"settings.json.{end:08}.tmp": some[:end] for end in range(begun, len(some) + 1, 7)},
+             {f"erase-all.json.{kind}{end:07}.tmp": mark[:end] for kind, mark in enumerate(marks) for end in range(8, len(mark) + 1)}]
+    # 사용자의 것
+    line = f"{stamp}INFO startup entry moved to the current exe\r\n"
+    other = {**first, "project": "sample"}
+    mine = {
+        "settings.json": [settings(other), json.dumps(other).encode(), b'{"folders": [], "hotkey": "x", "exclusions": [], "project": "sample"}',
+                          settings({k: v for k, v in first.items() if k != "hotkey"}), settings({**first, "hotkey": 3}), settings({**first, "folders": [1]}),
+                          settings({**first, "folders": {}}), settings({**first, "watch": "yes"}), some + b"\r\nmemo", some[:-3], many[:-3] + b',\r\n  "mine": 1\r\n}'],
+        "settings.json.bad": [b'{"folders": ["sample"], "title": "project"}', settings({"folders": ["sample"], "title": "project"}), settings(other),
+                              some[:200] + b"\r\nmemo", b'{\r\n  "fold', b"\0" * 9 + b"memo", some + b"\0memo", b"{"],
+        "settings.json.ab12cd_9.tmp": [settings({"folders": [], "title": "x"})[:-9], b"memo", b"\0memo"],
+        "erase-all.json": [b'{"old": "paper","new": "book"}', b'{"old": "paper"}', b'{"old": true, "new": 1}', b'{"old": 1}', b'{"old": true} memo', b'{"old": true',
+                           b'{"old": false, "only": "x"}', b'{"old": false, "only": [1]}', b'{"old": false}\0memo'],
+        "erase-all.json.ab12cd_9.tmp": [b'{"ol', b'{"old": "pa', b'{"old": true, "new'],
+        "app.log": [f"{stamp}INFO shopping".encode(), (line + f"{stamp}INFO shopping\r\n").encode(), (line + "memo\r\n").encode(), ("memo\r\n" + line).encode(),
+                    (f"{stamp}ERROR search failed\r\n{trace}" + '  File "my.py", line 1\r\nKeyError\r\n').encode(), (line * 2000 + "memo").encode(),
+                    b"\0" + line.encode(), f"{stamp}INFO open failed today".encode(), b"NoseOut log 2026\r\n"],
+        "startup-error.log": [line.encode(), (trace + '  File "my.py", line 1\r\n').encode(), b"runtime setup failed: x\r\nmemo", b"runtime setup failed",
+                              b"\0memo", (trace + "memo about run_app.py\r\n").encode()],
+        "index.sqlite.reading": [b"\0paper", real("index.sqlite.reading") + b"\0" * 70000 + b"paper", b"\0" * 70000 + b"1"],
+        "index.sqlite.reading.new": [b"\0paper"]}
+    kit.install(kit.setup_new, folder=place)
+    beside, kept = [], {}
+
+    def half(files: dict[str, bytes]) -> Path:
+        beside.append(DATA.with_name(f"{DATA.name}.migrating-{len(beside) + 1}-00aa11bb"))
+        put_real(beside[-1], "index.sqlite")
+        for name, data in files.items():
+            (beside[-1] / name).write_bytes(data)
+        return beside[-1]
+
+    try:
+        for files in ours:
+            half(files)
+        gone = list(beside)
+        for n in range(max(map(len, mine.values()))):
+            files = {name: cases[n] for name, cases in mine.items() if n < len(cases)}
+            kept[half(files)] = files
+        begun = time.monotonic()
+        assert kit.uninstall(place, "/REMOVEDATA") == 0
+        assert time.monotonic() - begun < 90
+        assert {folder.name: list(tree(folder)) for folder in gone if folder.exists()} == {}
+        assert {(folder.name, name): data[:80] for folder, files in kept.items() for name, data in files.items() if tree(folder).get(name) != data} == {}
+        assert {folder: set(tree(folder)) for folder in kept} == {folder: set(files) for folder, files in kept.items()}
+        told = uninstall_log(kit).split("남긴 파일이 있음:")[1]
+        assert all(str(folder) in told for folder in kept)
     finally:
         for folder in beside:
             shutil.rmtree(folder, ignore_errors=True)
