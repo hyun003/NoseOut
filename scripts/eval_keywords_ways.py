@@ -11,7 +11,7 @@
 
 값은 이미 본 evals/keywords.json과 keywords-order.json에서만 고르고, 정한 것을 evals/keywords-ways.json으로 한 번 잰다.
 
-usage: .venv\\Scripts\\python scripts\\eval_keywords_ways.py --explore | --index | --final keywords-ways.json | --small keywords-ways.json | --speed
+usage: .venv\\Scripts\\python scripts\\eval_keywords_ways.py --explore | --index | --final keywords-ways.json | --small keywords-ways.json | --edge keywords-ways.json | --speed
 """
 
 from __future__ import annotations
@@ -343,6 +343,49 @@ def small(db: Path, name: str, ways: dict = FINAL, tried: bool = False) -> dict:
 SHOWN = {"가": (2.0,), "마": (3.0, 2.0), "아": (3.0, 2.0), "사마": (3.5, 2.5)}      # 나온 키워드의 줄에 보일 순간의 기준
 
 
+GROWS = {"100에서": lambda rows: 2.0 if rows < FEW else 3.0, "서서히": searcher.each_gate}      # 앱이 쓰는 것은 서서히 (searcher.EACH_GROWS)
+
+
+def edge(db: Path, name: str) -> dict:
+    """색인이 커질 때: 구간이 이만큼인 색인에서 찾고, 작은 파일 하나를 더 읽은 뒤 다시 찾는다. 앱의 검색 코드를 그대로 부르고 기준만 바꾼다."""
+    evals, _, base = load(name)
+    random, out, kept = np.random.default_rng(11), {}, searcher.each_gate
+    with IndexStore(db) as store:
+        find = Few(store)
+        vectors = embed(sorted({word for q in evals["queries"] for word in q["words"]}))
+        find.keep(np.zeros(len(find.row_file)), None)
+        path = dict(store.db.execute("SELECT id, path FROM files WHERE state='done'"))
+        number = {Path(p).relative_to(base).as_posix(): file for file, p in path.items() if Path(p).is_relative_to(base)}
+        size = dict(zip(*(a.tolist() for a in np.unique(find.whole["row_file"], return_counts=True))))
+
+        def found(q: dict, files: list[int], way: str) -> list[str]:
+            find.choose(files, False)
+            searcher.each_gate = GROWS[way]
+            try:
+                return [hit.path for hit in find.search_each(q["words"], [vectors[word] for word in q["words"]], limit=100, allowed_files=find.chosen)]
+            finally:
+                searcher.each_gate = kept
+
+        for rows in (30, 60, 80, 99, 130):
+            sums = {way: Counter() for way in GROWS}
+            for q, turn in ((q, turn) for q in evals["queries"] for turn in range(2)):
+                answer = number[q["expect"][turn % len(q["expect"])]]
+                files, total_ = [answer], size[answer]
+                for file in random.permutation([file for file in size if file != answer]).tolist():
+                    if total_ + size[file] <= rows:
+                        files.append(file)
+                        total_ += size[file]
+                if size[answer] > rows or rows == FEW - 1 and total_ < FEW - 3:
+                    continue
+                more = next(file for file in random.permutation([file for file, n in size.items() if 3 <= n <= 5]).tolist() if file not in files)
+                for way, sum_ in sums.items():
+                    before, after = found(q, files, way), [p for p in found(q, [*files, more], way) if p != path[more]]
+                    sum_.update({"asked": 1, "top1": before[:1] == [path[answer]], "not_found": path[answer] not in before, "hits": len(before),
+                                 "hits_after": len(after), "top_changed": before[:1] != after[:1], "answer_lost": path[answer] in before and path[answer] not in after})
+            out[str(rows)] = {way: dict(sum_) for way, sum_ in sums.items()}
+    return out
+
+
 def gathered(held: dict, words: list[str]) -> list[list[float]]:
     """정답에서 모든 키워드가 NEAR초 안의 사이로 이어져 나오는 묶음들의 구간."""
     groups: list[list] = []
@@ -521,6 +564,7 @@ def main() -> int:
     parser.add_argument("--final", choices=(*SEEN, LAST), help="마지막으로 견주는 방법들")
     parser.add_argument("--tried", action="store_true", help="--final과 함께: 사의 틀린 순간을 줄이는 여러 가지 (이미 본 질문에서만)")
     parser.add_argument("--small", choices=(*SEEN, LAST), help="파일이 몇 개뿐인 색인")
+    parser.add_argument("--edge", choices=(*SEEN, LAST), help="색인이 커지며 기준이 올라갈 때")
     parser.add_argument("--speed", action="store_true")
     parser.add_argument("--out", type=Path, default=ROOT / "results" / "keywords-ways.json")
     args = parser.parse_args()
@@ -549,6 +593,11 @@ def main() -> int:
         for size, each in result.items():
             print(f"{args.small} 파일 {size}개", json.dumps(each, ensure_ascii=False))
         keep(args.out, f"small: {args.small}", result)
+    if args.edge:
+        result = edge(index(args.edge), args.edge)
+        for rows, each in result.items():
+            print(f"{args.edge} 구간 {rows}개", json.dumps(each, ensure_ascii=False))
+        keep(args.out, f"edge: {args.edge}", result)
     if args.speed:
         result = speed()
         print(json.dumps(result, ensure_ascii=False, indent=1))
