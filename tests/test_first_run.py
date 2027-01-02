@@ -28,8 +28,6 @@ from parts_shop import qt, shop  # noqa: E402,F401
 from test_review_fixes import FakeEmbedder  # noqa: E402
 from test_unsure_rules import locked  # noqa: E402
 
-pytestmark = pytest.mark.usefixtures("swept")
-
 
 def wait_for(condition, seconds=10):
     until = time.monotonic() + seconds

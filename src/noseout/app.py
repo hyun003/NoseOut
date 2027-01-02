@@ -46,7 +46,7 @@ from .results import HEAD, INDEX, MORE, MORE_LISTED, ROW, ResultList, Row, badge
 from .searcher import TIMED, doubtful, look_at, terms
 from .services import (CaptureService, IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
                        check_folder, check_name_folder, said)
-from .sweep import Sweeper
+from .sweep import Sweeper, untouched
 from .watcher import WatchService
 from . import keywords, pathkey, spelling
 from .engine import _pc_seconds
@@ -74,6 +74,7 @@ DRESS_MS = 300            # 검색 창을 띄우고 이만큼 뒤에 설정 창�
 SOON_SECONDS = 30.0       # 곧 읽을 파일이 있으면 이만큼까지 더 기다렸다 묻는다 (App._reading_soon)
 QUIET_SECONDS = 3.0       # 일이 끝나고 이만큼 조용해야 검색 창 아래에서 묻거나 알린다 (App._one_line)
 SETTLE_SECONDS = 0.5      # 창을 띄우거나 놓은 뒤 Windows가 자리를 다듬는 시간
+STILL = 60.0              # 창이 보여도 이만큼(초) PC를 손대지 않았으면 쉬는 때로 본다 (sweep.py)
 TELL_MS = 700             # 결과가 이만큼 바뀌지 않으면 화면 읽기 프로그램에 수를 알린다
 HOLD_MS = 150             # 새 결과를 기다리며 이전 결과를 그대로 두는 시간
 STATS_MS = 3000           # 읽는 중에 설정의 '상태'를 다시 세는 간격
@@ -3825,7 +3826,7 @@ class App(QObject):
         """hotkey_backend: (RegisterHotKey, UnregisterHotKey) 대체(테스트). startup: prefs.Startup(테스트는 MemoryRun).
         `erasing`: 지난번에 모두 지우다가 꺼졌고 아직 남은 것이 있다. 앱은 켜되, 다 지울 때까지 새로 저장하지 않는다."""
         super().__init__()
-        self.sweeper = Sweeper(self)           # 스레드를 만들기 전에
+        self.sweeper = Sweeper(self, self._at_rest)      # 스레드를 만들기 전에
         self.qt = qt_app
         self.base = base
         self.chooser: devices.Chooser | None = None      # 엔진을 어느 장치로 돌릴지 정하는 것 (start). 엔진을 받아서 쓰면 없다
@@ -4323,6 +4324,7 @@ class App(QObject):
         self.window.notice.say("hotkey", f"{self.hotkey.error} 작업 표시줄의 NoseOut 아이콘을 눌러 검색 창을 열 수 있습니다.", "hotkey")
 
     def start(self) -> None:
+        self.sweeper.everything()            # 켜며 만든 것을 처음 보는 데 15밀리초쯤 걸린다: 창을 띄우기 전에 해 둔다
         if self._own_engines:
             self.chooser = engine.chooser = devices.Chooser(self.base, only_cpu=self.settings.device == "cpu")
             self.chooser.changed = self.device_changed.emit
@@ -4594,6 +4596,12 @@ class App(QObject):
         self.search_request.emit(request, text, self.window.kind_filter.currentData(), self.window.when.reading, self.window.by_user,
                                  self.window.when.find)
 
+    def _at_rest(self) -> bool:
+        """화면이 10~20밀리초 멈춰도 되는 때인가: 재생하지 않고, 창이 모두 숨어 있거나 보여도 한동안 손대지 않았다."""
+        if self.window.preview.media.play_button.playing:
+            return False
+        return untouched() >= STILL or not any(window.isVisible() for window in self.qt.topLevelWidgets())
+
     def _rest_engine(self) -> None:
         """분석하거나 받아쓰거나 캡처로 찾는 동안은 끄지 않는다. 자동 반영은 도는 동안만 미루고 10분을 다시 세지 않는다: 가끔 바뀌는 파일 하나
         때문에 메모리를 영영 돌려주지 못하면 안 된다. 얼마나 쓰지 않았는지는 검색 스레드가 보고, 그때 다시 묻는다(SearchService.rest)."""
@@ -4670,6 +4678,7 @@ class App(QObject):
         self._undoable = self._undoable or self.preferences.isVisible()
         if not self._undoable:
             self.window.forget_recent()
+            self.sweeper.everything()        # 버려진 것이 색인을 열어 둔 채 남아 있으면 다시 쓰지 못한다
 
     def _settle_scope(self) -> None:
         """설정 창을 닫았다: 지금 목록에 없는 것을 색인과 이름 목록에서 지운다. 여러 번 빼고 되돌렸어도 마지막으로 저장된 목록만 본다. 그 전에 앱이
@@ -4678,6 +4687,7 @@ class App(QObject):
             return
         self._undoable = False
         self.window.forget_recent()          # 뺀 폴더의 파일 이름이 찾은 말에 남아 있을 수 있다
+        self.sweeper.everything()
         self._narrow()
         self._erase_leftovers()
         self._scan_names()
@@ -4706,6 +4716,7 @@ class App(QObject):
     def _erase_missed(self) -> None:
         """읽을 파일을 모두 지난 뒤, 작업이 끝나기 전에 범위가 줄었다: 그 작업이 지우지 못했으므로 쉬는 시간(TIDY_MS)을 기다리지 않고 지운다."""
         if self.indexing.owes_erasing() and not (self.quitting or self.erasing or self.index_active):
+            self.sweeper.everything()
             self.erase_request.emit(False)
 
     def _tidy_now(self) -> None:
@@ -4774,7 +4785,13 @@ class App(QObject):
             # 지우는 중이라는 표시가 남았으므로 다음에 켤 때 어차피 지운다: 지우지 않았다고 말하지 않고 그대로 한다. 설정은 _all_erased가 다시 비운다
         self.settings = empty
         self._seal({"old": with_old, "had_old": old})
-        self.erase_all_request.emit(self.base)
+        self._erase_stored()
+
+    def _erase_stored(self) -> None:
+        """색인 스레드가 지우기 전에, 버려졌지만 아직 파일을 열고 있는 것을 여기(화면 스레드)서 치운다."""
+        if not self.quitting:
+            self.sweeper.everything()
+            self.erase_all_request.emit(self.base)
 
     def _seal(self, asked: dict) -> None:
         """다 지울 때까지 새로 저장하지 않는다: 하던 일을 모두 멈추고 색인을 놓는다."""
@@ -4828,7 +4845,7 @@ class App(QObject):
             return
         if outcome.left:         # 지울 때까지 색인을 새로 만들지 않는다
             self._show_left(outcome.left)
-            QTimer.singleShot(ERASE_AGAIN_MS, lambda: not self.quitting and self.erase_all_request.emit(self.base))
+            QTimer.singleShot(ERASE_AGAIN_MS, self._erase_stored)      # 다른 스레드가 늦게 놓은 것도 그때 치운다
             return
         asked, self.erasing = self.erasing, None
         self.indexing.prepare()                 # 멈추라고 한 것을 푼다
@@ -5736,6 +5753,8 @@ class App(QObject):
         if self.setup is not None:
             self.setup.counting.close()
             self.setup.hide()
+        self.sweeper.stop()
+        self.sweeper.everything()    # 아래에서 파일을 지운다
         # 여기서부터 프로세스가 끊겨도(Windows 종료 포함) 읽던 파일 탓이 아니다. 파일을 지우는 일이라 디스크가 느리면 기다리지 않는다
         closing = {"note": _aside(self.indexing.note.hold)}
         closing["note"].join(1)
@@ -5748,7 +5767,7 @@ class App(QObject):
         self.hotkey.unregister()
         self.qt.removeNativeEventFilter(self.hotkey)
         for timer in (self._stats_timer, self._erase_timer, self._refresh_timer, self._rest_timer, self._speech_refresh, self._speech_look, self._names_timer,
-                      self._poll_timer, self.sweeper.timer):
+                      self._poll_timer):
             timer.stop()
         # 먼저 모두에게 끝내라고 한 다음 기다린다. 서비스는 제 스레드가 끝날 때 스스로 닫는다(App.__init__의 thread.finished)
         services = {"search": self.search_thread, "capture": self.capture_thread, "names": self.name_thread,
@@ -5798,14 +5817,36 @@ def _end_process() -> None:
     os._exit(0)
 
 
+class _Trouble(QObject):
+    """예상하지 못한 오류를 알리는 창. 뒤쪽 스레드의 오류도 화면 스레드에서 알린다: 창은 거기서만 만들 수 있다."""
+
+    came = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self._showing = False
+        self.came.connect(self.show)
+
+    def show(self) -> None:
+        if self._showing:                    # 거듭 나는 오류로 창이 쌓이지 않게
+            return
+        self._showing = True
+        try:
+            QMessageBox.critical(None, "NoseOut", "예상하지 못한 오류가 났습니다. 자세한 내용은 설정 폴더의 app.log에 남겼습니다.")
+        finally:
+            self._showing = False
+
+
 def setup_logging(base: Path) -> None:
     base.mkdir(parents=True, exist_ok=True)
     log.addHandler(logs.LogFile(base))       # base / "app.log". 무엇을 적지 않는지와 크기·기간의 한도는 logs.py
     log.setLevel(logging.INFO)
 
+    trouble = _Trouble()
+
     def hook(kind, value, tb):
         log.error("unhandled error", exc_info=(kind, value, tb))
-        QMessageBox.critical(None, "NoseOut", "예상하지 못한 오류가 났습니다. 자세한 내용은 설정 폴더의 app.log에 남겼습니다.")
+        trouble.came.emit()
 
     sys.excepthook = hook
 
