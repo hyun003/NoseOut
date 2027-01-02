@@ -525,10 +525,10 @@ def running():
     """가짜 앱을 띄우고 시험이 끝나면 직접 띄운 것만 끝낸다."""
     started = []
 
-    def start(exe: Path, *args: str, cwd: Path | None = None) -> subprocess.Popen:
-        process = subprocess.Popen([str(exe), *args], cwd=cwd)
+    def start(exe: Path, *args: str, cwd: Path | None = None, flags: int = 0) -> subprocess.Popen:
+        process = subprocess.Popen([str(exe), *args], cwd=cwd, creationflags=flags)
         started.append(process)
-        if exe.stem == APP:
+        if exe.stem == APP and not flags:
             assert until(lambda: (DATA / "app.lock").exists() and (DATA / "app.lock").stat().st_size)
         return process
 
@@ -803,6 +803,28 @@ def test_only_the_engine_left_in_this_folder_is_ended(kit, place, running):
     kit.install(kit.setup_new)
     assert left.poll() is not None and other.poll() is None
     kit.is_exactly(place, kit.new)
+
+
+@installs
+def test_programs_left_before_they_could_run_are_ended(kit, place, running):
+    """엔진과 받아쓰기(앱 자신을 다시 띄운 것)는 멈춘 채로 띄워 묶은 뒤에 돌게 한다. 그 사이에 앱이 죽어 멈춘 채로 남은 것도 끝내고 설치하고 제거한다."""
+    from noseout.engine import _ServerJob
+
+    def left() -> list[subprocess.Popen]:
+        found = [running(place / name, flags=_ServerJob.PAUSED) for name in ("vendor/llama/llama-server.exe", f"{APP}.exe")]
+        time.sleep(0.5)
+        assert [p.poll() for p in found] == [None, None] and not (DATA / "app.lock").exists()
+        return found
+
+    kit.install(kit.setup_old, folder=place)
+    other = running(kit.old / "vendor/llama/llama-server.exe", flags=_ServerJob.PAUSED)
+    before = left()
+    kit.install(kit.setup_new, "/CLOSEAPPLICATIONS")
+    assert None not in [p.poll() for p in before]
+    kit.is_exactly(place, kit.new)
+    before = left()
+    assert kit.uninstall(place, "/CLOSEAPPLICATIONS") == 0
+    assert None not in [p.poll() for p in before] and other.poll() is None and not place.exists()
 
 
 @installs

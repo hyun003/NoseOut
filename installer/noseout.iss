@@ -2184,9 +2184,10 @@ begin
         EndProcesses(Parts);
       WaitClosed(Apps, Parts, 5);
     end;
-    // 창도 없이 남은 앱의 도우미도 끝낸다. 창이 있는 앱은 끝내지 않는다.
+    // 창도 없이 남은 앱의 도우미도 끝낸다. 창이 있는 앱은 끝내지 않는다. 앱이 띄우다가 죽어 멈춘 채로 남은 것은 도우미와 엔진이 함께일 수 있다.
     if (Apps.Count > 0) and (Apps[0] <> '0') and not AskToClose(Apps) then begin
       EndProcesses(Apps);
+      EndProcesses(Parts);
       WaitClosed(Apps, Parts, 5);
     end;
     Result := (Apps.Count = 0) and (Parts.Count = 0);
