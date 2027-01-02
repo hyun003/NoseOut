@@ -202,6 +202,10 @@ class WhenLine(QWidget):
             self.off = None
         self._show()
 
+    def start_over(self) -> None:
+        """다른 말로 바꿨다: 끈 것을 잊는다. 다음에 찾을 때(hear) 보인다."""
+        self.off = None
+
     def stale(self, text: str) -> bool:
         """날이 바뀌어 "어제"가 다른 날이 되었는가."""
         return self.heard is not None and self._read(text) != self.heard

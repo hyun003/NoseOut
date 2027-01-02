@@ -61,7 +61,7 @@ def test_the_reading_is_shown_and_one_press_turns_it_off_and_on(window):
     to_front(window)
     QTest.keyClick(window.box, Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier)
     assert window.sent[-1][1:] == ("지난달 계약서 PDF", None) and window.asked[-1][2] is None
-    assert window.when.isVisible() and "좁히지 않고" in window.when.label.text() and window.when.button.word == "켜기"
+    assert window.when.isVisible() and "좁히지 않고" in window.when.label.accessibleName() and window.when.button.word == "켜기"
     window.when.button.click()
     assert window.sent[-1][2] is not None and window.when.button.word == "끄기"
     type_in(window, "계약서")
@@ -437,3 +437,30 @@ def test_day():
     assert when_line.day(datetime(2027, 1, 3, 9).timestamp(), NOW) == "1월 3일"
     assert when_line.day(datetime(2025, 12, 3).timestamp(), NOW) == "2025년 12월 3일"
     assert when_line.day(1e30, NOW) == ""
+
+
+@pytest.mark.parametrize("how", ["replaced", "chosen", "emptied"])
+def test_turning_off_is_forgotten_when_the_words_are_replaced(window, how):
+    type_in(window, "작년 영상")
+    window.when.switch()
+    type_in(window, "작년 회의 영상")
+    assert window.when.reading is None                 # 이어 치는 동안은 꺼 둔다
+    if how == "replaced":
+        type_in(window, "일반 검색")
+    elif how == "chosen":
+        window.box.selectAll()
+        window.box.insert("작년 계획")                 # 첫 글자가 같아도 모두 골라 놓고 쳤다
+        window._send()
+    else:
+        window.box.clear()
+    type_in(window, "작년 회의 영상")
+    assert window.when.reading is window.when.heard is not None
+
+
+def test_the_kind_left_out_is_not_said_twice(window):
+    type_in(window, "작년 사진 중 고양이 사진")
+    window.when.drop("kind")
+    assert window.sent[-1][2].rest == "고양이 사진"
+    type_in(window, "작년 고양이 사진")
+    window.when.drop("kind")
+    assert window.sent[-1][2].rest == "고양이 사진"

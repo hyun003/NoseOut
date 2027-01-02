@@ -199,7 +199,6 @@ def _read(text: str, now: datetime) -> Reading | None:
         whole_left = left
         kind, explicit, left = _head(left)
         cut = whole_left[len(left):].strip()
-    named = _bare(kind, cut)
     thing = _THING.search(left) if kind is None else None
     any_file = _FILE.search(left) if kind is None else None
     if kind is None and any_file:
@@ -213,6 +212,7 @@ def _read(text: str, now: datetime) -> Reading | None:
             return None
         by, verb, left = _which(late), late[0].strip(), left[:late.start()].strip()
     left = _meant(left)
+    named = _bare(kind, cut, left)
     if kind is not None and kind.label == "코드" and left and not explicit:
         return None                     # "지난달 받은 할인 코드"
     if not (kind or any_file or thing or _PAPER.search(left) or relative and not left):
@@ -230,10 +230,10 @@ def _read(text: str, now: datetime) -> Reading | None:
                    unkinded=Reading(_squeeze(f"{left} {named}"), " · ".join(t for t in (spoken, basis) if t), f"{key} -종류", start, end, by))
 
 
-def _bare(kind: Kind | None, said: str) -> str:
-    """종류를 말한 곳("사진 파일을", "PDF 중에서")에서 종류의 낱말만."""
+def _bare(kind: Kind | None, said: str, left: str) -> str:
+    """종류를 말한 곳("사진 파일을", "PDF 중에서")에서 종류의 낱말만. 남은 말에 이미 있으면 빈 글이다("작년 사진 중 고양이 사진")."""
     found = re.match(kind.words, said, re.IGNORECASE) if kind is not None and said else None
-    return found[0] if found else ""
+    return found[0] if found and found[0].casefold() not in left.casefold().split() else ""
 
 
 def _without(text: str, said: str) -> str:

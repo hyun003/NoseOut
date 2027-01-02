@@ -2,8 +2,11 @@
 
 메모리에만 있다. 디스크, 설정, 로그, 오류 글 어디에도 적지 않고 앱을 끄면 사라진다. 그래서 여기서는 검색어를 넣은 글(로그, 예외, repr)을 만들지 않는다.
 
-찾은 말로 치는 것: 사용자가 시킨 검색이고 결과가 있었으며, 결과를 고르거나 열었거나(`used`) 결과가 나온 채로 SECONDS초를 둔 말. 치다 만
-글자는 그 전에 바뀌므로 남지 않는다. 오래 머뭇거려 남았어도 이어서 치면 그 앞부분은 새 말로 바뀐다. 결과가 없던 말과 캡처는 넣지 않는다."""
+찾은 말로 치는 것: 사용자가 시킨 검색이고 결과가 있었으며, 결과를 고르거나 열었거나(`used`) 창이 보이는 채로 결과를 SECONDS초 둔 말. 조합 중인
+글자가 든 말은 확정될 때까지 넣지 않는다. 오래 머뭇거려 남았어도 지우지 않고 이어서 치면 그 앞부분은 새 말로 바뀐다. 결과가 없던 말, 캡처,
+LONGEST자가 넘는 글은 넣지 않는다.
+
+비밀번호처럼 보이는 말을 가려내지는 않는다: 파일 이름과 가르지 못해 틀리기 쉽다. 그래서 어디에도 적지 않고 한 번에 지울 수 있게 한다."""
 
 from __future__ import annotations
 
@@ -15,6 +18,7 @@ from .controls import Button, Page, line, scrolling, words
 
 MOST = 5
 SECONDS = 3.0
+LONGEST = 100                   # 긴 문장 하나쯤. 이보다 긴 것은 찾으려고 친 말이 아니라 붙여 넣은 글이다: 목록에서 알아볼 수 없고 읽어 주기에도 길다
 
 
 class Recent:
@@ -32,7 +36,7 @@ class Recent:
 
     def add(self, text: str, used: bool = True) -> None:
         text = " ".join(text.split())
-        if not text:
+        if not text or len(text) > LONGEST:
             return
         first = self._texts[0] if self._texts else ""
         if first.casefold() == text.casefold():
@@ -42,6 +46,15 @@ class Recent:
             del self._texts[0]
         self._texts = [text, *(one for one in self._texts if one.casefold() != text.casefold())][:MOST]
         self._passing = not used
+
+    def typed(self, text: str) -> None:
+        """검색 칸의 말이 바뀌었다. 앞의 말을 지우거나 고쳤으면 그 뒤는 이어 친 것이 아니다."""
+        if self._passing and not " ".join(text.split()).casefold().startswith(self._texts[0].casefold()):
+            self._passing = False
+
+    def settle(self) -> None:
+        """다른 말을 찾기 시작했다: 지금까지의 것은 따로 남는다."""
+        self._passing = False
 
     def clear(self) -> None:
         self._texts.clear()

@@ -702,10 +702,34 @@ class QueryBox(QLineEdit):
     picture = Signal(object)
     erased = Signal()                 # 빈 칸에서 Backspace
     composed = Signal()               # 조합 중인 글자가 바뀌었다
+    started_over = Signal()           # 이어 친 것이 아니라 다른 말로 바꿨다: 칸을 비웠거나, 모두 골라 놓고 쳤거나, 앞뒤가 모두 달라졌다
 
     def __init__(self):
         super().__init__()
         self._composing = ""
+        self._before, self._all_chosen = "", False
+        self.textChanged.connect(self._changed)                  # Qt는 글이 바뀐 것을 먼저, 고른 곳이 바뀐 것을 나중에 알린다
+        self.selectionChanged.connect(self._chosen)
+
+    def _chosen(self) -> None:
+        self._all_chosen = bool(self.text()) and self.selectedText() == self.text()
+
+    def _changed(self, text: str) -> None:
+        before, self._before = self._before.casefold(), text
+        chosen, self._all_chosen, now = self._all_chosen, False, text.casefold()
+        if before and (chosen or not now or now[0] != before[0] and now[-1] != before[-1]):
+            self.started_over.emit()
+
+    def settled(self) -> bool:
+        """보이는 말이 모두 확정된 글자다. 조합 중인 글자는 아직 바뀔 수 있다."""
+        return finished(self.text()) == self.query()
+
+    def forget_undo(self) -> None:
+        """실행 취소로 앞의 말이 돌아오지 않게 한다. 지금 보이는 말과 커서는 그대로다."""
+        at, blocked = self.cursorPosition(), self.blockSignals(True)
+        self.setText(self.text())
+        self.setCursorPosition(at)
+        self.blockSignals(blocked)
 
     def inputMethodEvent(self, event):  # noqa: N802
         before = self._composing
@@ -1133,6 +1157,7 @@ class SearchWindow(QWidget):
         self._hold.timeout.connect(self._show_waiting)
         self.box.textChanged.connect(self._typed)
         self.box.composed.connect(self._typed)
+        self.box.started_over.connect(self._started_over)
         self.box.picture.connect(self.set_capture)
         self.box.erased.connect(self.clear_capture)
         self.chip.clicked.connect(self.clear_capture)
@@ -1271,15 +1296,32 @@ class SearchWindow(QWidget):
 
     def forget_recent(self) -> None:
         self._dwell.stop()
-        self._dwelling = ""
+        self._dwelling, self._dwell_left, self._ripe = "", 0, None
         self._told = None                    # 읽어 준 말도 잊는다
         self.recent.clear()
+        self.box.forget_undo()
         self.close_recent()
+
+    def _started_over(self) -> None:
+        self.when.start_over()
+        self.recent.settle()
+
+    def _look_on(self, watching: bool) -> None:
+        """결과를 두고 보는 시간은 창이 보이는 동안만 센다."""
+        if not watching and self._dwell.isActive():
+            self._dwell_left = max(1, self._dwell.remainingTime())
+            self._dwell.stop()
+        elif watching and self._dwell_left:
+            self._dwell.start(self._dwell_left)
+            self._dwell_left = 0
 
     def _note_searched(self, used: bool = True) -> None:
         """지금 말이 찾은 말이 되었다: 결과를 골랐거나 열었거나(`used`) 한동안 보고 있다. 저절로 다시 찾은 것과 아직 답이 없는 말은 세지 않는다."""
         if self.capture is None and self.hits and self.text and self.text == self._rendered == self.box.query() and (used or self.isVisible()):
-            self.recent.add(self.text, used)
+            if self.box.settled():
+                self.recent.add(self.text, used)
+            else:
+                self._ripe = self.text, used
 
     def _tell_results(self) -> None:
         """결과가 몇 개인지 한 번 읽어 준다. 치는 동안과 답이 마저 오기를 기다리는 동안에는 말하지 않고, 같은 검색의 같은 말은 되풀이하지 않는다.
@@ -1320,6 +1362,12 @@ class SearchWindow(QWidget):
         if self.recents.rows:
             self._place_status()       # 다른 말을 치기 시작했다: 최근 검색어를 닫는다
         query = self.box.query()
+        self.folding.read(False)
+        self.recent.typed(self.box.visible_text())
+        if self._ripe is not None and (self._ripe[0] != query or self.box.settled()):
+            if self._ripe[0] == query:
+                self.recent.add(*self._ripe)
+            self._ripe = None
         if query != self._typing or not self.debounce.isActive():
             self._typing = query
             self.debounce.start()
@@ -1589,10 +1637,10 @@ class SearchWindow(QWidget):
         self._rendered = text
         if not self.hits or self.capture is not None or text != self._dwelling:
             self._dwell.stop()
-            self._dwelling = ""
+            self._dwelling, self._dwell_left = "", 0
             if self.hits and self.capture is None and text and self.by_user:
-                self._dwelling = text
-                self._dwell.start()
+                self._dwelling, self._dwell_left = text, round(recent.SECONDS * 1000)
+                self._look_on(self.isVisible())
         names = {id(hit) for hit in self.name_hits}
         self._found_for = {i: self._names_for if id(hit) in names else self._content_for for i, hit in enumerate(self.hits)}
         for group in groups:
@@ -2046,10 +2094,12 @@ class SearchWindow(QWidget):
                 self._stay_on_screen(self._hid)  # 숨어 있는 동안 글자가 커졌거나 줄이 생겨 커졌다
         if "small" not in self.adjusted:
             self._note_placed()
+        self._look_on(True)
         self.update_line.refresh()
         self.shown.emit()
 
     def hideEvent(self, event):  # noqa: N802
+        self._look_on(False)
         if not event.spontaneous():     # 최소화(시스템이 숨김)는 크기·위치를 바꾸지 않는다
             self._remember_geometry(hiding=True)
             self._hid = None if self.expanded else self.size()

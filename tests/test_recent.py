@@ -4,6 +4,7 @@ import logging
 
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtGui import QInputMethodEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -233,3 +234,132 @@ def test_erasing_everything_and_removing_a_folder_forget_them(make_app, tmp_path
     assert window.recent.texts()
     application._settle_scope()
     assert not window.recent.texts()
+
+
+# 치는 중인 글자, 창을 숨긴 시간, 이어 친 말, 긴 글
+
+
+def compose(window, preedit: str, commit: str = "") -> None:  # noqa: F811
+    """한글 입력기가 보내는 것: 조합 중인 글자와 확정된 글자."""
+    event = QInputMethodEvent(preedit, [])
+    event.setCommitString(commit)
+    QApplication.sendEvent(window.box, event)
+
+
+def test_a_letter_still_being_composed_is_not_remembered(window):  # noqa: F811
+    compose(window, "가")
+    window._send()
+    answer(window, "가", "a.txt")
+    window._dwell.timeout.emit()
+    assert window.box.query() == "가" and window.box.text() == "" and not window.recent.texts()
+    compose(window, "간")                                       # 받침을 마저 쳤다
+    compose(window, "", "간")
+    compose(window, "식")
+    compose(window, "", "식")
+    window._send()
+    answer(window, "간식", "a.txt")
+    window._dwell.timeout.emit()
+    assert window.recent.texts() == ["간식"]
+
+
+@pytest.mark.parametrize("used", [False, True], ids=["looked", "chosen"])
+def test_it_is_remembered_when_the_letter_is_finished(window, used):  # noqa: F811
+    """마지막 글자를 확정하지 않은 채 결과를 보거나 골랐다. 그대로 확정되면 그 말이 찾은 말이다."""
+    compose(window, "바", "")
+    compose(window, "", "바")
+    compose(window, "다")
+    window._send()
+    answer(window, "바다", "a.txt")
+    window.move_selection(1) if used else window._dwell.timeout.emit()
+    assert not window.recent.texts()
+    compose(window, "", "다")
+    assert window.recent.texts() == ["바다"]
+
+
+def test_only_the_time_the_window_is_seen_counts(window, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(recent, "SECONDS", 0.4)
+    type_in(window, "회의")
+    answer(window, "회의", "a.txt")
+    QTest.qWait(100)
+    window.hide()
+    QTest.qWait(600)
+    window.show()
+    assert not window.recent.texts() and window._dwell.isActive() and 100 < window._dwell.remainingTime() <= 320
+    QTest.qWait(450)
+    assert window.recent.texts() == ["회의"]
+
+
+def test_results_that_came_while_hidden_wait_for_the_window(window, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(recent, "SECONDS", 0.2)
+    type_in(window, "회의")
+    window.hide()
+    answer(window, "회의", "a.txt")
+    QTest.qWait(350)
+    assert not window.recent.texts() and not window._dwell.isActive()
+    window.show()
+    QTest.qWait(350)
+    assert window.recent.texts() == ["회의"]
+
+
+def test_a_word_typed_anew_does_not_replace_the_one_before(window):  # noqa: F811
+    find(window, "문서")
+    type_in(window, "")
+    find(window, "문서함")                                       # 지우고 다른 말을 쳤다
+    assert window.recent.texts() == ["문서함", "문서"]
+    find(window, "문서함 정리")                                  # 이어서 쳤다
+    assert window.recent.texts() == ["문서함 정리", "문서"]
+    window.box.selectAll()
+    QTest.keyClicks(window.box, "a")                            # 모두 골라 놓고 쳤다
+    assert window.recent.texts() == ["문서함 정리", "문서"]
+    find(window, "문서함 정리 표")
+    assert window.recent.texts() == ["문서함 정리 표", "문서함 정리", "문서"]
+
+
+def test_going_back_and_typing_another_word_keeps_both(window):  # noqa: F811
+    find(window, "바다 사진")
+    window.box.setText("바다")                                  # 뒤를 지웠다가
+    find(window, "바다 사진첩")
+    assert window.recent.texts() == ["바다 사진첩", "바다 사진"]
+
+
+def test_a_pasted_text_is_not_remembered(window):  # noqa: F811
+    find(window, "가" * recent.LONGEST)
+    type_in(window, "")
+    find(window, "나" * (recent.LONGEST + 1))
+    assert window.recent.texts() == ["가" * recent.LONGEST]
+    window.recent.add("회의록 " * 200)
+    assert len(window.recent) == 1
+
+
+# 지운 말은 실행 취소로도 돌아오지 않는다
+
+
+def test_undo_does_not_bring_back_what_was_erased(window):  # noqa: F811
+    to_front(window)
+    find(window, "계약서")
+    window.box.selectAll()
+    QTest.keyClick(window.box, Qt.Key.Key_Delete)
+    assert window.box.isUndoAvailable()                         # 지우기 전에는 평소처럼 되돌릴 수 있다
+    window._send()
+    down(window)
+    window.recents.rows[-1].click()
+    assert not window.recent.texts() and not window.box.isUndoAvailable() and not window.box.isRedoAvailable()
+    window.box.undo()
+    assert window.box.text() == ""
+
+
+def test_undo_does_not_bring_back_a_word_after_erasing_everything(window):  # noqa: F811
+    QTest.keyClicks(window.box, "invoice")
+    window.forget()
+    window.box.undo()
+    assert window.box.text() == "" and not window.box.isUndoAvailable()
+    QTest.keyClicks(window.box, "new")                          # 그 뒤로는 평소처럼 된다
+    window.box.undo()
+    assert window.box.text() == "" and window.box.isRedoAvailable()
+
+
+def test_undo_forgets_only_the_past_when_a_folder_is_removed(window):  # noqa: F811
+    QTest.keyClicks(window.box, "abc")
+    window.box.setCursorPosition(1)
+    window.forget_recent()
+    assert window.box.text() == "abc" and window.box.cursorPosition() == 1 and not window.box.isUndoAvailable()
