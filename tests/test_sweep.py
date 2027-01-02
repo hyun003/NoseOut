@@ -58,8 +58,8 @@ def gather():
 
 thread = threading.Thread(target=gather)
 thread.start()
-made, until = 0, time.monotonic() + 4
-while time.monotonic() < until:
+made, until = 0, time.monotonic() + 60          # 느린 PC에서는 첫 정리가 오래 걸리고, 걸린 만큼 더 쉰다
+while len(left) < 200 and time.monotonic() < until:
     if made < 200:
         made += 1
         Dropped()
@@ -84,7 +84,7 @@ def test_what_was_thrown_away_is_deleted_on_the_screen_thread(tmp_path):
     assert done.returncode == 0, done.stderr[-3000:]
     told = json.loads(done.stdout.splitlines()[-1])
     assert told["collected"] and all(told["collected"])              # 뒤쪽 스레드는 한 번도 치우지 않는다
-    assert len(told["deleted"]) >= told["made"] - 5 and all(told["deleted"])      # 그래도 쌓이지 않는다
+    assert len(told["deleted"]) == told["made"] == 200 and all(told["deleted"])      # 그래도 쌓이지 않는다
 
 
 def living() -> list[str]:
