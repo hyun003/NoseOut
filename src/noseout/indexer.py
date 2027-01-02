@@ -17,7 +17,7 @@ from typing import Callable, Iterator
 import requests
 
 from . import code as code_files
-from . import ahead, crawler, extractors, hangul, media, ocr, original, parts, places, prompts, reading, retries, rules, scope, search_text
+from . import ahead, crawler, extractors, hangul, media, ocr, office, original, parts, places, prompts, reading, retries, rules, scope, search_text
 from .engine import BadAnswer, Embedder, InputRejected, control, doubts
 from .original import Original
 from .retries import DOUBT_REST, ENGINE_DOUBT, ENGINE_SILENT, ENGINE_STOPPED, EngineUnstable  # noqa: F401 (시험이 여기서 가져간다)
@@ -319,6 +319,7 @@ class Indexer:
         self.job = job or retries.Job()
         self._start_error: Exception | None = None
         self._should_stop: Callable[[], bool] = lambda: False   # 이번 sync의 중지. ffmpeg처럼 오래 걸리는 단계가 도중에도 본다
+        self._unfolded: tuple[Original, office.Reading] | tuple[None, None] = None, None      # 나눠 읽는 중인 엑셀이나 파워포인트에서 꺼낸 글
         self._room = ahead.Room()
         self._ahead: ahead.Ahead | None = None                  # 다음 사진을 미리 읽는 중이면
 
@@ -978,6 +979,8 @@ class Indexer:
     def _doc(self, file_id: int, source: Original, step: tuple[int, int] | None) -> str:
         """문서는 처음 DOC_STEP 청크를 읽고, 더 길면 partial로 남긴다. 청크는 매번 같은 규칙으로 자르므로
         다음 단계는 멈춘 자리에서 이어진다."""
+        if rules.extension(source.path) in rules.OFFICE_EXTENSIONS:
+            return self._office(file_id, source, step)
         note = None
         with source.open() as file:
             if rules.extension(source.path) in rules.HANGUL_EXTENSIONS:
@@ -986,7 +989,27 @@ class Indexer:
                 text, note = extractors.docx_text(file, self._should_stop)
             else:
                 text = extractors.read_text(file)
-        pieces = extractors.chunks(text)
+        title = Path(source.path).stem
+        info = {"chars": str(len(text))} | ({"note": note} if note else {})       # 일부만 읽었다: 미리보기가 그 까닭을 보인다
+        return self._pieces(file_id, step, [(piece, prompts.document(piece, title)) for piece in extractors.chunks(text)], info)
+
+    def _office(self, file_id: int, source: Original, step: tuple[int, int] | None) -> str:
+        """엑셀과 파워포인트. 나눠 읽는 동안에는 꺼낸 글을 들고 있는다: 수십만 줄짜리 표를 단계마다 처음부터 다시 풀지 않는다."""
+        if self._unfolded[0] != source:
+            with source.open() as file:
+                held = office.hold(file)
+                found = None if held else office.read(file, self._should_stop)
+            self._unfolded = source, found or office.read(held, self._should_stop)
+        found, name = self._unfolded[1], Path(source.path).stem
+        info = {"chars": str(found.chars), "places": found.places} | ({"note": found.note} if found.note else {})
+        result = self._pieces(file_id, step, [(piece.text, prompts.document(piece.spoken, f"{name} · {piece.title}" if piece.title else name)
+                                               if piece.spoken else None) for piece in found.pieces], info)
+        if not result.startswith("partial"):
+            self._unfolded = None, None
+        return result
+
+    def _pieces(self, file_id: int, step: tuple[int, int] | None, pieces: list[tuple[str, str | None]], info: dict) -> str:
+        """`pieces`: (글, 엔진에 보낼 글). 뒤의 것이 없으면 낱말로만 찾는다."""
         if not pieces and step is None:
             self.store.clear_content(file_id)
             self.store.finish(file_id, "skipped", "no text")
@@ -994,17 +1017,14 @@ class Indexer:
         end = min(len(pieces), extractors.MAX_CHUNKS)
         start, stop = step or (0, DOC_STEP)
         stop = min(stop, end)
-        title = Path(source.path).stem
-        worded = [i for i in range(start, stop) if search_text.has_words(pieces[i])]
-        vectors = self._embed_texts([prompts.document(pieces[i], title) for i in worded])
+        worded = [i for i in range(start, stop) if pieces[i][1] and search_text.has_words(pieces[i][0])]
+        vectors = self._embed_texts([pieces[i][1] for i in worded])
         by_index = dict(zip(worded, vectors))
         self._replace(file_id, start, stop, end)
         for i in range(start, stop):
-            self.store.add_segment(file_id, "chunk", "text", loc=i + 1, excerpt=search_text.excerpt(pieces[i]),
-                                   text=pieces[i], vector=by_index.get(i))
-        info = {"chunks": str(end), "chars": str(len(text))}
-        if note:
-            info["note"] = note          # 일부만 읽었다: 미리보기가 그 까닭을 보인다
+            self.store.add_segment(file_id, "chunk", "text", loc=i + 1, excerpt=search_text.excerpt(pieces[i][0]),
+                                   text=pieces[i][0], vector=by_index.get(i))
+        info = {"chunks": str(end), **info}
         keyword_only = (stop - start) - len(worded)
         summary = f"{stop - start} chunks" + (f", {keyword_only} keywords only" if keyword_only else "")
         return self._finish_step(file_id, info, stop, end, f"chunks {start + 1}-{stop} of {end}", summary)

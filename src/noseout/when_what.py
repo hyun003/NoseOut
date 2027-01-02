@@ -25,8 +25,8 @@ log = logging.getLogger("noseout")
 MODIFIED, CREATED, TAKEN = "modified", "created", "taken"
 
 WORD_FILES = frozenset({"doc", "docx", "docm"})
-EXCEL_FILES = frozenset({"xls", "xlsx", "xlsm", "xlsb"})
-SLIDE_FILES = frozenset({"ppt", "pptx", "pptm", "pps", "ppsx"})
+EXCEL_FILES = frozenset({"xls", "xlsx", "xlsm", "xlsb", "xltx"})
+SLIDE_FILES = frozenset({"ppt", "pptx", "pptm", "pps", "ppsx", "potx"})
 IMAGES, VIDEOS = frozenset(rules.IMAGE_EXTENSIONS), frozenset(rules.VIDEO_EXTENSIONS)
 SHOTS = "screenshots"           # 스크린샷은 확장자가 아니라 이름으로 안다 (rules.is_screenshot)
 

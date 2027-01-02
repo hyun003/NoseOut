@@ -544,6 +544,11 @@ class _Storage:
         return data[:size]
 
 
+def storage_names(file: BinaryIO, budget: Budget) -> set[str]:
+    """복합 파일의 맨 위에 있는 이름들. 암호가 걸린 엑셀과 파워포인트, 옛 형식을 가릴 때 쓴다(office.py)."""
+    return set(_Storage(file, budget).root)
+
+
 def _inflate(data: bytes, most: int, budget: Budget) -> tuple[bytes, bool]:
     """(푼 것, 끝까지 풀었는가). `most`보다 많이 풀지 않는다."""
     engine, out, size = zlib.decompressobj(-15), [], 0

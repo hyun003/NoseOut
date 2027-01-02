@@ -111,12 +111,12 @@ class Metered:
     """zipfile에 넘기는 파일. zipfile이 안에서 읽는 것도 예산에 들고(2KB가 1) 그 사이에도 중지를 본다. 한 번에 크게 읽는 것은 항목의
     목록뿐이다. 너무 긴 목록은 읽기 전에 그만둔다."""
 
-    def __init__(self, file: BinaryIO, budget: Budget):
-        self.file, self.budget = file, budget
+    def __init__(self, file: BinaryIO, budget: Budget, listing: int = MAX_LISTING):
+        self.file, self.budget, self.listing = file, budget, listing
         self.seek, self.tell, self.seekable = file.seek, file.tell, file.seekable
 
     def read(self, size: int = -1) -> bytes:
-        if not 0 <= size <= MAX_LISTING:
+        if not 0 <= size <= self.listing:
             raise Full
         self.budget.spend(1 + (size >> 11))
         return self.file.read(size)

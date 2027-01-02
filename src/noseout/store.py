@@ -165,7 +165,7 @@ class IndexStore:
                     self.join([at[path] for path in paths], spelling.living(paths))
 
     # 내용 구간을 한 번에 읽는 단위와, files.info에서 그것을 말하는 것. 두 번 든 파일을 합칠 때 이 단위로 온전한 쪽을 통째로 남긴다
-    _READ_TOGETHER = {("page", "page_image"): ("pages", "scanned_pages", "ocr"), ("chunk",): ("chunks", "chars", "note"), ("image",): (),
+    _READ_TOGETHER = {("page", "page_image"): ("pages", "scanned_pages", "ocr"), ("chunk",): ("chunks", "chars", "note", "places"), ("image",): (),
                       ("ocr",): ("ocr", "ocr_chars"), ("frame",): ("frames",), ("audio",): ("sound_windows",), ("lines", "cells"): ("lines", "cells")}
 
     def join(self, ids: list[int], path: str) -> int:
