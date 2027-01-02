@@ -174,6 +174,22 @@ def test_a_kind_and_a_month_narrow_what_was_found_inside(tmp_path, root):
             assert {Path(hit.path).name for hit in searcher.search("얼룩말", None, allowed_files=allowed)} == names, text
 
 
+def test_the_first_run_counts_them(tmp_path, root):
+    import threading
+    from noseout import firstrun
+
+    make(root)
+    (root / "안").mkdir()
+    write_xlsx(root / "안" / "표.xlsx", Sheet("가", [["글"]]))
+    (root / "메모.txt").write_text("글", encoding="utf-8")
+    (root / "옛것.xls").write_bytes(b"x")
+    found = firstrun.count(str(root), threading.Event())
+    assert found.done and found.files == 4 and {kind: many for kind, (many, _) in found.sizes.items()} == {"sheet": 2, "slides": 1, "doc": 1}
+    assert found.seconds(pace.FAST) > 0
+    less = found.without([str(root / "안")])
+    assert less.files == 3 and less.sizes["sheet"][0] == 1
+
+
 def test_time_is_told_for_tables_and_slides():
     assert pace.sort("a.xlsx", "doc") == "sheet" and pace.sort("a.PPTX", "doc") == "slides" and pace.sort("a.docx", "doc") == "doc"
     plan = pace.Tally()

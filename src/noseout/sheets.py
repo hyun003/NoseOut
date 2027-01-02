@@ -30,7 +30,7 @@ MAX_HEAD = 300                              # 이보다 긴 머리글은 조각�
 LABEL = 60                                  # 이보다 짧은 칸만 항목 이름으로 본다 (hangul.LABEL)
 HEAD_ROWS = 20                              # 머리글은 시트의 앞 이만큼이나, 빈 줄 바로 뒤에서 찾는다
 
-MANY_NUMBERS = f"숫자만 있는 줄이 많아 시트마다 앞의 {NUMBER_ROWS:,}줄까지만 읽었습니다."
+MANY_NUMBERS = f"숫자가 많아 일부만 읽었습니다. 숫자만 있는 줄은 시트마다 {NUMBER_ROWS:,}줄, 한 줄의 숫자는 {MAX_NUMBERS}칸까지 읽습니다."
 CUT = "표가 너무 커서 일부만 읽었습니다. 새로운 글이 든 줄을 먼저 읽었습니다."
 WIDE = "표가 너무 넓어 빈 칸을 표시하지 못했습니다. 값이 어느 열의 것인지는 원본에서 확인하세요."
 
@@ -351,7 +351,7 @@ class _Reader:
             if number:
                 numbers += 1
                 if numbers > MAX_NUMBERS:
-                    book.cut = True
+                    book.many = True
                     continue
             cells.append(Cell(column, text, number))
             size += len(text) + 1

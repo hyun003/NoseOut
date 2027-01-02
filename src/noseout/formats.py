@@ -13,7 +13,8 @@ from typing import Callable
 GENERAL = "General"
 MAX_CODE = 255            # Excel이 받는 서식 코드의 길이
 MAX_DATE = 2_958_466      # 9999-12-31의 다음 날
-# 번호만 저장되고 코드는 파일에 없는 서식 (ECMA-376 1부 18.8.30, 27번부터는 한국어의 것). 14와 22는 Windows의 날짜 모양을 따른다: 한국어의 것으로
+# 번호만 저장되고 코드는 파일에 없는 서식 (ECMA-376 1부 18.8.30, 27번부터는 한국어의 것). 14와 22는 Windows의 날짜 모양을 따른다: 한국어의 것으로.
+# 37~40의 음수는 표준에서 괄호로 묶지만("(1,200)") 다른 숫자처럼 빼기로 적는다
 BUILT_IN = {
     0: GENERAL, 1: "0", 2: "0.00", 3: "#,##0", 4: "#,##0.00", 5: "#,##0", 6: "#,##0", 7: "#,##0.00", 8: "#,##0.00", 9: "0%", 10: "0.00%",
     11: "0.00E+00", 12: GENERAL, 13: GENERAL, 14: "yyyy-mm-dd", 15: "d-mmm-yy", 16: "d-mmm", 17: "mmm-yy", 18: "h:mm AM/PM",
@@ -21,7 +22,7 @@ BUILT_IN = {
     31: 'yyyy"년" mm"월" dd"일"', 32: 'h"시" mm"분"', 33: 'h"시" mm"분" ss"초"', 34: "yyyy-mm-dd", 35: "yyyy-mm-dd", 36: 'yyyy"年" mm"月" dd"日"',
     37: "#,##0", 38: "#,##0", 39: "#,##0.00", 40: "#,##0.00", 41: "#,##0", 42: '"₩"#,##0', 43: "#,##0.00", 44: '"₩"#,##0.00', 45: "mm:ss",
     46: "[h]:mm:ss", 47: "mm:ss.0", 48: "##0.0E+0", 49: "@", 50: 'yyyy"年" mm"月" dd"日"', 51: "mm-dd", 52: "yyyy-mm-dd", 53: "yyyy-mm-dd",
-    54: "mm-dd", 55: "yyyy-mm-dd", 56: "mm-dd", 57: 'yyyy"年" mm"月" dd"日"', 58: "mm-dd"}
+    54: "mm-dd", 55: "yyyy-mm-dd", 56: "yyyy-mm-dd", 57: 'yyyy"年" mm"月" dd"日"', 58: "mm-dd"}
 
 _WINDOWS = {"$-F800": 'yyyy"년" m"월" d"일" aaaa', "$-F400": "AM/PM h:mm:ss"}       # Windows에서 정한 긴 날짜와 시각. 한국어의 기본 모양으로
 _MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")

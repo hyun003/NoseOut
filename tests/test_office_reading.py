@@ -57,6 +57,13 @@ def test_numbers_look_like_the_screen(code, value, shown):
     assert formats.shower(code)(float(value)) == shown
 
 
+@pytest.mark.parametrize("number, value, shown", [(3, 1200, "1,200"), (9, 0.5, "50%"), (10, 0.035, "3.50%"), (14, 45672, "2025-01-15"), (20, 0.75, "18:00"),
+                                                   (31, 45672, "2025년 01월 15일"), (38, -1200, "-1,200"), (42, 5500, "₩5,500"), (56, 45672, "2025-01-15"), (57, 45672, "2025年 01月 15日")])
+def test_formats_that_are_only_numbers_in_the_file(number, value, shown):
+    """코드 없이 번호만 저장되는 서식."""
+    assert formats.shower(formats.BUILT_IN[number])(float(value)) == shown
+
+
 def test_a_1904_workbook_counts_days_from_1904(tmp_path):
     rows = [["날짜", "일"], [Styled(44210, "yyyy-mm-dd"), "개교기념일"]]
     assert found(write_xlsx(tmp_path / "a.xlsx", Sheet("일정", rows), date1904=True))["시트 일정"].endswith("2025-01-15\t개교기념일")
@@ -129,6 +136,11 @@ def test_numbers_do_not_crowd_out_words(tmp_path, monkeypatch):
     text = "\n".join(piece.text for piece in reading.pieces)
     assert "49\t98" in text and "50\t100" not in text and "센서를 바꿈" in text and "온도 기록" in text
     assert reading.note == sheets.MANY_NUMBERS and len(reading.pieces) < 10
+
+
+def test_a_row_of_many_numbers_says_it_was_cut(tmp_path):
+    reading = office.read(str(write_xlsx(tmp_path / "a.xlsx", Sheet("가", [["합계", *range(150), "끝"]]))))
+    assert reading.note == sheets.MANY_NUMBERS and reading.pieces[0].text.endswith("끝") and "\t99\t" in reading.pieces[0].text and "\t100" not in reading.pieces[0].text
 
 
 def test_new_words_come_before_repeated_ones(tmp_path, monkeypatch):
