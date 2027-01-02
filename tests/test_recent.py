@@ -119,6 +119,31 @@ def test_down_in_the_empty_box_shows_them_and_enter_searches_again(window):  # n
     assert not window.recents.area.isVisible() and not window.recents.rows
 
 
+def test_words_divided_by_commas_come_back_and_are_searched_the_same_way(window):  # noqa: F811
+    """쉼표까지 친 그대로 담긴다. 고르면 처음 찾았을 때와 똑같이 나눠 찾는다: 그 사이 한 문장으로 바꾸거나 조건을 뺐어도 처음부터다."""
+    to_front(window)
+    text = "작년 바다, 강아지, 1,000원 영상"
+    find(window, text)
+    first = window.when.meant
+    assert window.recent.texts() == [text] and first[1].words == ("바다", "강아지", "1,000원")
+    window.when.switch_join()
+    window.when.drop("date")
+    answer(window, text, "a.txt")
+    window.move_selection(1)
+    assert window.recent.texts() == [text]
+    type_in(window, "")
+    down(window)
+    assert window.recents.rows[0].accessibleName() == text
+    down(window, Qt.Key.Key_Return)
+    assert window.box.text() == text and window.sent[-1][1] == text and window.when.meant == first == window.when.means(text)
+
+
+def test_typing_on_after_a_comma_replaces_where_it_paused(window):  # noqa: F811
+    for text in ("바다", "바다, 강", "바다, 강아지"):
+        find(window, text)
+    assert window.recent.texts() == ["바다, 강아지"]
+
+
 def test_escape_and_up_close_only_the_list(window):  # noqa: F811
     to_front(window)
     find(window, "계약서")

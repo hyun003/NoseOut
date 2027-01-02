@@ -14,7 +14,9 @@ from PySide6.QtGui import QImage  # noqa: E402
 from PySide6.QtMultimedia import QMediaMetaData, QMediaPlayer, QVideoFrame  # noqa: E402
 
 from noseout import preview  # noqa: E402
-from test_ui import qt  # noqa: E402,F401
+from noseout.searcher import Moment  # noqa: E402
+from test_keyword_window import film, mouse  # noqa: E402
+from test_ui import press, qt  # noqa: E402,F401
 
 LOADED = QMediaPlayer.MediaStatus.LoadedMedia
 
@@ -39,6 +41,9 @@ class Player:
 
     def pause(self):
         pass
+
+    def position(self):
+        return -1
 
     def setPosition(self, _milliseconds):  # noqa: N802
         pass
@@ -165,3 +170,33 @@ def test_a_broken_file_is_told_once(qt, view):  # noqa: F811
         view._error(QMediaPlayer.Error.FormatError, "")
         view._status(QMediaPlayer.MediaStatus.InvalidMedia)
     assert view.said == [preview.BROKEN] * 2
+
+
+@pytest.mark.parametrize("many", [False, True], ids=["one", "keywords"])
+def test_another_video_opened_while_dragging_starts_where_it_should(qt, view, many):  # noqa: F811
+    """막대를 끄는 사이 다른 영상이 열렸다. 앞 영상의 늦은 그림을 세지 않고, 손을 놓아도 새 영상의 자리가 바뀌지 않는다."""
+    parts = film(places=((2,), (4,), ()), duration=10).parts if many else []
+    view.resize(400, 300)
+    view.open("앞.mp4", True, [Moment(2, 3, "frame")], 10.0, 2.0, parts)
+    view._status(LOADED)
+    bar = view.bar
+    strip = bar.strip()
+    mouse(bar, "press", strip.x() + 30, strip.center().y())
+    mouse(bar, "move", strip.x() + strip.width() / 2, strip.center().y())
+    assert view.following.isActive() and view._dragged == pytest.approx(5, abs=.1)
+    send(view, 2)
+    view.open("뒤.mp4", True, [Moment(7, 8, "frame")], 10.0, 7.0, parts)
+    view._status(LOADED)
+    qt.processEvents()
+    assert view._pictures == 0 and view.waiting.isActive() and not view.following.isActive() and view._dragged is None
+    mouse(bar, "move", strip.x() + 10, strip.center().y())
+    mouse(bar, "release", strip.x() + 10, strip.center().y())
+    assert view.bar.position == 7.0 and not view.used
+    send(view)
+    qt.processEvents()
+    assert view._pictures == 1 and not any(view.said)
+    if many:                                                  # 줄을 골라 옮기는 것도 새 영상의 것이다
+        press(bar, Qt.Key.Key_Down)
+        press(bar, Qt.Key.Key_Left)
+        qt.processEvents()
+        assert bar.row == 0 and bar.position == preview.shown_at(bar.parts[0].moments[0], 10) != 7.0 and view.used and not any(view.said)

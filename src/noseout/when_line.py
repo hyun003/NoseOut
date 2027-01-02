@@ -1,5 +1,5 @@
-"""검색 칸 아래 줄의 왼쪽: 검색어에서 날짜와 종류로 알아들은 것을 보이고, 하나씩 빼거나 한 번에 끄고 켠다. 그 줄은 늘 있고 높이도 같아서, 입력하는 동안
-알아들은 것이 나타났다 사라져도 아래의 목록은 움직이지 않는다."""
+"""검색 칸 아래 줄의 왼쪽: 검색어에서 날짜와 종류로 알아들은 것을 보이고, 하나씩 빼거나 한 번에 끄고 켠다. 쉼표로 나눠 찾았으면 그것도 알리고, 한 문장으로
+찾기로 바꾸고 되돌린다. 그 줄은 늘 있고 높이도 같아서, 입력하는 동안 알아들은 것이 나타났다 사라져도 아래의 목록은 움직이지 않는다."""
 
 from __future__ import annotations
 
@@ -10,8 +10,7 @@ from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QWidget
 
-from . import code as code_files
-from . import look, when_what
+from . import keywords, look, when_what
 from .controls import Button
 
 
@@ -73,11 +72,12 @@ class Part(Button):
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.hide()
 
-    def say(self, word: str, short: str, dropped: bool) -> None:
+    def say(self, word: str, short: str, dropped: bool, returns: bool = True) -> None:
+        """`returns`: 빼면 그 낱말이 검색어로 돌아간다. 쉼표로 나눴는데 그 조각에 날짜와 종류뿐이면("작년 영상, 바다, 강아지") 찾을 말이 늘지 않는다."""
         self.word, self.short, self.dropped = word, short, dropped
         self.setText(word)
         self.setAccessibleName(f"{self.what} 조건 {word} {'다시 넣기' if dropped else '빼기'}")
-        self.setToolTip(f"{word}: {self.what}로 좁히기" if dropped else f"{word}: {self.what}로 좁히지 않고 보통 검색어로 찾기")
+        self.setToolTip(f"{word}: {self.what}로 좁히기" if dropped else f"{word}: {self.what}로 좁히지 않고 {'보통 검색어로 ' if returns else ''}찾기")
         self.updateGeometry()
         self.update()
 
@@ -121,21 +121,24 @@ class Part(Button):
 
 
 class WhenLine(QWidget):
-    switched = Signal()             # 껐거나 켰거나 하나를 뺐다: 같은 검색어로 다시 찾는다
+    switched = Signal()             # 껐거나 켰거나, 하나를 뺐거나, 나누고 잇기를 바꿨다: 같은 검색어로 다시 찾는다
 
-    def __init__(self, button: QPushButton):
-        """`button`: 끄고 켜는 단추 (app.FootButton)."""
+    def __init__(self, button: QPushButton, join: QPushButton):
+        """`button`: 끄고 켜는 단추, `join`: 한 문장으로 찾기와 따로 찾기를 오가는 단추 (app.FootButton, app.LineButton)."""
         super().__init__()
         self.setObjectName("when")
-        self.button = button
-        self.heard: when_what.Reading | None = None     # 알아들은 것. 껐어도 남는다
+        self.button, self.join = button, join
+        self.asked = keywords.Asked()                   # 검색어를 알아들은 것. 껐어도 남는다
+        self._text = ""                                 # 그 검색어
+        self.joined: str | None = None                  # 한 문장으로 찾기로 한 검색어. 다른 말을 치면 다시 나눠 찾는다
         self.off: str | None = None                     # 끈 것 (Reading.key). 같은 날짜와 종류를 말하는 동안 꺼 둔다
         self.dropped: frozenset[str] = frozenset()      # 하나씩 뺀 것: "date", "kind". 검색어를 새로 치면 처음으로 돌아간다
-        self._text = ""                                 # 그 검색어
         self.dating = False                             # 이름 목록이 파일 날짜를 아직 채우는 중이다 (services.NameService)
+        self.spare = False                              # 아주 작은 화면이다: 자리가 모자라면 `join`을 빼도 '메뉴'에 있다 (tight.Folding)
         self._words = "", ""                            # 줄의 글과, 좁을 때의 짧은 글
-        self.label = OneLine()
-        self.label.setObjectName("sub")
+        self.label, self.split = OneLine(), OneLine()
+        for label in (self.label, self.split):
+            label.setObjectName("sub")
         self.parts = {"date": Part("날짜"), "kind": Part("종류")}
         row = QHBoxLayout(self)
         row.setContentsMargins(4, 0, 0, 0)
@@ -145,70 +148,77 @@ class WhenLine(QWidget):
             row.addWidget(part)
             part.clicked.connect(partial(self.drop, name))
         row.addWidget(button)
+        row.addWidget(self.split)
+        row.addWidget(join)
         row.addStretch(1)
         button.clicked.connect(self.switch)
+        join.clicked.connect(self.switch_join)
         self.hide()
 
-    def _fit(self) -> None:
-        """자리가 모자라면 차례로: 단추에 단축키를 적지 않고(그대로 된다), 날짜의 설명을 빼고("작년(2026년)"은 "작년"), 그래도 모자라면 글의 뒤를
-        줄인다. 뺀 설명은 도구 설명에 있다."""
-        if self.heard is None:
-            return
-        parts = [part for part in self.parts.values() if not part.isHidden()]
-        long, short = self._words
-        said = sum(part.width_of(part.word) + 4 for part in parts) if parts else self.label.fontMetrics().horizontalAdvance(long) + 10
-        tight = self.width() < said + self.button.full_width()
-        brief = self.width() < said + self.button.short_width()
-        for part in parts:
-            if part.brief != brief:
-                part.brief = brief
-                part.updateGeometry()
-                part.update()
-        self.label.setText(short if brief and not parts else long, long)
-        if tight != self.button.tight:
-            self.button.tight = tight
-            self.button.updateGeometry()
-            self.button.update()
+    @property
+    def heard(self) -> when_what.Reading | None:
+        """알아들은 날짜와 종류. 껐어도 남는다."""
+        return self.asked.reading
 
-    def resizeEvent(self, event):  # noqa: N802
-        super().resizeEvent(event)
-        self._fit()
+    def _used(self, asked: keywords.Asked, dropped: frozenset[str], text: str) -> tuple[when_what.Reading | None, keywords.Find | None]:
+        """이 검색어를 찾는 데 쓸 날짜와 종류, 나눠 찾는 법."""
+        reading = asked.reading
+        without = next(iter(dropped), "")
+        if reading is None or reading.key == self.off or len(dropped) == 2:
+            reading = None
+        elif without:
+            reading = {"date": reading.undated, "kind": reading.unkinded}[without]
+        return reading, asked.find(reading is not None, text == self.joined, without)
 
     @property
     def reading(self) -> when_what.Reading | None:
-        """지금 찾는 데 쓰는 것."""
-        return self._used(self.heard, self.dropped)
+        """지금 찾는 데 쓰는 날짜와 종류."""
+        return self._used(self.asked, self.dropped, self._text)[0]
 
-    def _used(self, heard: when_what.Reading | None, dropped: frozenset[str]) -> when_what.Reading | None:
-        if heard is None or heard.key == self.off or len(dropped) == 2:
-            return None
-        return heard.undated if "date" in dropped else heard.unkinded if "kind" in dropped else heard
+    @property
+    def find(self) -> keywords.Find | None:
+        """지금 쉼표로 나눠(또는 한 문장으로 이어) 찾는 법. 쉼표로 나눌 것이 없으면 None."""
+        return self._used(self.asked, self.dropped, self._text)[1]
 
-    @staticmethod
-    def _read(text: str) -> when_what.Reading | None:
-        """코드 검색은 알아듣지 않는다."""
-        return when_what.read(text) if text and code_files.query_text(text) is None else None
+    @property
+    def divided(self) -> keywords.Find | None:
+        """나누고 잇는 것을 화면에 보일 때만. 찾을 것이 하나뿐이면("올해 영상, 바다") 쉼표 없이 찾을 때와 같은 화면이다."""
+        find = self.find
+        return None if find is None or find.alone else find
 
-    def means(self, text: str) -> when_what.Reading | None:
-        """지금 이 말로 찾으면 쓸 것. 날이 바뀌면 "오늘"은 다른 날이다."""
-        return self._used(self._read(text), self.dropped if text == self._text else frozenset())
+    def means(self, text: str):
+        """지금 이 말로 찾으면 쓸 것 모두. 이것이 다르면 말이 같아도 다른 검색이다. 날이 바뀌면 "오늘"은 다른 날이다. 나눠 찾을 것이 없으면
+        날짜와 종류뿐이다."""
+        return self._whole(keywords.read(text), self.dropped if text == self._text else frozenset(), text)
+
+    @property
+    def meant(self):
+        """보낸 검색에 쓴 것 모두 (means와 같은 꼴)."""
+        return self._whole(self.asked, self.dropped, self._text)
+
+    def _whole(self, asked: keywords.Asked, dropped: frozenset[str], text: str):
+        reading, find = self._used(asked, dropped, text)
+        return reading if find is None else (reading, find)
 
     def hear(self, text: str) -> None:
         """새로 찾을 검색어."""
-        self.heard = self._read(text)
+        self.asked = keywords.read(text)
         if text != self._text:
             self._text, self.dropped = text, frozenset()
         if not text or self.heard is not None and self.heard.key != self.off:
             self.off = None
+        if text != self.joined:
+            self.joined = None
         self._show()
 
     def start_over(self) -> None:
-        """다른 말로 바꿨다: 끈 것을 잊는다. 다음에 찾을 때(hear) 보인다."""
-        self.off = None
+        """다른 말로 바꿨다: 끄거나 뺀 것, 한 문장으로 찾기로 한 것을 잊는다. 다음에 찾을 때(hear) 보인다."""
+        self.off = self.joined = None
+        self.dropped = frozenset()
 
     def stale(self, text: str) -> bool:
         """날이 바뀌어 "어제"가 다른 날이 되었는가."""
-        return self.heard is not None and self._read(text) != self.heard
+        return self.heard is not None and keywords.read(text).reading != self.heard
 
     def switch(self) -> None:
         """모두 끄거나, 모두 켠다. 하나만 뺀 채로 누르면 나머지도 끈다."""
@@ -225,32 +235,120 @@ class WhenLine(QWidget):
             self._show()
             self.switched.emit()
 
+    def switch_join(self, *_args) -> None:
+        """나눠 찾기와 한 문장으로 찾기를 오간다."""
+        if self.divided is not None:
+            self.joined = None if self.joined is not None else self._text
+            self._show()
+            self.switched.emit()
+
     def paint_with(self, colors: look.Look) -> None:
         for part in self.parts.values():
             part.colors = colors
             part.update()
+        self.fit()                       # 글자 크기도 바뀌었을 수 있다
 
     def _show(self) -> None:
-        if self.heard is None:
-            self.hide()
-            return
-        on, apart = self.reading is not None, self.heard.undated is not None and self.heard.key != self.off
-        self.label.setVisible(not apart)
+        find = self.divided
+        for widget in (self.label, self.button):
+            widget.setVisible(self.heard is not None)
+        for widget in (self.split, self.join):
+            widget.setVisible(find is not None)
+        self._show_heard()
+        if find is not None:
+            self._show_split(find)
+        self.setVisible(self.heard is not None or find is not None)
+        self.fit()
+
+    def _show_heard(self) -> None:
+        heard = self.heard
+        on, apart = self.reading is not None, heard is not None and heard.undated is not None and heard.key != self.off
         if apart:
-            self.parts["date"].say(self.heard.unkinded.label, self.heard.unkinded.short, "date" in self.dropped)
-            self.parts["kind"].say(self.heard.kind.label, self.heard.kind.label, "kind" in self.dropped)
-        elif any(part.hasFocus() for part in self.parts.values()):
+            self.label.hide()
+            asked, one = self.asked, len(self.asked.words) < 2
+            self.parts["date"].say(heard.unkinded.label, heard.unkinded.short, "date" in self.dropped, one or asked.undated != asked.words)
+            self.parts["kind"].say(heard.kind.label, heard.kind.label, "kind" in self.dropped, one or asked.unkinded != asked.words)
+        elif heard is not None and any(part.hasFocus() for part in self.parts.values()):
             self.button.setFocus()
         for part in self.parts.values():
             part.setVisible(apart)
         self.layout().setContentsMargins(0 if apart else 4, 0, 0, 0)         # 단추 안의 빈 곳까지 더하면 글은 같은 자리에서 시작한다
-        self._words = (self.heard.label, self.heard.short) if on else (f"좁히지 않고 찾음: {self.heard.label}", f"끔: {self.heard.short}")
+        if heard is None:
+            return
+        self._words = (heard.label, heard.short) if on else (f"좁히지 않고 찾음: {heard.label}", f"끔: {heard.short}")
         self.button.word = "끄기" if on else "켜기"
-        self.button.setAccessibleName(f"{self.heard.label}로 좁히기 {self.button.word}")
+        self.button.setAccessibleName(f"{heard.label}로 좁히기 {self.button.word}")
         self.button.updateGeometry()
         self.button.update()
-        self.show()
-        self._fit()
+
+    def _show_split(self, find: keywords.Find) -> None:
+        if find.sentence:
+            self.split.setText("한 문장으로 찾았습니다")
+        else:
+            count = keywords.count(len(find.words or find.plain))
+            self.split.setText(f"처음 {count}만 따로 찾았습니다" if find.more else f"{count}를 따로 찾았습니다")
+
+    def join_words(self) -> tuple[str, str]:
+        """나누고 잇는 단추의 말과 짧은 말."""
+        return ("따로 찾기", "따로") if self.divided is not None and self.divided.sentence else ("한 문장으로 찾기", "한 문장")
+
+    def fit(self) -> None:
+        """자리가 모자라면 차례로: 나눠 찾았다는 글을 빼고(옆의 단추로도 안다), 단추에 단축키를 적지 않고(그대로 된다), 나누고 잇는 단추의 말을 줄이고, 날짜의
+        설명을 뺀다("작년(2026년)"은 "작년"). 그래도 모자라면 아주 작은 화면에서는 나누고 잇는 단추를 '메뉴'로 보내고(`spare`), 글의 뒤를 줄인다. 뺀 설명은
+        도구 설명에 있다."""
+        heard, find = self.heard, self.divided
+        if heard is None and find is None:
+            return
+        parts = [part for part in self.parts.values() if not part.isHidden()]
+        gap, letters = self.layout().spacing(), self.label.fontMetrics()
+        full, short = self.join_words()
+
+        def need(said: bool, key: bool, whole: bool, long: bool, joining: bool = True) -> int:
+            out = self.layout().contentsMargins().left()
+            if heard is not None:
+                out += self.button.full_width() if key else self.button.short_width()
+                out += sum(part.width_of(part.word if long else part.short) + gap for part in parts) if parts \
+                    else letters.horizontalAdvance(self._words[0 if long else 1]) + 2 + gap
+            if find is not None:
+                out += gap * (heard is not None) + (self.split.sizeHint().width() + gap if said else 0)
+                out += self.join.width_of(full if whole else short) if joining else 0
+            return out
+
+        steps = ((True,) * 4, (False, True, True, True), (False, False, True, True), (False, False, False, True), (False,) * 4)
+        said, key, whole, long = next((step for step in steps if need(*step) <= self.width()), steps[-1])
+        joining = not self.spare or need(said, key, whole, long) <= self.width()
+        for part in parts:
+            if part.brief == long:
+                part.brief = not long
+                part.updateGeometry()
+                part.update()
+        self.label.setText(self._words[0 if long else 1], self._words[0])
+        if self.button.tight == key:
+            self.button.tight = not key
+            self.button.updateGeometry()
+            self.button.update()
+        if find is None:
+            return
+        if self.join.word != (word := full if whole else short):
+            self.join.say(word)
+        self.join.setAccessibleName(full)
+        self.join.setToolTip("" if said else self.split.text())
+        self.split.setVisible(said)
+        self.join.setVisible(joining)
+
+    def least(self) -> int:
+        """나눠 찾았을 때, 말을 모두 줄여 적어도 단추들이 잘리지 않을 폭. 끄고 켜거나 나누고 이어도 같다: 누른 단추가 그 자리에 있어야 한다."""
+        if self.divided is None:
+            return 0
+        widths = [self.join.width_of("한 문장")]
+        if self.heard is not None:
+            widths.append(self.button.short_width())
+            widths += [part.minimumSizeHint().width() for part in self.parts.values()] if self.heard.undated is not None else [0]
+        return self.layout().contentsMargins().left() + sum(widths) + self.layout().spacing() * (len(widths) - 1)
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self.fit()
 
     def nothing(self) -> str:
         """날짜와 종류만 말했는데 맞는 파일이 없을 때."""

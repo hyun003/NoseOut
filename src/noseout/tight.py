@@ -4,7 +4,9 @@
 1  안내(검색 칸 아래의 알림, 목록 아래의 글과 물음, 진행)를 접는다. 파일 수의 자리에 "안내 2개"를 두고, 누르면 목록의 자리에서 보인다.
 2  아래의 단추 줄, 파일 종류, 보기까지 접는다. 그 일은 조건 줄 오른쪽의 '메뉴'에 모으고, 검색 칸의 글자와 단추의 위아래 빈 곳을 줄인다.
 
-몇 단계인지는 화면, 글자 크기, 지금 있는 안내로만 정한다. 창의 지금 높이로 정하면 접었다 폈다를 되풀이한다."""
+쉼표로 나눠 찾았는데 조건 줄이 화면의 폭에 들어가지 않을 때도 2단계다: 한 문장으로 찾기가 '메뉴'에 있다.
+
+몇 단계인지는 화면, 글자 크기, 지금 있는 안내와 조건으로만 정한다. 창의 지금 높이로 정하면 접었다 폈다를 되풀이한다."""
 
 from __future__ import annotations
 
@@ -83,7 +85,7 @@ class Folding(QObject):
         top = QFontMetrics(look.font(look.QUERY)).height() + 2 + 2 * TOP[ALL] + 1
         line = look.px(look.BUTTON) + 2 * look.BESIDE + 1
         need = top + line + look.row_height(look.HEAD) + look.row_height(look.ROW) + window.foot_height(width) + 1
-        level = LEAST if need > tall else FOLDED if need + sum(tall_of(one, width) for one in self.notes()) > tall else ALL
+        level = LEAST if need > tall or window.line_least() > room(window.screen_area())[0] else FOLDED if need + sum(tall_of(one, width) for one in self.notes()) > tall else ALL
         if level != self.level:
             self._go(level)
         self._tell()
@@ -98,9 +100,11 @@ class Folding(QObject):
         for widget in (foot, window.kind_filter, window.view_mode):
             widget.setVisible(not least)
         window.more_button.setVisible(least)
-        for widget in (window.when.button, window.parts_button, window.more_button, *window.when.parts.values()):
+        for widget in (window.when.button, window.when.join, window.parts_button, window.more_button, *window.when.parts.values()):
             widget.low = least
             widget.updateGeometry()
+        window.when.spare = least
+        window.when.fit()
         around = window.top.contentsMargins()
         window.top.setContentsMargins(around.left(), TOP[level], around.right(), TOP[level])
         if (was == LEAST) != least:
@@ -172,6 +176,8 @@ class Folding(QObject):
         for button in (window.open_button, window.reveal_button, window.analyze_button):
             if button.isEnabled() and not button.isHidden():
                 menu.addAction(button.word + (f"\t{button.key}" if button.key else "")).triggered.connect(lambda *_, button=button: button.click())
+        if window.when.divided is not None:
+            menu.addAction(window.when.join_words()[0]).triggered.connect(lambda *_: window.when.switch_join())
         if menu.actions():
             menu.addSeparator()
         for choice in (window.kind_filter, window.view_mode):

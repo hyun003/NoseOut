@@ -6,13 +6,14 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
-from PySide6.QtCore import QPoint, QRect  # noqa: E402
+from PySide6.QtCore import QPoint, QRect, Qt  # noqa: E402
 from PySide6.QtGui import QImage  # noqa: E402
 from PySide6.QtWidgets import QMenu  # noqa: E402
 
 from noseout import app, captures, look, start, tight  # noqa: E402
+from test_keyword_window import answer, film  # noqa: E402
 from test_preview import Found, show, window  # noqa: E402,F401
-from test_ui import qt, wait_for  # noqa: E402,F401
+from test_ui import press, qt, wait_for  # noqa: E402,F401
 
 # 쓸 수 있는 넓이(논리 픽셀)와 글자 크기: 800x600의 배율 100, 150, 200%. 작업 표시줄(48)이 있을 때와 없을 때
 SCREENS = [(int(800 / dpi), int((600 - bar) / dpi), scale) for dpi in (1, 1.5, 2) for bar in (0, 48) for scale in (1.0, 2.0, 2.25)]
@@ -50,7 +51,8 @@ def inside(window, area) -> None:  # noqa: F811
     rest()
     place = window.geometry()
     assert place.width() <= area.width() and place.top() >= app.prefs.TITLE_BAR and place.bottom() <= area.bottom()
-    buttons = [one for one in (*window.foot_buttons, window.more_button, window.note_button, window.kind_filter, window.view_mode, window.when.button)
+    buttons = [one for one in (*window.foot_buttons, window.more_button, window.note_button, window.kind_filter, window.view_mode, window.when.button,
+                           window.when.join)
                if one.isVisible()]
     places = [on_page(window, one) for one in buttons]
     assert all(place.contains(one) for one in places)
@@ -284,3 +286,119 @@ def test_the_line_below_the_box_is_not_cut(small):
     window.show_capture_results(window.request, [], captures.NO_FFMPEG, True)
     whole(window.parts_button)
     assert "영상·녹음 읽기" in window.parts_button.accessibleName()
+
+
+# 쉼표로 나눠 찾은 것
+
+ORDINARY = [(1920, 1040, 1.0), (1366, 720, 1.0), (1366, 720, 2.0)]
+FIVE = ["바다", "강아지", "생일 케이크", "불꽃놀이", "눈사람"]
+
+
+def divided(window, text: str, *hits) -> None:  # noqa: F811
+    window.box.setText(text)
+    window._send()
+    answer(window, *hits)
+    rest()
+
+
+@pytest.mark.parametrize("small", [*SCREENS, *ORDINARY], indirect=True, ids=IDS)
+def test_conditions_and_keywords_share_the_line_below_the_box(small):
+    """날짜, 종류, 끄는 단추, 나누고 잇는 단추가 한 줄에 있어도 무엇을 알아들었는지 읽을 수 있고 겹치지 않는다. 잇는 단추가 들어가지 않는 화면에서는 메뉴에 있다."""
+    window, area = small  # noqa: F811
+    when = window.when
+    two = [film(rf"C:\d\여행 {i}.mp4", words=FIVE[:2], places=((10,), (14,))) for i in range(4)]
+    divided(window, "작년 바다, 강아지 사진", *two)
+    window.resize(1, 1)
+    rest()
+    window._place([0, area.height() - window.height(), window.width(), window.height()])
+
+    def whole() -> None:
+        inside(window, area)
+        assert first_row_is_whole(window)
+        shown = [one for one in (*when.parts.values(), when.label, when.button, when.split, when.join) if one.isVisible()]
+        places = [one.geometry() for one in shown]
+        assert all(when.rect().contains(place) for place in places)
+        assert not any(a.intersects(b) for i, a in enumerate(places) for b in places[i + 1:])
+        window.folding.fill()
+        in_menu = when.join_words()[0] in [action.text() for action in window.folding.menu.actions()]
+        assert when.join.isVisible() or window.folding.level == tight.LEAST and in_menu
+
+    whole()
+    assert [part.shown().split("(")[0] for part in when.parts.values() if part.isVisible()] == ["작년", "사진"]
+    assert window.folding.level == tight.ALL or area.width() < 800       # 보통 화면에서는 아무것도 접지 않는다
+    when.switch()                                            # 날짜와 종류를 쓰지 않는다
+    whole()
+    when.switch()
+    when.switch_join()                                       # 한 문장으로
+    whole()
+    when.switch_join()
+    when.drop("date")
+    whole()
+    assert [(part.shown().split("(")[0], part.dropped) for part in when.parts.values() if part.isVisible()] == [("작년", True), ("사진", False)]
+
+
+@pytest.mark.parametrize("small", [(1366, 720, 1.0), (533, 400, 1.75), (533, 400, 2.0), (400, 300, 1.25)], indirect=True, ids=IDS)
+def test_the_buttons_of_long_conditions_are_whole_in_the_narrowest_window(small):
+    """창을 가장 좁게 줄여도 끄는 단추와 잇는 단추는 잘리지 않는다: 조건의 말을 줄이고, 그래도 모자라면 창이 그만큼 넓고, 화면이 좁으면 메뉴로 보낸다."""
+    window, area = small  # noqa: F811
+    when, levels, real = window.when, [], window.folding._go
+    window.folding._go = lambda level: (levels.append(level), real(level))
+    two = film(words=FIVE[:2], places=((10,), (14,)))
+    divided(window, "지난달 바다, 강아지 발표자료", two)
+    window.resize(1, 1)
+    window._place([0, area.height() - window.height(), window.width(), window.height()])
+    inside(window, area)
+    assert when.join.isVisible() or window.folding.level == tight.LEAST
+    assert all(part.isVisible() and part.width() >= part.minimumSizeHint().width() for part in when.parts.values())
+    assert len(levels) <= 1                                  # 접었다 폈다를 되풀이하지 않는다
+    when.switch()
+    when.switch_join()
+    rest()
+    assert len(levels) <= 1                                  # 누른 단추가 옮겨 가지 않는다
+    divided(window, "바다", two)
+    inside(window, area)                                     # 접은 것을 다시 펴도 그렇다
+    assert first_row_is_whole(window)
+
+
+@pytest.mark.parametrize("small", [*SCREENS, *ORDINARY], indirect=True, ids=IDS)
+def test_five_keywords_can_be_looked_at_on_a_small_screen(small):
+    """키워드마다의 줄이 다섯이어도 미리보기를 편 창은 화면 안에 있고, ↑↓로 고른 줄이 보인다. 닫으면 첫 결과가 온전하다."""
+    window, area = small  # noqa: F811
+    divided(window, ", ".join(FIVE), film(words=FIVE, places=tuple((10 + 3 * i, 60 + 3 * i) for i in range(5))))
+    inside(window, area)
+    assert first_row_is_whole(window)
+    window.move_selection(1)
+    window.preview.settle.stop()                             # 진짜로 읽지 않고, 읽은 것처럼 보인다
+    found, media = window.hits[0], window.preview.media
+    window.preview.stack.setCurrentWidget(media)
+    media.screen.show()
+    media._show_moments(found.moments, 120, found.parts, found.spots)
+    inside(window, area)
+    assert window.expanded and window.width() <= area.width() and media.screen.height() >= 120
+    view = window.preview_area.viewport()
+    for row in range(len(FIVE)):
+        press(media.each, Qt.Key.Key_Down)
+        rest(0.01)
+        line = QRect(media.each.mapTo(view, QPoint(0, row * media.each._pitch())), QPoint(0, 0))
+        line.setSize(media.each.size())
+        line.setHeight(media.each._pitch())
+        assert media.each.row == row and view.rect().top() <= line.top() and line.bottom() <= view.rect().bottom()
+    window.escape()
+    inside(window, area)
+    assert first_row_is_whole(window)
+    if area.width() >= 800:
+        assert window.folding.level == tight.ALL             # 자리가 있는 화면에서는 아무것도 접지 않는다
+
+
+@pytest.mark.parametrize("small", [TIGHT], indirect=True, ids=IDS)
+def test_keywords_are_joined_from_the_menu(small):
+    """아래의 단추 줄까지 접은 화면에서는 나누고 잇는 것을 '메뉴'에서도 한다. 그 단추가 들어가지 않을 수 있다(글꼴에 따라 다르다)."""
+    window, _area = small  # noqa: F811
+    divided(window, "작년 바다, 강아지 사진")
+    for word, other in (("한 문장으로 찾기", "따로 찾기"), ("따로 찾기", "한 문장으로 찾기")):
+        window.folding.fill()
+        next(action for action in window.folding.menu.actions() if action.text() == word).trigger()
+        assert window.when.join_words()[0] == other and bool(window.when.find.sentence) == (other == "따로 찾기")
+    divided(window, "바다")
+    window.folding.fill()
+    assert not any(action.text() in ("한 문장으로 찾기", "따로 찾기") for action in window.folding.menu.actions())

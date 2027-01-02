@@ -42,12 +42,12 @@ from .examples import Examples
 from .loading import TOO_LONG, Job, Loader
 from .parts_panel import BUNDLES, PartsPanel, usable_ffmpeg
 from .preview import Preview, duration_of, end_thread, start_thread
-from .results import HEAD, INDEX, MORE, MORE_LISTED, ROW, ResultList, Row, badge, find_words, held_enter, marked, numbers, whole_numbers
-from .searcher import doubtful, look_at, shown_at, terms
+from .results import HEAD, INDEX, MORE, MORE_LISTED, ROW, ResultList, Row, badge, clock, find_words, held_enter, marked, numbers, whole_numbers
+from .searcher import TIMED, doubtful, look_at, terms
 from .services import (CaptureService, IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
                        check_folder, check_name_folder, said)
 from .watcher import WatchService
-from . import pathkey, spelling
+from . import keywords, pathkey, spelling
 from .engine import _pc_seconds
 
 log = logging.getLogger("noseout")
@@ -304,12 +304,17 @@ def location(hit) -> str:
     if hit.segment in ("page", "page_image"):
         return f"{int(hit.loc)}쪽"
     if hit.segment in ("audio", "frame", "speech", "capture"):
-        seconds = int(hit.loc)
-        return f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}" if seconds >= 3600 \
-            else f"{seconds // 60}:{seconds % 60:02d}"
+        return clock(open_target(hit)[1])              # 여는 곳과 같은 시각
     if hit.segment == "chunk" and hit.loc > 1:
         return f"{int(hit.loc)}번째 부분"
     return ""
+
+
+def held(hit) -> str:
+    """여러 키워드를 따로 찾은 결과에서 나온 키워드. 나오지 않은 것은 적지 않는다: 있는데 찾지 못했을 수도 있다."""
+    parts = getattr(hit, "parts", None) or []
+    found = [part.word for part in parts if part.hit is not None]
+    return f"{keywords.count(len(parts))} 모두 나옴" if parts and len(found) == len(parts) else ", ".join(found)
 
 
 def open_target(hit) -> tuple[int | None, float | None]:
@@ -317,9 +322,9 @@ def open_target(hit) -> tuple[int | None, float | None]:
     같은 순간을 가리킨다."""
     if hit.loc is not None and hit.segment in ("page", "page_image"):
         return int(hit.loc), None
-    if hit.loc is not None and hit.segment in ("audio", "frame", "speech", "capture"):
-        return None, look_at(hit, duration_of(hit)) if getattr(hit, "moments", None) else float(hit.loc)
-    return None, None
+    if getattr(hit, "moments", None):        # 가장 잘 맞은 것이 이름이어도 순간은 있을 수 있다
+        return None, look_at(hit, duration_of(hit))
+    return None, float(hit.loc) if hit.loc is not None and hit.segment in ("audio", "frame", "speech", "capture") else None
 
 
 def place(hit) -> str:
@@ -491,14 +496,13 @@ def left_note(left: list, engine_trouble: bool = False) -> str:
 
 
 def thumb_key(hit, grid: bool = True) -> tuple[str, float] | None:
-    """작은 그림의 열쇠 (경로, 초). 그림과 영상만 있다. 영상은 처음 나온 순간의 장면. 이름으로만 찾은 그림은 내용을 분석하지
-    않은 파일일 수 있어, 사용자가 격자 보기를 골랐을 때만 연다."""
+    """작은 그림의 열쇠 (경로, 초). 그림과 영상만 있다. 영상은 미리보기가 처음 보이는 장면(open_target). 이름으로만 찾은 그림은 내용을 분석하지 않은 파일일 수 있어, 사용자가 격자 보기를 골랐을 때만 연다."""
     if getattr(hit, "source", "") == "name" and not grid:
         return None
     if hit.kind in ("image", "screenshot"):
         return hit.path, 0.0
     if hit.kind == "video" and getattr(hit, "moments", None):
-        return hit.path, look_at(hit, duration_of(hit)) if hit.segment == "capture" else shown_at(hit.moments[0], duration_of(hit))
+        return hit.path, open_target(hit)[1]
     return None
 
 
@@ -561,6 +565,10 @@ class FootButton(Button):
 
     def sizeHint(self) -> QSize:  # noqa: N802
         return QSize(self._width(self._parts()), look.button(self.low))
+
+    def width_of(self, word: str) -> int:
+        """이 말을 적을 때의 폭."""
+        return self._width([(word, font) for _, font in self._parts()[-1:]])
 
     def _width(self, parts: list[tuple[str, QFont]]) -> int:
         return sum(QFontMetrics(font).horizontalAdvance(text) for text, font in parts) + 5 * (len(parts) - 1) + 9 + (10 if self.menu() else 0)
@@ -846,7 +854,8 @@ def result_row(hit, both: bool, words: list[str]) -> Row:
     path = Path(hit.path)
     moments = getattr(hit, "moments", None) or None
     captured = hit.segment == "capture" or not getattr(hit, "sure", True)
-    where = captured_place(hit) if captured else f"{len(moments)}곳" if moments else place(hit)
+    words_held = held(hit)
+    where = captured_place(hit) if captured else "" if words_held else f"{len(moments)}곳" if moments else place(hit)
     detail, marks = "", None
     dated = getattr(hit, "date", None)
     context = getattr(hit, "context", None)
@@ -859,7 +868,7 @@ def result_row(hit, both: bool, words: list[str]) -> Row:
     return Row(path.name or hit.path, badge(hit.path, "folder" if getattr(hit, "is_dir", False) else hit.kind),
                " · ".join(t for t in ("이름" if getattr(hit, "named", False) else "이름·내용" if both else "", where, when_line.day(dated) if dated else "") if t), detail or str(path.parent), not detail,
                marks or find_words(detail, words), moments, duration_of(hit),
-               at=location(hit) if hit.segment == "speech" and detail else "")
+               at=location(hit) if hit.segment == "speech" and detail else "", held=words_held)
 
 
 class Notice(QWidget):
@@ -953,7 +962,7 @@ class SearchWindow(QWidget):
         self._asked: str | None = ""     # 마지막으로 찾은 말 (None: 그대로여도 다시 찾는다)
         self.by_user = True              # 마지막으로 보낸 검색을 사용자가 시켰는가 (_send)
         self._typing = ""                # 입력이 멎기를 기다리는 말
-        self._read_as: when_what.Reading | None = None      # 보낸 검색의 말에서 알아들은 날짜와 종류
+        self._read_as = None             # 보낸 검색의 말에서 알아들은 날짜와 종류, 나눠 찾는 법 (WhenLine.means)
         # 무엇으로 찾은 결과인가: (캡처, 말, 알아들은 것). 결과와 함께 받아 두고, 그릴 때 줄마다(INDEX 번호) 적는다
         self._names_for: tuple = (None, "", None)
         self._content_for: tuple = (None, "", None)
@@ -1014,7 +1023,7 @@ class SearchWindow(QWidget):
         top_layout.addWidget(self.box, 1)
         top_layout.addWidget(self.count)
         top_layout.addWidget(self.note_button)
-        self.when = when_line.WhenLine(FootButton("Ctrl+D", "끄기"))      # 날짜와 종류로 알아들은 것
+        self.when = when_line.WhenLine(FootButton("Ctrl+D", "끄기"), LineButton("", "한 문장으로 찾기"))      # 날짜와 종류로 알아들은 것, 나눠 찾았다는 것
         self.notice = Notice()
         self.notice.pressed.connect(self.go)
 
@@ -1059,6 +1068,7 @@ class SearchWindow(QWidget):
         self.preview_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.preview_area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.preview_area.setWidget(self.preview)        # 여기서 보이라고 한다
+        self.preview.media.each.row_chosen.connect(self._see_word)
         self.preview.hide()
         self.preview_area.hide()
         body = self.body = QHBoxLayout()
@@ -1333,7 +1343,7 @@ class SearchWindow(QWidget):
         said = f"{self.count.text()}를 찾았습니다." if self.hits else self.status.text()
         if self.hits and self.content_state in ("waiting", "error"):
             said = f"{said} {self.status.text()}"
-        told = self.capture or self.text, self.when.reading, said
+        told = self.capture or self.text, self.when.meant, said         # 나누고 잇거나 조건을 뺀 것은 같은 말이어도 다른 검색이다
         if said and told != self._told:
             self._told = told
             controls.announce(self.box, said)
@@ -1374,8 +1384,9 @@ class SearchWindow(QWidget):
             self.debounce.start()
 
     def _send_typed(self) -> None:
-        """입력이 멎었다. 찾을 말이 그대로면(조합하던 글자가 확정됐을 뿐이면) 다시 찾지 않는다."""
-        if self.capture is None and self.box.query() == self._asked and self.content_state != "error":
+        """입력이 멎었다. 찾을 말과 그것을 찾는 법이 그대로면(조합하던 글자가 확정됐을 뿐이면) 다시 찾지 않는다."""
+        query = self.box.query()
+        if self.capture is None and query == self._asked and self.when.means(query) == self._read_as and self.content_state != "error":
             return
         self._send()
 
@@ -1469,7 +1480,7 @@ class SearchWindow(QWidget):
         self._tell.stop()                    # 앞 검색의 수를 말하지 않는다
         self._asked = text if self.capture is None else None
         self.when.hear(text if self.capture is None else "")
-        as_before, self._read_as = self.when.reading == self._read_as, self.when.reading
+        as_before, self._read_as = self.when.meant == self._read_as, self.when.meant
         if self.capture is not None:
             self.names_expanded = self.listed_expanded = self._names_due = False
             self.name_hits, self.content_hits, self.content_error, self.capture_note = [], [], "", ""
@@ -1610,7 +1621,7 @@ class SearchWindow(QWidget):
         text, selected = self.text, self.current_hit()
         # 고른 줄은 결과가 더 와도 지킨다. 아직 고르지 않았으면 Enter로 열리는 것은 늘 첫 결과다
         keep = self.picked or (_key(selected) if selected is not None and self.touched else None)
-        reading = self.when.reading
+        reading, meant = self.when.reading, self.when.meant
         on_more = self.list.currentItem().data(INDEX) if self.list.currentItem() is not None and self.touched else None
         on_more = on_more if on_more in (MORE, MORE_LISTED) else None
 
@@ -1629,7 +1640,7 @@ class SearchWindow(QWidget):
                 else:
                     groups, both = wider, in_both
         if self.picked is not None and found < 0:
-            if self._drawn == (text, reading) and (self._names_due or self.content_state == "waiting"):
+            if self._drawn == (text, meant) and (self._names_due or self.content_state == "waiting"):
                 # 같은 검색을 다시 하는 중이라 아직 오지 않은 답에 있을 수 있다. 빠졌는지 알 때까지 지금 목록과 미리보기를 그대로 둔다
                 if self.capture is not None:
                     self._say_capture()
@@ -1653,8 +1664,8 @@ class SearchWindow(QWidget):
         self.narrow_words = search_words(reading.rest) if reading is not None else self.words
         view = self.views.currentWidget()
         in_sight = self._in_sight(view)
-        top = view.visualItemRect(view.currentItem()).top() if in_sight and self.touched and self._drawn == (text, reading) else None
-        again, self._drawn = self._drawn == (text, reading), (text, reading)
+        top = view.visualItemRect(view.currentItem()).top() if in_sight and self.touched and self._drawn == (text, meant) else None
+        again, self._drawn = self._drawn == (text, meant), (text, meant)
         scrolled = [view.verticalScrollBar().value() for view in (self.list, self.grid)]
         self._drop_thumb_jobs()
         # 줄 목록을 먼저 비운다: 격자를 지우는 동안 격자가 옛 줄 번호로 선택 신호를 보내면 이미 지운 목록 줄을 고르려 했다
@@ -1668,7 +1679,7 @@ class SearchWindow(QWidget):
             for hit in group.hits:
                 row = result_row(hit, _key(hit) in both, self._words_for(hit))
                 row.thumb = self._thumbs.get(thumb_key(hit))
-                tip = f"{hit.path}\n{kind_label(hit)}" + (f", {place(hit)}" if place(hit) else "")
+                tip = f"{hit.path}\n{kind_label(hit)}" + (f", {place(hit)}" if place(hit) else "") + (f"\n{row.held}" if row.held else "")
                 item = self.list.add(row, len(self.items), tip)
                 self.items.append(item)
                 self.nav.append(item)
@@ -1763,6 +1774,8 @@ class SearchWindow(QWidget):
         return groups, both
 
     def _words_for(self, hit) -> list[str]:
+        if getattr(hit, "parts", None):          # 나온 키워드의 단어만
+            return list(dict.fromkeys(word for part in hit.parts if part.hit is not None for word in search_words(part.word)))
         return self.narrow_words if getattr(hit, "listed", False) else self.words
 
     @staticmethod
@@ -1822,8 +1835,11 @@ class SearchWindow(QWidget):
 
     def _preview_words(self, hit) -> list[str]:
         """검색어 단어에, 발췌에서 표시된 글자를 더한다: 어미가 달라도("running"과 "run") 실제로 맞은 단어가 표시된다."""
-        text, marks = marked(hit.excerpt or "")
-        return list(dict.fromkeys([*self._words_for(hit), *(text[start:start + size] for start, size in marks)]))
+        out = self._words_for(hit)
+        for found in [hit, *(part.hit for part in getattr(hit, "parts", ()) if part.hit is not None)]:
+            text, marks = marked(found.excerpt or "")
+            out = [*out, *(text[start:start + size] for start, size in marks)]
+        return list(dict.fromkeys(out))
 
     def move_selection(self, step: int) -> None:
         """↑↓. 아직 고르지 않았으면 Enter로 열릴 줄(첫 결과)부터 고른다."""
@@ -1899,6 +1915,18 @@ class SearchWindow(QWidget):
         """아래 단추 줄의 높이."""
         return self.foot.heightForWidth(width - 2 * (look.PAD - 4)) + 2 * look.BESIDE
 
+    def line_least(self) -> int:
+        """쉼표로 나눠 찾았을 때 검색 칸 아래의 줄이 잘리지 않을 창의 폭. 작은 화면에서 접었는지와 상관없이 같다 (tight.Folding.settle)."""
+        line = self.when.least()
+        beside = [one.sizeHint().width() + 4 for one in (self.parts_button, self.kind_filter, self.view_mode) if one is not self.parts_button or not one.isHidden()]
+        return line and line + sum(beside) + 2 * (look.PAD - 4)
+
+    def _see_word(self, line: QRect) -> None:
+        """↑↓로 고른 키워드의 줄. 낮은 화면에서는 줄들의 자리가 미리보기를 스크롤해야 나온다."""
+        bar = self.preview.media.each
+        middle = bar.mapTo(self.preview, line.center())
+        self.preview_area.ensureVisible(middle.x(), middle.y(), 0, line.height())
+
     def make_room(self) -> None:
         """첫 결과 하나가 온전히 보이고 아래의 단추와 글이 잘리지 않을 만큼의 크기를 지킨다. 창이 그보다 작으면 모자란 만큼 커진다. 화면보다 커지지는 않는다:
         아주 작은 화면이면 아래 단추의 단축키를 적지 않고, 그래도 모자라면 다음 줄로 넘기고, 덜 중요한 것부터 접는다(tight.Folding)."""
@@ -1907,8 +1935,9 @@ class SearchWindow(QWidget):
         wide, tall = tight.room(self.screen_area())
         shown = [button for button in self.foot_buttons if not button.isHidden()]
         full = sum(button.full_width() + 8 for button in shown) - 8 + 2 * (look.PAD - 4)
-        if self.page.minimumWidth() != min(full, wide):
-            self.page.setMinimumWidth(min(full, wide))
+        least = min(max(full, self.line_least()), wide)
+        if self.page.minimumWidth() != least:
+            self.page.setMinimumWidth(least)
         for button in self.foot_buttons:
             if button.tight != (full > max(self.page.width(), self.page.minimumWidth())):
                 button.tight = not button.tight
@@ -2310,7 +2339,14 @@ class SearchWindow(QWidget):
         if row is not None:
             self.open_hit(self.hits[row])
 
-    target = staticmethod(open_target)
+    def target(self, hit) -> tuple[int | None, float | None]:
+        """이 결과를 열 자리 (쪽, 초): 미리보기가 지금 보이는 곳이다. 재생하거나 옮겼으면 시간 막대가 가리키는 시각, 키워드의 줄을 눌러 다른 쪽을
+        보고 있으면 그 쪽. 미리보기에 없으면 처음 보일 곳이다. Enter와 메뉴가 함께 쓴다."""
+        if self.preview.hit is not hit:
+            return open_target(hit)
+        page, seconds = open_target(self.preview.spot or hit)
+        media = self.preview.media
+        return page, media.bar.position if hit.kind in TIMED and media.used else seconds       # 이름만 맞은 영상도 옮긴 뒤에는 옮긴 곳에서
 
     @staticmethod
     def only_shown(hit) -> bool:
@@ -2320,8 +2356,8 @@ class SearchWindow(QWidget):
             and (hit.kind != "code" or getattr(hit, "source", "") == "name")
 
     def open_hit(self, hit, at: tuple[int | None, float | None] | None = None) -> None:
-        """결과 하나를 연다. `at`: (쪽, 초). 없으면 찾은 자리."""
-        page, seconds = open_target(hit) if at is None else at
+        """결과 하나를 연다. `at`: (쪽, 초). 없으면 미리보기가 보이는 자리 (target)."""
+        page, seconds = self.target(hit) if at is None else at
         self._note_searched()
         try:
             if getattr(hit, "status", None) == "unavailable":
@@ -3750,7 +3786,7 @@ class App(QObject):
 
     run_index = Signal(list)
     search_reload = Signal()                     # 색인이 바뀌었다
-    search_request = Signal(int, str, object, object, bool)
+    search_request = Signal(int, str, object, object, bool, object)
     search_probe = Signal(int, str, object, object)      # 예시를 확인한다 (_probe)
     name_probe = Signal(int, str, object, object)
     search_scope = Signal(list, list)
@@ -3765,7 +3801,7 @@ class App(QObject):
     search_extra = Signal(list)                  # '내용 분석'으로 고른 파일 (검색 범위)
     run_files = Signal(list)                     # 그 파일만 분석
     name_apply = Signal(list, list)              # 이름 목록: 감시가 알려 준 변경만
-    name_request = Signal(int, str, object, object)
+    name_request = Signal(int, str, object, object, str)
     name_scope = Signal(list, list)
     stats_request = Signal(object)               # 설정의 '상태' 세기 (StatsService 스레드)
     name_scan_with = Signal(list, list, list, list, object)   # 이름 목록 맞추기 + 방식·UAC 허용·다시 등록
@@ -4553,7 +4589,8 @@ class App(QObject):
         if self.erasing:
             return
         self.search.latest = request            # 서비스가 큐에 쌓인 오래된 요청을 건너뛰게
-        self.search_request.emit(request, text, self.window.kind_filter.currentData(), self.window.when.reading, self.window.by_user)
+        self.search_request.emit(request, text, self.window.kind_filter.currentData(), self.window.when.reading, self.window.by_user,
+                                 self.window.when.find)
 
     def _rest_engine(self) -> None:
         """분석하거나 받아쓰거나 캡처로 찾는 동안은 끄지 않는다. 자동 반영은 도는 동안만 미루고 10분을 다시 세지 않는다: 가끔 바뀌는 파일 하나
@@ -4901,7 +4938,9 @@ class App(QObject):
         if self.erasing:
             return
         self.name_search.latest = request
-        self.name_request.emit(request, text, self.window.kind_filter.currentData(), self.window.when.reading)
+        find = self.window.when.find
+        self.name_request.emit(request, text, self.window.kind_filter.currentData(), self.window.when.reading,
+                               find.sentence if find is not None and find.alone else "")
 
     def _names_changed(self) -> None:
         if not self._names_timer.isActive():
