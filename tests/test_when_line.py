@@ -33,7 +33,9 @@ def window(qt, monkeypatch):  # noqa: F811
 
 def to_front(window) -> None:
     """단축키와 초점은 활성 창에만 닿는다. 다른 시험이 보이는 채로 남긴 창이 이 창 앞에 있으면 키가 그리로 간다(전체 시험에서 가끔 실패하던 까닭):
-    남은 창을 감추고, 정말 활성 창이 된 것을 확인한다."""
+    남은 창을 감추고, 정말 활성 창이 된 것을 확인한다. 앱을 시작만 하고 끝난 시험은 창을 앞으로 부르는 예약(App.start)도 남기므로 밀린 일을 먼저 비운다."""
+    for _ in range(3):
+        QApplication.processEvents()
     for other in QApplication.topLevelWidgets():
         if other is not window and other.isVisible():
             other.hide()
