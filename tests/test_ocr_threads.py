@@ -121,7 +121,7 @@ def test_pictures_read_at_the_same_time_all_get_their_words(tmp_path):
 
     def go():
         gate.wait(10)
-        found.append(ocr.text_of_image(picture))
+        found.append(ocr.text_or_nothing(picture))
 
     threads = [threading.Thread(target=go) for _ in range(4)]
     for thread in threads:
@@ -136,14 +136,14 @@ def test_a_picture_without_words_is_not_one_that_could_not_be_read(tmp_path, unp
     picture = str(tmp_path / "a.png")
     monkeypatch.setattr(ocr, "_create_engines", lambda: {})
     with pytest.raises(ocr.NotReady):
-        ocr.read(picture)
+        ocr.text_of_image(picture)
     monkeypatch.setattr(ocr, "_engines", {"ko": object()})
     reading(monkeypatch, lambda png: "")
-    assert ocr.read(picture) == ""
+    assert ocr.text_of_image(picture) == ""
     reading(monkeypatch, lambda png: 1 / 0)
     with pytest.raises(ocr.Failed):
-        ocr.read(picture)
-    assert ocr.text_of_image(picture) == "" and ocr.text_of_image(None) == ""
+        ocr.text_of_image(picture)
+    assert ocr.text_or_nothing(picture) == "" and ocr.text_or_nothing(None) == ""
 
 
 def test_an_engine_that_cannot_be_prepared_is_tried_again_but_not_for_every_picture(unprepared, monkeypatch):

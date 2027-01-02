@@ -731,7 +731,7 @@ class CaptureService(QObject):
                 return self.roots is None or scope.allows(path, self.roots, self.exclusions) \
                     or os.path.normcase(path) in self.extra_files
 
-            finder = captures.Finder(store, image, lambda: ocr.text_of_image(captures.png(image)), vector, allowed, kinds, over)
+            finder = captures.Finder(store, image, lambda: ocr.text_or_nothing(captures.png(image)), vector, allowed, kinds, over)
             hits: list = []
             for doing, hits in finder.find():
                 if over():

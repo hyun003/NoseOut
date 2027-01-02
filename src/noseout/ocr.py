@@ -5,7 +5,7 @@
 
 언어: 한국어 인식기를 먼저 쓰고, 읽은 글자에 한글이 거의 없으면 영어 인식기로 다시 읽는다. 한국어 인식기는 영어를
 "DownIoad"처럼 잘못 읽고, 영어 인식기는 한국어를 읽지 못한다(합성 스크린샷·스캔으로 확인, 2026-10-13).
-읽지 못한 것과 글자가 없는 그림은 다르다: read()는 인식기가 없거나(winrt 미설치, 언어 없음) 준비하지 못했으면 NotReady, 읽다가 오류가 났으면
+읽지 못한 것과 글자가 없는 그림은 다르다: text_of_image()는 인식기가 없거나(winrt 미설치, 언어 없음) 준비하지 못했으면 NotReady, 읽다가 오류가 났으면
 Failed를 낸다. 색인은 그대로 되고 키워드만 빠지지만, NotReady인 파일은 적어 두었다가 인식기가 준비되면 다시 읽는다(Indexer._ocr_came).
 여러 스레드에서 부른다(색인, 사진 미리 읽기, 캡처로 찾기). 인식기는 두 그림을 함께 읽지 못해(RecognizeAsync가 오류를 낸다) 한 장씩 읽는다.
 """
@@ -102,7 +102,7 @@ def drawn(image: Image.Image) -> bytes | None:
         return b""
 
 
-def read(source: str | BinaryIO | bytes | None) -> str:
+def text_of_image(source: str | BinaryIO | bytes | None) -> str:
     """그림 파일이나 readable()이 준 것의 글자. 글자가 없는 그림이면 빈 문자열이고, 읽지 못했으면 NotReady나 Failed."""
     picture = source if isinstance(source, bytes) or source is None else readable(source)
     if picture is None:
@@ -115,10 +115,10 @@ def read(source: str | BinaryIO | bytes | None) -> str:
         raise Failed from error
 
 
-def text_of_image(source: str | BinaryIO | bytes | None) -> str:
-    """read()와 같지만 읽지 못했어도 빈 문자열. 글자가 없어도 되는 곳(캡처로 찾기)에서 쓴다."""
+def text_or_nothing(source: str | BinaryIO | bytes | None) -> str:
+    """text_of_image()와 같지만 읽지 못했어도 빈 문자열. 글자가 없어도 되는 곳(캡처로 찾기)에서 쓴다."""
     try:
-        return read(source)
+        return text_of_image(source)
     except (NotReady, Failed):
         return ""
 

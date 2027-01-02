@@ -237,7 +237,7 @@ def _budget(kind: str) -> int:
 def _letters_of(picture: str | bytes | None) -> tuple[str, str | None]:
     """그림의 글자와, 읽지 못했으면 그 까닭. 글자가 없는 그림은 ("", None)이다."""
     try:
-        return ocr.read(picture), None
+        return ocr.text_of_image(picture), None
     except ocr.NotReady:
         return "", OCR_NOT_READY
     except ocr.Failed:

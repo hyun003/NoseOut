@@ -168,4 +168,4 @@ def test_ocr_reads_korean_scan(test_data, tmp_path):
 @requires_ocr
 def test_ocr_of_broken_file_is_empty(tmp_path):
     (tmp_path / "bad.png").write_bytes(b"not an image")
-    assert ocr.text_of_image(str(tmp_path / "bad.png")) == ""
+    assert ocr.text_or_nothing(str(tmp_path / "bad.png")) == ""
