@@ -177,6 +177,7 @@ def sheet(look: Look) -> str:
 #page #tools {{ border-bottom: 1px solid {look.line}; }}
 #page #jobs, #page #status, #page #ask, #page #update {{ border-top: 1px solid {look.line}; }}
 #page #jobs QLabel, #page #ask QLabel, #page #update QLabel {{ border: 0; }}
+#page #told {{ background: {look.ground}; border-top: 1px solid {look.line}; }}
 #page #foot {{ border-top: 1px solid {look.edge}; }}
 #page #top QLabel, #page #tools QLabel {{ border: 0; }}
 #page QListWidget {{ border: 0; outline: 0; }}
@@ -244,6 +245,19 @@ def form_sheet(look: Look) -> str:
 #form QProgressBar {{ border: 1px solid {look.edge}; background: {look.ground}; min-height: 6px; max-height: 6px; }}
 #form QProgressBar::chunk {{ background: {look.chosen}; }}
 """ + _scroll_bars("#form", look)
+
+
+def menu_sheet(look: Look) -> str:
+    """결과의 메뉴. #page 밖에 따로 뜨는 창이라 메뉴에 바로 건다."""
+    return f"""
+QMenu {{ background: {look.ground}; color: {look.ink}; border: 1px solid {look.edge}; padding: 4px 0; font-size: {px(TEXT)}px; }}
+QMenu QLabel {{ background: transparent; color: {look.sub}; padding: 6px 24px 6px 12px; font-size: {px(TEXT)}px; }}
+QMenu::item {{ background: transparent; padding: 6px 24px 6px 12px; }}
+QMenu::item:selected {{ background: {look.chosen}; color: {look.chosen_ink}; }}
+QMenu::item:disabled {{ color: {look.off}; }}
+QMenu::item:disabled:selected {{ background: {look.hover}; color: {look.off}; }}
+QMenu::separator {{ height: 1px; background: {look.line}; margin: 4px 0; }}
+"""
 
 
 def _scroll_bars(root: str, look: Look) -> str:

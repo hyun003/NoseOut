@@ -86,12 +86,21 @@ def plan(path: str, page: int | None = None, seconds: float | None = None, handl
     return Plan(None, f"{handler.name}은(는) {where}부터 여는 방법을 지원하지 않아 처음부터 열었습니다.")
 
 
+def _can_run(chosen: Plan) -> bool:
+    return bool(chosen.argv) and os.path.isabs(chosen.argv[0]) and os.path.exists(chosen.argv[0])
+
+
+def starts_at(path: str, seconds: float) -> bool:
+    """이 파일을 여는 프로그램이 그 시각부터 열 수 있는가. 파일을 열지 않는다."""
+    return _can_run(plan(path, None, seconds))
+
+
 def open_result(path: str, page: int | None = None, seconds: float | None = None) -> str | None:
     """파일을 연다. 쪽·시점으로 열지 못했으면 안내 문구를 돌려준다. 파일은 읽기만 한다(연결 프로그램이 연다)."""
     if not os.path.exists(path):
         raise FileNotFoundError(path)
     chosen = plan(path, page, seconds)
-    if chosen.argv and os.path.isabs(chosen.argv[0]) and os.path.exists(chosen.argv[0]):
+    if _can_run(chosen):
         subprocess.Popen(chosen.argv, close_fds=True)
         return None
     os.startfile(path)  # noqa: S606 (사용자가 고른 결과를 기본 프로그램으로 연다)

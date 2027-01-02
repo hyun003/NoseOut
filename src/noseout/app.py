@@ -5,7 +5,7 @@
 옛 이름(%LOCALAPPDATA%\\DigUpWin, DIGUPWIN_HOME)에서의 이전은 paths.py.
 원본 DigUp의 검색 패널(⇧⌘Space, ↑↓, ↩ 열기, ⌘↩ Finder에서 보기)을 Windows식으로 옮겼다:
 Ctrl+Shift+Space, ↑↓(미리보기), Enter 열기, Ctrl+Enter 탐색기에서 보기, Esc 미리보기 닫기·숨기기.
-Ctrl+P 재생·멈춤, Alt+←→ 이전·다음 순간.
+Ctrl+P 재생·멈춤, Alt+←→ 이전·다음 순간, Ctrl+C 파일 복사, 오른쪽 클릭·메뉴 키로 메뉴(uses.py).
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
 
 from . import captures, code as code_files, devices, engine
 from . import (erase, firstrun, hangul, hotkey, logs, look, narrowing, opener, pace, parts, paths, places, prefs, rules, runtime_setup, scope,
-               speech, start, stats, updates, when_line, when_what)
+               speech, start, stats, updates, uses, when_line, when_what)
 from .controls import (Button, Copyable, Flow, Fold, Keys, Link, Page, PathList, Pick, Row as SettingRow, Switch, UndoLine, Words, button, buttons,
                        fit_to_screen, heading, into_view, line, on_press, scrolling, tab_order, words)
 from .examples import Examples
@@ -1102,7 +1102,7 @@ class SearchWindow(QWidget):
                              ("Escape", self.escape), ("Ctrl+V", self.box.paste_picture), ("Ctrl+P", self.preview.media.toggle),
                              ("Alt+Right", lambda: self.preview.media.step(1)),
                              ("Alt+Left", lambda: self.preview.media.step(-1))):
-            QShortcut(QKeySequence(keys), self, action).setAutoRepeat(action != self.reveal_selected)
+            QShortcut(QKeySequence(keys), self, action).setAutoRepeat(action not in (self.reveal_selected, self.escape))
         self.box.installEventFilter(self)
         self.page.installEventFilter(self)
         self._thumb_timer = QTimer(self)
@@ -1114,6 +1114,7 @@ class SearchWindow(QWidget):
         self._accessibility = self._hints.accessibility()
         self._hints.colorSchemeChanged.connect(self.restyle)
         self._accessibility.contrastPreferenceChanged.connect(self.restyle)
+        self.uses = uses.Uses(self)              # 오른쪽 클릭 메뉴, 끌어다 놓기, Ctrl+C
         self.restyle()
 
     # 모양
@@ -1591,12 +1592,20 @@ class SearchWindow(QWidget):
                 self.preview.clear()
             return
         hit = self.current_hit()
-        if hit is None:
+        if hit is not None:
+            self.open_preview()
+            self.choose(hit)
+
+    def choose(self, hit) -> None:
+        """이 결과를 고른 줄로 둔다. 미리보기가 열려 있으면 함께 바뀌고, 닫혀 있으면 열지 않는다(메뉴를 열거나 끌 때 창이 넓어지지 않게)."""
+        row = next((i for i, one in enumerate(self.hits) if one is hit), None)
+        if row is None:
             return
+        self._select(row)
         self.touched, self.picked = True, _key(hit)
         self._repaint_rows()
-        self.open_preview()
-        self.preview.show_hit(hit, self._preview_words(hit))
+        if self.expanded:
+            self.preview.show_hit(hit, self._preview_words(hit))
 
     def _preview_words(self, hit) -> list[str]:
         """검색어 단어에, 발췌에서 표시된 글자를 더한다: 어미가 달라도("running"과 "run") 실제로 맞은 단어가 표시된다."""
@@ -1968,16 +1977,20 @@ class SearchWindow(QWidget):
         """지금 줄의 번호. 그 줄이 지금 검색 칸의 말(이나 캡처)로 찾은 것이 아니면 None: 파일에 무언가 하는 길은 모두 여기를 지난다.
         입력한 직후나 새 결과를 기다리는 동안에는 화면에 이전 줄이 남아 있다. 말이 같아도 그 말의 날짜가 달라졌으면(자정이 지난 "오늘",
         끄거나 켠 뒤) 다른 검색이다. 그때는 아무것도 열지 않고, 아직 보내지 않은 검색이면 기다리지 않고 바로 보낸다."""
-        row, query = self._current_row(), self.box.query()
-        capture, text, read_as = self._found_for.get(row, (None, None, None))
+        row = self._current_row()
+        return row if self.means(self._found_for.get(row)) else None
+
+    def means(self, found_for: tuple | None) -> bool:
+        """이것으로 찾은 결과(_found_for의 값)가 지금 검색 칸의 말로 찾은 것인가 (_usable_row)."""
+        query, (capture, text, read_as) = self.box.query(), found_for or (None, None, None)
         if self.capture is not None:
-            return row if capture is self.capture else None
+            return capture is self.capture
         now = self.when.means(query)
         if capture is None and (text, read_as) == (query, now):
-            return row
+            return True
         if query != self._asked or now != self._read_as:
             self._send()
-        return None
+        return False
 
     def open_selected(self) -> None:
         row = self._usable_row()
@@ -1991,10 +2004,14 @@ class SearchWindow(QWidget):
                 self._send()
                 setattr(self, opened, True)
             return
-        if row is None:
-            return
-        hit = self.hits[row]
-        page, seconds = open_target(hit)
+        if row is not None:
+            self.open_hit(self.hits[row])
+
+    target = staticmethod(open_target)
+
+    def open_hit(self, hit, at: tuple[int | None, float | None] | None = None) -> None:
+        """결과 하나를 연다. `at`: (쪽, 초). 없으면 찾은 자리."""
+        page, seconds = open_target(hit) if at is None else at
         try:
             if getattr(hit, "status", None) == "unavailable":
                 self.status.setText("이 파일이 있는 폴더를 지금 열 수 없습니다(드라이브 분리·이름 변경 등). "
@@ -2027,9 +2044,10 @@ class SearchWindow(QWidget):
 
     def reveal_selected(self) -> None:
         row = self._usable_row()
-        if row is None or row < 0:
-            return
-        hit = self.hits[row]
+        if row is not None and row >= 0:
+            self.reveal_hit(self.hits[row])
+
+    def reveal_hit(self, hit) -> None:
         try:
             opener.reveal(hit.path)
         except FileNotFoundError:
@@ -2058,6 +2076,7 @@ class SearchWindow(QWidget):
             hotkey.bring_to_front(int(self.winId()))
         self.box.setFocus()
         self.box.selectAll()
+        self.uses.greeted = True
         if self.capture is None and self.when.stale(self.box.query()):
             self._send()
 
