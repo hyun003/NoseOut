@@ -388,7 +388,7 @@ class SetupDialog(QDialog):
     def restyle(self, *_args) -> None:
         self.setStyleSheet(look.form_sheet(look.current()))
         for row in self.rows:
-            row.told.setMinimumWidth(QFontMetrics(look.font()).horizontalAdvance("파일 00,000개 · 약 00분"))
+            row.told.setMinimumWidth(min(QFontMetrics(look.font()).horizontalAdvance("파일 00,000개 · 약 00분"), look.px(200)))
         if self.isVisible():
             fit_to_screen(self, (420, 360))          # 글자가 커지면 가장 작은 크기도 커진다
 

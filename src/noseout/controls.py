@@ -10,7 +10,7 @@ from typing import Callable, Iterable
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAccessible, QAccessibleEvent, QColor, QFontMetrics, QKeySequence, QPainter, QPen, QTextLayout, QTextOption
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QKeySequenceEdit, QLabel, QLayout, QLayoutItem, QListWidget, QPushButton, QScrollArea, QSizePolicy,
-                               QTextEdit, QVBoxLayout, QWidget)
+                               QStyle, QStyleOptionButton, QStylePainter, QTextEdit, QVBoxLayout, QWidget)
 
 from . import look
 
@@ -103,7 +103,7 @@ class Check(QCheckBox):
         return QSize(self._mark_width() + self._gap() + metrics.horizontalAdvance(self.text()) + 8, max(self._side(), metrics.height()) + 8)
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(min(self.sizeHint().width(), look.px(120)), self.sizeHint().height())
+        return QSize(min(self.sizeHint().width(), look.px(Words.LEAST)), self.sizeHint().height())
 
     def hitButton(self, pos: QPoint) -> bool:  # noqa: N802
         return self.rect().contains(pos)
@@ -198,6 +198,25 @@ class Button(QPushButton):
         if name:
             self.setAccessibleName(name)
 
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        """아주 좁은 창에서는 글의 뒤를 줄인다: 긴 단추 하나 때문에 창에 가로 스크롤이 생기지 않게."""
+        hint = self.sizeHint()
+        return QSize(min(hint.width(), look.px(Words.LEAST)), hint.height())
+
+    def shown(self) -> str:
+        """지금 폭에 보이는 글."""
+        over, metrics = self.sizeHint().width() - self.width(), QFontMetrics(self.font())
+        return self.text() if over <= 0 else metrics.elidedText(self.text(), Qt.TextElideMode.ElideRight, max(0, metrics.horizontalAdvance(self.text()) - over))
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        if (shown := self.shown()) == self.text():
+            super().paintEvent(event)
+            return
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.text = shown
+        QStylePainter(self).drawControl(QStyle.ControlElement.CE_PushButton, option)
+
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if not event.isAutoRepeat():
@@ -252,7 +271,7 @@ class Words(QLabel):
     """여러 줄로 접히는 글. 낱말 사이에서 접고, 한 줄보다 긴 낱말(공백 없는 폴더 이름, 경로)은 가운데에서 접는다. QLabel은 그런 낱말에 맞춰 스스로
     넓어져 창에 가로 스크롤을 만든다."""
 
-    LEAST = 120
+    LEAST = 96
 
     def __init__(self, text: str = ""):
         self._measured: tuple[tuple[str, str] | None, int] = (None, 0)
@@ -374,7 +393,7 @@ def words(text: str = "", sub: bool = False, name: str = "") -> Words:
 
 
 def heading(text: str) -> QLabel:
-    out = QLabel(text)
+    out = Words(text)
     out.setObjectName("title")
     return out
 
@@ -535,7 +554,7 @@ class Keys(QKeySequenceEdit):
         return QSize(max(look.px(170), QFontMetrics(look.font()).horizontalAdvance(text) + 32), super().sizeHint().height())
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(look.px(100), super().minimumSizeHint().height())
+        return QSize(look.px(Words.LEAST), super().minimumSizeHint().height())
 
 
 class Pick(QComboBox):
@@ -553,7 +572,7 @@ class Pick(QComboBox):
         return QSize(widest + look.px(8) + 34, metrics.height() + 12)
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(min(self.sizeHint().width(), look.px(120)), self.sizeHint().height())
+        return QSize(min(self.sizeHint().width(), look.px(Words.LEAST)), self.sizeHint().height())
 
     def paintEvent(self, _event):  # noqa: N802
         painter, colors = QPainter(self), look.current()
@@ -675,8 +694,11 @@ class Flow(QLayout):
         return QSize(sum(hint.width() for hint in hints) + 8 * max(0, len(hints) - 1), max((hint.height() for hint in hints), default=0))
 
     def minimumSize(self) -> QSize:  # noqa: N802
+        """단추는 Qt가 글이 다 보이는 폭을 가장 좁은 폭으로 치지만, 여기서는 그보다 좁은 자리면 글을 줄여 넣는다(_place)."""
         least = [item.minimumSize() for item in self._shown()]
-        return QSize(max((one.width() for one in least), default=0), max((one.height() for one in least), default=0))
+        widths = [min(one.width(), item.widget().minimumSizeHint().width()) if isinstance(item.widget(), Button) else one.width()
+                  for one, item in zip(least, self._shown())]
+        return QSize(max(widths, default=0), max((one.height() for one in least), default=0))
 
     def _place(self, room: QRect, move: bool) -> int:
         items, y = self._shown(), room.y()
@@ -711,6 +733,70 @@ class Flow(QLayout):
                 item.setGeometry(QRect(x, y, width, hint.height()))
             x, row = x + width + 8, max(row, hint.height())
         return y + row - room.y()
+
+
+class Facts(QLayout):
+    """이름과 값의 줄들. 이름은 가장 긴 것에 맞춰 세로로 줄을 맞춘다. 값의 자리가 `LEAST`보다 좁아지면(큰 글자, 좁은 창) 값을 이름 아래에 둔다."""
+
+    LEAST = 180
+
+    def __init__(self):
+        super().__init__()
+        self._items: list[QLayoutItem] = []
+        self.setSpacing(8)
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def add(self, name: QWidget, value: QWidget) -> None:
+        self.addWidget(name)
+        self.addWidget(value)
+
+    def addItem(self, item: QLayoutItem) -> None:  # noqa: N802
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, at: int) -> QLayoutItem | None:  # noqa: N802
+        return self._items[at] if 0 <= at < len(self._items) else None
+
+    def takeAt(self, at: int) -> QLayoutItem | None:  # noqa: N802
+        return self._items.pop(at) if 0 <= at < len(self._items) else None
+
+    def expandingDirections(self) -> Qt.Orientation:  # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._place(QRect(0, 0, width, 0), False)
+
+    def setGeometry(self, room: QRect) -> None:  # noqa: N802
+        super().setGeometry(room)
+        self._place(room, True)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        names, values = self._items[::2], self._items[1::2]
+        return QSize(self._names() + look.GAP + max((value.sizeHint().width() for value in values), default=0),
+                     sum(max(name.sizeHint().height(), value.sizeHint().height()) + 8 for name, value in zip(names, values)))
+
+    def minimumSize(self) -> QSize:  # noqa: N802
+        return QSize(max((item.minimumSize().width() for item in self._items), default=0), 0)
+
+    def _names(self) -> int:
+        return max((name.sizeHint().width() for name in self._items[::2]), default=0)
+
+    def _place(self, room: QRect, move: bool) -> int:
+        column, y = self._names() + look.GAP, room.y()
+        beside = room.width() - column >= look.px(self.LEAST)
+        for name, value in zip(self._items[::2], self._items[1::2]):
+            width = room.width() - column if beside else room.width()
+            said, tall = name.heightForWidth(room.width()) if name.hasHeightForWidth() and not beside else name.sizeHint().height(), value.sizeHint().height()
+            if move:
+                name.setGeometry(QRect(room.x(), y, column - look.GAP if beside else room.width(), said))
+                value.setGeometry(QRect(room.x() + (column if beside else 0), y + (0 if beside else said + 2), width, tall))
+            y += (max(said, tall) if beside else said + 2 + tall) + 8
+        return max(0, y - 8 - room.y())
 
 
 class Row(QWidget):

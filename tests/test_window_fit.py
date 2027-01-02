@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 from PySide6.QtCore import QPoint, QPointF, QRect, Qt  # noqa: E402
 from PySide6.QtGui import QWheelEvent  # noqa: E402
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel  # noqa: E402
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QScrollArea  # noqa: E402
 
 from noseout import app, controls, firstrun, look, prefs  # noqa: E402
 from test_ui import qt  # noqa: E402,F401
@@ -130,3 +130,49 @@ def test_scrolling_over_a_choice_does_not_change_it(qt):  # noqa: F811
         assert not event.isAccepted()                            # 스크롤이 이어 받는다
     finally:
         close(dialog)
+
+
+@pytest.mark.parametrize("size", [(640, 312), (512, 336)], ids=lambda size: f"{size[0]}x{size[1]}")
+def test_nothing_needs_sideways_scrolling_on_a_tiny_screen_with_large_text(qt, monkeypatch, size):  # noqa: F811
+    """아주 작은 화면에서 배율 200%에 글자 225%: 설정의 모든 묶음과 첫 실행 창이 가로로 밀리지 않고, 글과 단추가 겹치거나 잘리지 않는다."""
+    monkeypatch.setattr(look, "_scale", 2.25)
+
+    class Screen:
+        def availableGeometry(self):
+            return QRect(0, 0, *size)
+
+    for window in (app.SettingsDialog, firstrun.SetupDialog):
+        monkeypatch.setattr(window, "screen", lambda self: Screen(), raising=False)
+    _folders, dialog = settings_dialog()
+    dialog.show()
+    for fold in dialog.findChildren(controls.Fold):
+        fold.unfold()
+    dialog.show_stats({"ai": {"exists": True, "done": 12345, "partial": 12, "pending": 56, "failed": 3, "skipped": 7, "last": 1.8e9},
+                       "names": {"exists": True, "files": 1234567, "folders": 123456, "checked_at": 1.8e9}}, {})
+    for tab in dialog.TABS:
+        dialog.show_tab(tab)
+        settle(qt)
+        area = dialog.pages.currentWidget()
+        assert area.horizontalScrollBar().maximum() == 0, tab
+        uncut(area.widget())
+    texts = [*dialog.stats_labels.values()]
+    for above, below in zip(texts, texts[1:]):
+        assert above.geometry().bottom() < below.geometry().top() and above.height() >= above.document().size().height()
+    close(dialog)
+    setup = firstrun.SetupDialog([("문서", r"C:\사용자\이름\OneDrive\문서")], "C:\\", lambda *_: "", lambda path: None)
+    setup.show()
+    settle(qt)
+    for area in setup.findChildren(QScrollArea):
+        assert area.horizontalScrollBar().maximum() == 0
+    uncut(setup)
+    setup.counting.close()
+    setup.close()
+
+
+def test_a_button_that_does_not_fit_says_so_with_dots(qt):  # noqa: F811
+    button = controls.button("드라이브나 폴더 추가")
+    button.resize(button.sizeHint())
+    assert button.shown() == "드라이브나 폴더 추가"
+    button.resize(button.minimumSizeHint().width() // 2, button.sizeHint().height())
+    assert button.shown().endswith("…") and button.text() == "드라이브나 폴더 추가"
+    assert not button.grab().isNull()

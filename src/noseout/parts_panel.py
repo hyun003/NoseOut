@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, QSize, Qt, QThread, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QProgressBar, QVBoxLayout, QWidget
 
@@ -135,6 +135,17 @@ class Receiver(QObject):
         self.looked.emit()
 
 
+FOLD = "\u200b"            # 여기서 줄을 바꿔도 된다
+
+
+class Sources(QLabel):
+    """받는 곳과 라이선스. 링크가 있는 글이라 controls.Words를 쓸 수 없다. 긴 주소 때문에 창에 가로 스크롤이 생기지 않게 좁은 데서도 접힌다."""
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        hint = super().minimumSizeHint()
+        return QSize(min(hint.width(), look.px(Words.LEAST)), hint.height())
+
+
 class Card(QWidget):
     """묶음 하나: 이름과 상태, 쓰임, 크기와 출처, 진행, 알림, 단추."""
 
@@ -142,18 +153,17 @@ class Card(QWidget):
         super().__init__()
         self.bundle = bundle
         chosen = [parts.PARTS[name] for name in bundle.parts]
-        title = QLabel(bundle.title)
-        title.setObjectName("title")
+        title = heading(bundle.title)
         self.state = QLabel()
         self.state.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         head = QHBoxLayout()
-        head.addWidget(title)
-        head.addWidget(self.state, 1)
+        head.addWidget(title, 1)
+        head.addWidget(self.state)
         use = Words(bundle.use)
         sizes = QLabel(f"받는 크기 {megabytes(sum(p.size for p in chosen))} · 설치 뒤 {megabytes(sum(p.unpacked for p in chosen))}")
         sizes.setObjectName("sub")
         sizes.setWordWrap(True)
-        sources = QLabel()
+        sources = Sources()
         sources.setObjectName("sub")
         sources.setWordWrap(True)
         # 링크에도 Tab으로 갈 수 있게
@@ -182,7 +192,7 @@ class Card(QWidget):
         layout.addLayout(buttons)
 
     def paint_with(self, ink: str) -> None:
-        self.sources.setText("<br>".join(f"{p.name} · {p.source} · {p.license} (<a href='{p.key}' style='color: {ink}'>라이선스 보기</a>)"
+        self.sources.setText("<br>".join(f"{p.name} · {p.source.replace('/', f'/{FOLD}')} · {p.license} (<a href='{p.key}' style='color: {ink}'>라이선스 보기</a>)"
                                          for p in (parts.PARTS[name] for name in self.bundle.parts)))
 
     def show_state(self, state: str, note: str = "", get: str = "", cancel: bool = False, percent: int | None = None, go: str = "",

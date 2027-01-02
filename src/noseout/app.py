@@ -29,14 +29,14 @@ from PySide6.QtCore import QEvent, QLockFile, QObject, QRect, QSize, Qt, QThread
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QIcon, QImage, QKeySequence, QPainter,
                            QPixmap, QShortcut)
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget,
                                QStyledItemDelegate, QSystemTrayIcon, QVBoxLayout, QWidget, QToolButton)
 
 from . import captures, code as code_files, devices, engine
 from . import (erase, firstrun, hangul, hotkey, logs, look, narrowing, opener, pace, parts, paths, places, prefs, rules, runtime_setup, scope,
                speech, start, stats, updates, when_line, when_what)
-from .controls import (Button, Copyable, Flow, Fold, Keys, Link, Page, PathList, Pick, Row as SettingRow, Switch, UndoLine, Words, button, buttons,
+from .controls import (Button, Copyable, Facts, Flow, Fold, Keys, Link, Page, PathList, Pick, Row as SettingRow, Switch, UndoLine, Words, button, buttons,
                        fit_to_screen, heading, into_view, line, on_press, scrolling, tab_order, words)
 from .examples import Examples
 from .loading import TOO_LONG, Job, Loader
@@ -3028,20 +3028,14 @@ class SettingsDialog(QDialog):
         layout.addWidget(line())
         layout.addWidget(heading("읽은 것"))
         self.stats_labels: dict[str, QLabel] = {}
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(look.GAP)
-        grid.setVerticalSpacing(8)
-        grid.setColumnStretch(1, 1)
-        for at, (key, label) in enumerate((("ai", "내용"), ("names", "파일 이름"), ("speech", "말한 내용"), ("code", "코드"), ("device", "읽는 장치"),
-                                           ("updated", "읽은 때"), ("storage", "쓰는 공간"))):
+        facts = Facts()
+        layout.addLayout(facts)          # 먼저 붙인다: 붙지 않은 배치에 넣은 이름은 주인이 없어 바로 지워진다
+        for key, label in (("ai", "내용"), ("names", "파일 이름"), ("speech", "말한 내용"), ("code", "코드"), ("device", "읽는 장치"),
+                                           ("updated", "읽은 때"), ("storage", "쓰는 공간")):
             value = Copyable(label)
             value.setText("세는 중입니다…")
             self.stats_labels[key] = value
-            name = words(label)
-            name.setWordWrap(False)
-            grid.addWidget(name, at, 0, Qt.AlignmentFlag.AlignTop)
-            grid.addWidget(value, at, 1)
-        layout.addLayout(grid)
+            facts.add(words(label), value)
         layout.addWidget(line())
         layout.addWidget(heading("읽지 못한 파일"))
         self.failures = PathList("읽지 못한 파일", "없습니다")
