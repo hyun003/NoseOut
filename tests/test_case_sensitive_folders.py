@@ -49,6 +49,40 @@ def words(store) -> set[str]:
     return {word for word in TWINS.values() if found(store, word)}
 
 
+@pytest.mark.parametrize("gone, left", [("É.txt", "é.txt"), ("é.txt", "É.txt")])
+def test_the_file_that_is_left_keeps_what_was_read(tmp_path, twins, gone, left):
+    """앱이 꺼진 동안 둘 가운데 하나가 지워졌다. 켤 때 정리하면서, 남은 파일의 것을 지워진 파일의 것으로 바꾸지 않는다."""
+    embedder = CountingEmbedder()
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, embedder).sync([twins])
+        row = store.db.execute("SELECT * FROM files WHERE path = ?", (str(twins / left),)).fetchone()
+        content = store.db.execute("SELECT * FROM segments WHERE file = ? ORDER BY id", (row[0],)).fetchall()
+        as_before(store.db, "files")
+        store.commit()
+    (twins / gone).unlink()
+    read = embedder.asked
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        indexer = Indexer(store, embedder)
+        for _ in range(2):
+            assert store.db.execute("SELECT * FROM files WHERE path = ?", (str(twins / left),)).fetchall() == [row]
+            assert store.db.execute("SELECT * FROM segments WHERE file = ? ORDER BY id", (row[0],)).fetchall() == content
+            assert words(store) == set(TWINS.values()) - {TWINS[gone]}
+            indexer.sync([twins])
+    assert embedder.asked == read
+
+
+@pytest.mark.parametrize("gone, left", [("É.txt", "é.txt"), ("é.txt", "É.txt")])
+def test_the_name_of_the_file_that_is_left_stays(tmp_path, twins, gone, left):
+    db = tmp_path / "names.sqlite"
+    with names.NameIndex(db) as index:
+        index.scan([twins], [])
+        as_before(index.db, "entries")
+        as_before(index.db, "trouble")
+    (twins / gone).unlink()
+    with names.NameIndex(db) as index:
+        assert str(twins / left) in listed(index) and str(twins / gone) not in listed(index)
+
+
 def test_every_file_stays_found(tmp_path, twins):
     embedder = CountingEmbedder()
     with IndexStore(tmp_path / "index.sqlite") as store:

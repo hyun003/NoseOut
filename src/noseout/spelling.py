@@ -84,6 +84,11 @@ def real(path: str) -> str:
     return there if pathkey.key(there) == pathkey.key(path) else path          # subst 드라이브처럼 다른 주소로 풀리면 그대로 둔다
 
 
+def living(paths: list[str]) -> str:
+    """표기만 다른, 같은 파일인 경로들 가운데 지금 있는 것의 지금 표기. 대소문자를 구별하는 폴더에서는 하나만 남고 나머지는 지워졌을 수 있다."""
+    return real(next((path for path in paths if os.path.lexists(scope.long_path(path))), paths[-1]))
+
+
 def groups(paths: list[str], spelling: Spelling) -> list[list[str]]:
     """키가 같은 경로들을 같은 파일끼리 묶는다. 알 수 없는 것은 묶지 않는다."""
     out: list[list[str]] = []

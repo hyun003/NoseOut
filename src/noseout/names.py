@@ -282,12 +282,14 @@ class NameIndex:
         # 영어 밖의 글자가 든 경로의 대소문자 (pathkey.py)
         pathkey.ensure(self.db, "trouble")
         if pathkey.ensure(self.db, "entries", ("path", "parent")):
-            # 대소문자만 다른 경로로 두 번 든 것은 나중에 넣은 것만 남긴다. 다른 파일이거나 확인할 수 없는 것은 그대로 둔다: 다음에 그 폴더를 읽을 때 맞춘다
+            # 대소문자만 다른 경로로 두 번 든 것은 지금 있는 이름만(모르면 나중에 넣은 것만) 남긴다. 다른 파일이거나 확인할 수 없는 것은 그대로 둔다: 다음에 그 폴더를 읽을 때 맞춘다
             disk = spelling.Spelling()
             for ids in pathkey.twice(self.db, "entries"):
                 at = {path: id_ for id_, path in self.db.execute(f"SELECT id, path FROM entries WHERE id IN ({','.join('?' * len(ids))}) ORDER BY id", ids)}
-                self.db.executemany("DELETE FROM entries WHERE id = ?",
-                                    [(at[path],) for group in spelling.groups(list(at), disk) for path in group[:-1]])
+                for group in spelling.groups(list(at), disk):
+                    keep = spelling.living(group) if len(group) > 1 else group[0]
+                    self.db.executemany("DELETE FROM entries WHERE id = ?",
+                                        [(at[path],) for path in group if path != (keep if keep in group else group[-1])])
         self.db.commit()
 
     def keyed(self) -> int:
