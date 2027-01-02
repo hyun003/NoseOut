@@ -268,6 +268,17 @@ def unwritten(path: str) -> list[str]:
     return ["-fflags", "+genpts"] if rules.extension(os.path.basename(path)) == "avi" else []
 
 
+def one_behind(path: str, should_stop: Callable[[], bool] = _never) -> bool:
+    """그림마다 시각이 한 그림씩 늦게 적히는 영상인가: B 프레임이 든 AVI. 어떤 때에 보이는 그림은 그때까지의 마지막 것이 아니라 그다음 것이다."""
+    if not unwritten(path):
+        return False
+    with _Tool([_tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=has_b_frames", "-of", "csv=p=0", "-i", path],
+               PROBE_SECONDS, should_stop) as tool:
+        said = tool.process.stdout.read(100)
+        tool.finish()
+    return said.strip() not in (b"", b"0")
+
+
 def _input(source: str | Original) -> list[str]:
     """읽을 것을 가리키는 인자. Original이면 이름 대신 표준 입력으로 물려준 파일이다."""
     if isinstance(source, str):

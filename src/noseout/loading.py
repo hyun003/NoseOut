@@ -155,7 +155,8 @@ def video_still(path: str, second: float, size: QSize, should_stop: Callable[[],
     # 먼저 줄여 보고(키프레임부터 모두 줄이면 오래 걸린다), 없으면 더 앞을, 그래도 없으면 뒤의 것을 본다
     # setpts: 시각이 겹치는 그림이 있으면 거기서 멈춘다
     back = ["-noaccurate_seek", *(["-ss", f"{second:.2f}"] if second > 0 else [])]      # 0으로 옮기면 첫 그림을 지나치는 AVI가 있다
-    for seek, picks in ((back, "select=gte(t\\,-0.25),trim=end=0.01"), (back, "trim=end=0.01"), (back[1:], "trim=end_frame=1")):
+    at_or_after = [(back[1:], "trim=end_frame=1")] if media.one_behind(path, should_stop) else []
+    for seek, picks in (*at_or_after, (back, "select=gte(t\\,-0.25),trim=end=0.01"), (back, "trim=end=0.01"), (back[1:], "trim=end_frame=1")):
         data, received = b"", 0
         with media._Tool([tool, "-v", "error", "-nostdin", "-threads", "2", *seek, *media.unwritten(path), "-i", path, "-an", "-vf",
                           f"{picks},{scale},setpts=N/TB",

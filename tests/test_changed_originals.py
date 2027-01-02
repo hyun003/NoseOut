@@ -32,6 +32,8 @@ new = b"LEMON" in data
 if "-show_entries" in args:
     print("codec_type=audio\\nduration=9" + ("\\ncodec_type=video" if b"video" in data else ""))
 elif args[-1] == "-":
+    sys.stderr.write("@0 144000\\n")       # 진짜처럼 소리의 자리를 먼저 알린다
+    sys.stderr.flush()
     sys.stdout.buffer.write((b"\\x00\\x40" if new else b"\\x00\\x10") * 16000 * 9)
 else:
     from PIL import Image

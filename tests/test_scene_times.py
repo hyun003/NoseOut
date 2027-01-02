@@ -4,13 +4,14 @@
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from PIL import Image
 from PySide6.QtCore import QSize
 
-from noseout import indexer, loading, media
+from noseout import captures, indexer, loading, media
 from noseout.indexer import Indexer
 from noseout.searcher import Moment, look_at, shown_at
 from noseout.store import IndexStore
@@ -404,3 +405,76 @@ def test_the_mark_comes_with_the_scenes_even_when_the_other_row_is_kept(tmp_path
         info = store.info(kept)
         assert kept == ids[0] and (info["frames"], info["sound_windows"]) == ("4", "9")
         assert info["timed"] == "1" and info["canvas"] == "512x288"
+
+
+@requires_ffmpeg
+def test_a_turned_picture_is_not_squashed(tmp_path):
+    """가로로 시작해 세로로 바뀌는 영상: 세로 그림은 눌리지 않고 검은 여백 안에 들어간다. 캡처로 찾을 때도 같은 그림을 본다."""
+    path, _ = film(tmp_path, "방향")
+    (tmp_path / "장면").mkdir()
+    frames, duration, _ = media.keyframes(str(path), tmp_path / "장면")
+    assert {piece.canvas for piece in frames} == {"1024x576"} and not [*(tmp_path / "장면").glob("*whole-*")]
+
+    def shape(picture: Image.Image) -> float:
+        left, top, right, bottom = picture.convert("L").point(lambda light: 255 * (light > 16)).getbbox()
+        return (right - left) / (bottom - top)
+
+    for piece in frames:
+        turned = int(stamp(Image.open(piece.path)) // 10) % 2
+        assert shape(Image.open(piece.path)) == pytest.approx(9 / 16 if turned else 16 / 9, rel=.05), piece.start
+    for canvas, tall in (("1024x576", 9 / 16), (None, 16 / 9)):
+        found = {int(at // 10): shape(Image.fromarray(gray)) for at, gray, _ in media.scan(str(path), 0.0, duration, 2.0, 320, False, canvas=canvas)}
+        assert found[1] == pytest.approx(tall, rel=.05) and found[2] == pytest.approx(16 / 9, rel=.05)
+
+
+@requires_ffmpeg
+def test_the_checked_track_is_the_one_that_is_read(tmp_path):
+    """영상 트랙이 둘이면 ffmpeg는 크거나 기본으로 표시된 것을 읽는다. 전에는 첫 트랙만 살폈다."""
+    (tmp_path / "a").mkdir()
+    changing, _ = film(tmp_path / "a", "크기")
+    still = part(tmp_path / "still.mkv", 0, every(0, 40), 40, (160, 90))
+    for name, order, default, changes in (("first", (still, changing), 1, True), ("swapped", (changing, still), 1, False), ("large", (still, changing), None, True)):
+        marks = ["-disposition:v:0", "0", "-disposition:v:1", "0"] if default is None else ["-disposition:v:0", "0", f"-disposition:v:{default}", "default"]
+        path = tmp_path / f"{name}.mkv"
+        ffmpeg("-i", order[0], "-i", order[1], "-map", "0", "-map", "1", "-c", "copy", *marks, path)
+        assert media.changes_midway(str(path)) is changes, name
+        (tmp_path / name).mkdir()
+        frames, *_ = media.keyframes(str(path), tmp_path / name)
+        assert all(abs(stamp(Image.open(piece.path)) - shown_at(Moment(piece.start, piece.end, "frame"), 40.0)) <= .3 for piece in frames), name
+
+
+@requires_ffmpeg
+def test_old_videos_whose_pictures_begin_late_are_found(tmp_path):
+    """그림이 4초 늦게 시작하는 영상은 전에 첫 장면부터 당겨 적었다. 앞을 잘라 낸 보통 영상은 첫 키프레임이 늦어도 다시 읽지 않는다."""
+    plain = part(tmp_path / "plain.mp4", 0, every(0, 30), 30, SMALL, "-c:v", "mpeg4", "-g", "100", "-q:v", "3", "-r", "10", "-pix_fmt", "yuv420p")
+    ffmpeg("-itsoffset", 4, "-i", plain, "-f", "lavfi", "-i", "sine=440:d=36", "-c:v", "copy", tmp_path / "late.mkv")
+    ffmpeg("-ss", 3, "-i", plain, "-c", "copy", tmp_path / "cut.mp4")
+    assert [media.changes_midway(str(tmp_path / name)) for name in ("plain.mp4", "late.mkv", "cut.mp4")] == [False, True, False]
+
+
+@requires_ffmpeg
+def test_an_old_avi_shows_the_same_picture_everywhere(tmp_path):
+    """시각이 적히지 않은 AVI: 색인한 장면, 목록의 작은 그림, 캡처로 찾기가 같은 때에 같은 그림을 본다. 전에는 옮겨 간 자리마다 달랐다."""
+    whole = part(tmp_path / "whole.mp4", 0, every(0, 24), 24, SMALL, "-c:v", "mpeg4", "-bf", "2", "-q:v", "3", "-r", "5", "-pix_fmt", "yuv420p")
+    ffmpeg("-i", whole, "-c", "copy", tmp_path / "old.avi")
+    path = str(tmp_path / "old.avi")
+    still = lambda at: stamp(drawn(loading.video_still(path, at, QSize(320, 180), lambda: False)))      # noqa: E731
+    frames, duration, _ = media.keyframes(path, tmp_path)
+    for piece in frames:
+        second = shown_at(Moment(piece.start, piece.end, "frame"), duration)
+        scene, small = stamp(Image.open(piece.path)), still(second)
+        assert abs(scene - small) <= .21 and second - .25 <= small <= second, (second, scene, small)      # 한 그림(0.2초) 안
+    assert [still(at) for at in (3.1, 9.1, 15.1)] == [3.0, 9.0, 15.0]
+    for start in (0.0, 7.0, 13.0):
+        for keys_only in (False, True):
+            for at, gray, _ in media.scan(path, start, duration - start, 2.0, 320, keys_only):
+                assert abs(stamp(Image.fromarray(gray)) - at) <= .21, (start, at)
+
+
+def test_a_capture_is_looked_for_in_the_shape_the_scenes_were_kept_in(monkeypatch):
+    asked = []
+    monkeypatch.setattr(captures.media, "scan", lambda *args: asked.append(args[7:]) or iter(()))
+    for info in ({}, {"canvas": "512x288"}):
+        finder, file = SimpleNamespace(should_stop=None), captures._File(1, "x.mp4", "video", info)
+        assert not list(captures.Finder._frames(finder, file, 0.0, 9.0, 2.0, True))
+    assert asked == [(), ("512x288",)]
