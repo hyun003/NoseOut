@@ -723,3 +723,9 @@ def test_the_app_indexes_pictures_this_way(tmp_path, opened):
     service.run([str(root)])
     assert done[0]["done"] == 6 and sum(not own for _, own in opened) >= 4
     assert rules.classify("p00.jpg")[0] == "index"
+
+
+def test_a_screenshot_also_counts_the_picture_for_its_letters(tmp_path):
+    """글자를 읽을 그림은 줄이지 않고 PNG로 만든다: 푼 그림 말고도 그 절반쯤을 더 쓴다."""
+    Image.new("RGB", (800, 500), "white").save(tmp_path / "a.jpg")
+    assert entered(tmp_path / "a.jpg") == 400_000 and entered(tmp_path / "a.jpg", screen=True) == 600_000
