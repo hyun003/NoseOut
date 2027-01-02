@@ -139,7 +139,7 @@ def test_found_words_are_underlined_in_high_contrast(qt):  # noqa: F811
     view.lines = [(0.0, 1.0, "초원의 얼룩말 무리")]
     for colors, lined in ((look.LIGHT, False), (look.system(high()), True)):
         view.colors = colors
-        assert [part.format.fontUnderline() for part in view._layout(0, marked=True).formats()] == [lined]
+        assert [part.format.fontUnderline() for part in view._layout(0).formats()] == [lined]
 
 
 @pytest.mark.parametrize("touched", [False, True], ids=["waiting", "chosen"])

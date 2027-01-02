@@ -42,13 +42,13 @@ from .examples import Examples
 from .loading import TOO_LONG, Job, Loader
 from .parts_panel import BUNDLES, PartsPanel, usable_ffmpeg
 from .preview import Preview, duration_of, end_thread, start_thread
-from .results import HEAD, INDEX, MORE, MORE_LISTED, ROW, ResultList, Row, badge, clock, find_words, held_enter, marked, numbers, whole_numbers
+from .results import HEAD, INDEX, MORE, MORE_LISTED, ROW, ResultList, Row, badge, clock, find_words, find_written, held_enter, joined_marks, marked, numbers, whole_numbers
 from .searcher import TIMED, doubtful, look_at, terms
 from .services import (CaptureService, IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
                        check_folder, check_name_folder, said)
 from .sweep import Sweeper, untouched
 from .watcher import WatchService
-from . import keywords, pathkey, spelling
+from . import keywords, pathkey, search_text, spelling
 from .engine import _pc_seconds
 
 log = logging.getLogger("noseout")
@@ -341,8 +341,7 @@ def excerpt_text(hit) -> str:
         # 코드 문맥: 줄 번호와 함께, 열 줄에는 '>' (고정폭 글꼴에 있는 글자라 열이 어긋나지 않는다)
         focus = code_line(hit)
         return "\n".join(f"{'>' if number == focus else ' '}{number:>5}  {line}" for number, line in context)
-    text = (hit.excerpt or "").replace("«", "").replace("»", "")
-    return text
+    return search_text.unmarked(hit.excerpt) or ""
 
 
 def kind_label(hit) -> str:
@@ -665,6 +664,11 @@ def search_words(text: str) -> list[str]:
     return [code.strip().removesuffix("()")] if code_files.identifier(code) else [*numbers(code), *terms(code)]
 
 
+def part_words(parts) -> list[str]:
+    """쉼표로 나눠 찾은 것에서, 이 파일에 나온 키워드의 단어."""
+    return list(dict.fromkeys(word for part in parts if part.hit is not None for word in search_words(part.word)))
+
+
 def captured_place(hit) -> str:
     """캡처로 찾은 결과의 자리: "32:10 외 1곳", "비슷한 쪽 · 18쪽"."""
     where = location(hit)
@@ -858,7 +862,9 @@ def result_row(hit, both: bool, words: list[str]) -> Row:
     captured = hit.segment == "capture" or not getattr(hit, "sure", True)
     words_held = held(hit)
     where = captured_place(hit) if captured else "" if words_held else f"{len(moments)}곳" if moments else place(hit)
-    detail, marks = "", None
+    detail, marks, lead = "", None, None
+    parts = getattr(hit, "parts", None)
+    typed = part_words(parts) if parts else words
     dated = getattr(hit, "date", None)
     context = getattr(hit, "context", None)
     if context:
@@ -866,11 +872,15 @@ def result_row(hit, both: bool, words: list[str]) -> Row:
         detail = next((line.strip() for number, line in context if number == focus), context[0][1].strip())
     elif hit.excerpt:
         detail, marks = marked(hit.excerpt)
-        marks = whole_numbers(detail, marks, words)
+        marks = whole_numbers(detail, marks, typed)
+    marks = marks or find_words(detail, typed)
+    if parts:          # 발췌에는 그것을 찾은 키워드만 표시되어 있다: 나머지도 미리보기와 같은 법으로 찾는다. 좁은 줄에서 보일 곳은 원래 찾은 말이 정한다
+        lead = marks[0][0] if marks else None
+        marks = joined_marks([*marks, *find_written(detail, words)])
     return Row(path.name or hit.path, badge(hit.path, "folder" if getattr(hit, "is_dir", False) else hit.kind),
                " · ".join(t for t in ("이름" if getattr(hit, "named", False) else "이름·내용" if both else "", where, when_line.day(dated) if dated else "") if t), detail or str(path.parent), not detail,
-               marks or find_words(detail, words), moments, duration_of(hit),
-               at=location(hit) if hit.segment == "speech" and detail else "", held=words_held)
+               marks, moments, duration_of(hit),
+               at=location(hit) if hit.segment == "speech" and detail else "", held=words_held, lead=lead)
 
 
 class Notice(QWidget):
@@ -1679,7 +1689,7 @@ class SearchWindow(QWidget):
             if group.title:
                 self.list.add(Row(group.title), HEAD)
             for hit in group.hits:
-                row = result_row(hit, _key(hit) in both, self._words_for(hit))
+                row = result_row(hit, _key(hit) in both, self._preview_words(hit) if getattr(hit, "parts", None) else self._words_for(hit))
                 row.thumb = self._thumbs.get(thumb_key(hit))
                 tip = f"{hit.path}\n{kind_label(hit)}" + (f", {place(hit)}" if place(hit) else "") + (f"\n{row.held}" if row.held else "")
                 item = self.list.add(row, len(self.items), tip)
@@ -1777,7 +1787,7 @@ class SearchWindow(QWidget):
 
     def _words_for(self, hit) -> list[str]:
         if getattr(hit, "parts", None):          # 나온 키워드의 단어만
-            return list(dict.fromkeys(word for part in hit.parts if part.hit is not None for word in search_words(part.word)))
+            return part_words(hit.parts)
         return self.narrow_words if getattr(hit, "listed", False) else self.words
 
     @staticmethod
