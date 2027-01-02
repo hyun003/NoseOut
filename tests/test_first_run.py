@@ -28,8 +28,6 @@ from parts_shop import qt, shop  # noqa: E402,F401
 from test_review_fixes import FakeEmbedder  # noqa: E402
 from test_unsure_rules import locked  # noqa: E402
 
-pytestmark = pytest.mark.usefixtures("swept")
-
 
 def wait_for(condition, seconds=10):
     until = time.monotonic() + seconds
@@ -65,6 +63,7 @@ def home(qt, tmp_path, monkeypatch):  # noqa: F811
         one.start()
         if one.setup is not None:
             assert wait_for(one.setup.isVisible)
+            assert wait_for(lambda: one._pace_known)             # 켤 때 잰 답(엔진이 없어 모름)이 늦게 와서 시험이 준 빠르기를 지우지 않게
         return one
     launch.places, launch.base, launch.settings = places, tmp_path / "home", tmp_path / "home" / "settings.json"
     yield launch

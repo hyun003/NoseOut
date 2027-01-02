@@ -34,6 +34,7 @@ from PySide6.QtWidgets import QApplication, QPushButton
 
 from . import fetch, runtime_setup
 from .controls import GoLine, on_press
+from .sweep import delete_here
 
 log = logging.getLogger("noseout")
 
@@ -192,8 +193,15 @@ def ask(address: str, stop: threading.Event, allowed: Callable[[QUrl], bool] = f
         return "later", ""
     if "schannel" in QSslSocket.availableBackends():
         QSslSocket.setActiveBackend("schannel")
-    loop = QEventLoop()
-    manager = QNetworkAccessManager()
+    made = [QEventLoop(), QTimer(), QNetworkAccessManager()]
+    try:
+        return _ask(url, end, stop, made)
+    finally:
+        delete_here(*reversed(made))         # 무엇이 잘못되어도 이 스레드에서 지운다: 두면 나중에 다른 스레드가 지운다 (sweep.py)
+
+
+def _ask(url: QUrl, end: float, stop: threading.Event, made: list) -> tuple[str, str]:
+    loop, watch, manager = made
     manager.setAutoDeleteReplies(False)
     follow_system_proxy(manager)
     request = QNetworkRequest(url)
@@ -204,7 +212,7 @@ def ask(address: str, stop: threading.Event, allowed: Callable[[QUrl], bool] = f
     for attribute in (_Attribute.CookieLoadControlAttribute, _Attribute.CookieSaveControlAttribute, _Attribute.AuthenticationReuseAttribute):
         request.setAttribute(attribute, QNetworkRequest.LoadControl.Manual.value)
     body, cut = bytearray(), False
-    reply = manager.get(request)             # 자동 구성 스크립트를 찾느라 오래 걸릴 수 있고, 그동안은 그만두게 할 수 없다
+    made.append(reply := manager.get(request))          # 자동 구성 스크립트를 찾느라 오래 걸릴 수 있고, 그동안은 그만두게 할 수 없다
     reply.setReadBufferSize(64 << 10)
 
     def give_up() -> None:
@@ -235,7 +243,6 @@ def ask(address: str, stop: threading.Event, allowed: Callable[[QUrl], bool] = f
 
     reply.requestSent.connect(sending)
     reply.socketStartedConnecting.connect(lambda: give_up() if sent[0] else None)
-    watch = QTimer()
     watch.setInterval(50)
     watch.timeout.connect(lambda: give_up() if stop.is_set() or time.monotonic() > end else None)
     reply.readyRead.connect(read)
