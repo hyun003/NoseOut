@@ -32,7 +32,10 @@ CREDENTIAL = re.compile(rb"(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]
 PERSONAL_PATH = re.compile(rb"(?i)[A-Z]:[\\/]+Users[\\/]+(?!(?:Public|Default)(?:[\\/'\"\s]|$))[^\\/\s\"<>]+")
 # 시험이 지어낸 경로가 적힌 줄: 파일 → 그 줄(앞뒤 빈칸 없이)의 SHA-256 앞 16자. 이름으로 거르지 않는다: 누군가의 진짜 계정 이름일 수 있다.
 # 줄을 고치면 다시 걸린다. 그때 지어낸 경로인지 보고 여기도 고친다.
-MADE_UP = {"tests/test_hangul.py": {"68851e450dcfb3b2", "69afc65054d8b1af"},
+MADE_UP = {"tests/test_erase.py": {"577bbb5a6a2bd4be", "a56a60b2d4d159f4", "7161d486cbdfb954",
+                                   "5e935b447eb7cbf2"},
+           "tests/test_hangul.py": {"68851e450dcfb3b2", "69afc65054d8b1af"},
+           "tests/test_speech_helper.py": {"1c7c949a1ebb8323", "e5f6348734f82c30"},
            "tests/test_unsure_rules.py": {"b5294aec9fc61fd1"}}
 
 
