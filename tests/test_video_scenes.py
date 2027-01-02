@@ -282,3 +282,7 @@ def test_compression_noise_is_not_a_new_scene():
     gray = np.full((180, 320), 120, np.int16)
     noisy = gray + np.random.default_rng(0).integers(-7, 8, gray.shape)
     assert not media.new_scene((0, noisy), (0, gray), [(0, gray)])
+    # 칸 전체가 조금 밝아지거나 어두워진 것도 같은 그림이다. 압축은 칸 하나를 통째로 흔들기도 한다
+    for shift in (1, 4, 8, -8):
+        assert media._share_changed(gray + shift, gray) == 0 and not media.new_scene((0, gray + shift), (0, gray), [(0, gray)])
+    assert media._share_changed(gray + 9, gray) == 1 and media.new_scene((0, gray + 9), (0, gray), [(0, gray + 9)])
