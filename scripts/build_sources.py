@@ -13,11 +13,15 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import pinned  # noqa: E402
+
 LISTING = ROOT / "licenses" / "corresponding-sources.json"
+SNAPSHOT = "PUBLIC_SOURCE_MANIFEST.json"
 README = """# NoseOut {version} 대응 소스
 
 설치 파일이나 실행 파일 ZIP과 같은 배포 위치에서 이 ZIP도 제공하세요.
@@ -32,31 +36,36 @@ Qt를 바꾸려면 Qt 소스의 Windows 빌드 안내와 pyside-setup의 README.
 """
 
 
-def digest(path: Path) -> str:
-    with open(path, "rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+def checked(snapshot: dict, source: Path) -> dict[str, tuple[Path, str]]:
+    """내보낸 우리 소스: ZIP에 넣을 이름 → (파일, 커밋에서 읽은 내용의 SHA-256). export_source.py의 목록과 다르면 멈춘다."""
+    listed = snapshot["files"] | {SNAPSHOT: pinned.sha256(source / SNAPSHOT)}
+    found = {path.relative_to(source).as_posix(): path for path in sorted(source.rglob("*")) if path.is_file()}
+    if set(found) != set(listed):
+        raise SystemExit("내보낸 소스에 섞이거나 없어진 파일이 있습니다: " + ", ".join(sorted(set(found) ^ set(listed))[:10]))
+    return {f"NoseOut/{name}": (path, listed[name]) for name, path in found.items()}
 
 
-def fetch(component: dict, cache: Path) -> Path:
-    """적힌 크기와 해시가 맞는 파일만 돌려준다. 받아 둔 것이 맞으면 다시 받지 않는다."""
-    def right(path: Path) -> bool:
-        return path.is_file() and path.stat().st_size == component["bytes"] and digest(path) == component["sha256"]
-
-    target = cache / component["file"]
-    if right(target):
-        return target
-    print(f"받는 중: {component['url']}", flush=True)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    partial = target.with_name(target.name + ".part")
-    request = urllib.request.Request(component["url"], headers={"User-Agent": "source-archive"})
-    with urllib.request.urlopen(request, timeout=60) as response, open(partial, "wb") as out:
-        while block := response.read(1 << 20):
-            out.write(block)
-    if not right(partial):
-        partial.unlink()
-        raise SystemExit(f"받은 파일의 크기나 해시가 목록과 다릅니다. 쓰지 않고 지웠습니다: {component['file']}")
-    partial.replace(target)
-    return target
+def pack(archive: Path, files: dict[str, tuple[Path, str]], notes: dict[str, str]) -> None:
+    """files를 담고, 다 담은 ZIP을 처음부터 다시 읽어 모두 정해진 해시와 같을 때만 archive라는 이름을 준다."""
+    with pinned.fresh(archive) as (partial, out):
+        with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for name, (path, _) in files.items():
+                zf.write(path, f"{archive.stem}/{name}",
+                         zipfile.ZIP_STORED if path.suffix in (".xz", ".gz") else zipfile.ZIP_DEFLATED)
+            for name, text in notes.items():
+                zf.writestr(f"{archive.stem}/{name}", text)
+        out.close()
+        with zipfile.ZipFile(partial) as zf:
+            if sorted(zf.namelist()) != sorted(f"{archive.stem}/{name}" for name in (*files, *notes)):
+                raise SystemExit("만든 ZIP의 파일이 목록과 다릅니다. 지우고 멈췄습니다.")
+            for name, (_, digest) in files.items():
+                with zf.open(f"{archive.stem}/{name}") as inside:
+                    if hashlib.file_digest(inside, "sha256").hexdigest() != digest:
+                        raise SystemExit(f"담는 동안 파일이 바뀌었습니다. 만들던 ZIP을 지우고 멈췄습니다: {name}")
+        try:
+            pinned.put(partial, archive)
+        except FileExistsError:
+            raise SystemExit(f"만드는 동안 같은 이름의 ZIP이 생겼습니다. 바꾸지 않고 멈췄습니다: {archive}") from None
 
 
 def build(output: Path, cache: Path) -> Path:
@@ -68,22 +77,17 @@ def build(output: Path, cache: Path) -> Path:
     if archive.exists():
         raise SystemExit(f"같은 이름의 ZIP이 있습니다. 지우거나 다른 출력 폴더를 지정하세요: {archive}")
     output.mkdir(parents=True, exist_ok=True)
-    files = {f"upstream/{item['file']}": fetch(item, cache) for item in listing["components"]}
+    files = {f"upstream/{item['file']}": (pinned.fetch(item["url"], cache / item["file"], item["bytes"], item["sha256"]), item["sha256"])
+             for item in listing["components"]}
     with tempfile.TemporaryDirectory(prefix="noseout-sources-") as temporary:
         source = Path(temporary) / "NoseOut"
         subprocess.run([sys.executable, str(ROOT / "scripts" / "export_source.py"), "--output", str(source)], check=True)
-        files |= {f"NoseOut/{path.relative_to(source).as_posix()}": path for path in sorted(source.rglob("*")) if path.is_file()}
-        snapshot = json.loads((source / "PUBLIC_SOURCE_MANIFEST.json").read_text(encoding="utf-8"))
+        snapshot = json.loads((source / SNAPSHOT).read_text(encoding="utf-8"))
+        files |= checked(snapshot, source)
         manifest = {"version": version, "base_commit": snapshot["base_commit"], "components": listing["components"],
-                    "files": {name: digest(path) for name, path in files.items()}}
-        partial = archive.with_name(archive.name + ".part")
-        with zipfile.ZipFile(partial, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for name, path in files.items():
-                zf.write(path, f"{archive.stem}/{name}",
-                         zipfile.ZIP_STORED if path.suffix in (".xz", ".gz") else zipfile.ZIP_DEFLATED)
-            zf.writestr(f"{archive.stem}/SOURCE_MANIFEST.json", json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
-            zf.writestr(f"{archive.stem}/README.md", README.format(version=version))
-    partial.replace(archive)
+                    "files": {name: digest for name, (_, digest) in files.items()}}
+        pack(archive, files, {"SOURCE_MANIFEST.json": json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+                              "README.md": README.format(version=version)})
     return archive
 
 
@@ -93,7 +97,7 @@ def main() -> int:
     parser.add_argument("--cache", type=Path, default=ROOT / ".tmp" / "tools" / "sources")
     args = parser.parse_args()
     archive = build(args.output.resolve(), args.cache.resolve())
-    print(f"SOURCES_READY: {archive} ({archive.stat().st_size:,}바이트, SHA-256 {digest(archive)})")
+    print(f"SOURCES_READY: {archive} ({archive.stat().st_size:,}바이트, SHA-256 {pinned.sha256(archive)})")
     return 0
 
 
