@@ -87,6 +87,17 @@ def test_sound_that_stops_early_is_a_failure_only_when_there_is_more(tools, last
             list(media.sound("x.mp4", 60.0))
 
 
+def test_scenes_written_too_late_before_do_not_hold_back_the_right_ones(tools, tmp_path):  # noqa: F811
+    """여러 번 바뀐 드문 녹화는 전에 마지막 장면이 몇십 초 늦게 적혔다. 그림이 정말 거기서 끝나면 전보다 일찍 끝나도 맞게 읽은 것이다."""
+    for trouble in ("", "sys.stderr.write('[error] broken\\n')\n"):
+        tools["ffmpeg"] = scenes(0, 2) + trouble
+        tools["ffprobe"] = probed(60, pictures=[0.0, 8.0])
+        assert len(media.keyframes("x.mp4", tmp_path, before=50.0)[0]) == 2
+        tools["ffprobe"] = probed(60, pictures=[0.0, 8.0, 50.0])
+        with pytest.raises(ExtractError, match="before the end of the video"):
+            media.keyframes("x.mp4", tmp_path, before=50.0)
+
+
 def captured(pictures: list[tuple[str, int]], end: str = "") -> str:
     """가짜 훑기: (적는 시각, 내보내는 바이트 수)."""
     return ("import sys\n"

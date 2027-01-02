@@ -890,12 +890,13 @@ class Indexer:
             self.store.commit()
 
     def _once_more(self, seen: set[str]) -> None:
-        """바뀌지 않은 파일을 다시 읽다가 안 되어 전의 내용을 둔 것을 다시 해 본다. 그때만의 일(도구, 디스크)일 수 있다. REREADS번까지다."""
+        """바뀌지 않은 파일을 다시 읽다가 안 되어 전의 내용을 둔 것을 다시 해 본다. 그때만의 일(도구, 디스크)일 수 있다. REREADS번까지다.
+        그 사이 엔진이나 앱이 끊긴 파일은 세던 것을 잊고 그 규칙만 따른다(retries.mark)."""
         again = [(file_id,) for file_id, path in self.store.db.execute(
             "SELECT id, path FROM files WHERE state = 'done' AND detail LIKE ? || '%' AND json_extract(info, '$.rereads') < ?", (KEPT, REREADS))
             if pathkey.key(path) in seen]
         if again:
-            self.store.db.executemany("UPDATE files SET state = 'pending' WHERE id = ?", again)
+            self.store.db.executemany("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", again)
             self.store.commit()
 
     def _take_note(self, report: SyncReport) -> None:
@@ -1017,7 +1018,7 @@ class Indexer:
             if reason == OCR_LATER:                                      # 글자 인식기가 준비되면 다시 읽는다 (_ocr_came)
                 info["ocr"] = OCR_NOT_READY
             elif not again and not reason.endswith(parts.NEEDED):        # 그때만의 일일 수 있다 (_once_more)
-                info["rereads"] = int(info.get("rereads", 0)) + 1
+                info["rereads"] = min(REREADS, int(info.get("rereads", 0)) + 1)
             self.store.finish(file_id, "done", f"{KEPT}, re-reading failed: {reason}", info)
             return f"done: kept previous index ({reason})"
         self.store.finish(file_id, state, reason, info)

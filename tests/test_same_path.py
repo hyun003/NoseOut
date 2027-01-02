@@ -400,7 +400,8 @@ def test_what_cannot_be_told_complete_is_read_again(tmp_path, monkeypatch, state
             self.store.clear_content(file_id)
             for at in range(2):
                 self.store.add_segment(file_id, "frame", "none", loc=at * 3.0)
-            self.store.finish(file_id, "done", info={"frames": "2", "sound_windows": "1", "duration": "60.0"})
+                self.store.add_segment(file_id, "audio", "none", loc=at * 60.0, loc_end=at * 60.0 + 90)
+            self.store.finish(file_id, "done", info={"frames": "2", "sound_windows": "2", "duration": "60.0"})
             return "done"
 
         monkeypatch.setattr(Indexer, "_content", read)

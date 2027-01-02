@@ -662,7 +662,7 @@ class _Words:
 def keyframes(source: str | Original, folder: Path, interval: float = FRAME_INTERVAL,
               should_stop: Callable[[], bool] = _never, before: float = 0.0) -> tuple[list[Piece], float, bool]:
     """(프레임 JPEG 조각들, 길이 초, 소리 있음). 그림이 있는데 얻지 못했거나 중간에 그쳤으면 ExtractError: 얻은 데까지를 영상의 전부로 주지 않는다.
-    `before`: 전에 이 파일에서 마지막 장면을 얻은 자리. 그보다 몇 칸 넘게 일찍 그쳤으면, 깨진 곳이 있어 그랬더라도 ExtractError."""
+    `before`: 전에 이 파일에서 마지막 장면을 얻은 자리. 그보다 일찍 그쳤는데 그림이 더 들어 있으면, 깨진 곳이 있어 그랬더라도 ExtractError."""
     found = _shape(source, should_stop)
     duration, has_audio = found.duration, found.audio
     if not found.pictures:
@@ -722,13 +722,13 @@ def keyframes(source: str | Original, folder: Path, interval: float = FRAME_INTE
     if words.unread:
         raise ExtractError("ffmpeg could not read all of the video")
     reached = taken[-1][0] + 2 * step
-    if reached < min(before, duration):
-        raise ExtractError("ffmpeg gave fewer pictures than before")
-    if reached < duration and not words.trouble:
-        # 적힌 길이보다 일찍 그쳤다. 마지막 그림이 오래 머물거나, 길이가 틀리게 적혔거나, 소리만 더 긴 것이면 거기가 끝이다. 그 뒤에 풀 수 있는 그림이
-        # 더 있으면 도구가 그친 것이다. 깨진 곳이 있다고 했으면(trouble) 거기까지가 읽을 수 있는 전부다
+    fewer = reached < min(before, duration)
+    if fewer or reached < duration and not words.trouble:
+        # 적힌 길이나 전에 읽은 데보다 일찍 그쳤다. 마지막 그림이 오래 머물거나, 길이가 틀리게 적혔거나, 소리만 더 긴 것이면 거기가 끝이다(전에 적은 시각이 늦게
+        # 적힌 것일 수도 있다). 그 뒤에 그림이 더 있고 풀 수 있거나 전에는 읽었으면 도구가 그친 것이다. 깨진 곳이 있다고 했으면(trouble) 거기까지가 전부다
         last, late = _last_at(source, str(found.track), should_stop), f"late-{prefix}"
-        if last is not None and last > reached and extract(["-ss", f"{reached:.3f}"], {late: ["-frames:v", "1", "-vf", size, *MILLISECONDS]}) == 0 and timed(late):
+        if last is not None and last > reached and (
+                fewer or extract(["-ss", f"{reached:.3f}"], {late: ["-frames:v", "1", "-vf", size, *MILLISECONDS]}) == 0 and timed(late)):
             raise ExtractError("ffmpeg ended before the end of the video")
     longer = taken[-1][0] > duration
     if longer:                   # 적힌 길이보다 뒤에도 그림이 있다(그대로 이어 붙인 TS 등). 끝이라고 보고 받은 것은 끝이 아니다
