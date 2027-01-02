@@ -19,12 +19,12 @@ from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import QDir, QEvent, QMimeData, QObject, QPoint, QPointF, QRect, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import (QAccessible, QAccessibleAnnouncementEvent, QColor, QContextMenuEvent, QDrag, QFontMetrics, QGuiApplication, QKeySequence,
+from PySide6.QtGui import (QColor, QContextMenuEvent, QDrag, QFontMetrics, QGuiApplication, QKeySequence,
                            QPainter, QPixmap, QShortcut)
 from PySide6.QtWidgets import QMenu, QStyleFactory, QWidgetAction
 
 from . import look, opener, pathkey, rules, scope
-from .controls import Words
+from .controls import Words, announce
 from .results import INDEX, clock
 
 # 클립보드에 넣을 것 [(형식, 내용)]. 형식은 Windows의 번호이거나 등록된 이름이다
@@ -135,8 +135,10 @@ def give(user, kernel, write, last_error, contents: Contents, owner: int = 0) ->
             number = user.RegisterClipboardFormatW(kind) if isinstance(kind, str) else kind
             if handle:
                 ready.append((number, handle))
-            if not place or not number:
+            if not place:
                 raise NotCopied("Windows에 남은 메모리가 모자라 복사하지 못했습니다.")
+            if not number:
+                raise NotCopied("Windows가 클립보드를 준비해 주지 않아 복사하지 못했습니다.")
             write(place, data, len(data))
             kernel.GlobalUnlock(handle)
         for attempt in range(10):
@@ -367,14 +369,17 @@ class Uses(QObject):
         told.show()
         told.raise_()
         told.clock.start(round(seconds * 1000))
-        if QAccessible.isActive():
-            QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(told, said))
+        announce(told, said)
 
     def _place(self) -> None:
         window, page = self.window, self.window.page
         bottom = window.settings_button.parentWidget().geometry().top()
         self.told.fit(page.width())
         height = self.told.heightForWidth(page.width())
+        _, top, _, tall = window._screen()
+        seen = page.mapFromGlobal(QPoint(0, top + tall)).y()          # 창의 아래가 화면 밖이면 보이는 데까지만 쓴다
+        if height <= seen < bottom:
+            bottom = seen
         under = [line.geometry().top() for line in (window.status, *window.lines) if not line.isHidden()]
         top = min([bottom - height, *under])
         self.told.setGeometry(0, top, page.width(), bottom - top)
