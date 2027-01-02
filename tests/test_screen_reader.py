@@ -150,7 +150,7 @@ def test_the_number_waits_for_the_names_too(window, said):  # noqa: F811
 
 
 def test_keywords_searched_apart_are_read_once_when_all_have_come(window, said):  # noqa: F811
-    """키워드마다 따로 찾는 동안에는 말하지 않는다. 글자로 먼저 찾은 것(엔진이 켜지는 동안)과 다 찾은 것의 수가 같으면 한 번뿐이고, 한 문장으로 바꾸면 다른 검색이다."""
+    """키워드마다 따로 찾는 동안에는 말하지 않고, 저절로 다시 찾은 것도 말하지 않는다. 한 문장으로 바꾸면 다른 검색이다."""
     text = "바다, 강아지"
     type_in(window, text)
     window.show_name_results(window.request, text, [])
