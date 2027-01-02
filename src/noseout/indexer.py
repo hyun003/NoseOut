@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -30,7 +31,10 @@ log = logging.getLogger("noseout")
 PHOTO_BUDGET = 140
 SCREENSHOT_BUDGET = 280
 PAGE_BUDGET = 280
+KEPT = "kept previous index"            # files.detail: 바뀌지 않은 파일을 다시 읽지 못해 전의 내용을 두었다
+REREADS = 3                             # 그런 파일을 다시 읽어 보는 횟수("rereads")와, 전에 읽은 영상을 살펴보는 횟수("checks")
 OCR_NOT_READY, OCR_FAILED = "not ready", "failed"      # files.info의 "ocr": 글자를 읽지 못한 까닭 (_ocr_came)
+OCR_LATER = "text recognition is not ready"
 FRAME_BUDGET = 70
 TEXT_BATCH = 16
 # 긴 파일 나눠 읽기 (원본 IndexOptions): BIG_PDF_PAGES쪽 이하 PDF는 한 번에, 더 긴 PDF는 PDF_STEP쪽씩,
@@ -131,6 +135,10 @@ def priority(kind: str, size: int, mtime: float, now: float) -> float:
     age_days = max(0.0, (now - mtime) / 86400)
     weight = next((w for days, w in RECENT_WEIGHT if age_days <= days), 1.0)
     return estimated_seconds(kind, size) / weight
+
+
+class Less(extractors.ExtractError):
+    """바뀌지 않은 파일을 다시 읽었는데 전보다 적게 읽혔다. 도구나 부품의 탓일 수 있으므로 전에 읽은 것을 그대로 둔다."""
 
 
 class IncompatibleIndex(RuntimeError):
@@ -289,7 +297,8 @@ class Indexer:
                  release: Callable[[], None] | None = None, note: reading.ReadingNote | None = None,
                  cancelled: Callable[[], bool] | None = None, chosen: Callable[[], "Chosen"] | None = None,
                  job: retries.Job | None = None, settled: Callable[[], int | None] | None = None,
-                 still: Callable[[str], bool] | None = None):
+                 still: Callable[[str], bool] | None = None, looking: Callable[[int, int], None] | None = None,
+                 hold: Callable[[], bool] | None = None):
         """`code`: 코드 색인(code.sqlite)을 맞춘다. 코드 파일만 걷고(crawler code=True) 줄 묶음으로 읽는다.
         `embedder`가 엔진을 띄우는 함수면 엔진이 죽었을 때 다시 띄운다. `release`: 그 함수가 엔진을 기억해 두는 경우 놓게 한다.
         `cancelled`: 앱을 끄는 중이라 지금 파일도 끝내지 않는다('중지'는 지금 파일을 끝낸다).
@@ -297,7 +306,9 @@ class Indexer:
         `job`: 여러 번 맞추는 것이 한 작업이면 준다. 그때 `embedder`는 떠 있는 엔진을 주거나 job.launch로 띄우고(다른 색인기가 다시 띄울 수 있어 쓸
         때마다 묻는다), 부른 쪽이 마지막에 read_last를 부른다. 없으면 맞출 때마다 하나이고 맨 끝 차례까지 여기서 한다.
         `settled`: 범위를 확정했으면 그 차례(바뀔 때마다 는다), 사용자가 아직 되돌릴 수 있으면 None (_forget).
-        `still`: 이 경로가 지금도 고른 범위 안인가. `chosen`과 달리 색인 스레드 밖에서도 부를 수 있다(사진을 미리 읽는 스레드가 묻는다)."""
+        `still`: 이 경로가 지금도 고른 범위 안인가. `chosen`과 달리 색인 스레드 밖에서도 부를 수 있다(사진을 미리 읽는 스레드가 묻는다).
+        `looking(몇 번째, 모두)`: 읽는 것이 아니라 전에 읽은 영상을 살피는 중이다(_mistimed). 다 살폈으면 (0, 0).
+        `hold`: 일시정지를 눌렀는가. 살피던 것을 놓고 checkpoint에서 기다린 뒤 그 영상부터 다시 살핀다."""
         self.store = store
         self._launch = embedder if callable(embedder) and not isinstance(embedder, Embedder) else None
         self._embedder = None if self._launch else embedder     # 떠 있는 엔진
@@ -308,6 +319,7 @@ class Indexer:
         self._used: set[str] = set()          # 지금 파일로 보낸 종류들
         self._chosen = chosen
         self._still = still or (lambda path: not (here := self._scope()) or here.allows(path))
+        self._looking, self._hold = looking or (lambda *_: None), hold or (lambda: False)
         self._given: Chosen | None = None     # 지금 sync에 준 범위
         self._settled = settled or (lambda: 0)
         self._turn: int | None = 0            # 지금 sync를 시작할 때의 _settled
@@ -468,6 +480,7 @@ class Indexer:
             log.warning("%d files have vectors that are not right; reading them again", odd)
         self._tools_came(seen)
         self._ocr_came(seen)
+        self._once_more(seen)
         # 이번에 고른 폴더에서 찾은 파일만 읽는다 (다른 폴더의 대기 파일은 그 폴더를 sync할 때)
         now, waiting = time.time(), self.waiting(seen)
         todo = sorted((row for place, row in waiting if place.turn == retries.FIRST), key=lambda row: (priority(*row[2:], now), row[1]))
@@ -478,29 +491,33 @@ class Indexer:
         if on_plan:
             on_plan(report.planned, report.estimated)
 
-        def came() -> list[tuple]:
-            """읽는 사이에 FFmpeg를 받았다. 더 읽을 것이 생겼으므로 계획도 다시 알린다."""
-            again = self._tools_came(seen)
-            if again and on_plan:
-                report.plan += [(path, kind, size) for _, path, kind, size, *_ in again]
+        def more(rows: list[tuple]) -> None:
+            """읽을 것이 더 생겼다. 계획을 늘려 다시 알린다."""
+            report.plan += [(path, kind, size) for _, path, kind, size, *_ in rows]
+            report.planned += len(rows)
+            report.estimated += sum(estimated_seconds(kind, size) for _, _, kind, size, *_ in rows)
+            if rows and on_plan:
                 on_plan(report.planned, report.estimated)
+
+        def came() -> list[tuple]:
+            """읽는 사이에 FFmpeg를 받았다."""
+            again = self._tools_came(seen)
+            more(again)
             return again
 
-        def mistimed() -> list[tuple]:
-            again = self._mistimed(seen, checkpoint)
-            if again and on_plan:
-                report.plan += [(path, kind, size) for _, path, kind, size, *_ in again]
-                on_plan(report.planned, report.estimated)
-            return again
+        def mistimed() -> bool:
+            again, stopped = self._mistimed(seen, checkpoint, more)
+            return stopped or self._read_files(again, *options)
 
         options = (report.results, progress, should_stop, checkpoint)
         report.stopped = (self._read_files(todo, *options)
                           or self._read_files(came(), *options)
                           or finish_long and self._read_files(self._long(seen), *options, to_end=True)
-                          or self._read_files(mistimed(), *options))
+                          or mistimed())
         if self._shared is None:
             read_last(self.job, progress, should_stop, checkpoint, finish_long)
-        self._check_photo_dates(seen, checkpoint)
+        if self._check_photo_dates(seen, checkpoint):
+            report.stopped = True
         report.seconds = time.perf_counter() - started
         return report
 
@@ -549,9 +566,10 @@ class Indexer:
         turn = self._settled()
         return turn is not None and turn == self._turn or not os.path.lexists(scope.long_path(os.path.abspath(path)))
 
-    def _check_photo_dates(self, seen: set[str], checkpoint: Callable[[], None] | None) -> None:
+    def _check_photo_dates(self, seen: set[str], checkpoint: Callable[[], None] | None) -> bool:
         """전에는 촬영한 때를 모르면 고친 때를 "taken"에 적었다. 둘을 색인만으로는 가릴 수 없어, 그런 사진은 파일의 머리만 다시 읽고 촬영한 때를
-        "shot"에 옮겨 적는다. 그림은 다시 분석하지 않는다(엔진을 부르지 않는다). 지금 읽지 못하는 사진은 그대로 두고 다음 색인 때 본다."""
+        "shot"에 옮겨 적는다. 그림은 다시 분석하지 않는다(엔진을 부르지 않는다). 지금 읽지 못하는 사진은 그대로 두고 다음 색인 때 본다.
+        중지해서 남겼으면 True."""
         old = [row for row in self.store.db.execute(
             """SELECT id, path FROM files WHERE kind IN ('image', 'screenshot') AND state = 'done' AND info LIKE '%"taken"%'""")
             if pathkey.key(row[1]) in seen]
@@ -572,36 +590,66 @@ class Indexer:
                 self.store.db.execute("UPDATE files SET info = ? WHERE id = ?", (json.dumps(info, ensure_ascii=False), file_id))
             self.store.commit()
             if self._should_stop():
-                return
+                return True
+        return False
 
-    def _mistimed(self, seen: set[str], checkpoint: Callable[[], None] | None) -> list[tuple]:
-        """장면의 시각이 어긋나게 적혔을 수 있는 영상. 전에는 그림을 세어 시각을 정해, 중간에 크기나 색 정보가 바뀐 영상은 그 뒤의 시각이 한두 칸(3~6초,
-        긴 영상은 더) 늦었다. 색인만 보고는 가려낼 수 없어 영상마다 한 번 키프레임을 살피고(media.changes_midway), 그런 것만 다시 읽는다. 읽은 내용은
-        새로 다 읽을 때까지 그대로 쓴다. 나머지는 살폈다고만 적는다("timed"). 첫 장면뿐인 영상은 어긋날 수 없어 살피지 않는다."""
+    def _mistimed(self, seen: set[str], checkpoint: Callable[[], None] | None, more: Callable[[list[tuple]], None]) -> tuple[list[tuple], bool]:
+        """장면의 시각이 어긋나게 적혔을 수 있는 영상과, 중지해서 다 살피지 못했는가. 전에는 그림을 세어 시각을 정해, 중간에 크기나 색 정보가 바뀐 영상은 그 뒤의
+        시각이 한두 칸(3~6초, 긴 영상은 더) 늦었다. 색인만 보고는 가려낼 수 없어 영상마다 한 번 키프레임을 살피고(media.changes_midway), 그런 것만 다시
+        읽는다. 찾을 때마다 `more`로 알린다. 읽은 내용은 새로 다 읽을 때까지 그대로 쓴다. 나머지는 살폈다고만 적는다("timed"). 장면이 하나뿐인 영상도
+        살핀다: 드문 그림과 늦게 시작하는 그림에서는 그 하나도 틀렸다. 도구가 끝까지 살피지 못했으면 다음 색인 때 다시 살피되 REREADS번까지다("checks")."""
         old = [row for row in self.store.db.execute(
-            """SELECT id, path FROM files WHERE kind = 'video' AND state = 'done' AND info NOT LIKE '%"timed"%'
-               AND EXISTS (SELECT 1 FROM segments WHERE file = files.id AND kind = 'frame' AND loc > 1)""") if pathkey.key(row[1]) in seen]
-        if not old or not media.usable():
-            return []
+            """SELECT id, path, kind, size, mtime FROM files WHERE kind = 'video' AND state = 'done' AND info NOT LIKE '%"timed"%'
+               AND EXISTS (SELECT 1 FROM segments WHERE file = files.id AND kind = 'frame')""") if pathkey.key(row[1]) in seen]
+        if not old or self._should_stop():
+            return [], bool(old)
+        if not media.usable():
+            return [], False
         again = set()
-        for file_id, path in old:
-            if checkpoint:
-                checkpoint()
-            if self._should_stop():
-                break
-            try:
-                wrong = media.changes_midway(self._find(file_id, path), self._should_stop)
-            except extractors.Stopped:
-                break
-            except (OSError, extractors.ExtractError) as error:         # 지금 볼 수 없다: 다음 색인 때 다시 본다
-                log.info("scene times not checked: %s", type(error).__name__)
-                continue
-            self.store.db.execute("UPDATE files SET info = ?, state = ? WHERE id = ?", (
-                json.dumps({**self.store.info(file_id), "timed": "1"}, ensure_ascii=False), "pending" if wrong else "done", file_id))
-            self.store.commit()
-            if wrong:
-                again.add(file_id)
-        return [row for _, row in self.waiting(seen) if row[0] in again]
+        try:
+            for number, row in enumerate(old, 1):
+                wrong = None
+                while wrong is None:
+                    if checkpoint:
+                        checkpoint()
+                    self._looking(number, len(old))
+                    if self._should_stop():
+                        raise extractors.Stopped
+                    wrong = self._looks_wrong(row, checkpoint is not None)
+                if wrong:
+                    again.add(row[0])
+                    more([row])
+        except extractors.Stopped:
+            return [], True
+        finally:
+            self._looking(0, 0)
+        return [row for _, row in self.waiting(seen) if row[0] in again], False
+
+    def _looks_wrong(self, file: tuple, can_hold: bool) -> bool | None:
+        """영상 하나를 살펴 색인에 적는다. 다시 읽을 것이면 True. 일시정지를 눌러 그만두었으면 None."""
+        file_id, path, *_ = file
+        chosen, info = self._scope(), self.store.info(file_id)
+        if chosen and not chosen.allows(path):         # 살피는 사이 뺐다
+            return False
+        try:
+            wrong = media.changes_midway(self._find(file_id, path), lambda: self._should_stop() or can_hold and self._hold())
+        except extractors.Stopped:
+            if self._should_stop() or not can_hold:
+                raise
+            return None
+        except OSError as error:                       # 지금 열 수 없다: 다음 색인 때 다시 본다
+            log.info("scene times not checked: %s", type(error).__name__)
+            return False
+        except extractors.ExtractError as error:       # 안 바뀌는 것으로 치지 않는다
+            tries = int(info.get("checks", 0)) + 1
+            log.warning("could not check the scene times of a video (%d): %s", tries, type(error).__name__)
+            info, wrong = {**info, "checks": tries, **({"timed": "0"} if tries >= REREADS else {})}, False       # 0: 끝내 살피지 못했다
+        else:
+            info = {**{name: value for name, value in info.items() if name != "checks"}, "timed": "1"}
+        self.store.db.execute("UPDATE files SET info = ?, state = ? WHERE id = ?",
+                              (json.dumps(info, ensure_ascii=False), "pending" if wrong else "done", file_id))
+        self.store.commit()
+        return wrong
 
     def finish_long_files(self, scope: set[str] | None = None,
                           progress: Callable[[int, int, str, str], None] | None = None,
@@ -841,6 +889,15 @@ class Indexer:
             self.store.db.executemany("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", again)
             self.store.commit()
 
+    def _once_more(self, seen: set[str]) -> None:
+        """바뀌지 않은 파일을 다시 읽다가 안 되어 전의 내용을 둔 것을 다시 해 본다. 그때만의 일(도구, 디스크)일 수 있다. REREADS번까지다."""
+        again = [(file_id,) for file_id, path in self.store.db.execute(
+            "SELECT id, path FROM files WHERE state = 'done' AND detail LIKE ? || '%' AND json_extract(info, '$.rereads') < ?", (KEPT, REREADS))
+            if pathkey.key(path) in seen]
+        if again:
+            self.store.db.executemany("UPDATE files SET state = 'pending' WHERE id = ?", again)
+            self.store.commit()
+
     def _take_note(self, report: SyncReport) -> None:
         """앞 실행이 파일을 읽다가 통째로 죽었으면 그 파일을 맨 끝에 한 번 더 읽고, 또 죽으면 실패로 적는다(retries.py). 그 뒤 파일이
         바뀌었거나 그 자리에 다른 파일이 왔거나 다 읽은 파일이면 세지 않는다. 그때 미리 풀던 사진들도 같다: 맨 끝에서는 하나씩 읽으므로 앱을
@@ -863,9 +920,15 @@ class Indexer:
 
     def _read(self, file_id: int, source: Original, kind: str, step: tuple[int, int] | None) -> str:
         """실제로 읽는다. 실패하면 이번에 넣은 구간을 되돌린다(검색에 반쪽짜리 파일이 남지 않게). 엔진이 답하는 동안 파일이 바뀌었거나 없어졌으면
-        읽은 것도 실패도 적지 않는다: 지금 그 자리에 있는 것의 내용이 아니다. 다음 색인이 다시 읽는다."""
+        읽은 것도 실패도 적지 않는다: 지금 그 자리에 있는 것의 내용이 아니다. 다음 색인이 다시 읽는다.
+
+        읽기 전에 내용이 있었으면 파일은 그대로인데 앱이 스스로 다시 읽는 것이다(바뀐 파일의 내용은 store.upsert_file이 먼저 지운다). 그때 새로 읽은 것이
+        전보다 적은 데까지만 닿으면 전의 것을 둔다(Less)."""
         try:
+            before = self._held(file_id)
             result = self._content(file_id, source, kind, step)
+            if before:
+                self._no_less(file_id, before)
             source.check()
             return result
         except Exception as error:  # noqa: BLE001
@@ -894,8 +957,32 @@ class Indexer:
             log.error("unexpected error while indexing a %s file", kind, exc_info=error)
             return self._give_up(file_id, step, f"unexpected {type(error).__name__}: {error}")
 
+    def _held(self, file_id: int) -> dict[str, float]:
+        """지금 적혀 있는 내용: 종류 → 마지막 것이 있는 자리("frame"은 시작, 나머지는 끝). "letters"는 단어로 찾는 글자의 수."""
+        held = {kind: (start if kind == "frame" else end) or 0.0 for kind, start, end in self.store.db.execute(
+            "SELECT kind, MAX(loc), MAX(COALESCE(loc_end, loc)) FROM segments WHERE file = ? AND kind != 'name' GROUP BY kind", (file_id,))}
+        if held.keys() & {"ocr", "page_image"}:
+            letters, = self.store.db.execute("""SELECT SUM(LENGTH(body)) FROM fts WHERE rowid IN
+                                                (SELECT id FROM segments WHERE file = ? AND kind != 'name')""", (file_id,)).fetchone()
+            held["letters"] = letters or 0
+        return held
+
+    def _no_less(self, file_id: int, before: dict[str, float]) -> None:
+        """새로 읽은 것이 전에 읽은 것(`before`)에서 빠뜨린 것이 있으면 Less. 수는 견주지 않는다: 시각을 바로잡으면 장면이 조금 늘거나 준다. 그림이 전보다
+        일찍 그쳤는지는 고르기 전의 그림을 아는 media.keyframes가 본다."""
+        now, missed = self._held(file_id), self.store.info(file_id).get("ocr")
+        if missed and now.get("letters", 0) < before.get("letters", 0):           # 글자 인식이 되지 않았다
+            raise Less(OCR_LATER if missed == OCR_NOT_READY else "fewer letters than before")
+        if "frame" in before and "frame" not in now:
+            raise Less("no pictures, unlike before")
+        if "audio" in before and now.get("audio", -math.inf) + 2 * media.AUDIO_WINDOW < before["audio"]:
+            raise Less("less sound than before")
+        if not now:
+            raise Less("nothing in it, unlike before")
+
     def _content(self, file_id: int, source: Original, kind: str, step: tuple[int, int] | None) -> str:
         """종류에 맞게 읽어 이번 트랜잭션에 넣는다. 커밋은 하지 않는다."""
+        before = self._held(file_id)
         if kind not in ("pdf", "doc"):
             # 버전이 바뀌어 다시 읽는 파일은 이전 구간을 아직 갖고 있다(check_versions가 남겨 둠). 같은 트랜잭션에서
             # 지우고 새로 넣으므로, 실패하면 rollback으로 이전 구간이 그대로 돌아온다. 나눠 읽는 PDF와 문서는 단계마다
@@ -910,7 +997,7 @@ class Indexer:
         if kind == "audio":
             return self._audio(file_id, source)
         if kind == "video":
-            return self._video(file_id, source)
+            return self._video(file_id, source, before.get("frame", 0.0))
         if kind == "code":
             return self._code(file_id, source)
         self.store.finish(file_id, "skipped", f"{kind}: not handled")
@@ -927,7 +1014,11 @@ class Indexer:
             return f"done: stopped at {step[0]}: {reason}"
         if self._has_content(file_id):
             # 버전 때문에 다시 읽던 파일(파일 자체는 그대로): 되돌린 이전 구간이 여전히 이 파일의 내용이다. 지우지 않는다.
-            self.store.finish(file_id, "done", f"kept previous index, re-reading failed: {reason}", info)
+            if reason == OCR_LATER:                                      # 글자 인식기가 준비되면 다시 읽는다 (_ocr_came)
+                info["ocr"] = OCR_NOT_READY
+            elif not again and not reason.endswith(parts.NEEDED):        # 그때만의 일일 수 있다 (_once_more)
+                info["rereads"] = int(info.get("rereads", 0)) + 1
+            self.store.finish(file_id, "done", f"{KEPT}, re-reading failed: {reason}", info)
             return f"done: kept previous index ({reason})"
         self.store.finish(file_id, state, reason, info)
         return f"{state}: {reason}"
@@ -1060,10 +1151,10 @@ class Indexer:
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}"})
             return f"done: {count} windows, {int(duration)} s"
 
-    def _video(self, file_id: int, source: Original) -> str:
-        """장면마다 프레임 하나(70토큰)와 소리 30초 창들. 검색 결과는 그 장면·구간의 시작 초를 가리킨다."""
+    def _video(self, file_id: int, source: Original, before: float) -> str:
+        """장면마다 프레임 하나(70토큰)와 소리 30초 창들. 검색 결과는 그 장면·구간의 시작 초를 가리킨다. `before`: 전에 마지막 장면이 있던 곳."""
         with working_folder("video", self.store.path.parent) as folder:
-            frames, duration, has_audio = media.keyframes(source, folder, should_stop=self._should_stop)
+            frames, duration, has_audio = media.keyframes(source, folder, should_stop=self._should_stop, before=before)
             for frame in frames:
                 self.store.add_segment(file_id, "frame", "image", loc=frame.start, loc_end=frame.end,
                                        vector=self._ask("image", lambda e: e.embed_image(frame.path, FRAME_BUDGET)))
@@ -1072,7 +1163,8 @@ class Indexer:
                 self.store.finish(file_id, "skipped", "no frames or sound")
                 return "skipped: no frames or sound"
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}", "frames": str(len(frames)),
-                                                     "sound_windows": str(sound), "timed": "1"})       # timed: _mistimed
+                                                     "sound_windows": str(sound), "timed": "1",        # timed: _mistimed
+                                                     **{"canvas": frame.canvas for frame in frames if frame.canvas}})
             return f"done: {len(frames)} frames, {sound} sound windows, {int(duration)} s"
 
     def _sound(self, file_id: int, source: Original, folder: Path, duration: float) -> tuple[int, float]:

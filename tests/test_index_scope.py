@@ -58,7 +58,7 @@ def touched(monkeypatch):
     opened(extractors, "read_text")
     opened(media, "probe", lambda path, should_stop=None: (30.0, True, False))
     opened(media, "audio_windows", windows)
-    opened(media, "keyframes", lambda path, folder, should_stop=None: ([], 30.0, True))
+    opened(media, "keyframes", lambda path, folder, should_stop=None, **_: ([], 30.0, True))
     monkeypatch.setattr(ocr, "text_of_image", lambda path: "")
     monkeypatch.setattr(LabEngine, "embed_audio", lambda self, path: self._take("audio", Path(path).name)
                         or FakeEmbedder.embed_texts(self, ["x"])[0], raising=False)

@@ -75,7 +75,7 @@ def test_file_that_cannot_be_searched_is_read_in_order(tmp_path, monkeypatch):
     media.write_wav(whole, tmp_path / "a.wav")
     monkeypatch.setattr(media, "SECTION", 35.0)
     real = media._pcm
-    monkeypatch.setattr(media, "_pcm", lambda path, seek, length: real(path, [], length))
+    monkeypatch.setattr(media, "_pcm", lambda path, seek: real(path, []))
     for start in (0.0, 20.0):
         found = np.concatenate(list(media.sound(str(tmp_path / "a.wav"), 90.0, start)))
         assert np.array_equal(found, whole[int(start * media.SAMPLE_RATE):])

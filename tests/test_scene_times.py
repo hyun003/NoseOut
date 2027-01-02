@@ -33,7 +33,8 @@ def stamped(at: float, scene: int, size: tuple[int, int] = SMALL) -> Image.Image
 
 
 def stamp(picture: Image.Image) -> float:
-    """그림에 적힌 시각."""
+    """그림에 적힌 시각. 가로세로가 바뀌어 남는 곳을 검게 둔 그림에서는 그 안의 것을 본다."""
+    picture = picture.crop(picture.convert("L").point(lambda light: 255 * (light > 16)).getbbox())
     gray = np.asarray(picture.convert("L").resize((240, 160), Image.Resampling.BOX), np.int16)
     return sum((int(gray[20:60, 20 * bit + 5:20 * bit + 15].mean()) > 127) << bit for bit in range(12)) / 10
 
@@ -252,14 +253,15 @@ def test_only_videos_that_change_midway_are_read_again(tmp_path, monkeypatch):
         plain = store.db.execute(rows, ("%그대로.mkv",)).fetchall()
 
         # 지금 살필 수 없으면 읽은 내용도 적힌 것도 그대로 두고 다음에 본다
-        before = store.db.execute("SELECT * FROM files").fetchall(), store.db.execute("SELECT * FROM segments").fetchall()
+        rest = "SELECT path, state, detail FROM files"
+        before = store.db.execute(rest).fetchall(), store.db.execute("SELECT * FROM segments").fetchall()
         with monkeypatch.context() as away:
             away.setattr(media, "usable", lambda: False)
             assert Indexer(store, Counting()).sync([root]).results == {}
         with monkeypatch.context() as broken:
             broken.setattr(media, "changes_midway", lambda *_: (_ for _ in ()).throw(media.ExtractError("busy")))
             assert Indexer(store, Counting()).sync([root]).results == {}
-        assert before == (store.db.execute("SELECT * FROM files").fetchall(), store.db.execute("SELECT * FROM segments").fetchall())
+        assert before == (store.db.execute(rest).fetchall(), store.db.execute("SELECT * FROM segments").fetchall())
 
         embedder, planned = Counting(), []
         report = Indexer(store, embedder).sync([root], on_plan=lambda count, _: planned.append(count))
@@ -279,13 +281,25 @@ def test_a_video_that_cannot_be_read_again_keeps_what_was_read(tmp_path, monkeyp
         older(store)
         before = store.db.execute("SELECT kind, loc, loc_end, vec FROM segments").fetchall()
         monkeypatch.setattr(media, "keyframes", lambda *_, **__: (_ for _ in ()).throw(media.ExtractError("broken")))
-        report = Indexer(store, Counting()).sync([root])
-        assert list(report.results.values()) == ["done: kept previous index (broken)"]
-        assert store.db.execute("SELECT kind, loc, loc_end, vec FROM segments").fetchall() == before
-        assert Indexer(store, Counting()).sync([root]).results == {}                 # 되풀이하지 않는다
+        for _ in range(indexer.REREADS):
+            report = Indexer(store, Counting()).sync([root])
+            assert list(report.results.values()) == ["done: kept previous index (broken)"]
+            assert store.db.execute("SELECT kind, loc, loc_end, vec FROM segments").fetchall() == before
+        assert Indexer(store, Counting()).sync([root]).results == {}                 # 끝없이 되풀이하지 않는다
 
 
 # ffmpeg 없이: 가짜 프로그램으로
+
+
+def probed(duration: float, pictures=(), frames=(), audio: bool = False, sounds=()) -> str:
+    """가짜 ffprobe. `pictures`, `sounds`: 그림과 소리가 든 때. `frames`: 키프레임마다 (때, 그 나머지 칸)."""
+    shape = "index=0\ncodec_type=video\nwidth=1280\nheight=720\nDISPOSITION:default=1\nDISPOSITION:attached_pic=0\n" + \
+        ("index=1\ncodec_type=audio\nDISPOSITION:default=1\nDISPOSITION:attached_pic=0\n" if audio else "") + f"duration={duration}"
+    packets = ["\n".join(f"packet,{n},{at},{at},100,K__" for at in times) for n, times in enumerate((pictures, sounds))]
+    shots = "\n".join(f"frame,{at},{rest}" for at, rest in frames)
+    return (f"import sys\nwhat = ' '.join(sys.argv)\nlast = '\\nformat,matroska,0.0'\n"
+            f"if 'packet=' in what: print({packets}[what.split('-select_streams ')[1][0] == 'a'] + last)\n"
+            f"elif 'frame=' in what: print({shots!r} + last)\nelse: print({shape!r})\n")
 
 
 PICTURES = ("import sys\nfrom PIL import Image\n"
@@ -296,11 +310,11 @@ PICTURES = ("import sys\nfrom PIL import Image\n"
 
 def test_the_time_comes_from_ffmpeg_and_not_from_counting(tools, tmp_path):  # noqa: F811
     """그림이 빠지거나(3, 4번째 칸) 늦게 시작해도 나머지의 시각은 그대로다."""
-    tools["ffprobe"] = "print('codec_type=video'); print('duration=60')"
+    tools["ffprobe"] = probed(60, pictures=[35.0])
     tools["ffmpeg"] = PICTURES.format([("frame-", slot) for slot in (2, 5, 6, 11)])
     frames, *_ = media.keyframes("x.mp4", tmp_path)
     assert [(piece.start, piece.end) for piece in frames] == [(6.5, 15.5), (15.5, 18.5), (18.5, 33.5), (33.5, 60.0)]
-    args = tools["started"][-1].args
+    args = next(tool.args for tool in tools["started"] if "-reinit_filter" in tool.args)
     assert args[args.index("-reinit_filter") + 1] == "0" and args.index("-reinit_filter") < args.index("-i")      # 필터를 다시 시작하지 않는다
     assert args.count("-frame_pts") == args.count("-fps_mode") == 2 and "passthrough" in args
 
@@ -323,11 +337,29 @@ def test_a_capture_is_compared_at_the_time_ffmpeg_tells(tools):  # noqa: F811
 
 
 @pytest.mark.parametrize("lines, changes", [
-    (["1280,720,yuv420p,tv,bt709"] * 3, False), (["1280,720,yuv420p,tv,bt709", "1280,720,yuv420p,tv,bt709,", ""], False), ([], False),
+    (["1280,720,yuv420p,tv,bt709"] * 3, False), (["1280,720,yuv420p,tv,bt709", "1280,720,yuv420p,tv,bt709,"], False),
     (["1280,720,yuv420p,tv,bt709", "1280,720,yuv420p,tv,smpte170m"], True), (["1280,720,yuv420p,tv,bt709", "640,360,yuv420p,tv,bt709"], True)])
 def test_a_change_midway_is_seen_without_reading_to_the_end(tools, lines, changes):  # noqa: F811
-    tools["ffprobe"] = f"import sys, time\nfor line in {lines}: print(line, flush=True)\n" + ("time.sleep(60)" if changes else "")
+    tools["ffprobe"] = probed(60, frames=list(enumerate(lines)))
+    if changes:
+        tools["ffprobe"] = tools["ffprobe"].replace("+ last)\nelse", ", flush=True), __import__('time').sleep(60)\nelse")
     assert media.changes_midway("x.mp4") is changes
+
+
+@pytest.mark.parametrize("begins, late", [(0.0, False), (0.9, False), (4.0, True)])
+def test_pictures_that_begin_late_are_found(tools, begins, late):  # noqa: F811
+    """그림이 늦게 시작하면 전에는 첫 장면부터 당겨 적었다."""
+    tools["ffprobe"] = probed(60, frames=[(begins, "1280,720,yuv420p,tv,bt709")])
+    assert media.changes_midway("x.mp4") is late
+
+
+@pytest.mark.parametrize("answer", ["", "print('frame,0.0,1280,720,yuv420p,tv,bt709')", "print('format,matroska,0.0')",
+                                    "print('frame,0.0,1280,720,yuv420p,tv,bt709\\nformat,matroska,0.0'); sys.exit(1)"])
+def test_an_unfinished_check_is_not_an_answer(tools, answer):  # noqa: F811
+    """끝까지 살피지 못한 것을 바뀌지 않는 영상으로 보지 않는다."""
+    tools["ffprobe"] = f"import sys\nif 'frame=' in ' '.join(sys.argv):\n    {answer or 'pass'}\nelse:\n    print('index=0\\ncodec_type=video\\nduration=60')"
+    with pytest.raises(media.ExtractError):
+        media.changes_midway("x.mp4")
 
 
 def test_videos_that_gave_no_scene_because_they_kept_changing_are_read_once_more(tmp_path):
@@ -355,3 +387,20 @@ def test_the_mark_of_a_checked_video_stays_with_its_scenes(tmp_path):
             store.finish(file, "done", info={"duration": "9.0", "frames": str(scenes), **more})
             ids.append(file)
         assert store.info(store.join(ids, str(tmp_path / "1.mp4")))["timed"] == "1"
+
+
+def test_the_mark_comes_with_the_scenes_even_when_the_other_row_is_kept(tmp_path):
+    """소리를 더 많이 읽은 행이 대표로 남고 장면만 다른 행에서 오는 때: 장면을 살폈다는 표시와 그 그림의 비율도 장면을 따라온다."""
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        ids = []
+        for number, (scenes, sounds, more) in enumerate(((1, 9, {}), (4, 1, {"timed": "1", "canvas": "512x288"}))):
+            file = store.upsert_file(str(tmp_path / f"{number}.mp4"), "video", 1, 1.0, 1, 1)
+            for kind, count in (("frame", scenes), ("audio", sounds)):
+                for n in range(count):
+                    store.add_segment(file, kind, kind, loc=n * 3.0, vector=Counting().embed_image(""), loc_end=n * 3.0 + 3)
+            store.finish(file, "done", info={"duration": "30.0", "frames": str(scenes), "sound_windows": str(sounds), **more})
+            ids.append(file)
+        kept = store.join(ids, str(tmp_path / "0.mp4"))
+        info = store.info(kept)
+        assert kept == ids[0] and (info["frames"], info["sound_windows"]) == ("4", "9")
+        assert info["timed"] == "1" and info["canvas"] == "512x288"

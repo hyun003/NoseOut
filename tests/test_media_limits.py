@@ -19,7 +19,7 @@ from test_speech_helper import alive, gone
 
 HANG = "import time; time.sleep(60)"
 PROBED = "print('codec_type=audio'); print('codec_type=video'); print('duration=9')"
-SOUND = "import sys; sys.stdout.buffer.write(bytes([0, 40]) * 16000 * 9)"
+SOUND = "import sys; sys.stderr.write('@0 144000\\n'); sys.stderr.flush(); sys.stdout.buffer.write(bytes([0, 40]) * 16000 * 9)"
 
 
 @pytest.fixture
@@ -71,7 +71,7 @@ def test_waiting_for_the_reader_is_not_a_hang(tools, tmp_path, monkeypatch):
     """길이를 모르는 파일은 이어서 푼다. 받은 쪽이 오래 걸려 ffmpeg가 기다리는 것은 멈춘 것이 아니다."""
     monkeypatch.setattr(media, "STALL_SECONDS", 0.6)
     monkeypatch.setattr(media, "SECTION", 1.0)
-    tools["ffmpeg"] = "import sys; sys.stdout.buffer.write(bytes(32000 * 8))"
+    tools["ffmpeg"] = "import sys; sys.stderr.write('@0 128000\\n'); sys.stderr.flush(); sys.stdout.buffer.write(bytes(32000 * 8))"
     seconds = 0
     for section in media.sound("x.mp4", 0.0):
         time.sleep(0.3)
@@ -95,15 +95,17 @@ def test_long_video_is_given_more_time_between_frames(tools, tmp_path, monkeypat
     real = media._Tool.__init__
 
     def spy(self, args, limit, *rest, **options):
-        limits.append(limit)
+        if args[0] == "ffmpeg":
+            limits.append(limit)
         real(self, args, limit, *rest, **options)
 
     monkeypatch.setattr(media._Tool, "__init__", spy)
+    monkeypatch.setattr(media, "_last_at", lambda *_: None)        # 그림이 일찍 끝난 영상이다
     tools["ffmpeg"] = jpegs(1, 0)
     media.keyframes("x.mp4", tmp_path)
     tools["ffprobe"] = PROBED.replace("duration=9", "duration=36000")
     media.keyframes("x.mp4", tmp_path)
-    assert limits == [120, 360, 120, 3600]
+    assert limits == [360, 3600]
 
 
 @pytest.mark.parametrize("which", ["probe", "sound", "frames"])

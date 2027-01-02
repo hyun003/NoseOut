@@ -370,7 +370,8 @@ class Finder:
         return video
 
     def _frames(self, file: _File, start: float, length: float, step: float, keys_only: bool) -> Iterator[tuple[float, matching.Picture]]:
-        for at, gray, colors in media.scan(file.path, start, length, step, matching.SIDE, keys_only, self.should_stop):
+        canvas = [file.info["canvas"]] if "canvas" in file.info else []        # 중간에 가로세로가 바뀌는 영상
+        for at, gray, colors in media.scan(file.path, start, length, step, matching.SIDE, keys_only, self.should_stop, *canvas):
             yield at, matching.Picture(gray, colors)
 
     def _full(self, video: "_Video", frames: list[tuple[float, matching.Picture]]) -> list[matching.Place]:

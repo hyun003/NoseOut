@@ -157,7 +157,8 @@ def video_still(path: str, second: float, size: QSize, should_stop: Callable[[],
     back = ["-noaccurate_seek", *(["-ss", f"{second:.2f}"] if second > 0 else [])]      # 0으로 옮기면 첫 그림을 지나치는 AVI가 있다
     for seek, picks in ((back, "select=gte(t\\,-0.25),trim=end=0.01"), (back, "trim=end=0.01"), (back[1:], "trim=end_frame=1")):
         data, received = b"", 0
-        with media._Tool([tool, "-v", "error", "-nostdin", "-threads", "2", *seek, "-i", path, "-an", "-vf", f"{picks},{scale},setpts=N/TB",
+        with media._Tool([tool, "-v", "error", "-nostdin", "-threads", "2", *seek, *media.unwritten(path), "-i", path, "-an", "-vf",
+                          f"{picks},{scale},setpts=N/TB",
                           "-fps_mode", "passthrough", "-f", "image2pipe", "-c:v", "mjpeg", "-"], STILL_SECONDS, should_stop,
                          progress=lambda: received) as run:
             while chunk := run.process.stdout.read(1 << 16):

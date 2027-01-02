@@ -1368,6 +1368,7 @@ class IndexService(QObject):
         self._engine_used = False          # 이번 자동 반영이 엔진을 썼는가
         self.pace: Callable[[], float | None] = lambda: None      # 이 PC의 빠르기 (pace.probe). App이 넣는다
         self._tally = pace.Tally()          # 지금 작업의 진행
+        self._looked = 0.0                  # 살피는 중임을 마지막으로 알린 때 (_looking)
         self.note = ReadingNote()           # 지금 읽는 파일 (앱이 읽다가 죽으면 다음 색인이 그 파일을 맨 끝으로 미룬다)
         # 받아쓰기는 색인의 중지와 따로 멈춘다: 다른 작업에 자리를 내주는 것과 그만두는 것이 다르다
         self._speech_stop = threading.Event()
@@ -1482,7 +1483,8 @@ class IndexService(QObject):
     def _indexer(self, store: IndexStore, code: bool = False) -> Indexer:
         return Indexer(store, self._engine, code=code, release=self._close_engine, note=self.note,
                        cancelled=self._abort.is_set, chosen=lambda: self._chosen(code, store), job=self._job,
-                       settled=self._settled_turn, still=lambda path: self._still_chosen(code, path))
+                       settled=self._settled_turn, still=lambda path: self._still_chosen(code, path),
+                       looking=self._looking, hold=lambda: self._pause or self._narrowed.is_set())
 
     def _still_chosen(self, code: bool, path: str) -> bool:
         """사진을 미리 읽는 스레드에서: 지금도 고른 범위 안인가. 색인 연결은 색인 스레드만 쓸 수 있으므로, 그 스레드가 마지막으로 읽은 것(known)에
@@ -1807,6 +1809,13 @@ class IndexService(QObject):
         now = self._tally.step(path, result)
         self.progress.emit(now.done, now.total, path, result)
         self.standing.emit(now)
+
+    def _looking(self, number: int, total: int) -> None:
+        """읽는 것이 아니라 전에 읽은 영상을 살피는 중이다: `total`개 가운데 `number`번째. 다 살폈으면 (0, 0)."""
+        self._tally.look(number, total)
+        if number in (0, 1, total) or time.monotonic() - self._looked >= 0.2:       # 살피는 것은 영상마다 0.1초쯤이기도 하다
+            self._looked = time.monotonic()
+            self.standing.emit(self._tally.now())
 
     def _count(self, *_args) -> None:
         """읽을 파일이 정해졌다. 부품이 없어 읽지 않을 영상과 녹음은 세지 않는다: 부품이 생기면 그때 다시 정한다."""
