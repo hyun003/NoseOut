@@ -29,6 +29,7 @@ import sys
 from typing import Callable
 
 MANIFEST = "runtime-setup.json"
+INSTALLED = "installed-files.txt"      # 설치 파일로 설치한 폴더에만 있다(installer/noseout.iss의 ListFile)
 REDIST_URL = "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist"
 # prepare_runtime.ps1과 같은 목록·최소 버전. Qt·Python 확장도 이름을 바꾸지 않은 이 DLL들을 System32에서 쓴다.
 REQUIRED = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll")
@@ -212,19 +213,23 @@ def ensure_for_frozen_app(home: Path, notify: Callable[[str], None] = show_error
     app_root = Path(sys.executable).resolve().parent
     if not (app_root / MANIFEST).is_file():
         return
+    installed = (app_root / INSTALLED).is_file()
+    again = "NoseOut 설치 파일을 다시 실행해 덮어 설치하세요. 설정과 색인은 그대로 남습니다."
     try:
         NOTES.extend(prepare(app_root, system_directory(), home / "runtime"))
         return
     except RuntimeMissing as error:
         reason = f"Microsoft Visual C++ runtime missing or older than 14.44: {error}"
-        text = ("NoseOut을 실행하려면 Microsoft Visual C++ 2015-2022 x64 재배포 가능 패키지(14.44 이상)가 필요합니다.\n\n"
+        text = ("NoseOut을 실행하려면 Microsoft Visual C++ v14 Redistributable (x64) 14.44 이상이 필요합니다.\n\n"
                 f"확인 결과: {error}\n\n"
-                f"Microsoft 공식 페이지에서 X64 버전을 설치한 뒤 다시 실행하세요.\n{REDIST_URL}\n\n"
+                f"Microsoft 안내 페이지에서 X64 파일을 받아 설치한 뒤 다시 실행하세요.\n{REDIST_URL}\n\n"
+                + ("NoseOut 설치 파일을 다시 실행해도 됩니다. 필요한 파일을 받아 설치합니다.\n\n" if installed else "") +
                 "지금 안내 페이지를 열까요?")
     except (SetupRejected, OSError) as error:
         reason = f"runtime setup failed: {error}"
         text = (f"NoseOut 실행 준비에 실패했습니다.\n\n{error}\n\n"
-                "폴더 전체를 다시 압축 해제하거나, Microsoft Visual C++ x64 런타임을 설치·복구한 뒤 다시 실행하세요.\n"
+                + (again if installed else "받은 ZIP을 새 폴더에 모두 다시 압축 해제한 뒤 그 폴더의 NoseOut.exe를 실행하세요.") + "\n"
+                "그래도 그대로이면 Microsoft Visual C++ v14 Redistributable (x64)를 다시 받아 설치하거나 복구하세요.\n"
                 f"{REDIST_URL}\n\n지금 안내 페이지를 열까요?")
     try:
         from . import logs

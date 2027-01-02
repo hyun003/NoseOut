@@ -24,7 +24,7 @@ foreach ($name in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'm
     } else { $null }
     if (-not $version -or $version.FileMajorPart -lt 14 -or
         ($version.FileMajorPart -eq 14 -and $version.FileMinorPart -lt 44)) {
-        Write-Host '먼저 Microsoft Visual C++ 2015–2022 x64 런타임을 공식 사이트에서 설치한 뒤 다시 실행하세요.'
+        Write-Host '먼저 Microsoft Visual C++ v14 Redistributable (x64)를 Microsoft 안내 페이지에서 설치한 뒤 다시 실행하세요.'
         Write-Host 'https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist'
         exit 1
     }

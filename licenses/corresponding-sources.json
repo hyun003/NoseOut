@@ -64,10 +64,16 @@
       "bytes": 198,
       "sha256": "5331acdc4bb8689719d6319e3ede3babd46793320d5305128224b4ac19bb810c",
       "modified": false
+    },
+    {
+      "file": "certifi-2026.7.22.tar.gz",
+      "url": "https://files.pythonhosted.org/packages/a3/c2/24167ea9858356b47a87a50d39908bfdb72ceeefe0041586e704e5376b3a/certifi-2026.7.22.tar.gz",
+      "bytes": 138112,
+      "sha256": "741e2c3b351ddf169a738da9f2c048608ff7f2c5cc02f1ebc6b118bb090d5d55",
+      "modified": false
     }
   ],
   "additional_sources": [
-    "NoseOut source snapshot",
-    "certifi-2026.7.22 (Python files and cacert.pem)"
+    "NoseOut source snapshot"
   ]
 }

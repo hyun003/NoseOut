@@ -29,8 +29,24 @@ EXCLUDED_TTS = {f"tests/fixtures/{name}.wav" for name in
 BLOCKED_SUFFIXES = {".exe", ".dll", ".gguf", ".sqlite", ".log", ".zip", ".pyc"}
 CREDENTIAL = re.compile(rb"(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{35,}|"
                         rb"sk-[A-Za-z0-9_-]{25,}|AKIA[A-Z0-9]{16})")
-PERSONAL_PATH = re.compile(rb"(?i)[A-Z]:[\\/]+Users[\\/]+(?!Public|Default|me[\\/]|"
-                           rb"test[\\/]|fixture[\\/])[^\\/\s\"<>]+")
+PERSONAL_PATH = re.compile(rb"(?i)[A-Z]:[\\/]+Users[\\/]+(?!(?:Public|Default)(?:[\\/'\"\s]|$))[^\\/\s\"<>]+")
+# 시험이 지어낸 경로가 적힌 줄: 파일 → 그 줄(앞뒤 빈칸 없이)의 SHA-256 앞 16자. 이름으로 거르지 않는다: 누군가의 진짜 계정 이름일 수 있다.
+# 줄을 고치면 다시 걸린다. 그때 지어낸 경로인지 보고 여기도 고친다.
+MADE_UP = {"tests/test_erase.py": {"577bbb5a6a2bd4be", "a56a60b2d4d159f4", "7161d486cbdfb954",
+                                   "5e935b447eb7cbf2"},
+           "tests/test_hangul.py": {"68851e450dcfb3b2", "69afc65054d8b1af"},
+           "tests/test_speech_helper.py": {"1c7c949a1ebb8323", "e5f6348734f82c30"},
+           "tests/test_unsure_rules.py": {"b5294aec9fc61fd1"}}
+
+
+def looks_private(data: bytes, name: str = "") -> bool:
+    """비밀정보나 사용자 폴더의 경로가 있는가. UTF-16으로 적힌 것(글자마다 0이 낀다)도 본다."""
+    made_up = MADE_UP.get(name, ())
+    for text in {data, data.replace(b"\0", b"")}:
+        for line in text.split(b"\n"):
+            if CREDENTIAL.search(line) or PERSONAL_PATH.search(line) and hashlib.sha256(line.strip()).hexdigest()[:16] not in made_up:
+                return True
+    return False
 
 
 def main() -> int:
@@ -71,7 +87,7 @@ def main() -> int:
             raise SystemExit(f"공개 대상에 부적합한 파일을 발견했습니다: {name}")
         if rel.suffix.lower() == ".wav" and name != "tests/reference/speech.wav":
             raise SystemExit(f"출처를 확인하지 않은 음성 파일입니다: {name}")
-        if b"\0" not in data and (CREDENTIAL.search(data) or PERSONAL_PATH.search(data)):
+        if looks_private(data, name):
             raise SystemExit(f"개인 경로나 비밀정보 후보입니다. 확인하세요: {name}")
         included[name] = data
     required = {"LICENSE", "licenses/DigUp-MIT.txt", "THIRD_PARTY_NOTICES.md", "README.md"}
@@ -98,7 +114,7 @@ def main() -> int:
     for name, data in included.items():
         if (output / name).read_bytes() != data:
             raise SystemExit(f"복사본 검증에 실패했습니다: {name}")
-    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(output.rglob("*")):
             if path.is_file():
                 zf.write(path, Path(output.name) / path.relative_to(output))
