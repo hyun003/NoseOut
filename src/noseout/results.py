@@ -40,6 +40,7 @@ class Row:
     thumb: QPixmap | None = None
     at: str = ""                                   # 받아쓴 문장의 시각. 있으면 detail과 시간 막대를 함께 보인다
     held: str = ""                                 # 여러 키워드를 따로 찾았을 때 나온 것: "세 가지 모두 나옴", "바다, 강아지"
+    place: str = ""                                # right 가운데 문서 안의 자리: "시트 급여 (숨김)"
     lead: int | None = None                        # 좁은 줄에서 보일 곳: 검색이 찾은 말의 시작. 없으면 marks의 처음
 
     @property
@@ -483,7 +484,7 @@ class _ListDelegate(_Delegate):
         metrics = QFontMetrics(look.font())
         place = row.side
         if metrics.horizontalAdvance(place) > top.width() * 0.4:      # 좁으면 위치만: 파일 이름이 먼저다
-            place = row.held or place.rsplit(" · ", 1)[-1]
+            place = row.held or (row.place if ASIDE.search(row.place) else place.rsplit(" · ", 1)[-1])
         right = min(metrics.horizontalAdvance(place) + 1, top.width() // 2) if place else 0
         if right:
             painter.setPen(QColor(sub))

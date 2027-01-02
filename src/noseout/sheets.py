@@ -104,6 +104,7 @@ class _Book:
         self.many = self.wide = False
         self.kept: list[list[Row]] = [[], [], [], []]  # 차례(rank)마다 들고 있는 줄. 모든 시트의 것이다
         self.sizes = [0, 0, 0, 0]
+        self.closed = [False] * 4                # 자리가 거의 없어 더 받지 않는 차례
         self.date1904 = False
         self.sheets: list[Sheet] = []
         relations = package.relations(main)
@@ -351,12 +352,13 @@ class _Reader:
             elif kind in ("str", "inlineStr"):
                 rank = min(rank, book.rank(value))
         room = book.room(rank)
-        if room <= MAX_CHARS // 2000 and rank != NEW:          # 몇십 글자가 남았다고 나머지 수십만 줄을 모두 모양대로 바꿔 보지 않는다
+        if (room <= 0 or book.closed[rank]) and rank != NEW:
             book.left_out(rank)
             return
         row = self._row(rank, room)
         if row.size > room and rank != NEW:           # 줄의 중간에서 끊지 않는다. 새 글이 든 줄은 앞부분이라도 남긴다
             book.left_out(rank)
+            book.closed[rank] = room < MAX_CHARS // 20        # 몇십 글자가 남았다고 나머지 수십만 줄을 모두 모양대로 바꿔 보지 않는다
         elif row.cells:
             book.add(rank, row.size, row)
 

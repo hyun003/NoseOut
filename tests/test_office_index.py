@@ -2,7 +2,6 @@
 
 import ctypes
 import io
-import json
 import os
 import zipfile
 from ctypes import wintypes
@@ -18,7 +17,7 @@ from PySide6.QtGui import QFontMetrics, QImage, QMouseEvent, QTextCursor, QWheel
 from PySide6.QtWidgets import QAbstractSlider, QApplication  # noqa: E402
 
 from hangul_files import write_hwp, write_hwpx  # noqa: E402
-from noseout import extractors, hangul, look, narrowing, office, office_view, original, pace, prompts, rules, search_text, sheets, when_what  # noqa: E402
+from noseout import extractors, hangul, look, narrowing, office, office_view, original, pace, prompts, results, rules, search_text, sheets, when_what  # noqa: E402
 from noseout.app import location  # noqa: E402
 from noseout.indexer import DOC_STEP, Indexer  # noqa: E402
 from noseout.names import NameIndex  # noqa: E402
@@ -469,32 +468,6 @@ def test_what_is_around_never_lifts_a_piece(tmp_path):
         store.__exit__(None, None, None)
 
 
-TOGETHER = {("page", "page_image"): {"pages", "scanned_pages", "ocr"}, ("chunk", "around"): {"chunks", "chars", "note", "places"}, ("image",): set(),
-            ("ocr",): {"ocr", "ocr_chars"}, ("frame",): {"frames"}, ("audio",): {"sound_windows"}, ("lines", "cells"): {"lines", "cells"}}
-
-
-def test_every_kind_of_contents_is_checked():
-    assert TOGETHER.keys() == IndexStore._READ_TOGETHER.keys()
-
-
-@pytest.mark.parametrize("kinds, told", TOGETHER.items())
-def test_a_file_listed_twice_keeps_what_goes_with_its_contents(tmp_path, kinds, told):
-    """한 파일이 두 번 든 색인을 합칠 때, 내용과 그것을 말하는 정보(표와 발표의 자리 이름까지)가 함께 옮겨 간다."""
-    path = tmp_path / "가.xlsx"
-    path.write_bytes(b"1")
-    now = path.stat()
-    with IndexStore(tmp_path / "index.sqlite") as store:
-        first, second = (store.upsert_file(name, "doc", now.st_size, now.st_mtime, now.st_ino, now.st_dev, old=None) for name in (str(path), str(tmp_path / "가 .xlsx")))
-        store.finish(first, "done", info={"kept": "1"} | dict.fromkeys(told, "옛것"))
-        for kind in kinds:
-            store.add_segment(second, kind, "text", loc=1.0, text=None if kind == "around" else "얼룩말", vector=towards(.5, 1))
-        store.finish(second, "partial", info=dict.fromkeys(told, "새것"))
-        kept = store.join([first, second], str(path))
-        info = json.loads(store.db.execute("SELECT info FROM files WHERE id = ?", (kept,)).fetchone()[0])
-        assert kept == first and info == {"kept": "1"} | dict.fromkeys(told, "새것")
-        assert {kind for (kind,) in store.db.execute("SELECT kind FROM segments WHERE file = ? AND kind != 'name'", (kept,))} == set(kinds)
-
-
 # 미리보기
 
 
@@ -552,6 +525,28 @@ def test_a_narrow_row_keeps_what_is_beside_the_name(qt):  # noqa: F811
             assert shown.endswith(end) and "…" in shown and metrics.horizontalAdvance(shown) <= width, (shown, width)
         assert end.strip()[:2] in short_place(metrics, place, metrics.horizontalAdvance(end))      # 이름이 들어갈 곳이 없으면 이것만
     assert short_place(metrics, "시트 (메모) 모음", metrics.horizontalAdvance("시트 (메")).endswith("…")
+
+
+def test_a_narrow_list_shows_the_hidden_place_before_the_day(window, tmp_path, root, monkeypatch, qt):  # noqa: F811
+    """실제로 그리는 글을 본다. 날짜로도 찾은 결과는 오른쪽에 날짜까지 붙지만, 좁으면 숨긴 시트와 메모임이 날짜보다 먼저다."""
+    write_xlsx(root / "급여 대장 모음.xlsx", Sheet("지점별 급여와 상여금 지급 내역", [["얼룩말"]], state="hidden"))
+    write_pptx(root / "가.pptx", Slide([Box(["소개"], "title")], notes=["얼룩말"]))
+    drawn_, real = [], results.short_place
+    monkeypatch.setattr(results, "short_place", lambda metrics, place, width: (drawn_.append(real(metrics, place, width)), drawn_[-1])[1])
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, FakeEmbedder()).sync([root])
+        found = list(hits(store, "얼룩말").values())
+    for hit in found:
+        hit.date = datetime(2026, 12, 25).timestamp()
+    window.preview.index = tmp_path / "index.sqlite"
+    window.resize(670, 600)
+    show(window, found, "얼룩말")
+    window._select(0)
+    window.pick()
+    assert wait_for(lambda: window.preview._drawn is not None)
+    drawn_.clear()
+    window.list.viewport().grab()
+    assert len(drawn_) == 2 and sorted(text[-4:] for text in drawn_) == ["(메모)", "(숨김)"], drawn_
 
 
 def test_changing_the_look_redraws_the_table_where_it_was(window, tmp_path, root):  # noqa: F811

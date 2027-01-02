@@ -822,3 +822,32 @@ def test_a_chosen_folder_noted_in_two_spellings_becomes_one(tmp_path, written):
             index.db.execute("INSERT INTO roots(path, state, detail, checked_at) VALUES(?, 'unavailable', NULL, 1)", (str(root.with_name(path)),))
         index.scan([root.with_name(written)], [])
         assert list(index.counts()["roots"].items()) == [(str(root), "ok")]
+
+
+TOGETHER = {("page", "page_image"): {"pages", "scanned_pages", "ocr"}, ("chunk", "around"): {"chunks", "chars", "note", "places"}, ("image",): set(),
+            ("ocr",): {"ocr", "ocr_chars"}, ("frame",): {"frames"}, ("audio",): {"sound_windows"}, ("lines", "cells"): {"lines", "cells"}}
+
+
+def test_every_kind_of_contents_is_checked():
+    assert TOGETHER.keys() == IndexStore._READ_TOGETHER.keys()
+
+
+@pytest.mark.parametrize("kinds, told", TOGETHER.items())
+def test_a_file_listed_twice_keeps_what_goes_with_its_contents(tmp_path, kinds, told):
+    """한 파일이 두 번 든 색인을 합칠 때, 내용과 그것을 말하는 정보(표와 발표의 자리 이름까지)가 함께 옮겨 간다."""
+    import json
+    import numpy as np
+
+    path = tmp_path / "가.xlsx"
+    path.write_bytes(b"1")
+    now, vector = path.stat(), np.full(768, 768 ** -.5, np.float32)
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        first, second = (store.upsert_file(name, "doc", now.st_size, now.st_mtime, now.st_ino, now.st_dev, old=None) for name in (str(path), str(tmp_path / "가 .xlsx")))
+        store.finish(first, "done", info={"kept": "1"} | dict.fromkeys(told, "옛것"))
+        for kind in kinds:
+            store.add_segment(second, kind, "text", loc=1.0, text=None if kind == "around" else "얼룩말", vector=vector)
+        store.finish(second, "partial", info=dict.fromkeys(told, "새것"))
+        kept = store.join([first, second], str(path))
+        info = json.loads(store.db.execute("SELECT info FROM files WHERE id = ?", (kept,)).fetchone()[0])
+        assert kept == first and info == {"kept": "1"} | dict.fromkeys(told, "새것")
+        assert {kind for (kind,) in store.db.execute("SELECT kind FROM segments WHERE file = ? AND kind != 'name'", (kept,))} == set(kinds)

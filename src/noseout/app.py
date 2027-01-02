@@ -880,7 +880,7 @@ def result_row(hit, both: bool, words: list[str]) -> Row:
     return Row(path.name or hit.path, badge(hit.path, "folder" if getattr(hit, "is_dir", False) else hit.kind),
                " · ".join(t for t in ("이름" if getattr(hit, "named", False) else "이름·내용" if both else "", where, when_line.day(dated) if dated else "") if t), detail or str(path.parent), not detail,
                marks, moments, duration_of(hit),
-               at=location(hit) if hit.segment == "speech" and detail else "", held=words_held, lead=lead)
+               at=location(hit) if hit.segment == "speech" and detail else "", held=words_held, place=where, lead=lead)
 
 
 class Notice(QWidget):

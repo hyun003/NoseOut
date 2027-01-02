@@ -1,6 +1,6 @@
 {
  "office": {
-  "index_seconds": 29.0,
+  "index_seconds": 27.4,
   "counts": {
    "files": {
     "audio": {
@@ -2369,34 +2369,939 @@
   "top5": 27,
   "page_ok": "5/6"
  },
- "questions_made_after_the_method_was_chosen": {
-  "evals": "evals/office_mixed.json",
-  "measured": "once",
-  "korean_17": {
-   "alone": {
-    "top1": 15,
-    "top3": 16
-   },
-   "with_office_before": {
-    "top1": 15,
-    "top3": 16
-   },
-   "with_office": {
-    "top1": 15,
-    "top3": 16
-   }
+ "new_questions": {
+  "korean_alone": {
+   "n": 15,
+   "top1": 13,
+   "top3": 14,
+   "top5": 14
   },
-  "office_13": {
-   "with_office_before": {
+  "korean_with_office": {
+   "summary": {
+    "n": 15,
+    "top1": 13,
+    "top3": 14,
+    "top5": 14
+   },
+   "rows": [
+    {
+     "q": "시험 때 밤새 여는 열람실",
+     "expect": "학교/2학기/notice_0902.html",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "hits": 4,
+     "page_ok": null,
+     "score": 3.4,
+     "z": 3.15,
+     "found_by": "chunk",
+     "top": [
+      [
+       "학교/2학기/notice_0902.html",
+       3.4,
+       "chunk"
+      ],
+      [
+       "test_data_office/학교/응답(1).xlsx",
+       2.43,
+       "chunk"
+      ],
+      [
+       "영상/lec_1104.mp4",
+       2.17,
+       "frame"
+      ],
+      [
+       "사진/2026/IMG_2140.jpg",
+       2.15,
+       "image"
+      ]
+     ]
+    },
+    {
+     "q": "하루 손님이 250명 넘게 올 확률",
+     "expect": "학교/2학기/stat_hw2.docx",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "hits": 3,
+     "page_ok": null,
+     "score": 5.69,
+     "z": 3.75,
+     "found_by": "chunk",
+     "top": [
+      [
+       "학교/2학기/stat_hw2.docx",
+       5.69,
+       "chunk"
+      ],
+      [
+       "test_data_office/집/2026.xlsx",
+       2.31,
+       "chunk"
+      ],
+      [
+       "test_data/documents/long/사내_규정.txt",
+       2.1,
+       "chunk"
+      ]
+     ]
+    },
+    {
+     "q": "회색 신사가 나오는 책을 다시 읽은 느낌",
+     "expect": "학교/2학기/독후감.txt",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "hits": 6,
+     "page_ok": null,
+     "score": 6.53,
+     "z": 5.97,
+     "found_by": "chunk",
+     "top": [
+      [
+       "학교/2학기/독후감.txt",
+       6.53,
+       "chunk"
+      ],
+      [
+       "test_data_office/집/읽은것.xlsx",
+       2.81,
+       "chunk"
+      ],
+      [
+       "녹음/새로운 녹음 12.m4a",
+       2.69,
+       "audio"
+      ],
+      [
+       "영상/lec_1104.mp4",
+       2.69,
+       "frame"
+      ],
+      [
+       "녹음/새로운 녹음 9.m4a",
+       2.57,
+       "audio"
+      ]
+     ]
+    },
+    {
+     "q": "설문에 지금까지 몇 명이 답했나",
+     "expect": "학교/2학기/조모임_1005.md",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "hits": 4,
+     "page_ok": null,
+     "score": 3.07,
+     "z": 2.42,
+     "found_by": "chunk",
+     "top": [
+      [
+       "학교/2학기/조모임_1005.md",
+       3.07,
+       "chunk"
+      ],
+      [
+       "test_data_office/학교/응답(1).xlsx",
+       2.9,
+       "chunk"
+      ],
+      [
+       "녹음/새로운 녹음 9.m4a",
+       2.27,
+       "audio"
+      ],
+      [
+       "영상/lec_1104.mp4",
+       2.05,
+       "frame"
+      ]
+     ]
+    },
+    {
+     "q": "와이파이 비밀번호를 틀리면 처음으로 돌아가는 문제",
+     "expect": "회사/2026/0924.docx",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "hits": 4,
+     "page_ok": null,
+     "score": 4.17,
+     "z": 2.64,
+     "found_by": "chunk",
+     "top": [
+      [
+       "회사/2026/0924.docx",
+       4.17,
+       "chunk"
+      ],
+      [
+       "test_data_holdout/documents/long/IT_안내서.txt",
+       3.72,
+       "chunk"
+      ],
+      [
+       "회사/2026/secure.html",
+       3.4,
+       "chunk"
+      ],
+      [
+       "사진/캡처/스크린샷 2026-09-08 140210.png",
+       2.13,
+       "image"
+      ]
+     ]
+    },
+    {
+     "q": "제품을 한 달 써 보고 후기를 남길 집 모집",
+     "expect": "회사/2026/1008_마케팅.docx",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "hits": 3,
+     "page_ok": null,
+     "score": 3.72,
+     "z": 3.21,
+     "found_by": "chunk",
+     "top": [
+      [
+       "회사/2026/1008_마케팅.docx",
+       3.72,
+       "chunk"
+      ],
+      [
+       "영상/lec_1104.mp4",
+       2.87,
+       "frame"
+      ],
+      [
+       "회사/2026/0917.docx",
+       2.59,
+       "chunk"
+      ]
+     ]
+    },
+    {
+     "q": "백화점 매출은 줄고 온라인은 늘었다",
+     "expect": "회사/2026/q3.pdf",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "hits": 6,
+     "page_ok": null,
+     "score": 5.23,
+     "z": 3.8,
+     "found_by": "page",
+     "top": [
+      [
+       "회사/2026/q3.pdf",
+       5.23,
+       "page"
+      ],
+      [
+       "test_data_office/회사/2분기.xlsx",
+       3.05,
+       "chunk"
+      ],
+      [
+       "test_data_office/집/2026.xlsx",
+       2.3,
+       "chunk"
+      ],
+      [
+       "test_data_office/회사/deck_final.pptx",
+       2.26,
+       "chunk"
+      ],
+      [
+       "영상/lec_1111.mp4",
+       2.15,
+       "frame"
+      ]
+     ]
+    },
+    {
+     "q": "집에서 일하려면 언제까지 말해야 하나",
+     "expect": "회사/2026/재택신청.txt",
+     "tag": [
+      "new"
+     ],
+     "rank": 2,
+     "hits": 7,
+     "page_ok": null,
+     "score": 3.25,
+     "z": 3.25,
+     "found_by": "chunk",
+     "top": [
+      [
+       "test_data_holdout/documents/long/IT_안내서.txt",
+       3.32,
+       "chunk"
+      ],
+      [
+       "회사/2026/재택신청.txt",
+       3.25,
+       "chunk"
+      ],
+      [
+       "영상/lec_1111.mp4",
+       2.91,
+       "frame"
+      ],
+      [
+       "test_data_office/집/체크.xlsx",
+       2.52,
+       "chunk"
+      ],
+      [
+       "회사/2026/guide.docx",
+       2.1,
+       "chunk"
+      ]
+     ]
+    },
+    {
+     "q": "고기 못 먹는 직원이 몇 명",
+     "expect": "회사/2026/워크숍.txt",
+     "tag": [
+      "new"
+     ],
+     "rank": null,
+     "hits": 4,
+     "page_ok": null,
+     "score": null,
+     "z": null,
+     "found_by": null,
+     "top": [
+      [
+       "test_data_office/회사/참석.xlsx",
+       2.1,
+       "chunk"
+      ],
+      [
+       "test_data_office/회사/0312.xlsx",
+       2.06,
+       "chunk"
+      ],
+      [
+       "test_data_office/회사/Book1.xlsx",
+       2.05,
+       "chunk"
+      ],
+      [
+       "영상/lec_1111.mp4",
+       2.02,
+       "frame"
+      ]
+     ]
+    },
+    {
+     "q": "지게차 운전할 줄 아는 사람 뽑는 공고",
+     "expect": "회사/2026/채용_물류.docx",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "hits": 3,
+     "page_ok": null,
+     "score": 3.29,
+     "z": 3.15,
+     "found_by": "chunk",
+     "top": [
+      [
+       "회사/2026/채용_물류.docx",
+       3.29,
+       "chunk"
+      ],
+      [
+       "집/메모/이사견적.pdf",
+       2.88,
+       "page_image"
+      ],
+      [
+       "회사/2026/guide.docx",
+       2.05,
+       "chunk"
+      ]
+     ]
+    },
+    {
+     "q": "은행에서 돈 빌릴 때 챙겨 갈 서류",
+     "expect": "집/메모/전세대출.txt",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "hits": 6,
+     "page_ok": null,
+     "score": 3.34,
+     "z": 3.09,
+     "found_by": "chunk",
+     "top": [
+      [
+       "집/메모/전세대출.txt",
+       3.34,
+       "chunk"
+      ],
+      [
+       "test_data_office/집/2026.xlsx",
+       2.38,
+       "chunk"
+      ],
+      [
+       "회사/2026/guide.docx",
+       2.12,
+       "chunk"
+      ],
+      [
+       "집/메모/약관요약.pdf",
+       2.09,
+       "page_image"
+      ],
+      [
+       "test_data_office/집/체크.xlsx",
+       2.04,
+       "chunk"
+      ]
+     ]
+    },
+    {
+     "q": "화초에 물 주는 간격",
+     "expect": "집/메모/화분.txt",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "hits": 6,
+     "page_ok": null,
+     "score": 4.28,
+     "z": 4.28,
+     "found_by": "chunk",
+     "top": [
+      [
+       "집/메모/화분.txt",
+       4.28,
+       "chunk"
+      ],
+      [
+       "작업/졸업작품/보고서/최종.docx",
+       3.79,
+       "chunk"
+      ],
+      [
+       "test_data_holdout/documents/long/the_patient_gardener.txt",
+       3.77,
+       "chunk"
+      ],
+      [
+       "영상/lec_1104.mp4",
+       2.91,
+       "frame"
+      ],
+      [
+       "test_data_office/학교/실험2.xlsx",
+       2.83,
+       "chunk"
+      ]
+     ]
+    },
+    {
+     "q": "짐 옮기는 트럭이랑 사다리차 값",
+     "expect": "집/메모/이사견적.pdf",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "hits": 5,
+     "page_ok": null,
+     "score": 4.33,
+     "z": 3.94,
+     "found_by": "page",
+     "top": [
+      [
+       "집/메모/이사견적.pdf",
+       4.33,
+       "page"
+      ],
+      [
+       "학교/2학기/ch4.pdf",
+       3.0,
+       "page_image"
+      ],
+      [
+       "회사/2026/견적_사무가구.docx",
+       2.88,
+       "chunk"
+      ],
+      [
+       "사진/캡처/스크린샷 2026-10-27 091103.png",
+       2.24,
+       "image"
+      ],
+      [
+       "test_data_office/회사/Q-2291.xlsx",
+       2.18,
+       "chunk"
+      ]
+     ]
+    },
+    {
+     "q": "창고 승강기가 고장 나서 밀린 일",
+     "expect": "회사/2026/주간_39.md",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "hits": 2,
+     "page_ok": null,
+     "score": 3.46,
+     "z": 2.57,
+     "found_by": "chunk",
+     "top": [
+      [
+       "회사/2026/주간_39.md",
+       3.46,
+       "chunk"
+      ],
+      [
+       "test_data/documents/long/facilities_manual.pdf",
+       2.14,
+       "page"
+      ]
+     ]
+    },
+    {
+     "q": "달리기를 처음 시작하는 사람의 훈련 계획",
+     "expect": "집/메모/운동.md",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "hits": 10,
+     "page_ok": null,
+     "score": 5.54,
+     "z": 5.4,
+     "found_by": "chunk",
+     "top": [
+      [
+       "집/메모/운동.md",
+       5.54,
+       "chunk"
+      ],
+      [
+       "영상/lec_1104.mp4",
+       3.09,
+       "frame"
+      ],
+      [
+       "영상/lec_1111.mp4",
+       3.09,
+       "frame"
+      ],
+      [
+       "회사/2026/guide.docx",
+       2.65,
+       "chunk"
+      ],
+      [
+       "test_data_office/회사/welcome.pptx",
+       2.57,
+       "chunk"
+      ]
+     ]
+    }
+   ]
+  },
+  "office_with_korean": {
+   "summary": {
+    "n": 13,
     "top1": 11,
     "top3": 13,
+    "top5": 13,
     "place_ok": "6/7"
    },
-   "with_office": {
-    "top1": 11,
-    "top3": 13,
-    "place_ok": "6/7"
-   }
+   "rows": [
+    {
+     "q": "직원들 혈액형",
+     "expect": "회사/Book1.xlsx",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "place": "시트 Sheet1",
+     "place_ok": null,
+     "has_ok": null,
+     "score": 4.35,
+     "z": 3.65,
+     "top": [
+      [
+       "Book1.xlsx",
+       4.35
+      ]
+     ]
+    },
+    {
+     "q": "자전거 세울 데가 부족하다는 의견",
+     "expect": "학교/응답(1).xlsx",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "place": "시트 설문지 응답 시트1",
+     "place_ok": null,
+     "has_ok": null,
+     "score": 5.05,
+     "z": 4.55,
+     "top": [
+      [
+       "응답(1).xlsx",
+       5.05
+      ],
+      [
+       "lec_1104.mp4",
+       3.13
+      ],
+      [
+       "IMG_3302.jpg",
+       2.58
+      ],
+      [
+       "lec_1111.mp4",
+       2.21
+      ]
+     ]
+    },
+    {
+     "q": "브레이크 패드 갈고 낸 돈",
+     "expect": "집/K3.xlsx",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "place": "시트 기록",
+     "place_ok": null,
+     "has_ok": null,
+     "score": 3.47,
+     "z": 2.38,
+     "top": [
+      [
+       "K3.xlsx",
+       3.47
+      ],
+      [
+       "2026.xlsx",
+       2.68
+      ]
+     ]
+    },
+    {
+     "q": "비행기 예약 번호",
+     "expect": "집/11월.xlsx",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "place": "시트 하루하루",
+     "place_ok": null,
+     "has_ok": null,
+     "score": 4.97,
+     "z": 2.97,
+     "top": [
+      [
+       "11월.xlsx",
+       4.97
+      ],
+      [
+       "IT_안내서.txt",
+       3.0
+      ],
+      [
+       "스크린샷 2026-10-27 091103.png",
+       2.77
+      ]
+     ]
+    },
+    {
+     "q": "잎의 구멍은 언제 열리고 닫히나",
+     "expect": "학교/3주차.pptx",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "place": "슬라이드 3",
+     "place_ok": true,
+     "has_ok": null,
+     "score": 3.83,
+     "z": 3.65,
+     "top": [
+      [
+       "3주차.pptx",
+       3.83
+      ],
+      [
+       "lec_1104.mp4",
+       3.38
+      ],
+      [
+       "실험2.xlsx",
+       2.43
+      ],
+      [
+       "lec_1111.mp4",
+       2.21
+      ]
+     ]
+    },
+    {
+     "q": "무거운 상자를 허리 안 다치게 드는 방법",
+     "expect": "회사/안내_2.pptx",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "place": "슬라이드 3",
+     "place_ok": true,
+     "has_ok": null,
+     "score": 3.93,
+     "z": 3.54,
+     "top": [
+      [
+       "안내_2.pptx",
+       3.93
+      ],
+      [
+       "lec_1104.mp4",
+       2.4
+      ],
+      [
+       "IT_안내서.txt",
+       2.34
+      ],
+      [
+       "분리배출.html",
+       2.3
+      ]
+     ]
+    },
+    {
+     "q": "지금 쓰는 프로그램이 너무 낡아서 바꾼다",
+     "expect": "회사/kickoff.pptx",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "place": "슬라이드 2",
+     "place_ok": true,
+     "has_ok": null,
+     "score": 3.64,
+     "z": 3.29,
+     "top": [
+      [
+       "kickoff.pptx",
+       3.64
+      ],
+      [
+       "lec_1104.mp4",
+       2.71
+      ],
+      [
+       "IT_안내서.txt",
+       2.66
+      ],
+      [
+       "스크린샷 2026-09-08 140210.png",
+       2.5
+      ]
+     ]
+    },
+    {
+     "q": "필터를 물에 빨아서 다시 쓰는 제품",
+     "expect": "회사/0920.pptx",
+     "tag": [
+      "new"
+     ],
+     "rank": 2,
+     "place": "슬라이드 3",
+     "place_ok": true,
+     "has_ok": null,
+     "score": 3.17,
+     "z": 2.78,
+     "top": [
+      [
+       "memo_3.txt",
+       4.63
+      ],
+      [
+       "0920.pptx",
+       3.17
+      ],
+      [
+       "lec_1104.mp4",
+       3.04
+      ],
+      [
+       "0917.docx",
+       2.96
+      ]
+     ]
+    },
+    {
+     "q": "배너 광고를 누르는 사람이 줄었다",
+     "expect": "회사/deck_final.pptx",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "place": "슬라이드 2",
+     "place_ok": true,
+     "has_ok": null,
+     "score": 3.48,
+     "z": 2.98,
+     "top": [
+      [
+       "deck_final.pptx",
+       3.48
+      ],
+      [
+       "1008_마케팅.docx",
+       2.8
+      ],
+      [
+       "스크린샷 2026-09-08 140210.png",
+       2.35
+      ]
+     ]
+    },
+    {
+     "q": "결혼식에서 축가 부르는 사람들",
+     "expect": "집/행사_순서.pptx",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "place": "슬라이드 2",
+     "place_ok": false,
+     "has_ok": null,
+     "score": 4.71,
+     "z": 4.46,
+     "top": [
+      [
+       "행사_순서.pptx",
+       4.71
+      ],
+      [
+       "새로운 녹음 12.m4a",
+       2.85
+      ],
+      [
+       "스크린샷 2026-10-27 091103.png",
+       2.3
+      ],
+      [
+       "ch4.pdf",
+       2.24
+      ]
+     ]
+    },
+    {
+     "q": "물려받은 논에서 농사짓는 손자 이야기",
+     "expect": "집/읽은것.xlsx",
+     "tag": [
+      "new"
+     ],
+     "rank": 2,
+     "place": "시트 Sheet1",
+     "place_ok": null,
+     "has_ok": null,
+     "score": 3.26,
+     "z": 2.33,
+     "top": [
+      [
+       "새로운 녹음 12.m4a",
+       3.35
+      ],
+      [
+       "읽은것.xlsx",
+       3.26
+      ],
+      [
+       "조3.pptx",
+       2.76
+      ],
+      [
+       "새로운 녹음 15.m4a",
+       2.6
+      ]
+     ]
+    },
+    {
+     "q": "학생 휴대전화는 언제 돌려주나",
+     "expect": "학교/1학기_상담.pptx",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "place": "슬라이드 4",
+     "place_ok": true,
+     "has_ok": null,
+     "score": 3.25,
+     "z": 3.0,
+     "top": [
+      [
+       "1학기_상담.pptx",
+       3.25
+      ],
+      [
+       "notice_0902.html",
+       2.86
+      ],
+      [
+       "IT_안내서.txt",
+       2.32
+      ]
+     ]
+    },
+    {
+     "q": "우리 반 국어 점수",
+     "expect": "학교/sheet_a.xlsx",
+     "tag": [
+      "new"
+     ],
+     "rank": 1,
+     "place": "시트 2학년 3반",
+     "place_ok": null,
+     "has_ok": null,
+     "score": 4.69,
+     "z": 3.6,
+     "top": [
+      [
+       "sheet_a.xlsx",
+       4.69
+      ],
+      [
+       "lec_1104.mp4",
+       2.48
+      ],
+      [
+       "시험범위.txt",
+       2.43
+      ],
+      [
+       "응답(1).xlsx",
+       2.29
+      ]
+     ]
+    }
+   ]
   }
  }
 }

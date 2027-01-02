@@ -2,7 +2,7 @@
 
 제품의 색인기와 검색기, 실제 엔진을 그대로 쓴다. 자료를 만들 때만 openpyxl과 python-pptx가 있어야 한다(scripts/make_office_data.py).
 
-usage: .venv\\Scripts\\python scripts\\eval_office.py [--as 이름] [--out results\\office.json] [--db .index\\office.sqlite]
+usage: .venv\\Scripts\\python scripts\\eval_office.py [--as 이름] [--out results\\office.json] [--db .index\\office.sqlite] [--evals 파일] [--also 폴더 ...]
 """
 
 from __future__ import annotations
@@ -85,12 +85,14 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--as", dest="label", default="after", help="결과 파일에 적을 이름")
     parser.add_argument("--db", type=Path, default=ROOT / ".index" / "office.sqlite")
+    parser.add_argument("--evals", type=Path, default=ROOT / "evals" / "office.json")
+    parser.add_argument("--also", type=Path, nargs="*", default=[])
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args()
-    evals = json.loads((ROOT / "evals" / "office.json").read_text(encoding="utf-8"))
+    evals = json.loads(args.evals.read_text(encoding="utf-8"))
     base = make(evals["base"])
     check(evals, base)
-    result = measure(args.db, evals, base, [base, *map(make, evals["with"])])
+    result = measure(args.db, evals, base, [base, *map(make, evals["with"]), *(folder.resolve() for folder in args.also)])
     commit = subprocess.run([programs.find("git"), "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
     print(f"== {args.label} ({commit}): {result['summary']}   색인 {result['index_seconds']}초")
     for tag, found in result["by_tag"].items():
