@@ -443,7 +443,7 @@ class Indexer:
         for path, (file_id, *_rest, place) in known.items():       # 찾은 파일과 짝이 없는 것만 남았다
             key = pathkey.key(path)
             if scope.excluded(path, exclusions):        # 제외한 것은 바로 지운다. 하나씩 고른 파일은 제외한 폴더 안이어도 찾을 수 있으므로 남긴다
-                gone = not chosen.allows(path) and chosen.verdict(path) != places.KEEP
+                gone = not chosen.allows(path) and chosen.verdict(path) == places.ERASE
             elif key in unreadable or key.startswith(under) or chosen.picked(path) and not self._given.picked(path):
                 gone = False                            # 하나씩 고른 파일은 바깥 폴더를 걸을 때 안 보여도 sync_files가 본다
             elif not spelling.own(path, place, disk):

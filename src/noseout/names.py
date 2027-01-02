@@ -177,6 +177,7 @@ class NameIndex:
         self.range = places.Range()                  # 고른 폴더와 제외한 폴더가 저장된 꼴로는 어디인가
         self._given: tuple = ([], [], [], [], False)        # set_scope에 준 것
         self._away: set[str] = set()                 # 드라이브가 끊겨 지금은 걷지 않는 폴더: 전에 가리킨 곳(places.key)
+        self._undecided = False                      # 제외한 것과 표기가 다른 이름이 그것인지 지금은 알 수 없어 두었다: 나중에 다시 본다
         self._lost: set[str] = set()                 # 열 수 없거나 다른 디스크가 꽂힌 폴더(pathkey.key): 나중에 다시 본다
         self.search_roots: list[str] = []
         self.code_roots: list[str] = []
@@ -358,8 +359,11 @@ class NameIndex:
         gaps = self._gaps()
         if not hold:
             gone += self._drop_outside(here)
+            self._undecided = False
             for excluded in here.excluded_surely:
-                gone += self._delete_under(excluded, include_self=True, keep=[p for p in self._spellings(excluded) if here.verdict(p) != places.ERASE])
+                say = {p: here.verdict(p) for p in self._spellings(excluded)}
+                gone += self._delete_under(excluded, include_self=True, keep=[p for p in say if say[p] != places.ERASE])
+                self._undecided = self._undecided or places.LATER in say.values()
             if gone or before != now:
                 gone += sum(map(self._drop_twins, outer))
         # 제외해서 목록에 없는 폴더를 적어 둔다. 제외를 풀면 USN에는 그 폴더의 기록이 없으므로 이 목록을 보고 걷는다(reveal).
@@ -472,16 +476,16 @@ class NameIndex:
     def look_again(self, near: list[str] | None = None) -> bool:
         """어디를 가리키는지 알 수 없던 폴더가 있으면 다시 본다. 달라진 것이 있으면 True: 그 폴더는 다시 걸어야 한다.
         `near`: 열 수 없던 폴더는 이 경로들이 든 것만 본다. 꺼진 서버는 물을 때마다 몇 초씩 걸린다."""
-        before, lost = self._unreached(), set(self._lost)
-        if before:
+        before, lost, undecided = self._unreached(), set(self._lost), self._undecided
+        if before or undecided and near is None:
             self.set_scope(*self._given)
         self._lost = {root for root in self._lost if near is not None and not any(scope.contains(root, path) for path in near) or
                       rules.name_root_problem(root) or not self._here(root)}
-        return before != self._unreached() or lost != self._lost
+        return before != self._unreached() or lost != self._lost or undecided != self._undecided
 
     @property
     def unsure(self) -> bool:
-        return bool(self._away or self._lost) or self.range.unsure
+        return bool(self._away or self._lost or self._undecided) or self.range.unsure
 
     @property
     def outer(self) -> list[str]:
@@ -615,7 +619,7 @@ class NameIndex:
         parents: dict[str, str] = {}      # key(부모) → 부모
         recurse: set[str] = set()
         whole: dict[str, str] = {}
-        if self.look_again([self.range.stored(path) for path in [*targets, *(rescans or [])]] if self._lost else None):
+        if self.look_again([self.range.stored(path) for path in [*targets, *(rescans or [])]] if self._lost else []):
             # 돌아온 폴더는 그사이 무엇이 바뀌었는지 모른다
             away = self.closed()
             whole = {k: root for root in self.outer if (k := pathkey.key(root)) in away}
@@ -968,7 +972,7 @@ class NameIndex:
         """거기 없는 것의 이름을 지운다. 고른 폴더째 사라졌거나 디스크가 바뀌었으면 지우지 않는다."""
         if not self._still(root, report):
             return False
-        if (self.hold or self._twin(path)) and os.path.lexists(scope.long_path(path)):
+        if (self.hold or self._twin(path)) and not spelling.Spelling().gone(path):
             return True                    # 범위에서 뺐거나 함께 가려졌을 뿐 그대로 있다
         report.removed += self._remove(path)
         return True
@@ -1226,8 +1230,9 @@ class NameIndex:
         return {p for where, which in _whole(path) for (p,) in self.db.execute(f"SELECT DISTINCT substr(path, 1, {len(path)}) FROM entries WHERE {where}", which)}
 
     def _twin(self, path: str) -> bool:
-        """제외한 폴더와 표기만 다른 폴더(대소문자를 구별하는 폴더)의 것인가. 함께 가려질 뿐 이름은 남긴다: 내용과 같은 판정이다(places.Range.verdict)."""
-        return scope.excluded(path, self.exclusions) and self.range.verdict(path) == places.KEEP
+        """제외한 폴더와 표기만 다른 폴더(대소문자를 구별하는 폴더)의 것이거나, 그런지 지금은 알 수 없는가. 함께 가려질 뿐 이름은 남긴다: 내용과 같은
+        판정이다(places.Range.verdict)."""
+        return scope.excluded(path, self.exclusions) and self.range.verdict(path) != places.ERASE
 
     def _delete_under(self, path: str, include_self: bool = False, keep: list[str] = ()) -> int:
         count, more = 0, "".join(f" AND substr(path, 1, {len(path)}) != ?" for _ in keep)

@@ -41,24 +41,61 @@ class Spelling:
             return None                                # 드라이브가 빠졌거나 그 사이 지워졌다
         if here is None or now is None:
             return False
+        return self._two(one, other, here, now)
+
+    def another(self, stored: str, left_out: str) -> bool | None:
+        """지우기 전에 묻는다: `stored`로 적힌 것이, 키가 같은 `left_out`(사용자가 뺀 것)과 다른 것인가. 지금은 알 수 없으면 None.
+        한쪽만 있을 때가 apart와 다르다. 대소문자를 가리지 않는 폴더라면 어느 표기로 물어도 찾아지므로 한쪽만 없을 수 없다: `stored`가 있는데
+        `left_out`이 없으면 그것은 뺀 것이 아니다. `stored`가 없으면 지킬 것이 없어 False다."""
+        if stored == left_out:
+            return False
+        (above, name), (there, called) = os.path.split(stored), os.path.split(left_out)
+        if above == stored or there == left_out:
+            return False
+        if above != there:
+            parents = self.another(above, there)
+            if parents is not False or name == called:
+                return parents
+        try:
+            if (here := self._look(stored)) is None:
+                return False
+            if (now := self._look(left_out)) is None:
+                return True if self._look(stored) is not None else None        # 묻는 사이에 둘 다 없어졌다: 이름이 바뀌는 중일 수 있다
+        except OSError:
+            return None
+        return self._two(stored, left_out, here, now)
+
+    def _two(self, one: str, other: str, here: os.stat_result, now: os.stat_result) -> bool | None:
+        """둘 다 있을 때 다른 것인가."""
         if here.st_ino and now.st_ino and (here.st_ino, here.st_dev) != (now.st_ino, now.st_dev):
             return True
         if here.st_ino and here.st_nlink <= 1:
             return False
         # 번호가 없는 드라이브이거나, 이름이 여럿인 파일(하드 링크)이다: 폴더의 목록에 두 이름이 따로 있는지 본다
         try:
-            return {name, called} <= self._listed(there)
+            return {os.path.basename(one), os.path.basename(other)} <= self._listed(os.path.dirname(other))
         except OSError:
             return None
 
-    def goes_with(self, other: str, path: str) -> bool:
-        """`path`가 없어졌거나 목록에서 빠질 때, 표기만 다르게 적힌 `other`도 그것인가. `path`는 없는데 `other`는 있으면 다른 파일이다."""
+    def goes_with(self, other: str, path: str) -> bool | None:
+        """`path`가 없어졌거나 목록에서 빠질 때, 표기만 다르게 적힌 `other`도 그것인가. `path`는 없는데 `other`는 있으면 다른 파일이다. 지금은 알 수
+        없으면 None: 그것으로 치지 않는다."""
         if other == path:
             return True
         try:
             if self._look(other) is None:
                 return True
-            return self._look(path) is not None and self.apart(other, path) is False
+            if self._look(path) is None:
+                return False
+            apart = self.apart(other, path)
+            return None if apart is None else not apart
+        except OSError:
+            return None
+
+    def gone(self, path: str) -> bool:
+        """정말 없는가. 볼 수 없는 것은 없는 것이 아니다."""
+        try:
+            return self._look(path) is None
         except OSError:
             return False
 
@@ -98,8 +135,8 @@ def groups(paths: list[str], spelling: Spelling) -> list[list[str]]:
     return out
 
 
-def own(path: str, place: str, spelling: Spelling) -> bool:
+def own(path: str, place: str, spelling: Spelling) -> bool | None:
     """`place`(폴더나 파일)를 다 살폈을 때 `path`도 살핀 것인가. 키로는 `place`이거나 그 아래인 경로만 준다. 대소문자를 구별하는 폴더에서는 표기만
-    다른, 살피지 않은 다른 폴더의 것일 수 있다."""
+    다른, 살피지 않은 다른 폴더의 것일 수 있다. 지금은 알 수 없으면 None."""
     place = place.rstrip("\\")
     return spelling.goes_with(path[:len(place)], place)

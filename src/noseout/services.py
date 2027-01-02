@@ -1454,12 +1454,20 @@ class IndexService(QObject):
 
         def saved(path: str) -> dict[str, int]:
             files = {under: row[0] for rows in (store.files_under(path), store.files_at(path)) for under, row in rows.items()}
-            return {under: file for under, file in files.items()           # 대소문자만 다른 다른 파일이나 폴더의 것은 뺀 것이 아니다
-                    if spelling.own(under, path, disk) and here.verdict(under) == places.KEEP and not here.picked(under)}
+            out = {}
+            for under, file in files.items():
+                if here.verdict(under) != places.KEEP or here.picked(under):
+                    continue
+                if (own := spelling.own(under, path, disk)) is None:
+                    doubtful.add(under)
+                elif own:                   # 대소문자만 다른 다른 파일이나 폴더의 것은 뺀 것이 아니다
+                    out[under] = file
+            return out
 
+        doubtful: set[str] = set()
         left = [path for path in here.left_inside() if saved(path)]
         if not left:
-            return set(), 0
+            return set(), len(doubtful)
         if self._undoable:                  # 그 사이에 또 바뀌고 있다: 확정하면 그때 본다
             return set(), 1
 
@@ -1472,7 +1480,7 @@ class IndexService(QObject):
         seen, unread = {}, places.Within(found.unreadable)
         for file in found.files:
             seen.setdefault(places.key(file.path), []).append(file.path)
-        gone, unsure = set(), 0
+        gone, unsure = set(), len(doubtful)
         for path in left:
             sure = any(scope.contains(top, path) for top in covered)
             for under, file in saved(path).items():
