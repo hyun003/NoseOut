@@ -504,14 +504,12 @@ begin
   Waits := Waits + 1;
   if (Waits >= 4) and (WaitedFor <> FileName) then begin
     Log('다른 프로그램이 쓰고 있어 기다림: ' + FileName);
-    try
-      if Waiting then
-        ShowFile(FileName)
-      else
-        ShowStatus('다른 프로그램이 쓰고 있는 파일을 기다리는 중... (모두 합쳐 {#WaitSeconds}초까지)', FileName, True);
+    // 제거할 때는 지우는 동안에만 진행 화면이 있다. 없을 때 쓰면 오류 창이 뜬다
+    if Waiting then
+      ShowFile(FileName)
+    else if not IsUninstaller or (WaitedFile <> nil) then begin
+      ShowStatus('다른 프로그램이 쓰고 있는 파일을 기다리는 중... (모두 합쳐 {#WaitSeconds}초까지)', FileName, True);
       Waiting := True;
-    except
-      // 화면이 아직 없거나 이미 닫혔다
     end;
     WaitedFor := FileName;
   end;
@@ -526,10 +524,7 @@ end;
 procedure WaitOver;
 begin
   if Waiting then
-    try
-      ShowStatus(StatusBefore, '', False);
-    except
-    end;
+    ShowStatus(StatusBefore, '', False);
   Waiting := False;
   Waits := 0;
   WaitedFor := '';
@@ -3834,7 +3829,7 @@ const
 procedure InitializeUninstallProgressForm;
 begin
   WaitedFile := TNewStaticText.Create(UninstallProgressForm);
-  WaitedFile.Parent := UninstallProgressForm.InnerPage;
+  WaitedFile.Parent := UninstallProgressForm.InstallingPage;
   WaitedFile.AutoSize := False;
   WaitedFile.WordWrap := True;
   WaitedFile.ShowAccelChar := False;
@@ -3942,11 +3937,18 @@ begin
       Tell('지우지 못한 파일이 있습니다', '다른 프로그램이 쓰고 있거나 무엇인지 알 수 없는 파일이 남았습니다. 색인은 딸린 파일 하나라도 쓰고 있으면 함께 남깁니다. ' +
         'Windows를 다시 시작한 뒤 아래 폴더를 열어 필요 없는 것을 직접 지우세요.'#13#10 + Left);
   end else if CurUninstallStep = usPostUninstall then begin
+    WaitedFile := nil;        // 진행 화면은 이미 닫혔다. 여기서부터는 기다리는 것을 보이지 않는다
     // Inno는 제거 프로그램 자신을 3초쯤만 지워 본다. PC가 바쁘거나 백신이 검사하는 동안에는 모자라서 더 해 본다.
     Allow({#UninstallerSeconds});
     while not DeleteMarked(ExpandConstant('{uninstallexe}'), UninstallerMark) do     // 표: 제거 프로그램 자신
-      if not Wait(ExpandConstant('{uninstallexe}')) then
+      if not Wait(ExpandConstant('{uninstallexe}')) then begin
+        // 사용자가 넣은 파일이 남은 것처럼 알리지 않는다
+        if Pos(#10 + AppDir + #13, ToldLeft + #13) = 0 then
+          Tell('지우지 못한 파일이 있습니다', '제거 프로그램(uninstall\' + ExtractFileName(ExpandConstant('{uninstallexe}')) +
+            ')을 다른 프로그램이 쓰고 있어 남았습니다. Windows를 다시 시작한 뒤 아래 폴더를 열어 필요 없는 것을 직접 지우세요.'#13#10#13#10 + AppDir);
+        ToldLeft := ToldLeft + #13#10 + AppDir;
         Break;
+      end;
     WaitOver;
     RemoveEmpty(AppDir + '\uninstall');
     RemoveEmpty(AppDir);

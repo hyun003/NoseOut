@@ -93,6 +93,17 @@ class Window:
         """Enter를 누르면 눌리는 단추인가(BS_DEFPUSHBUTTON)."""
         return self.api.GetWindowLongW(self.handle, -16) & 0xF == 1
 
+    @property
+    def box(self) -> tuple[int, int, int, int]:
+        """화면에서의 자리: 왼쪽, 위, 오른쪽, 아래."""
+        box = (ctypes.c_long * 4)()
+        self.api.GetWindowRect(ctypes.c_void_p(self.handle), box)
+        return tuple(box)
+
+    def covers(self, other: Window) -> bool:
+        mine, its = self.box, other.box
+        return mine[0] < its[2] and its[0] < mine[2] and mine[1] < its[3] and its[1] < mine[3]
+
     def parts(self) -> list[Window]:
         return [part for part in map(Window, found(self.handle)) if part.visible]
 

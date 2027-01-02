@@ -971,7 +971,7 @@ def test_app_cannot_be_started_while_it_is_being_removed(kit, place, running):
     thread.start()
     assert kit.uninstall(place) == 0
     thread.join()
-    assert started == [] and not place.exists()
+    assert started == [] and not place.exists(), (started, [*place.rglob("*")], uninstall_log(kit)[-3000:])
 
 
 @installs
@@ -989,6 +989,9 @@ def test_window_moves_and_says_why_while_a_file_is_held(kit, place):
             assert "다른 프로그램이 쓰고 있는 파일을 기다리는 중" in said and stuck == 0
             assert until(lambda: str(place / "_internal") in window.words(), 2)
             assert kind != WIZARD or not window.part("취소").enabled
+            held = window.part(str(place / "_internal"))
+            bar = next(part for part in window.parts() if "Progress" in part.kind and part.kind != kind)
+            assert not held.covers(bar) and not held.covers(window.part("기다리는 중")), (held.box, bar.box)
             for _ in range(5):
                 assert window.ask(WM_NULL, 0.7) is not None
         process.wait(120)
@@ -1783,6 +1786,51 @@ def test_program_that_cannot_be_held_is_explained_and_tried_again(kit, place):
         kit.is_exactly(place, kit.new)
     finally:
         held.close()
+
+
+@installs
+def test_uninstaller_held_for_a_while_is_removed_without_an_error(kit, place):
+    """마지막으로 제거 프로그램 자신을 지울 때는 진행 화면이 이미 닫혔다. 그때 오래 기다려도 오류 창이 뜨지 않는다."""
+    kit.install(kit.setup_new, folder=place)
+    held = open(place / "uninstall/unins000.exe", "rb")
+
+    def release():
+        until(lambda: not (place / "uninstall/unins000.dat").exists(), 60)
+        time.sleep(6)                                     # Inno Setup은 3초쯤 해 보고 넘어간다
+        held.close()
+
+    thread = threading.Thread(target=release)
+    thread.start()
+    assert kit.uninstall(place) == 0
+    thread.join()
+    assert "raised an exception" not in uninstall_log(kit) and not place.exists()
+
+
+@installs
+def test_uninstaller_that_cannot_be_removed_is_not_called_a_user_file(kit, place):
+    kit.install(kit.setup_new, folder=place)
+    with open(place / "uninstall/unins000.exe", "rb"):
+        assert kit.uninstall(place) == 0
+    log = uninstall_log(kit)
+    assert set(tree(place)) == {"uninstall/unins000.exe"}
+    assert "제거 프로그램(uninstall\\unins000.exe)을 다른 프로그램이 쓰고 있어" in log and "남긴 파일이 있음" not in log
+
+
+@installs
+def test_removal_asks_again_while_the_program_cannot_be_held(kit, place):
+    """제거를 시작하기 전에는 기다리는 것을 보일 화면이 없다. 곧 까닭을 알리고, 놓아 준 뒤 [다시 시도]를 누르면 이어서 지운다."""
+    kit.install(kit.setup_new, folder=place)
+    put_real(DATA, "settings.json")
+    before = set(place.rglob("*"))
+    with open(place / f"{APP}.exe", "rb"):
+        removal = Removal(kit, place)
+        removal.question.press("제거")
+        box = wait_window(removal.title, BOX, but=(removal.question.handle,))
+        assert set(place.rglob("*")) == before            # 제거 프로그램이 자기 기록을 열고 있어 내용은 읽을 수 없다
+    box.choose(4)                                         # [다시 시도]
+    removal.question = box
+    removal.finish()
+    assert not place.exists() and DATA.exists()
 
 
 @installs
