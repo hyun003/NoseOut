@@ -81,6 +81,8 @@ COMPONENTS: dict[str, tuple[str, str]] = {
     # 표지 그림이 따로 든 영상. 전에는 그림 없는 것으로 보았다. 표지가 있었는지는 적혀 있지 않아, 그림 없이 끝난 것만 한 번 다시 읽는다
     "video.cover": ("skip1", """kind = 'video' AND (state = 'failed' AND detail LIKE 'ffmpeg failed (%) on video frames'
                     OR state = 'skipped' AND detail = 'no frames or sound' OR info LIKE '%"frames": "0"%')"""),
+    # 중간에 크기나 색 정보가 거듭 바뀌거나 그대로 이어 붙인 영상. 전에는 장면을 하나도 얻지 못하고 실패했다
+    "video.steady": ("any1", "kind = 'video' AND state = 'failed' AND detail LIKE 'ffmpeg failed (%) on video frames'"),
 }
 # 코드 색인(code.sqlite, 6단계)의 구성요소. 일반 색인의 표와 따로 둔다: 두 색인은 서로의 파일을 갖지 않는다.
 # "code1": 원본 IndexOptions.fingerprint와 같은 뜻(줄 묶음, 저장소 기준 경로를 제목으로). 읽는 방법을 바꾸면 올린다.
@@ -484,10 +486,18 @@ class Indexer:
                 on_plan(report.planned, report.estimated)
             return again
 
+        def mistimed() -> list[tuple]:
+            again = self._mistimed(seen, checkpoint)
+            if again and on_plan:
+                report.plan += [(path, kind, size) for _, path, kind, size, *_ in again]
+                on_plan(report.planned, report.estimated)
+            return again
+
         options = (report.results, progress, should_stop, checkpoint)
         report.stopped = (self._read_files(todo, *options)
                           or self._read_files(came(), *options)
-                          or finish_long and self._read_files(self._long(seen), *options, to_end=True))
+                          or finish_long and self._read_files(self._long(seen), *options, to_end=True)
+                          or self._read_files(mistimed(), *options))
         if self._shared is None:
             read_last(self.job, progress, should_stop, checkpoint, finish_long)
         self._check_photo_dates(seen, checkpoint)
@@ -563,6 +573,35 @@ class Indexer:
             self.store.commit()
             if self._should_stop():
                 return
+
+    def _mistimed(self, seen: set[str], checkpoint: Callable[[], None] | None) -> list[tuple]:
+        """장면의 시각이 어긋나게 적혔을 수 있는 영상. 전에는 그림을 세어 시각을 정해, 중간에 크기나 색 정보가 바뀐 영상은 그 뒤의 시각이 한두 칸(3~6초,
+        긴 영상은 더) 늦었다. 색인만 보고는 가려낼 수 없어 영상마다 한 번 키프레임을 살피고(media.changes_midway), 그런 것만 다시 읽는다. 읽은 내용은
+        새로 다 읽을 때까지 그대로 쓴다. 나머지는 살폈다고만 적는다("timed"). 첫 장면뿐인 영상은 어긋날 수 없어 살피지 않는다."""
+        old = [row for row in self.store.db.execute(
+            """SELECT id, path FROM files WHERE kind = 'video' AND state = 'done' AND info NOT LIKE '%"timed"%'
+               AND EXISTS (SELECT 1 FROM segments WHERE file = files.id AND kind = 'frame' AND loc > 1)""") if pathkey.key(row[1]) in seen]
+        if not old or not media.usable():
+            return []
+        again = set()
+        for file_id, path in old:
+            if checkpoint:
+                checkpoint()
+            if self._should_stop():
+                break
+            try:
+                wrong = media.changes_midway(self._find(file_id, path), self._should_stop)
+            except extractors.Stopped:
+                break
+            except (OSError, extractors.ExtractError) as error:         # 지금 볼 수 없다: 다음 색인 때 다시 본다
+                log.info("scene times not checked: %s", type(error).__name__)
+                continue
+            self.store.db.execute("UPDATE files SET info = ?, state = ? WHERE id = ?", (
+                json.dumps({**self.store.info(file_id), "timed": "1"}, ensure_ascii=False), "pending" if wrong else "done", file_id))
+            self.store.commit()
+            if wrong:
+                again.add(file_id)
+        return [row for _, row in self.waiting(seen) if row[0] in again]
 
     def finish_long_files(self, scope: set[str] | None = None,
                           progress: Callable[[int, int, str, str], None] | None = None,
@@ -1033,7 +1072,7 @@ class Indexer:
                 self.store.finish(file_id, "skipped", "no frames or sound")
                 return "skipped: no frames or sound"
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}", "frames": str(len(frames)),
-                                                     "sound_windows": str(sound)})
+                                                     "sound_windows": str(sound), "timed": "1"})       # timed: _mistimed
             return f"done: {len(frames)} frames, {sound} sound windows, {int(duration)} s"
 
     def _sound(self, file_id: int, source: Original, folder: Path, duration: float) -> tuple[int, float]:

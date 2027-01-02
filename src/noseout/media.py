@@ -4,6 +4,9 @@
   창(RMS ≤ 0.003, 약 −50 dBFS)은 건너뛰고, 마지막 꼬리는 2초 이상 새 소리가 있을 때만(첫 창은 짧아도 읽는다). 한 번에 한 창만 메모리에 둔다.
 - 영상: 3초마다 프레임 하나(긴 영상은 최대 1,200장이 되게 간격을 늘림), 긴 변 1024px. 앞 프레임과 같은 장면이면 버린다(new_scene).
   남은 프레임은 다음 프레임까지의 구간을 대표한다.
+- 시각: 그림을 세어 짐작하지 않고 그림마다 ffmpeg가 알려 준 것을 쓴다. 0은 파일의 시작(그림과 소리 가운데 먼저 나오는 것)이고 미리보기의 재생기도
+  그렇게 센다. 영상 중간에 색 정보, 크기, 픽셀 형식이 바뀌면 ffmpeg는 필터를 처음부터 다시 시작해, 필터가 쥐고 있던 그림을 잃고 다른 그림을 더 내보낸다.
+  그래서 다시 시작하지 않게 한다(STEADY, _fit).
 ffmpeg는 $NOSEOUT_FFMPEG, 앱이 받은 것(parts.py), vendor/ffmpeg의 다른 버전, PATH 순으로 찾는다. 사용자 파일은 읽기만 한다.
 아래 함수의 `source`는 경로이거나 `original.Original`이다. 색인과 받아쓰기는 Original을 주고, ffmpeg에는 이름이 아니라 연 파일이 넘어간다.
 """
@@ -11,7 +14,6 @@ ffmpeg는 $NOSEOUT_FFMPEG, 앱이 받은 것(parts.py), vendor/ffmpeg의 다른 
 from __future__ import annotations
 
 import logging
-import math
 import os
 import re
 import subprocess
@@ -64,6 +66,8 @@ PROBE_SECONDS = 120.0
 STALL_SECONDS = 300.0
 SLOWEST_DECODING = 120.0
 SCAN_STALL_SECONDS = 20.0      # 캡처와 견줄 장면: 사용자가 기다리는 중이라 이보다 오래 새 장면이 없으면 그 영상은 그만둔다
+STEADY = ["-reinit_filter", "0"]      # 읽을 것의 앞에 둔다. 달라진 그림은 scale이 맞춰 받는다
+MILLISECONDS = ["-enc_time_base", "1:1000"]     # 그림의 시각을 받는 단위. 주지 않으면 초당 프레임 수로 반올림한다
 _TICK = 0.2      # 중지와 진행을 확인하는 간격
 # 내용의 머리가 깨져 알아볼 수 없을 때 ffmpeg는 확장자를 보고 형식을 정한다. 연 파일을 넘기면 이름을 모르므로 그때만 우리가 알려 준다.
 DEMUXERS = {"mp3": "mp3", "aac": "aac", "flac": "flac", "ogg": "ogg", "oga": "ogg", "opus": "ogg", "amr": "amr",
@@ -309,8 +313,10 @@ def sound(source: str | Original, duration: float, start: float = 0.0,
 
 
 def _pcm(source: str | Original, seek: list[str], length: list[str]) -> list[str]:
-    return [_tool("ffmpeg"), "-v", "error", "-nostdin", *seek, *_input(source), "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE),
-            *length, "-f", "s16le", "-"]
+    # aresample: 늦게 시작하는 소리의 앞과 소리가 없는 가운데를 그 길이만큼 조용하게 채운다. 없으면 뒤의 소리가 그만큼 당겨져 시각이 이르게 나온다.
+    # 빈 곳이 없는 소리는 한 표본도 달라지지 않는다
+    return [_tool("ffmpeg"), "-v", "error", "-nostdin", *seek, *_input(source), "-vn", "-af", "aresample=async=1:first_pts=0",
+            "-ac", "1", "-ar", str(SAMPLE_RATE), *length, "-f", "s16le", "-"]
 
 
 def _decode(source: str | Original, at: float, seconds: float, should_stop: Callable[[], bool]) -> np.ndarray:
@@ -400,6 +406,28 @@ def video_length(source: str | Original, should_stop: Callable[[], bool] = _neve
     return max(last - (first or 0.0), *totals.values(), 0.0)
 
 
+def changes_midway(source: str | Original, should_stop: Callable[[], bool] = _never) -> bool:
+    """영상 중간에 그림의 크기, 픽셀 형식, 색 정보가 바뀌는가. 전에는 그런 영상의 시각이 어긋났다. 키프레임만 풀어 보고, 바뀐 곳을 찾으면 바로 그친다:
+    1080p 한 시간에 3초쯤이다(장면을 모두 뽑으면 25초. Ryzen 7 7800X3D)."""
+    received, first = 0, None
+    with _Tool([_tool("ffprobe"), "-v", "error", "-threads", "1", "-skip_frame", "nokey", "-select_streams", "V:0", "-show_entries",
+                "frame=width,height,pix_fmt,color_range,color_space", "-of", "csv=p=0", *_input(source)],
+               STALL_SECONDS, should_stop, progress=lambda: received, source=source) as tool:
+        for line in tool.process.stdout:
+            received += 1
+            look = line.strip().rstrip(b",")          # 덧붙은 정보가 있는 그림은 쉼표가 하나 더 나온다
+            first = first or look
+            if look and look != first:
+                return True
+        tool.finish()
+    return False
+
+
+def _fit(side: int) -> str:
+    """긴 변을 `side`로. 계산은 처음 한 번만 해서, 중간에 크기나 방향이 바뀐 그림도 첫 그림의 크기로 나온다(받는 쪽은 크기가 바뀌는 것을 받지 못한다)."""
+    return f"scale=w=min({side}\\,round({side}*iw/ih)):h=min({side}\\,round({side}*ih/iw)):eval=init"
+
+
 def keyframes(source: str | Original, folder: Path, interval: float = FRAME_INTERVAL,
               should_stop: Callable[[], bool] = _never) -> tuple[list[Piece], float, bool]:
     """(프레임 JPEG 조각들, 길이 초, 소리 있음)."""
@@ -413,63 +441,71 @@ def keyframes(source: str | Original, folder: Path, interval: float = FRAME_INTE
     first = min(0.5, duration / 2)
     prefix = f"frame-{uuid.uuid4().hex}-"
     ending = f"end-{prefix}"
-    size = f"scale={FRAME_PIXELS}:{FRAME_PIXELS}:force_original_aspect_ratio=decrease"
-    written = 0
+    size = _fit(FRAME_PIXELS)
 
     def progress() -> int:
-        """지금까지 나온 장면 수. 번호가 이어지므로 다음 번호가 있는지만 본다."""
-        nonlocal written
-        while (folder / f"{prefix}{written + 1:06d}.jpg").exists():
-            written += 1
-        return written
+        """지금까지 나온 장면 수."""
+        with os.scandir(folder) as entries:
+            return sum(entry.name.startswith(prefix) for entry in entries)
 
     def extract(seek: list[str], whats: dict[str, list[str]]) -> int:
         # 출력 쪽 -threads 1: 여러 스레드로 JPEG을 만들면 스레드 수만큼 모은 뒤에야 첫 장이 나와 진행이 보이지 않는다. 그림은 같다.
-        outs = [[*what, "-q:v", "3", "-threads", "1", "-f", "image2", str(folder / f"{name}%06d.jpg")] for name, what in whats.items()]
-        with _Tool([_tool("ffmpeg"), "-v", "error", "-nostdin", *seek, *_input(source), *(part for out in outs for part in ("-an", *out))],
+        # -frame_pts: 파일 이름의 수가 몇 번째인지가 아니라 그 그림의 시각이다(칸의 번호, MILLISECONDS를 주면 밀리초). passthrough: 그 시각을 고치지 않는다
+        outs = [[*what, "-q:v", "3", "-threads", "1", "-fps_mode", "passthrough", "-f", "image2", "-frame_pts", "1", str(folder / f"{name}%06d.jpg")]
+                for name, what in whats.items()]
+        with _Tool([_tool("ffmpeg"), "-v", "error", "-nostdin", *STEADY, *seek, *_input(source), *(part for out in outs for part in ("-an", *out))],
                    max(STALL_SECONDS, step * SLOWEST_DECODING), should_stop, progress, stdout=subprocess.DEVNULL, source=source) as tool:
             return tool.finish()
 
-    # -noaccurate_seek와 start_time: `first`에 보이던 그림이 그보다 먼저 나온 것이어도(몇 초에 한 장인 영상) 그것을 받고, 뒤의 시각이 밀리지 않는다.
-    # 초당 여러 장인 영상에서는 나오는 그림이 전과 같다
+    def timed(name: str) -> list[tuple[int, Path]]:
+        """(이름에 적힌 시각, 그림)을 시각 순으로."""
+        return sorted((int(path.stem[len(name):]), path) for path in folder.glob(f"{name}*.jpg"))
+
+    # fps 필터의 n번째 칸에는 (n + 0.5) * step에 보이던 그림이 나온다(searcher.shown_at). 그림이 소리보다 늦게 시작하면 그 앞의 칸은 없다.
+    # -noaccurate_seek: `first`에 보이던 그림이 그보다 먼저 나온 것이어도(몇 초에 한 장인 영상) 그것을 받는다.
     # 마지막 ENDING초는 한 번 푸는 김에 촘촘히 따로 받는다(_last_scene)
     tail = duration - first - ENDING
-    ends = {ending: ["-vf", f"fps={ENDING_RATE}:start_time=0:eof_action=pass,select=gte(t\\,{tail:.3f}),{size}", "-fps_mode", "passthrough"]} if tail > 0 else {}
-    usual, begin = {prefix: ["-vf", f"fps={1 / step}:start_time=0,{size}"]}, ["-noaccurate_seek", "-ss", str(first)]
+    ends = {ending: ["-vf", f"fps={ENDING_RATE}:eof_action=pass,select=between(t\\,{tail:.3f}\\,{tail + ENDING + 1:.3f}),{size}"]} if tail > 0 else {}
+    usual, begin = {prefix: ["-vf", f"fps={1 / step},{size}"]}, ["-noaccurate_seek", "-ss", str(first)]
     code = extract(begin, {**ends, **usual})
     if code != 0 and ends and progress() and not any(folder.glob(f"{ending}*.jpg")):
         code = extract(begin, usual)      # 소리보다 먼저 끝나는 그림: 마지막 몇 초에는 받을 것이 없어 ffmpeg가 오류로 끝난다
-    if not progress():           # 간격의 반보다 짧은 영상에서는 한 장도 나오지 않는다: 그 자리의 한 장, 그것도 없으면(한 장짜리) 맨 처음 것
-        for seek in (["-ss", str(first)], []):
-            if extract(seek, {prefix: ["-frames:v", "1", "-vf", size]}) == 0 and progress():
+    taken = [(first + slot * step, path) for slot, path in timed(prefix)]
+    if not taken:                # 간격의 반보다 짧은 영상에서는 한 장도 나오지 않는다: 그 자리의 한 장, 그것도 없으면(한 장짜리) 맨 처음 것
+        for at in (first, 0.0):
+            once = extract(["-ss", str(at)] if at else [], {prefix: ["-frames:v", "1", "-vf", size, *MILLISECONDS]})
+            if once == 0 and (taken := [(at + milliseconds / 1000, path) for milliseconds, path in timed(prefix)]):
                 code = 0
                 break
     if code != 0:
         raise ExtractError(f"ffmpeg failed ({code}) on video frames")
+    longer = bool(taken) and taken[-1][0] > duration
+    if longer:                   # 적힌 길이보다 뒤에도 그림이 있다(그대로 이어 붙인 TS 등). 끝이라고 보고 받은 것은 끝이 아니다
+        duration = taken[-1][0] + step / 2
     frames: list[Piece] = []
-    taken = [folder / name for name in sorted(p.name for p in folder.glob(f"{prefix}*.jpg"))]
     looks: list[tuple] = []          # 남긴 장면마다 견줄 것
     before = None
-    after = look(taken[0]) if taken else None
-    for index, frame in enumerate(taken):
+    after = look(taken[0][1]) if taken else None
+    for index, (at, frame) in enumerate(taken):
         if should_stop():
             raise Stopped
-        current, after = after, look(taken[index + 1]) if index + 1 < len(taken) else None
+        current, after = after, look(taken[index + 1][1]) if index + 1 < len(taken) else None
         if looks and not new_scene(current, looks[-1], [near for near in (before, after) if near is not None]):
             frame.unlink()
         else:
             looks.append(current)
-            frames.append(Piece(str(frame), first + index * step, duration))
+            frames.append(Piece(str(frame), at, max(at, duration)))
         before = current
-    ends = sorted(folder.glob(f"{ending}*.jpg"))
+    ends = timed(ending)
     # 마지막 ENDING초에 걸친 장면들과 견준다: 끝이 검게 바뀌었으면 그 앞의 화면도 이미 장면으로 있다
     until = [piece.start for piece in frames[1:]] + [duration]
     lately = [seen for seen, end in zip(looks, until, strict=True) if end + step / 2 > first + tail]
-    last = _last_scene(lately, [look(path) for path in ends]) if looks else None
+    last = _last_scene(lately, [look(path) for _, path in ends]) if looks and not longer else None
     if last is not None:
-        shown = first + (math.ceil(tail * ENDING_RATE) + last + 0.5) / ENDING_RATE        # 그 그림이 마지막으로 보인 때
-        frames.append(Piece(str(ends[last]), min(max(shown, frames[-1].start + 0.1), duration - 0.1), duration))
-    for number, path in enumerate(ends):
+        slot, path = ends[last]
+        shown = first + (slot + 0.5) / ENDING_RATE        # 그 그림이 마지막으로 보인 때
+        frames.append(Piece(str(path), min(max(shown, frames[-1].start + 0.1), duration - 0.1), duration))
+    for number, (_, path) in enumerate(ends):
         if number != last:
             path.unlink()
     for a, b in zip(frames, frames[1:]):
@@ -542,38 +578,29 @@ def write_wav(samples: np.ndarray, path: Path) -> None:
 def scan(path: str, start: float, length: float, step: float, side: int, keys_only: bool,
          should_stop: Callable[[], bool] = _never) -> Iterator[tuple[float, np.ndarray, np.ndarray]]:
     """`start`초부터 `length`초 동안 `step`초마다의 장면을 (시각, 긴 변이 `side`인 회색 그림, 가로세로를 4분의 1로 줄인 색 그림)으로 준다. 디스크에 쓰지 않는다.
+    시각은 그 그림이 나온 때다. `step`초보다 오래 멈춘 화면은 한 번만 나온다.
 
-    `keys_only`: 앞 장면을 풀지 않아도 되는 장면(키프레임)만 푼다. 훨씬 빠르지만 그 사이에만 나온 장면은 앞의 것으로 나온다."""
-    size = f"scale={side}:{side}:force_original_aspect_ratio=decrease"
-    # 회색 그림 아래에 높이만 줄인 색 그림을 붙여 한 장으로 받는다
-    scale = (f"split[a][b];[a]{size},format=gray,format=rgb24[gray];"
-             f"[b]{size},pad=iw:ceil(ih/4)*4,scale=iw:ih/4:flags=area,format=rgb24[color];[gray][color]vstack")
-    found = False
-    # eof_action=pass: 끝에 남은 것이 간격의 반보다 짧아도 마지막 장면을 준다
-    for number, *picture in _pictures(path, start, length, f"fps={1 / step}:start_time=0:eof_action=pass,{scale}", keys_only, should_stop):
-        found = True
-        yield start + number * step, *picture
-    if not found:                # 간격의 반보다 짧아 한 장도 나오지 않았다
-        for _, *picture in _pictures(path, start, length, scale, keys_only, should_stop, ["-frames:v", "1"]):
-            yield start, *picture
-
-
-def _pictures(path: str, start: float, length: float, scale: str, keys_only: bool, should_stop: Callable[[], bool],
-              more: list[str] = ()) -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
+    `keys_only`: 앞 장면을 풀지 않아도 되는 장면(키프레임)만 푼다. 훨씬 빠르지만 그 사이에만 나온 장면은 나오지 않는다."""
+    # 회색 그림 아래에 높이만 줄인 색 그림을 붙여 한 장으로 받는다. -t 대신 trim: 앞의 키프레임부터 받으면 -t는 그만큼 일찍 끝난다
+    # 간격의 가운데를 지날 때마다 하나씩 고른다(처음 것과 함께): 쪽이 정각에 바뀌는 영상에서 막 바뀐 그림은 압축이 거칠다
+    slot = f"floor({{}}/{step:.3f}+0.5)".format
+    picks = (f"trim=end={length:.3f},select=isnan(prev_selected_t)+gt({slot('t')}\\,{slot('prev_selected_t')}),split[a][b];"
+             f"[a]{_fit(side)},format=gray,format=rgb24[gray];[b]{_fit(side)},pad=iw:ceil(ih/4)*4,scale=iw:ih/4:flags=area,format=rgb24[color];[gray][color]vstack")
     data, received = bytearray(), 0
-    # -noaccurate_seek: 첫 장면이 `start`보다 앞의 키프레임이 되게 한다. 없으면 다음 키프레임까지의 장면이 비어 시각이 밀린다.
-    args = [_tool("ffmpeg"), "-v", "error", "-nostdin", "-threads", "1" if keys_only else "2",
-            *(["-skip_frame", "nokey", "-noaccurate_seek"] if keys_only else []), "-ss", f"{start:.3f}", "-t", f"{length:.3f}",
-            "-i", path, "-an", "-vf", scale, *more, "-fps_mode", "passthrough", "-f", "image2pipe", "-c:v", "ppm", "-"]
-    with _Tool(args, SCAN_STALL_SECONDS, should_stop, progress=lambda: received) as tool:
-        number = 0
+    # -noaccurate_seek: `start`에 보이던 키프레임부터 받는다. 그 시각은 `start`보다 앞이다. 처음부터면 옮기지 않는다: 첫 그림에 시각이 없는 AVI는
+    # 0으로 옮겨도 첫 키프레임을 지나친다
+    # -stats_enc_pre: 그림마다 그 시각을 표준 오류로 먼저 내보낸다. 섞이지 않게 다른 말은 하지 않게 한다(-v quiet)
+    args = [_tool("ffmpeg"), "-v", "quiet", "-nostdin", "-threads", "1" if keys_only else "2", *STEADY,
+            *(["-skip_frame", "nokey", "-noaccurate_seek"] if keys_only else []), *(["-ss", f"{start:.3f}"] if start else []), "-i", path, "-an", "-vf", picks,
+            "-fps_mode", "passthrough", *MILLISECONDS, "-stats_enc_pre", "pipe:2", "-stats_enc_pre_fmt", "{t}", "-f", "image2pipe", "-c:v", "ppm", "-"]
+    with _Tool(args, SCAN_STALL_SECONDS, should_stop, progress=lambda: received, stderr=subprocess.PIPE) as tool:
         while chunk := tool.process.stdout.read(1 << 18):
             received += len(chunk)
             data += chunk
             while (picture := _ppm(data)) is not None:
+                at = start + float(tool.process.stderr.readline())
                 height = len(picture) * 4 // 5             # 전체 = 높이 + 높이/4(올림)
-                yield number, picture[:height, :, 0].copy(), np.asarray(Image.fromarray(picture[height:]).reduce((4, 1)))
-                number += 1
+                yield max(at, 0.0), picture[:height, :, 0].copy(), np.asarray(Image.fromarray(picture[height:]).reduce((4, 1)))
         tool.finish()
 
 

@@ -129,22 +129,30 @@ def pdf_page(path: str, number: int, width: int, words: list[str], found: str, l
 
 
 def video_still(path: str, second: float, size: QSize, should_stop: Callable[[], bool]) -> QImage:
-    """영상의 한 장면. 목록의 작은 그림에만 쓴다(미리보기는 재생기가 그린다)."""
+    """영상의 한 장면. 목록의 작은 그림에만 쓴다(미리보기는 재생기가 그린다). `second`에 보이는 그림, 곧 그때 나오거나 그 앞에 마지막으로 나온 것이다:
+    화면이 바뀔 때만 적는 녹화에서는 몇십 초 앞의 것일 수 있다. 그런 것이 없으면(그림이 늦게 시작하는 영상) 처음 나오는 것이고, 재생기도 그것을 보인다."""
     tool = media.ready("ffmpeg")
     if tool is None:
         raise CannotShow("영상·녹음 읽기 부품이 없습니다.")
-    data = b""
     scale = f"scale={size.width()}:{size.height()}:force_original_aspect_ratio=increase"
-    with media._Tool([tool, "-v", "error", "-nostdin", "-threads", "2", "-ss", f"{second:.2f}", "-i", path, "-an", "-frames:v", "1",
-                      "-vf", scale, "-f", "image2pipe", "-c:v", "mjpeg", "-"], STILL_SECONDS, should_stop,
-                     progress=lambda: len(data)) as run:
-        while chunk := run.process.stdout.read(1 << 16):
-            data += chunk
-        run.finish()
-    image = QImage.fromData(data)
-    if image.isNull():
-        raise CannotShow(UNREADABLE)
-    return image
+    # 앞의 것은 그 앞의 키프레임부터 풀며 마지막 것만 쓴다. 푸는 양은 그 자리로 바로 갈 때와 같다. 거의 모든 영상은 바로 앞에 그림이 있으므로 그것만
+    # 먼저 줄여 보고(키프레임부터 모두 줄이면 오래 걸린다), 없으면 더 앞을, 그래도 없으면 뒤의 것을 본다
+    # setpts: 시각이 겹치는 그림이 있으면 거기서 멈춘다
+    back = ["-noaccurate_seek", *(["-ss", f"{second:.2f}"] if second > 0 else [])]      # 0으로 옮기면 첫 그림을 지나치는 AVI가 있다
+    for seek, picks in ((back, "select=gte(t\\,-0.25),trim=end=0.01"), (back, "trim=end=0.01"), (back[1:], "trim=end_frame=1")):
+        data, received = b"", 0
+        with media._Tool([tool, "-v", "error", "-nostdin", "-threads", "2", *seek, "-i", path, "-an", "-vf", f"{picks},{scale},setpts=N/TB",
+                          "-fps_mode", "passthrough", "-f", "image2pipe", "-c:v", "mjpeg", "-"], STILL_SECONDS, should_stop,
+                         progress=lambda: received) as run:
+            while chunk := run.process.stdout.read(1 << 16):
+                received += len(chunk)
+                data += chunk
+                data = data[max(data.rfind(b"\xff\xd8\xff"), 0):]          # JPEG의 머리. 내용에는 나오지 않는다
+            run.finish()
+        image = QImage.fromData(data)
+        if not image.isNull():
+            return image
+    raise CannotShow(UNREADABLE)
 
 
 @dataclass
