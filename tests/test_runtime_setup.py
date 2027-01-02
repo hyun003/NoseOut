@@ -179,6 +179,25 @@ def test_frozen_start_shows_the_official_link_and_logs_the_reason(tmp_path, monk
     assert "msvcp140.dll" in (home / "startup-error.log").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("installed", [False, True])
+def test_people_who_installed_and_who_unzipped_are_told_different_things(tmp_path, monkeypatch, installed):
+    system, app = fake_system(tmp_path), package(tmp_path)
+    if installed:
+        (app / runtime_setup.INSTALLED).write_text("x", encoding="utf-8")
+    shown = []
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(app / "NoseOut.exe"))
+    monkeypatch.setattr(runtime_setup, "system_directory", lambda: system)
+
+    def denied(*_):
+        raise runtime_setup.SetupRejected("쓸 수 없음")
+
+    monkeypatch.setattr(runtime_setup, "prepare", denied)
+    with pytest.raises(SystemExit):
+        runtime_setup.ensure_for_frozen_app(tmp_path / "home", notify=shown.append)
+    assert ("설치 파일을 다시 실행해 덮어 설치" in shown[0]) == installed and ("압축 해제" in shown[0]) != installed
+
+
 def test_does_nothing_outside_the_public_exe(tmp_path, monkeypatch):
     shown = []
     runtime_setup.ensure_for_frozen_app(tmp_path / "home", notify=shown.append)   # 소스 실행
