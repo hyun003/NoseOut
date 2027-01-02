@@ -14,11 +14,12 @@ import logging
 import re
 import sys
 import time
+from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (QAccessible, QAccessibleAnnouncementEvent, QColor, QFont, QFontMetrics, QImage, QPainter, QPixmap, QPolygon,
                            QTextCharFormat, QTextCursor, QTextLayout, QTextOption)
-from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QScrollArea,
+from PySide6.QtWidgets import (QAbstractButton, QAbstractScrollArea, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QScrollArea,
                                QSizePolicy, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from . import keywords, look, office, office_view, pathkey, rules, stats
@@ -1038,6 +1039,58 @@ class Picture(QWidget):
         painter.drawPixmap(QRect(QPoint((self.width() - size.width()) // 2, 0), size), self.image)
 
 
+class Held(QObject):
+    """보여 준 곳(찾은 말)을 창의 크기가 바뀐 뒤에도 보이게 한다. 사용자가 직접 넘기거나 누른 뒤에는 옮기지 않는다."""
+
+    def __init__(self, view: QAbstractScrollArea):
+        super().__init__(view)
+        self.bring: Callable[[], None] | None = None
+        self._busy = False
+        view.viewport().installEventFilter(self)
+        for bar in (view.verticalScrollBar(), view.horizontalScrollBar()):
+            bar.actionTriggered.connect(self.let_go)           # 막대, 휠, 글쇠로 넘김. 코드가 옮길 때(setValue)는 오지 않는다
+
+    def show(self, bring: Callable[[], None] | None) -> None:
+        self.bring = bring
+        self.again()
+
+    def let_go(self, *_) -> None:
+        self.bring = None
+
+    def again(self) -> None:
+        if self.bring is not None and not self._busy:          # 옮기면 막대가 생기거나 없어져 크기가 또 바뀐다
+            self._busy = True
+            try:
+                self.bring()
+            finally:
+                self._busy = False
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        if event.type() in (QEvent.Type.Wheel, QEvent.Type.MouseButtonPress, QEvent.Type.TouchBegin):
+            self.let_go()
+        return False
+
+
+class TextArea(QTextEdit):
+    def __init__(self):
+        super().__init__()
+        self.held = Held(self)
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self.held.again()
+
+
+class CodeArea(QPlainTextEdit):
+    def __init__(self):
+        super().__init__()
+        self.held = Held(self)
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self.held.again()
+
+
 class PictureArea(QScrollArea):
     def __init__(self):
         super().__init__()
@@ -1045,11 +1098,12 @@ class PictureArea(QScrollArea):
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setWidget(self.picture)
+        self.held = Held(self)
 
     def show_image(self, image: QImage, fill_width: bool, at: float | None = None) -> None:
         self.picture.show_image(image, fill_width)
         self._fit()
-        self.verticalScrollBar().setValue(round((at or 0) * self.picture.height()) - self.viewport().height() // 3)
+        self.held.show(lambda: self.verticalScrollBar().setValue(round((at or 0) * self.picture.height()) - self.viewport().height() // 3))
 
     def _fit(self) -> None:
         width = self.viewport().width()
@@ -1059,6 +1113,7 @@ class PictureArea(QScrollArea):
     def resizeEvent(self, event):  # noqa: N802
         super().resizeEvent(event)
         self._fit()
+        self.held.again()
 
 
 class PathLine(QPlainTextEdit):
@@ -1118,12 +1173,12 @@ class Preview(QWidget):
         says_layout.addStretch(1)
         self.says = says
         self.area = PictureArea()
-        self.text = QTextEdit()
+        self.text = TextArea()
         self.text.setAccessibleName("미리보기 글")
         self.text.setReadOnly(True)
         self.text.setTabChangesFocus(True)
         self.text.document().setDocumentMargin(24)
-        self.code = QPlainTextEdit()
+        self.code = CodeArea()
         self.code.setAccessibleName("미리보기 코드")
         self.code.setReadOnly(True)
         self.code.setTabChangesFocus(True)
@@ -1169,12 +1224,15 @@ class Preview(QWidget):
         self.code.setFont(look.code_font())
         self.text.setFont(look.font())
         if self.hit is not None and self._drawn is not None:       # 표의 선과 이름의 색은 글에 들어 있다
-            at = self.text.verticalScrollBar().value()
+            at, held = self.text.verticalScrollBar().value(), self.text.held.bring is not None
             self._show_office(*self._drawn)
-            self.text.verticalScrollBar().setValue(at)
+            if not held:
+                self.text.held.let_go()
+                self.text.verticalScrollBar().setValue(at)
         elif self.hit is not None and self.stack.currentWidget() in (self.text, self.code):
             view = self.stack.currentWidget()
             self._mark(view, Written(view.toPlainText()))
+            view.held.again()
 
     # 보여 주기
 
@@ -1386,13 +1444,16 @@ class Preview(QWidget):
         first = next((part.word for part in self.hit.parts if part.hit is hit), None) if hit is not self.hit else None
         found = (written.find(terms(first)) if first else []) or found
         marks = [mark for mark, (at, _) in zip(found, utf16(text, found)) if start <= at < end]
-        cursor = QTextCursor(self.text.document())
-        cursor.setPosition(start)
-        self.text.setTextCursor(cursor)
-        bar = self.text.verticalScrollBar()
-        bar.setValue(bar.value() + self.text.cursorRect().top() - look.PAD)
-        if marks:
-            self._reveal(self.text, marks)
+        marks = utf16(text, marks[:1])
+
+        def bring() -> None:
+            _stand(self.text, start, start)
+            bar = self.text.verticalScrollBar()
+            bar.setValue(bar.value() + self.text.cursorRect().top() - look.PAD)
+            for at, size in marks:
+                _stand(self.text, at, at + size)
+
+        self.text.held.show(bring)
 
     def _show_code(self, hit, body: str) -> None:
         numbered = hit.segment == "lines" and hit.loc is not None
@@ -1407,9 +1468,11 @@ class Preview(QWidget):
         found = self._mark(self.code, Written(self.code.toPlainText()))
         self.stack.setCurrentWidget(self.code)
         if numbered:
-            block = self.code.document().findBlockByNumber(max(0, at - first))
-            self.code.setTextCursor(QTextCursor(block))
-            self.code.centerCursor()
+            def bring() -> None:
+                self.code.setTextCursor(QTextCursor(self.code.document().findBlockByNumber(max(0, at - first))))
+                self.code.centerCursor()
+
+            self.code.held.show(bring)
         else:
             self._reveal(self.code, found)
 
@@ -1454,10 +1517,8 @@ class Preview(QWidget):
 
     @staticmethod
     def _reveal(view, found: list[tuple[int, int]]) -> None:
-        cursor = QTextCursor(view.document())
-        cursor.setPosition(utf16(view.toPlainText(), found[:1])[0][0] if found else 0)
-        view.setTextCursor(cursor)
-        view.ensureCursorVisible()
+        start, size = utf16(view.toPlainText(), found[:1])[0] if found else (0, 0)
+        view.held.show(lambda: _stand(view, start, start + size))
 
     # 키보드
 
@@ -1483,6 +1544,15 @@ class Preview(QWidget):
             thread.quit()
         until = time.monotonic() + 5 if until is None else until
         return all([end_thread(thread, until) for thread in threads])
+
+
+def _stand(view, start: int, end: int) -> None:
+    """커서를 start에 놓고 거기서 end까지 보이게 한다. 다 들어가지 않으면 앞쪽을 보인다."""
+    for at in (end, start):
+        cursor = QTextCursor(view.document())
+        cursor.setPosition(at)
+        view.setTextCursor(cursor)
+        view.ensureCursorVisible()
 
 
 def _moments(hit) -> list[Moment]:

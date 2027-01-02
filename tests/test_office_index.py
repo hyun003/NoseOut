@@ -12,13 +12,16 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
-from PySide6.QtGui import QTextCursor  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QImage, QMouseEvent, QTextCursor, QWheelEvent  # noqa: E402
+from PySide6.QtWidgets import QAbstractSlider, QApplication  # noqa: E402
 
 from hangul_files import write_hwp, write_hwpx  # noqa: E402
 from noseout import extractors, hangul, look, narrowing, office, office_view, original, pace, prompts, rules, search_text, sheets, when_what  # noqa: E402
 from noseout.app import location  # noqa: E402
 from noseout.indexer import DOC_STEP, Indexer  # noqa: E402
 from noseout.names import NameIndex  # noqa: E402
+from noseout.preview import PictureArea  # noqa: E402
 from noseout.searcher import Searcher  # noqa: E402
 from noseout.store import DIM, IndexStore  # noqa: E402
 from office_files import Box, Grid, Inline, Sheet, Slide, write_pptx, write_xlsx  # noqa: E402
@@ -508,6 +511,89 @@ def test_changing_the_look_redraws_the_table_where_it_was(window, tmp_path, root
         table = view.text.document().rootFrame().childFrames()[0]
         assert table.format().borderBrush().color().name() == look.QColor(colors.line).name()
         assert drawn(view) == before and abs(view.text.verticalScrollBar().value() - at) < 5
+
+
+def wide(root: Path) -> None:
+    """창을 줄이면 찾은 칸이 오른쪽 바깥으로 나가는 표."""
+    head = [f"항목 {i}" for i in range(35)]
+    write_xlsx(root / "급여.xlsx", Sheet("급여", [head] + [[f"값 {r}-{i}" for i in range(35)] for r in range(30)] + [[f"값 {i}" for i in range(34)] + ["얼룩말특별수당"]]))
+
+
+def seen(view) -> bool:
+    """찾은 첫 낱말의 처음과 끝이 모두 보이는가."""
+    marks = view.extraSelections()
+    found = marks[0].cursor
+    ends = []
+    for at in (found.selectionStart(), found.selectionEnd()):
+        cursor = QTextCursor(view.document())
+        cursor.setPosition(at)
+        ends.append(view.viewport().rect().contains(view.cursorRect(cursor).center()))
+    return all(ends)
+
+
+SIZES = ((1350, 700), (670, 600), (900, 460), (1350, 700), (670, 420))
+
+
+def test_what_was_found_stays_in_view_when_the_window_changes(window, tmp_path, root, qt):  # noqa: F811
+    wide(root)
+    (root / "긴 글.txt").write_text("가나다 라마바사 " * 400 + "얼룩말특별수당 " + "가나다 라마바사 " * 40, encoding="utf-8")
+    indexed(tmp_path, root, window, "얼룩말특별수당")
+    for name in ("급여.xlsx", "긴 글.txt"):
+        window._select(next(i for i, hit in enumerate(window.hits) if hit.path.endswith(name)))
+        window.pick()
+        view = window.preview.text
+        assert wait_for(lambda: bool(view.extraSelections()) and (window.preview._drawn is not None) == name.endswith("xlsx"))
+        for size in SIZES:
+            window.resize(*size)
+            qt.processEvents()
+            assert seen(view), (name, size)
+
+
+@pytest.mark.parametrize("how", ["wheel", "bar", "press"])
+def test_a_place_the_user_moved_from_is_left_alone(window, tmp_path, root, qt, how):  # noqa: F811
+    """직접 넘기거나 누른 뒤에는 크기가 바뀌어도, 화면의 색이 바뀌어도 찾은 곳으로 되돌아가지 않는다."""
+    wide(root)
+    indexed(tmp_path, root, window, "얼룩말특별수당")
+    window.resize(1350, 700)
+    pick(window, "급여.xlsx")
+    view = window.preview.text
+    at = QPointF(20, 20)
+    if how == "wheel":
+        QApplication.sendEvent(view.viewport(), QWheelEvent(at, view.viewport().mapToGlobal(at), QPoint(), QPoint(0, 12000), Qt.MouseButton.NoButton,
+                                                            Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+    elif how == "bar":
+        view.verticalScrollBar().triggerAction(QAbstractSlider.SliderAction.SliderToMinimum)
+        view.horizontalScrollBar().triggerAction(QAbstractSlider.SliderAction.SliderToMinimum)
+    else:
+        QApplication.sendEvent(view.viewport(), QMouseEvent(QEvent.Type.MouseButtonPress, at, view.viewport().mapToGlobal(at), Qt.MouseButton.LeftButton,
+                                                            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+        view.verticalScrollBar().setValue(0)
+    assert view.verticalScrollBar().value() == 0 and not seen(view)
+    window.resize(670, 600)
+    qt.processEvents()
+    window.preview.paint_with(look.DARK)
+    assert view.verticalScrollBar().value() == 0 and not seen(view)
+
+
+def test_a_page_keeps_the_place_when_the_window_changes(qt):  # noqa: F811
+    """PDF 쪽은 폭에 맞춰 줄어드므로, 찾은 곳의 높이도 함께 바뀐다."""
+    area = PictureArea()
+    try:
+        area.resize(800, 600)
+        area.show()
+        page = QImage(1000, 3000, QImage.Format.Format_RGB32)
+        area.show_image(page, True, .6)
+        for size in ((800, 600), (300, 500), (700, 300)):
+            area.resize(*size)
+            qt.processEvents()
+            line = .6 * area.picture.height() - area.verticalScrollBar().value()
+            assert abs(line - area.viewport().height() // 3) <= 1, size
+        area.verticalScrollBar().triggerAction(QAbstractSlider.SliderAction.SliderToMinimum)
+        area.resize(300, 500)
+        qt.processEvents()
+        assert area.verticalScrollBar().value() == 0
+    finally:
+        area.close()
 
 
 def test_reasons_are_shown(window, tmp_path, root, monkeypatch):  # noqa: F811
