@@ -1032,11 +1032,12 @@ class Indexer:
         start, stop = step or (0, DOC_STEP)
         stop = min(stop, end)
         # 이번 구간만 다룬다: 긴 문서는 이 함수를 수십 번 지난다
-        parts = {i: piece if isinstance(piece := pieces[i], office.Piece) else office.Piece(piece, piece) for i in range(start, stop)}
-        worded = [i for i, piece in parts.items() if piece.spoken and search_text.has_words(piece.spoken)]
+        parts = {i: piece if isinstance(piece := pieces[i], office.Piece) else office.Piece(piece, piece if search_text.has_words(piece) else None)
+                 for i in range(start, stop)}
+        worded = [i for i, piece in parts.items() if piece.spoken]
         vectors = self._embed_texts([prompts.document(parts[i].spoken, title) for i in worded])
         by_index = dict(zip(worded, vectors))
-        around = [group for group in unfolded.around if start < group[0] <= stop and search_text.has_words(group[2])]
+        around = [group for group in unfolded.around if start < group[0] <= stop]
         together = self._embed_texts([prompts.document(text, title) for _, _, text in around])
         self._replace(file_id, start, stop, end)
         for (first, last, _), vector in zip(around, together):

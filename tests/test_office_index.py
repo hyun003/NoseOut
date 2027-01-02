@@ -4,6 +4,7 @@ import ctypes
 import io
 import json
 import os
+import zipfile
 from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
@@ -304,10 +305,49 @@ def test_the_first_run_counts_them(tmp_path, root):
 
 def test_time_is_told_for_tables_and_slides():
     assert pace.sort("a.xlsx", "doc") == "sheet" and pace.sort("a.PPTX", "doc") == "slides" and pace.sort("a.docx", "doc") == "doc"
-    plan = pace.Tally()
-    plan.probe = pace.FAST
-    plan.plan([("a.xlsx", "doc", 90_000), ("b.pptx", "doc", 5_000_000)])
+    plan = pace.Tally(pace.FAST)
+    plan.plan([("a.xlsx", "doc", 90_000), ("b.pptx", "doc", 5_000_000)])           # 볼 수 없는 파일은 크기로
     assert 0.5 < sum(units for _, units in plan._files.values()) < 30
+
+
+def told_seconds(*paths: Path) -> float:
+    weigh = pace.Weigh()
+    return sum(pace.cost(kind := pace.sort(path.name, "doc"), weigh(str(path), kind, path.stat().st_size), pace.FAST) for path in paths)
+
+
+def test_time_follows_what_is_written_inside(root):
+    """파일의 크기가 아니라 안에 든 글의 양으로 어림한다: 잰 값(조각 하나에 0.02~0.04초, 1MB를 푸는 데 0.1초)의 두 배 안팎이다."""
+    texts = [[f"{i}번 거래처에 {i * 7919 % 9973}호 견본을 보내고 답을 기다린다", f"담당 {i * 31 % 977}"] for i in range(3000)]
+    files = {"글": write_xlsx(root / "글.xlsx", Sheet("가", texts)), "숫자": write_xlsx(root / "숫자.xlsx", Sheet("가", [["값"]] + [[i, i * 1.5, i / 7] for i in range(20_000)])),
+             "발표": write_pptx(root / "발표.pptx", *(Slide([Box([f"{i}번째 안건"])], notes=[f"{i}번 메모"]) for i in range(40)))}
+    with zipfile.ZipFile(files["발표"], "a", zipfile.ZIP_STORED) as archive:
+        archive.writestr("ppt/media/image1.png", os.urandom(3_000_000))               # 발표 자료는 대개 그림이 크기를 정한다
+    small = [write_xlsx(root / f"{i}.xlsx", Sheet("가", [["회비", 12000]])) for i in range(30)]
+    for name, path in files.items():
+        reading = office.read(str(path))
+        many = sum(piece.spoken is not None for piece in reading.pieces) + len(reading.around)
+        unfolded = sum(part.file_size for part in zipfile.ZipFile(path).infolist() if part.filename.endswith(".xml")) / 1e6
+        wanted = many * (.02 if name == "발표" else .035) + .1 * unfolded + .03
+        assert wanted / 2.2 < told_seconds(path) < wanted * 2.2, (name, many, told_seconds(path), wanted)
+    assert told_seconds(files["글"]) > 3 * told_seconds(files["숫자"]) and files["글"].stat().st_size < files["숫자"].stat().st_size
+    assert .03 * 30 < told_seconds(*small) < .09 * 30
+
+
+def test_looking_inside_has_an_end_and_leaves_the_cloud_alone(root, monkeypatch):
+    """목록을 보는 시간에는 끝이 있고, 그 뒤로는 본 것과의 비율로 어림한다. 내용이 클라우드에만 있는 파일은 읽지 않는다."""
+    paths = [write_xlsx(root / f"{i}.xlsx", Sheet("가", [[f"{k}번 {i}", "설명을 길게 적은 글"] for k in range(200)])) for i in range(6)]
+    seen, now = [], [0.0]
+    amount = office.amount
+    monkeypatch.setattr(office, "amount", lambda file: (seen.append(file), now.__setitem__(0, now[0] + .4), amount(file))[-1])
+    weigh = pace.Weigh(1.0, lambda: now[0])
+    found = [weigh(str(path), "sheet", path.stat().st_size) for path in paths]
+    assert len(seen) == 3 and max(found) < 1.2 * min(found)
+    monkeypatch.setattr(rules, "is_placeholder", lambda _stat: True)
+    assert pace.Weigh()(str(paths[0]), "sheet", 2_000) == 1_000_000 and len(seen) == 3
+    (root / "깨짐.xlsx").write_bytes(b"PK\x03\x04" + b"x" * 2000)
+    monkeypatch.undo()
+    assert pace.Weigh()(str(root / "깨짐.xlsx"), "sheet", 2_000) == 1_000_000
+    assert pace.Weigh()("a.txt", "doc", 77) == 77
 
 
 # 쓰는 동안에도

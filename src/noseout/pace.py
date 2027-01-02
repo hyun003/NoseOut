@@ -29,8 +29,13 @@ COSTS: dict[str, tuple[tuple[float, float], tuple[float, float]]] = {
 }
 COSTS["code"] = COSTS["sheet"] = COSTS["slides"] = COSTS["doc"]
 # 크기에서 어림하는 덩이의 수: 작을 때는 MB마다 이만큼이지만, 큰 파일은 대개 그림이 커서 큰 것이다 (MB마다, 여기서부터는, MB마다 이만큼만)
-UNITS = {"pdf": (65.0, 18.0, 2.0), "doc": (300.0, 25.0, 15.0), "code": (300.0, 25.0, 15.0),
-         "sheet": (500.0, 100.0, 15.0), "slides": (50.0, 10.0, 2.0)}
+UNITS = {"pdf": (65.0, 18.0, 2.0), "doc": (300.0, 25.0, 15.0), "code": (300.0, 25.0, 15.0)}
+# 엑셀과 파워포인트는 Weigh가 덩이의 수를 바로 준다(1_000_000이 한 덩이). 압축의 목록을 볼 수 없을 때만 크기에서 어림한다
+BY_SIZE = {"sheet": (500.0, 100.0, 15.0), "slides": (50.0, 10.0, 2.0)}
+# 목록에서 어림할 때. 조각 하나를 엔진이 재는 데 드는 덩이(표의 조각은 이름이 붙어 길고 슬라이드는 짧다), 조각 하나에 드는 글의 크기(푼 바이트),
+# 되풀이되거나 숫자뿐이라 뜻을 재지 않는 조각이 더하는 몫의 끝, 1MB를 푸는 데 드는 덩이. 재는 법과 값은 docs/architecture.md 2.4.23
+ROWS, SLIDE, WORDS_EACH, CELLS_EACH, UNFOLD = 0.6, 0.4, 730, 3600, 2.0
+LOOK_SECONDS = 1.5                          # 작업 하나에서 목록을 보는 데 쓰는 시간. 넘으면 나머지는 크기로, 본 것과의 비율만큼 고쳐 어림한다
 MEDIA = ("audio", "video")
 ENOUGH_SECONDS, ENOUGH_FILES = 45.0, 8      # 어림이 없을 때, 이만큼 읽어 봐야 남은 시간을 말한다
 TRUST = 60.0                                # 어림을 이만큼(초) 읽어 본 것과 같은 무게로 친다
@@ -58,11 +63,52 @@ def sort(path: str, kind: str) -> str:
     return kind if extension not in rules.OFFICE_EXTENSIONS else "sheet" if extension.startswith("xl") else "slides"
 
 
+def _units(rule: tuple[float, float, float], size: int) -> float:
+    steep, knee, flat = rule
+    return min(steep * size / 1_000_000, knee + flat * size / 1_000_000)
+
+
+class Weigh:
+    """어림에 쓸 크기. 엑셀과 파워포인트는 파일의 크기로는 글의 양을 알 수 없어(같은 2MB가 7초이기도 35초이기도 하다) 압축의 목록에 적힌 푼 크기를
+    본다. 내용은 풀지 않는다. 다른 종류는 파일의 크기 그대로다."""
+
+    def __init__(self, seconds: float = LOOK_SECONDS, clock: Callable[[], float] = time.monotonic):
+        self._left, self._clock = seconds, clock
+        self._looked = [0.0, 0.0]            # 본 파일들의 덩이: 목록으로, 크기로
+
+    def __call__(self, path: str, kind: str, size: int) -> int:
+        """`kind`: sort()가 준 것."""
+        if kind not in BY_SIZE:
+            return size
+        plain = _units(BY_SIZE[kind], size)
+        seen = self._look(path) if self._left > 0 else None
+        if seen is None:
+            return round(1_000_000 * plain * (self._looked[0] / self._looked[1] if self._looked[1] else 1.0))
+        self._looked = [self._looked[0] + seen, self._looked[1] + plain]
+        return round(1_000_000 * seen)
+
+    def _look(self, path: str) -> float | None:
+        from . import office, original
+
+        started = self._clock()
+        try:
+            with original.glance(path) as file:
+                found = office.amount(file)
+        except (OSError, ValueError):
+            found = None
+        self._left -= max(0.0, self._clock() - started)
+        if found is None:
+            return None
+        # 되풀이되는 글의 몫. 함께 쓰는 글이 거의 없으면 숫자뿐인 표고, 아예 없으면 글을 칸마다 적은 표일 수도 있다
+        again = min(found.cells / CELLS_EACH, *((office.AGAIN, found.words / 60) if found.words else (1.5 * office.AGAIN,)))
+        rows, slides = found.sheets + found.words / WORDS_EACH + again, found.slides * 1.25          # 네 조각마다 묶음 하나 (office.AROUND)
+        return (ROWS * min(rows, office.VECTORS) + SLIDE * min(slides, office.VECTORS)
+                + UNFOLD * min(found.cells + found.words + found.drawn, office.MAX_XML_BYTES) / 1_000_000)
+
+
 def cost(kind: str, size: int, probe: float) -> float:
-    """파일 하나를 읽는 데 걸릴 시간(초)."""
-    megabytes = size / 1_000_000
-    steep, knee, flat = UNITS.get(kind, (1.0, math.inf, 1.0))
-    units = min(steep * megabytes, knee + flat * megabytes)
+    """파일 하나를 읽는 데 걸릴 시간(초). `size`: 엑셀과 파워포인트는 Weigh가 준 것."""
+    units = _units(UNITS.get(kind, (1.0, math.inf, 1.0)), size)
     quick, late = (each + per * units for each, per in COSTS.get(kind, COSTS["doc"]))
     return quick + (late - quick) * max(0.0, (probe - FAST) / (SLOW - FAST))
 
@@ -106,6 +152,7 @@ class Tally:
     _read: dict[str, float] = field(default_factory=dict)                   # 경로 → 읽은 몫(0~1)
     _kinds: dict[str, _Kind] = field(default_factory=dict)
     _done: set[str] = field(default_factory=set)
+    _weigh: Weigh = field(default_factory=Weigh)
     _last: float | None = None
     _shown: float | None = None
     _shown_at: float = 0.0
@@ -116,7 +163,8 @@ class Tally:
             key = pathkey.key(path)
             if key in self._files:
                 continue
-            units = max(0.01, cost(sort(path, kind), size, FAST if self.probe is None else self.probe))
+            what = sort(path, kind)
+            units = max(0.01, cost(what, self._weigh(path, what, size), FAST if self.probe is None else self.probe))
             self._files[key] = kind, units
             self._kinds.setdefault(kind, _Kind()).planned += units
         if self._last is None:

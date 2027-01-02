@@ -72,6 +72,13 @@ def head(path: str, length: int) -> bytes:
 
 
 @contextmanager
+def glance(path: str) -> Iterator[BinaryIO]:
+    """색인하기 전에 파일의 한 부분만 볼 때. 내용이 클라우드에만 있으면 열지 않는다(Changed)."""
+    with _opened(path) as (file, _):
+        yield file
+
+
+@contextmanager
 def _opened(path: str) -> Iterator[tuple[BinaryIO, os.stat_result]]:
     with open(path, "rb", opener=_shared) as file:
         now = os.fstat(file.fileno())

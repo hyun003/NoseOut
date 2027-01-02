@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import BinaryIO, Callable, NamedTuple
 from xml.parsers import expat
 
-from . import hangul
+from . import hangul, search_text
 from .extractors import MAX_CHUNKS, Budget, ExtractError, Full, LeftOut, Metered, Stopped, doubled, opened, read_xml
 
 log = logging.getLogger(__name__)
@@ -30,6 +30,7 @@ log = logging.getLogger(__name__)
 # 읽는 일의 양(Budget): XML 태그 하나가 1이다. 칸이 다섯인 줄 50만 개가 1,150만을 쓴다
 MAX_WORK = 24_000_000
 MAX_XML_BYTES = 768 << 20       # 푸는 XML. 흘려 읽으므로 메모리는 쓰지 않는다
+AMOUNT_WORK, EMPTY_SHEET = 1 << 14, 1200        # 목록만 볼 때 읽어도 되는 양(2KB가 1), 빈 시트를 푼 크기(바이트)
 MAX_LISTING = 4 << 20           # 압축에 든 항목의 목록. 슬라이드마다 글, 관계, 메모, 그림이 따로 들어 있다
 MAX_XML_DEPTH = 1000
 SECTION = 50                    # 부분 하나를 여는 일
@@ -137,6 +138,27 @@ def _names(file: BinaryIO, budget: Budget) -> set[str]:
         return hangul.storage_names(file, budget)
     except (ExtractError, struct.error, IndexError, OSError):
         raise ExtractError(UNKNOWN) from None
+
+
+class Amount(NamedTuple):
+    """압축의 목록만 보고 아는 것: 글을 읽기 전에 걸릴 시간을 어림할 때 쓴다(pace.Weigh)."""
+    sheets: int = 0              # 시트의 수. 빈 시트(엑셀이 새 파일에 세 장씩 넣던 것)는 세지 않는다
+    slides: int = 0              # 슬라이드와 발표자 메모의 수
+    cells: int = 0               # 시트를 푼 크기
+    words: int = 0               # 여러 칸이 함께 쓰는 글(sharedStrings)을 푼 크기
+    drawn: int = 0               # 슬라이드와 메모를 푼 크기
+
+
+def amount(file: BinaryIO) -> Amount | None:
+    """`file`에 든 것의 양. 오피스 문서가 아니거나 깨졌으면 None. 내용은 풀지 않는다."""
+    try:
+        parts = Package(file, Budget(AMOUNT_WORK)).parts
+    except (ExtractError, Full, OSError, ValueError, struct.error, zipfile.BadZipFile, NotImplementedError, EOFError, RuntimeError):
+        return None
+    sheets, slides = ([part.file_size for name, part in parts.items() if name.startswith(folders) and name.endswith(".xml")]
+                      for folders in (("xl/worksheets/",), ("ppt/slides/", "ppt/notesslides/")))
+    words = parts.get("xl/sharedstrings.xml")
+    return Amount(sum(size > EMPTY_SHEET for size in sheets), len(slides), sum(sheets), words.file_size if words else 0, sum(slides)) if sheets or slides else None
 
 
 def _read(package: Package) -> Reading:
@@ -342,6 +364,7 @@ def cut(places: list[Place]) -> Reading:
     most, over = VECTORS, 1
     while over > 0:
         chosen = sorted((*new[:most], *rest[:max(0, min(AGAIN, most - len(new)))]))
+        chosen = [number for number in chosen if search_text.has_words(found[number][2].spoken)]        # 나머지는 색인기도 벡터를 만들지 않는다
         around = _around([(number, found[number][2].spoken) for number in chosen])
         over = len(chosen) + len(around) - VECTORS
         most -= max(over, 0)
@@ -351,11 +374,12 @@ def cut(places: list[Place]) -> Reading:
 
 
 def _around(pieces: list[tuple[int, str]]) -> list[tuple[int, int, str]]:
-    """이어진 조각의 묶음. 조각 하나뿐인 묶음은 그 조각과 같으므로 만들지 않는다."""
+    """이어진 조각의 묶음. 벡터가 없는 조각(번호와 숫자뿐)이 사이에 있으면 나눈다: 수천 줄 떨어진 것끼리는 앞뒤가 아니다. 조각 하나뿐인 묶음은 그
+    조각과 같으므로 만들지 않는다."""
     groups: list[list[tuple[int, str]]] = []
     size = AROUND
     for number, spoken in pieces:
-        if size + len(spoken) > AROUND:
+        if size + len(spoken) > AROUND or groups[-1][-1][0] != number - 1:
             groups.append([])
             size = 0
         groups[-1].append((number, spoken))

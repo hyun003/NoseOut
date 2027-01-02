@@ -1,6 +1,7 @@
 """첫 실행 창: 어느 폴더에서 찾을지 고른다. 미리 골라 두지 않고, 체크하기 전에는 그 폴더 안을 열지 않는다.
 
-체크하면 그 폴더를 바로 센다(Count). 색인과 같은 규칙으로 걸으므로(crawler.crawl) 실제로 읽을 파일만 나온다. 파일은 열지 않고 이름, 크기, 날짜만 본다.
+체크하면 그 폴더를 바로 센다(Count). 색인과 같은 규칙으로 걸으므로(crawler.crawl) 실제로 읽을 파일만 나온다. 이름, 크기, 날짜만 본다. 엑셀과 파워포인트는
+크기로 글의 양을 알 수 없어, 열어서 압축의 목록만 본다(pace.Weigh. 내용은 풀지 않고 시간에 끝이 있다).
 온라인 전용 파일은 내려받지 않고 빼서 따로 센다. 부품을 받아야 읽는 영상과 녹음, 열지 못한 곳도 따로 센다. 세는 동안의 수는 읽을 것이 확실한 것만 센
 것이라 늘기만 한다. 체크를 풀거나 창을 닫으면 그만두고, 창을 다시 열면 골라 둔 폴더를 새로 센다."""
 
@@ -92,11 +93,15 @@ def count(folder: str, stop: threading.Event, tell=lambda count: None) -> Count:
         return Count(done=True, problem=CLOSED)
     places: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
     many: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    weigh = pace.Weigh()
     for file in found.files:
+        if stop.is_set():
+            raise crawler.Stopped
         kind = pace.sort(file.path, file.kind)
+        size = weigh(file.path, kind, file.size)
         for tally in (places[pathkey.key(os.path.dirname(file.path)), kind], many[kind]):
             tally[0] += 1
-            tally[1] += file.size
+            tally[1] += size
     return replace(_sorted_out({kind: tuple(tally) for kind, tally in many.items()}, waiting, done=True, closed=len(found.unreadable),
                                online=sum(why == "cloud-only file" for why in found.skipped.values())),
                    places=tuple(sorted((*place, *tally) for place, tally in places.items())))

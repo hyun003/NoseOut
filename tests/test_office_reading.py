@@ -241,14 +241,15 @@ def test_vectors_have_one_limit_for_the_whole_file(tmp_path, monkeypatch):
 
 
 def test_short_pieces_are_also_measured_together(tmp_path):
-    """이어진 짧은 조각은 AROUND자까지 묶어 한 번 더 잰다. 벡터를 받지 않는 조각(번호뿐)은 들지 않고, 혼자인 조각은 묶지 않는다."""
+    """이어진 짧은 조각은 AROUND자까지 묶어 한 번 더 잰다. 벡터를 받지 않는 조각(번호뿐)은 들지 않고 그 앞뒤를 나누며, 혼자인 조각은
+    묶지 않는다."""
     slides = [Slide([Box([f"제목 {i}"], "title"), Box([f"내용 {i} " + "가" * 300])]) for i in range(5)]
     reading = office.read(str(write_pptx(tmp_path / "a.pptx", *slides)))
     assert [(first, last) for first, last, _ in reading.around] == [(1, 2), (3, 4)]
     assert all(text == "\n".join(piece.spoken for piece in reading.pieces[first - 1:last]) and len(text) <= office.AROUND for first, last, text in reading.around)
-    sheets_ = [Sheet("가", [["물의 온도"]]), Sheet("1", [[Inline("20240001")]]), Sheet("나", [["소의 몸무게"]])]
+    sheets_ = [Sheet("가", [["물의 온도"]]), Sheet("나", [["소의 몸무게"]]), Sheet("1", [[Inline("20240001")]]), Sheet("다", [["닭의 수"]])]
     reading = office.read(str(write_xlsx(tmp_path / "a.xlsx", *sheets_)))
-    assert reading.around == [(1, 3, "가\n물의 온도\n나\n소의 몸무게")]
+    assert reading.around == [(1, 2, "가\n물의 온도\n나\n소의 몸무게")] and len(reading.pieces) == 4
     assert office.read(str(write_xlsx(tmp_path / "a.xlsx", sheets_[0]))).around == []
 
 
