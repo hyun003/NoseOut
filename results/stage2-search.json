@@ -12,7 +12,7 @@
         "documents/lease_agreement.pdf"
       ],
       "page": 2.0,
-      "z": 7.0,
+      "z": 6.94,
       "keyword_rank": 1
     },
     {
@@ -23,7 +23,7 @@
         "documents/lease_agreement.pdf"
       ],
       "page": 3.0,
-      "z": 6.78,
+      "z": 6.85,
       "keyword_rank": 1
     },
     {
@@ -36,7 +36,7 @@
         "pictures/quarterly_chart.png"
       ],
       "page": 1.0,
-      "z": 8.94,
+      "z": 8.9,
       "keyword_rank": 1
     },
     {
@@ -49,7 +49,7 @@
         "media/clip_2026-08-30.mp4"
       ],
       "page": 1.0,
-      "z": 8.32,
+      "z": 8.33,
       "keyword_rank": 1
     },
     {
@@ -60,7 +60,7 @@
         "documents/김치찌개_레시피.txt"
       ],
       "page": 1.0,
-      "z": 7.9,
+      "z": 7.93,
       "keyword_rank": 1
     },
     {
@@ -71,7 +71,7 @@
         "documents/김치찌개_레시피.txt"
       ],
       "page": 1.0,
-      "z": 8.5,
+      "z": 8.53,
       "keyword_rank": null
     },
     {
@@ -82,7 +82,7 @@
         "documents/invoice_INV-4821.docx"
       ],
       "page": 1.0,
-      "z": 2.91,
+      "z": 2.89,
       "keyword_rank": 1
     },
     {
@@ -93,7 +93,7 @@
         "documents/invoice_INV-4821.docx"
       ],
       "page": 1.0,
-      "z": 9.99,
+      "z": 9.97,
       "keyword_rank": 1
     },
     {
@@ -106,7 +106,7 @@
         "code_project/NOTES.md"
       ],
       "page": 1.0,
-      "z": 8.81,
+      "z": 8.88,
       "keyword_rank": 1
     },
     {
@@ -119,7 +119,7 @@
         "pictures/Screenshots/Screenshot 2026-10-01 093000.png"
       ],
       "page": 1.0,
-      "z": 7.1,
+      "z": 7.13,
       "keyword_rank": null
     },
     {
@@ -130,7 +130,7 @@
         "documents/주차_안내_cp949.txt"
       ],
       "page": 1.0,
-      "z": 4.88,
+      "z": 4.86,
       "keyword_rank": 1
     },
     {
@@ -152,7 +152,7 @@
         "documents/엘리베이터_점검_안내.pdf"
       ],
       "page": 1.0,
-      "z": 2.69,
+      "z": 2.68,
       "keyword_rank": 1
     },
     {
@@ -165,7 +165,7 @@
         "documents/long/facilities_manual.pdf"
       ],
       "page": null,
-      "z": 9.03,
+      "z": 8.99,
       "keyword_rank": 1
     },
     {
@@ -177,7 +177,7 @@
         "pictures/red_circle.webp"
       ],
       "page": null,
-      "z": 8.53,
+      "z": 8.56,
       "keyword_rank": 1
     },
     {
@@ -188,7 +188,7 @@
         "pictures/night_sky.png"
       ],
       "page": null,
-      "z": 9.53,
+      "z": 9.52,
       "keyword_rank": 1
     },
     {
@@ -200,7 +200,7 @@
         "media/clip_2026-08-30.mp4"
       ],
       "page": null,
-      "z": 7.84,
+      "z": 7.9,
       "keyword_rank": 1
     },
     {
@@ -212,7 +212,7 @@
         "media/clip_2026-08-30.mp4"
       ],
       "page": null,
-      "z": 3.45,
+      "z": 3.48,
       "keyword_rank": null
     },
     {
@@ -223,7 +223,7 @@
         "pictures/quarterly_chart.png"
       ],
       "page": null,
-      "z": 7.25,
+      "z": 7.27,
       "keyword_rank": 1
     },
     {
@@ -236,7 +236,7 @@
         "misc/img_a.png"
       ],
       "page": null,
-      "z": 7.46,
+      "z": 7.47,
       "keyword_rank": 1
     },
     {
@@ -249,7 +249,7 @@
         "documents/lease_agreement.pdf"
       ],
       "page": null,
-      "z": 9.91,
+      "z": 9.92,
       "keyword_rank": null
     },
     {
@@ -262,7 +262,7 @@
         "pictures/quarterly_chart.png"
       ],
       "page": null,
-      "z": 8.36,
+      "z": 8.33,
       "keyword_rank": 1
     }
   ],
