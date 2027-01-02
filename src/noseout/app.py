@@ -564,8 +564,7 @@ class FootButton(Button):
         painter = QPainter(self)
         ink, sub = QColor(self.colors.ink), QColor(self.colors.sub)
         if not self.isEnabled():
-            sub.setAlpha(110)
-            ink = sub
+            ink = sub = QColor(self.colors.off)
         if self.hasFocus():
             painter.setPen(ink)
             look.frame(painter, self.rect())
@@ -841,6 +840,7 @@ class Notice(QWidget):
         self._where: dict[str, str] = {}
         for kind in self.KINDS:
             row, text, go = QWidget(), words(), LineButton("", "")
+            text.setContentsMargins(0, 3, 0, 3)
             inside = QHBoxLayout(row)
             inside.setContentsMargins(0, 0, 0, 0)
             inside.setSpacing(8)
@@ -3788,6 +3788,7 @@ class App(QObject):
         self._accessibility = self._hints.accessibility()
         self._hints.colorSchemeChanged.connect(self.restyle)
         self._accessibility.contrastPreferenceChanged.connect(self.restyle)
+        self.qt.paletteChanged.connect(self._system_colors_changed)
         self.qt.applicationStateChanged.connect(self._came_back)
 
     def restyle(self, *_args) -> None:
@@ -3795,6 +3796,11 @@ class App(QObject):
         for window in (self.window, self.setup, self.preferences, self.preferences.parts, self.preferences.licenses):
             if window is not None:
                 window.restyle()
+
+    def _system_colors_changed(self, *_args) -> None:
+        """고대비를 켠 채 다른 고대비 테마로 바꾸면 고대비인지도 밝고 어두움도 그대로라 색만 바뀐다."""
+        if look.high_contrast() and look.current() != self.window.colors:
+            self.restyle()
 
     def _came_back(self, state) -> None:
         if state == Qt.ApplicationState.ApplicationActive and look.text_scale_changed():

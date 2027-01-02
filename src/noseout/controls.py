@@ -520,6 +520,7 @@ class GoLine(QWidget):
     def __init__(self, *buttons: QPushButton):
         super().__init__()
         self.text = words()
+        self.text.setContentsMargins(0, 3, 0, 3)        # 단추보다 높은 여러 줄의 글도 위의 선에 붙지 않게
         layout = self.row = QVBoxLayout(self)
         layout.setContentsMargins(look.PAD, look.BESIDE, look.PAD - 4, look.BESIDE)
         layout.addLayout(Flow(self.text, *buttons, lead=230))

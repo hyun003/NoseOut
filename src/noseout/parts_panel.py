@@ -280,6 +280,7 @@ class PartsPanel(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        self.restyle()               # 링크의 색은 글에 적혀 있다: 만든 뒤 보이기 전에 밝기가 바뀌었으면 여기서 맞춘다
         self.refresh()
         if not self.busy and not self.receiver._closing.is_set():
             self._run()

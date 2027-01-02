@@ -800,8 +800,8 @@ class Preview(QWidget):
         if what == "pdf":
             size.setWidth(min(2400, round(size.width() * 1.25)))
         page = int(hit.loc) if hit.loc is not None and hit.segment in ("page", "page_image") else 1
-        self._jobs.emit(Job(self.number, what, hit.path, size, page, words=self.words, found=self.colors.found,
-                            index=self.index))
+        self._jobs.emit(Job(self.number, what, hit.path, size, page, words=self.words, found=look.on_paper(self.colors),
+                            lined=bool(self.colors.found_line), index=self.index))
 
     def _loaded(self, answer: Answer) -> None:
         if answer.job.number != self.number or self.hit is None:
@@ -873,6 +873,7 @@ class Preview(QWidget):
             selection.cursor.setPosition(start + size, QTextCursor.MoveMode.KeepAnchor)
             selection.format.setBackground(QColor(self.colors.found))
             selection.format.setForeground(QColor(self.colors.found_ink))
+            selection.format.setFontUnderline(bool(self.colors.found_line))
             out.append(selection)
         view.setExtraSelections(out)
 

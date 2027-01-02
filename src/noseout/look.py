@@ -13,7 +13,7 @@ import sys
 from dataclasses import dataclass
 
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QFont, QGuiApplication, QPainter, QPalette
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPalette
 
 # 간격과 크기 (화면 배율과 텍스트 크기를 적용하기 전의 px)
 PAD = 16                  # 창 가장자리와 내용 사이
@@ -54,25 +54,43 @@ class Look:
     chosen_hover: str     # 마우스를 올린 주된 단추의 바탕
     grip: str             # 스크롤 손잡이
     strip_edge: str = ""  # 시간 막대의 테두리: 막대와 바탕이 가까운 화면에서만
+    found_line: str = ""  # 찾은 말 아래의 선: 색만으로 구별하지 않게 고대비에서만
 
 
 LIGHT = Look(ground="#F8F9FA", ink="#222831", sub="#5A626D", line="#D6DADE", edge="#5A626D", strip="#393E46",
              found="#FFCE45", found_ink="#222831",
              chosen="#393E46", chosen_ink="#F8F9FA", chosen_strip="#222831", chosen_line="#8C95A1",
-             hover="#ECEEF1", press="#D6DADE", off="#838C98", chosen_hover="#222831", grip="#838C98")
+             hover="#ECEEF1", press="#D6DADE", off="#6A727D", chosen_hover="#222831", grip="#838C98")
 DARK = Look(ground="#222831", ink="#E6E8EA", sub="#AEB5BF", line="#3A414B", edge="#AEB5BF", strip="#4A515C",
             found="#FFD369", found_ink="#222831",
             chosen="#4A515C", chosen_ink="#FFFFFF", chosen_strip="#222831", chosen_line="#AEB5BF",
-            hover="#2C333D", press="#3A414B", off="#7E8793", chosen_hover="#5A626D", grip="#7E8793", strip_edge="#7E8793")
+            hover="#2C333D", press="#3A414B", off="#8A929E", chosen_hover="#5A626D", grip="#7E8793", strip_edge="#7E8793")
+
+
+def contrast(one: str, other: str) -> float:
+    """두 색의 밝기 대비 (WCAG 2: 1~21). 글은 4.5, 큰 글자와 그림은 3보다 커야 한다."""
+    def light(name: str) -> float:
+        red, green, blue = (part / 12.92 if part <= 0.04045 else ((part + 0.055) / 1.055) ** 2.4
+                            for part in (QColor(name).redF(), QColor(name).greenF(), QColor(name).blueF()))
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+    low, high = sorted((light(one), light(other)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def on_paper(colors: Look) -> str:
+    """PDF의 흰 종이와 검은 글자에 겹칠 찾은 곳의 색. 고대비의 강조색이 짙으면 글자가 묻혀 밝은 화면의 노랑을 쓴다."""
+    return colors.found if contrast(colors.found, "#000000") >= 4.5 else LIGHT.found
 
 
 def system(palette: QPalette) -> Look:
-    """고대비: 사용자가 고른 시스템 색만 쓴다."""
+    """고대비: 사용자가 고른 시스템 색만 쓴다. 강조색이 바탕과 가까우면 찾은 곳은 글자색과 바탕색을 뒤집어 표시한다."""
     role = QPalette.ColorRole
     ground, ink, chosen, chosen_ink = (palette.color(r).name() for r in (role.Window, role.WindowText, role.Highlight,
                                                                         role.HighlightedText))
     off = palette.color(QPalette.ColorGroup.Disabled, role.WindowText).name()
-    return Look(ground=ground, ink=ink, sub=ink, line=ink, edge=ink, strip=ground, found=chosen, found_ink=chosen_ink,
+    found, found_ink = (chosen, chosen_ink) if contrast(chosen, ground) >= 3 else (ink, ground)
+    return Look(ground=ground, ink=ink, sub=ink, line=ink, edge=ink, strip=ground, found=found, found_ink=found_ink, found_line=found_ink,
                 chosen=chosen, chosen_ink=chosen_ink, chosen_strip=chosen_ink, chosen_line=chosen_ink, hover=ground, press=ground,
                 off=off, chosen_hover=chosen, grip=ink, strip_edge=ink)
 
@@ -171,7 +189,7 @@ def sheet(look: Look) -> str:
     return f"""
 #page, #page QWidget {{ background: {look.ground}; color: {look.ink}; }}
 #page QLabel {{ background: transparent; }}
-#page QLineEdit#query {{ border: 0; padding: 0; font-size: {px(QUERY)}px; selection-background-color: {look.chosen};
+#page QLineEdit#query {{ border: 0; padding: 0; font-size: {px(QUERY)}px; placeholder-text-color: {look.sub}; selection-background-color: {look.chosen};
     selection-color: {look.chosen_ink}; }}
 #page #sub, #page #status {{ color: {look.sub}; }}
 #page #sub, #page #status, #page #jobs QLabel, #page #ask QLabel, #page #update QLabel, #page #notice QLabel {{ font-size: {px(SMALL)}px; }}
@@ -235,7 +253,7 @@ def form_sheet(look: Look) -> str:
 #form QListWidget::item:selected {{ background: {look.chosen}; color: {look.chosen_ink}; }}
 #form QListWidget#nav {{ border: 2px solid {look.ground}; }}
 #form QListWidget#nav::item {{ padding: 8px {PAD}px; }}
-#form QPlainTextEdit {{ border: 1px solid {look.edge}; selection-background-color: {look.chosen};
+#form QPlainTextEdit {{ border: 1px solid {look.edge}; placeholder-text-color: {look.sub}; selection-background-color: {look.chosen};
     selection-color: {look.chosen_ink}; font-size: {px(SMALL)}px; }}
 #form QListWidget:focus, #form QListWidget#nav:focus, #form QPlainTextEdit:focus {{ border: 2px solid {look.ink}; }}
 #form QTextEdit {{ border: 0; selection-background-color: {look.chosen}; selection-color: {look.chosen_ink}; }}
