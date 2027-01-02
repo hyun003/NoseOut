@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -28,7 +29,7 @@ _WINDOWS = {"$-F800": 'yyyy"년" m"월" d"일" aaaa', "$-F400": "AM/PM h:mm:ss"}
 _MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
 _DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _TOKEN = re.compile(r"""
-    "(?P<quoted>[^"]*)"? | \\(?P<escaped>.) | _. | \*. | (?P<bracket>\[[^\]]*\])
+    "(?P<quoted>[^"]*)"? | \\(?P<escaped>.) | _. | \*. | (?P<bracket>\[[^\]]*\](?:(?<=s\])\.0+)?)
   | (?P<general>General|G/표준) | (?P<ampm>AM/PM|A/P|오전/오후) | (?P<exponent>E[+-]) | (?P<date>y+|m+|d+|h+|s+(?:\.0+)?|a{3,4}|e+|g+|b+)
   | (?P<digit>[0#?]) | (?P<dot>\.) | (?P<comma>,) | (?P<percent>%) | (?P<text>@) | (?P<other>.)""", re.VERBOSE | re.IGNORECASE | re.DOTALL)
 
@@ -77,6 +78,9 @@ class _Section:
         self.dated = not kinds.isdisjoint({"date", "ampm", "elapsed"}) and "digit" not in kinds and "general" not in kinds
         if self.dated:
             self._minutes()
+        self.calendar = any(kind == "date" and text[0] not in "hHsS" for kind, text in self.tokens)        # 해, 달, 날, 요일이 있다
+        marks = [text for kind, text in self.tokens if kind in ("date", "elapsed")]
+        self.finest = 10 ** min(3, max((len(text.partition(".")[2]) for text in marks), default=0))         # 1초를 몇으로 나눠 보이는가
         self.general = "general" in kinds or "text" in kinds
         places = [i for i, (kind, _) in enumerate(self.tokens) if kind == "digit"]
         dot = next((i for i, (kind, _) in enumerate(self.tokens) if kind == "dot"), len(self.tokens))
@@ -92,13 +96,13 @@ class _Section:
         self.fraction = any(kind == "literal" and text == "/" for kind, text in self.tokens) and len(places) > 1
 
     def _bracket(self, text: str) -> None:
-        inside = text[1:-1]
+        inside, _, finer = text[1:].partition("]")
         if inside.startswith("$"):                    # [$₩-412]: 통화와 언어
             money = inside[1:].partition("-")[0]
             if money:
                 self.tokens.append(("literal", money))
         elif re.fullmatch(r"h+|m+|s+", inside, re.IGNORECASE):
-            self.tokens.append(("elapsed", inside.lower()))
+            self.tokens.append(("elapsed", inside.lower() + finer))
         elif found := re.fullmatch(r"(<=|>=|<>|<|>|=)\s*(-?\d{1,15}(?:\.\d{1,15})?)", inside):
             sign, edge = found[1], float(found[2])
             self.when = {"<=": lambda x: x <= edge, ">=": lambda x: x >= edge, "<>": lambda x: x != edge, "<": lambda x: x < edge,
@@ -131,11 +135,13 @@ class _Section:
         value = Decimal(repr(x)).scaleb(2 * self.percents - 3 * self.thousands)
         if value >= Decimal("1e21"):
             return sign + general(x)
-        power = 0
+        power, step, finest = 0, max(1, len(self.whole)), Decimal(1).scaleb(-len(self.after))
         if self.power and value:
-            power = value.adjusted() // max(1, len(self.whole)) * max(1, len(self.whole))
+            power = value.adjusted() // step * step
             value = value.scaleb(-power)
-        value = value.quantize(Decimal(1).scaleb(-len(self.after)), ROUND_HALF_UP)
+        value = value.quantize(finest, ROUND_HALF_UP)
+        if self.power and value >= 10 ** step:             # 반올림으로 한 자리가 늘었다: 9.9999 → 10.00 → 1.00, 지수는 하나 위
+            power, value = power + step, value.scaleb(-step).quantize(finest, ROUND_HALF_UP)
         whole, _, rest = f"{value:f}".partition(".")
         first = next((n for n, i in enumerate(self.whole) if self.tokens[i][1] == "0"), len(self.whole))      # 처음 나오는 0부터는 빈자리도 0이다
         whole = whole.lstrip("0").rjust(len(self.whole) - first, "0")
@@ -158,28 +164,28 @@ class _Section:
             elif kind in ("literal", "percent"):
                 out.append(text)
             elif kind == "dot" and (keep or not self.after):
-                out.append(".")
+                out.append("." if self.whole else f"{whole}.")          # 점 앞에 자리가 없는 서식(.00)도 정수 부분을 보인다
             elif kind == "exponent":
                 out.append("E" + ("-" if power < 0 else "+"))
         return sign + " ".join("".join(out).split())
 
     def _date(self, x: float, date1904: bool) -> str:
-        days = x + (1462 if date1904 else 0)
+        days = x + (1462 if date1904 and self.calendar else 0)
         if not 0 <= days < MAX_DATE:
             return general(x)
         # 1900년을 윤년으로 세는 오래된 잘못을 Excel이 지키고 있어, 3월 전의 날짜는 하루 다르다
-        finest = any(kind == "date" and "." in text for kind, text in self.tokens)
-        seconds = round(days * 86400, 3 if finest else 0)
-        when = datetime(1899, 12, 30 if days >= 61 else 31) + timedelta(seconds=seconds)
+        when = datetime(1899, 12, 30 if days >= 61 else 31) + timedelta(seconds=self._seconds(days))
         half = any(kind == "ampm" for kind, _ in self.tokens)
         out = []
         for kind, text in self.tokens:
             low, size = text.lower(), len(text)
             if kind == "literal":
                 out.append(text)
-            elif kind == "elapsed":
-                whole = int(seconds // {"h": 3600, "m": 60, "s": 1}[low[0]])
-                out.append(str(whole).rjust(size, "0"))
+            elif kind == "elapsed":                # 지나간 시간은 날짜의 기준과 상관없다
+                seconds, (whole, _, finer) = self._seconds(x), low.partition(".")
+                out.append(str(int(seconds // {"h": 3600, "m": 60, "s": 1}[low[0]])).rjust(len(whole), "0"))
+                if finer:
+                    out.append(f".{round(seconds % 1 * 1000):03}"[:1 + len(finer)])
             elif kind == "minute":
                 out.append(str(when.minute).rjust(size, "0"))
             elif kind == "ampm":
@@ -189,6 +195,10 @@ class _Section:
             elif kind == "date":
                 out.append(self._piece(low, size, when, half))
         return " ".join("".join(out).split())
+
+    def _seconds(self, days: float) -> float:
+        """보이는 자리에서 반올림한 초."""
+        return math.floor(round(days * 86400 * self.finest, 3) + .5) / self.finest
 
     @staticmethod
     def _piece(low: str, size: int, when: datetime, half: bool) -> str:

@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import posixpath
+import re
 import struct
 import zipfile
 import zlib
@@ -22,7 +23,7 @@ from typing import BinaryIO, Callable, NamedTuple
 from xml.parsers import expat
 
 from . import hangul
-from .extractors import MAX_CHUNKS, Budget, ExtractError, Full, LeftOut, Metered, Stopped, opened, read_xml
+from .extractors import MAX_CHUNKS, Budget, ExtractError, Full, LeftOut, Metered, Stopped, doubled, opened, read_xml
 
 log = logging.getLogger(__name__)
 
@@ -38,8 +39,12 @@ MAX_PIECE = 32_767              # 칸이나 문단 하나의 글자 수. Excel�
 # 이보다 작은 파일은 통째로 메모리에 올리고 바로 닫는다. 열어 둔 동안에는 다른 파일로 통째로 바꾸는 저장(Excel의 방식)이 막힐 수 있다(original.py)
 HELD = 64 << 20
 TABLE_SIZE, TEXT_SIZE = 500, 900        # 시트의 조각과 슬라이드의 조각 하나의 글자 수 (docs/architecture.md 2.4.23에서 견주었다)
-# 뜻으로도 찾는 조각의 수. 나머지는 낱말로만 찾는다. 이미 나온 글과 숫자뿐인 조각("서울지점, 정상, 31")은 새 뜻이 없어 그 가운데 AGAIN개까지다
+# 뜻으로도 찾는 조각의 수. 나머지는 낱말로만 찾는다. 이미 나온 글과 숫자뿐인 조각("서울지점, 정상, 31")은 새 뜻이 없어 AGAIN개까지고, 모두 더해도
+# VECTORS개를 넘지 않는다
 VECTORS, AGAIN = 1000, 40
+# 줄의 차례. 한도에 닿으면 뒤의 것부터 버린다: 처음 나온 글, 처음 나온 번호(글 형식으로 적은 학번이나 전화번호), 이미 나온 글만 든 줄, 숫자만 있는 줄
+NEW, CODE, AGAIN_SAID, NUMBERS = range(4)
+_LETTER = re.compile(r"[^\W\d_]")
 MAX_LABEL = 40                  # 자리에 보이는 시트 이름의 길이. Excel은 31자까지다
 
 LOCKED = "암호가 걸린 문서라 내용을 읽지 못했습니다. 파일 이름으로만 찾을 수 있습니다."
@@ -49,6 +54,7 @@ UNKNOWN = "엑셀이나 파워포인트 문서가 아니거나 앞부분이 손�
 BROKEN = "손상된 문서라 읽지 못했습니다."
 DAMAGED = "문서가 손상돼 읽을 수 있는 부분만 읽었습니다."
 CUT = "문서가 너무 커서 일부만 읽었습니다."
+LONG = "아주 긴 글이 든 칸이나 문단은 앞부분만 읽었습니다."
 TOO_BIG = "문서가 너무 크거나 복잡해 내용을 읽지 못했습니다. 파일 이름으로만 찾을 수 있습니다."
 NO_MEMORY = "메모리가 모자라 이 문서의 내용을 읽지 못했습니다. 파일 이름으로만 찾을 수 있습니다."
 UNEXPECTED = "문서에 예상하지 못한 내용이 있어 읽지 못했습니다. 파일 이름으로만 찾을 수 있습니다."
@@ -58,7 +64,7 @@ class Line(NamedTuple):
     """글 한 줄이나 표의 줄 하나(칸 사이는 탭)."""
     text: str
     head: str = ""              # 조각이 이 줄에서 시작하면 앞에 되풀이할 글: 표의 머리글
-    new: bool = True            # 이 문서에서 처음 나오는 글이 들었다
+    rank: int = NEW
 
 
 @dataclass
@@ -73,7 +79,7 @@ class Place:
 class Piece(NamedTuple):
     text: str                   # 색인에 담고 미리보기에 보이는 글
     spoken: str | None          # 엔진에 보낼 글. 없으면 낱말로만 찾는다
-    new: bool = True            # 이 문서에서 처음 나오는 글이 들었다
+    rank: int = NEW             # 든 줄 가운데 가장 앞선 것
 
 
 @dataclass
@@ -141,11 +147,13 @@ def _read(package: Package) -> Reading:
     reader = {"workbook": sheets, "presentation": slides}.get(what)
     if reader is None:
         raise ExtractError(UNKNOWN)
-    places, note = reader.read(package, main)
+    places, notes = reader.read(package, main)
     found = cut(places)
-    if note and not found.pieces:                    # 한 줄도 읽지 못했다
-        raise ExtractError(BROKEN if note == DAMAGED else TOO_BIG)
-    found.note = found.note or note
+    if notes and not found.pieces:                   # 한 줄도 읽지 못했다
+        raise ExtractError(BROKEN if package.damaged else TOO_BIG)
+    if found.note and not any("일부만" in note for note in notes):
+        notes.insert(0, found.note)
+    found.note = "\n".join(notes) or None
     return found
 
 
@@ -161,7 +169,12 @@ class Package:
         if any(part.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for part in parts):
             raise ExtractError(UNKNOWN)
         self.parts = {part.filename.replace("\\", "/").lstrip("/").lower(): part for part in parts}       # 이름은 대소문자를 가리지 않는다
-        self.damaged = False
+        self.damaged = doubled(parts)                # 없거나 깨진 부분이 있었다
+        self.cut = self.long = False                 # 한도에 닿았다, 아주 긴 글을 잘랐다
+
+    def notes(self, cut: str) -> list[str]:
+        """다 읽지 못한 까닭. 여럿이면 모두 알린다."""
+        return [note for said, note in ((self.cut, cut), (self.damaged, DAMAGED), (self.long, LONG)) if said]
 
     def size(self, name: str) -> int:
         """푼 크기. 없는 부분이면 0."""
@@ -169,19 +182,19 @@ class Package:
         return part.file_size if part is not None else 0
 
     def xml(self, name: str, start: Callable, end: Callable = lambda name: None, text: Callable = lambda text: None,
-            budget: Budget | None = None, counted: bool = False) -> bool:
-        """부분 하나를 흘려 읽는다. 없거나 중간에 깨졌으면 False. 해석기는 닫히지 않은 태그를 모두 쥐고 있으므로 깊이에 끝을 둔다.
-        `counted`: 태그가 수천만 개일 수 있어 읽는 쪽이 깊이를 직접 센다."""
+            budget: Budget | None = None, root: tuple[str, ...] = (), counted: bool = False) -> bool:
+        """부분 하나를 흘려 읽는다. 없거나, 첫 태그가 `root`가 아니거나(다른 부분을 가리켰다), 중간에 깨졌으면 False. 해석기는 닫히지 않은 태그를
+        모두 쥐고 있으므로 깊이에 끝을 둔다. `counted`: 태그가 수천만 개일 수 있어 읽는 쪽이 깊이와 첫 태그를 직접 본다."""
         budget = budget or self.budget
         if not counted:
-            start, end = _shallow(start, end)
+            start, end = _shallow(start, end, root)
         budget.spend(SECTION)
         if (found := self.parts.get(name)) is None:
             return False
         try:
             with self.archive.open(found) as part:
                 read_xml(part, budget, self.left, start, end, text)
-        except (expat.ExpatError, zipfile.BadZipFile, zlib.error, EOFError, LookupError, ValueError, RuntimeError, NotImplementedError):
+        except (WrongPart, expat.ExpatError, zipfile.BadZipFile, zlib.error, EOFError, LookupError, ValueError, RuntimeError, NotImplementedError):
             return False                    # 뒤의 것들은 모르는 인코딩, 암호가 걸린 항목, 모르는 압축
         return True
 
@@ -207,8 +220,13 @@ class Package:
         def start(tag: str, attributes: dict[str, str]) -> None:
             self.budget.spend(4)            # 경로를 맞추는 일
             target = attributes.get("Target", "").replace("\\", "/")
-            if local(tag) != "Relationship" or attributes.get("TargetMode", "").lower() == "external" or len(target) > MAX_TARGET \
-                    or len(found) >= MAX_RELATIONS:
+            if local(tag) != "Relationship" or attributes.get("TargetMode", "").lower() == "external":
+                return
+            if len(target) > MAX_TARGET:
+                self.damaged = True
+                return
+            if len(found) >= MAX_RELATIONS:
+                self.cut = True
                 return
             path = posixpath.normpath(posixpath.join("/", folder, target)).lstrip("/").lower()
             found.setdefault(attributes.get("Id", "")[:MAX_TARGET], (attributes.get("Type", "").rpartition("/")[2][:MAX_TARGET], path))
@@ -223,7 +241,11 @@ class _Enough(Exception):
     """볼 것을 다 보았다."""
 
 
-def _shallow(start: Callable, end: Callable) -> tuple[Callable, Callable]:
+class WrongPart(Exception):
+    """시트라고 적힌 것이 시트가 아니다."""
+
+
+def _shallow(start: Callable, end: Callable, root: tuple[str, ...]) -> tuple[Callable, Callable]:
     depth = 0
 
     def entered(tag: str, attributes: dict[str, str]) -> None:
@@ -231,6 +253,8 @@ def _shallow(start: Callable, end: Callable) -> tuple[Callable, Callable]:
         depth += 1
         if depth > MAX_XML_DEPTH:
             raise Full
+        if depth == 1 and root and local(tag) not in root:
+            raise WrongPart
         start(tag, attributes)
 
     def closed(tag: str) -> None:
@@ -242,11 +266,11 @@ def _shallow(start: Callable, end: Callable) -> tuple[Callable, Callable]:
 
 
 class Said:
-    """태그 사이로 나뉘어 오는 글을 모은다. 한 칸이나 문단에 몇백 MB가 들어 있어도 앞부분만 든다."""
+    """태그 사이로 나뉘어 오는 글을 모은다. 한 칸이나 문단에 몇백 MB가 들어 있어도 앞부분만 든다. `left`가 0보다 작으면 잘린 것이다."""
 
-    def __init__(self):
+    def __init__(self, most: int = MAX_PIECE):
         self.pieces: list[str] = []
-        self.left = MAX_PIECE
+        self.left = self.most = most
 
     def add(self, data: str) -> None:
         if self.left > 0:
@@ -256,7 +280,7 @@ class Said:
     def take(self) -> str:
         """모은 글. 다시 처음부터 모은다."""
         text = "".join(self.pieces)
-        self.__init__()
+        self.__init__(self.most)
         return text
 
 
@@ -283,25 +307,31 @@ def label(text: str) -> str:
 
 def cut(places: list[Place]) -> Reading:
     """자리마다 조각으로. 조각은 자리를 넘지 않고, 표의 줄 가운데에서 끊지 않는다. 줄의 중간에서 표가 나뉘면 머리글을 되풀이한다. 되풀이한 글과
-    조각의 글 사이에는 빈 줄을 둔다: 빈 줄은 거기에만 있으므로(글의 빈 줄은 읽을 때 뺀다) 미리보기가 되풀이한 글을 가려낸다(own_text)."""
-    found: list[tuple[int, Piece]] = []
-    starts: list[tuple[int, str]] = []
-    full = False
-    for place in places:
-        first = len(found)
-        for head, lines in _split(place):
-            if len(found) >= MAX_CHUNKS:
-                full = True
-                break
+    조각의 글 사이에는 빈 줄을 둔다: 빈 줄은 거기에만 있으므로(글의 빈 줄은 읽을 때 뺀다) 미리보기가 되풀이한 글을 가려낸다(own_text).
+    조각이 MAX_CHUNKS개를 넘으면 차례(rank)가 뒤인 것부터 버린다: 되풀이되는 줄 수천 개가 마지막의 새 글을 밀어내지 않는다."""
+    found: list[tuple[int, int, Piece]] = []         # (자리의 번호, 자리 안의 번호, 조각)
+    for at, place in enumerate(places):
+        for inside, (head, lines) in enumerate(_split(place)):
             body = "\n".join(line.text for line in lines)
             spoken = "\n".join(filter(None, (place.head, *map(_spoken, lines))))
-            found.append((len(found) - first, Piece(f"{head}\n\n{body}" if head else body, spoken, any(line.new for line in lines))))
-        if len(found) > first:
-            starts.append((first + 1, place.label))
+            found.append((at, inside, Piece(f"{head}\n\n{body}" if head else body, spoken, min(line.rank for line in lines))))
+    full = len(found) > MAX_CHUNKS
+    if full:
+        kept = sorted(range(len(found)), key=lambda number: (found[number][2].rank, number))[:MAX_CHUNKS]
+        found = [found[number] for number in sorted(kept)]
+    starts: list[tuple[int, str]] = []
+    before = None
+    for number, (at, _, _) in enumerate(found, 1):
+        if at != before:
+            starts.append((number, places[at].label))
+            before = at
     # 자리마다 앞의 조각부터 고루 고른다: 큰 시트 하나가 나머지의 몫을 다 쓰지 않는다
-    turn = sorted(range(len(found)), key=lambda number: (found[number][0], number))
-    chosen = {number for new, most in ((True, VECTORS), (False, AGAIN)) for number in [number for number in turn if found[number][1].new == new][:most]}
-    pieces = [piece if number in chosen else piece._replace(spoken=None) for number, (_, piece) in enumerate(found)]
+    turn = sorted(range(len(found)), key=lambda number: (found[number][1], number))
+    new = [number for number in turn if found[number][2].rank == NEW][:VECTORS]
+    # 글 형식의 번호만 있는 조각은 뜻이 없다: 글자로만 찾는다
+    rest = [number for number in turn if (piece := found[number][2]).rank > CODE or piece.rank == CODE and _LETTER.search(own_text(piece.text))]
+    chosen = {*new, *rest[:min(AGAIN, VECTORS - len(new))]}
+    pieces = [piece if number in chosen else piece._replace(spoken=None) for number, (_, _, piece) in enumerate(found)]
     return Reading(pieces, starts, CUT if full else None, sum(len(piece.text) for piece in pieces))
 
 

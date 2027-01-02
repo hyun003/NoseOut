@@ -51,7 +51,9 @@ def peak(path: Path) -> tuple[office.Reading | str, int]:
     ("yyyy-mm-dd", 45672, "2025-01-15"), ('yyyy"년" m"월" d"일"', 45672, "2025년 1월 15일"), ("m/d", 45672, "1/15"), ("yyyy-mm-dd(aaa)", 45672, "2025-01-15(수)"),
     ("h:mm", 0.75, "18:00"), ("AM/PM h:mm", 0.75, "오후 6:00"), ("yyyy-mm-dd h:mm", 45672.5, "2025-01-15 12:00"), ("[h]:mm", 1.5, "36:00"), ("mm:ss", 0.001, "01:26"),
     ("yyyy-mm-dd", 59, "1900-02-28"), ("yyyy-mm-dd", 61, "1900-03-01"), ("yyyy-mm-dd", -5, "-5"), ("yyyy-mm-dd", 1e12, "1000000000000"),
-    ("0.00E+00", 12345, "1.23E+04"), ("# ?/?", 0.5, "0.5"), ("[>=1000]#,##0;0", 5, "5"), ('"', 3, ""), ("[", 3, "["), ("0" * 300, 3, "3"), (";;;", 5, ""),
+    ("0.00E+00", 12345, "1.23E+04"), ("0.00E+00", 999.99, "1.00E+03"), ("0.00E+00", 9.999e-5, "1.00E-04"), ("##0.0E+0", 999960, "1.0E+6"), ("0E+0", 0, "0E+0"),
+    ("mm:ss.0", 0.12345, "57:46.1"), ("mm:ss.00", 0.5 / 86400 * 2.0001, "00:01.00"), ("[s].000", 1.23456 / 86400, "1.235"), ("h:mm:ss", 40.5 / 86400, "0:00:41"),
+    (".00", 12.345, "12.35"), ("0.0", 1e308, "1E+308"), ("# ?/?", 0.5, "0.5"), ("[>=1000]#,##0;0", 5, "5"), ('"', 3, ""), ("[", 3, "["), ("0" * 300, 3, "3"), (";;;", 5, ""),
 ])
 def test_numbers_look_like_the_screen(code, value, shown):
     assert formats.shower(code)(float(value)) == shown
@@ -70,6 +72,16 @@ def test_a_1904_workbook_counts_days_from_1904(tmp_path):
     assert found(write_xlsx(tmp_path / "b.xlsx", Sheet("일정", rows)))["시트 일정"].endswith("2021-01-14\t개교기념일")
 
 
+@pytest.mark.parametrize("code, since1900, since1904", [
+    ("[h]:mm:ss", "36:00:00", "36:00:00"), ("[mm]:ss", "2160:00", "2160:00"), ("h:mm", "12:00", "12:00"), ("yyyy-mm-dd h:mm", "1900-01-01 12:00", "1904-01-02 12:00")])
+def test_elapsed_time_does_not_depend_on_the_calendar(code, since1900, since1904):
+    assert (formats.shower(code)(1.5), formats.shower(code, True)(1.5)) == (since1900, since1904)
+
+
+def test_the_largest_number_is_shown(tmp_path):
+    assert found(write_xlsx(tmp_path / "a.xlsx", Sheet("가", [["큰 값", 1e308, -1.7e308]]))) == {"시트 가": "큰 값\t1E+308\t-1.7E+308"}
+
+
 # 엑셀
 
 
@@ -78,8 +90,8 @@ def test_every_kind_of_cell(tmp_path):
         ["항목", "금액", "비율", "날짜", "확인"],
         ["인쇄비", Styled(350000, "#,##0원"), Styled(0.125, "0.0%"), Styled(45672, "yyyy-mm-dd"), True],
         [Inline("바로 적은 글"), Formula("SUM(B2:B9)", 350000), None, Formula('"합"&"계"', "합계")],
-        ["줄이\n바뀐  칸", "_x000D_끝_x0041_"]]))
-    assert found(path) == {"시트 예산": "항목\t금액\t비율\t날짜\t확인\n인쇄비\t350,000원\t12.5%\t2025-01-15\tTRUE\n바로 적은 글\t350000\t\t합계\n줄이 바뀐 칸\t끝A"}
+        ["줄이\n바뀐  칸", "_x000D_끝_x0041_ _xD83D__xDE00__xd83d_ _x005F_x0041_"]]))
+    assert found(path) == {"시트 예산": "항목\t금액\t비율\t날짜\t확인\n인쇄비\t350,000원\t12.5%\t2025-01-15\tTRUE\n바로 적은 글\t350000\t\t합계\n줄이 바뀐 칸\t끝A 😀 _x0041_"}
 
 
 def test_formulas_are_not_read_and_errors_are_left_out(tmp_path):
@@ -128,13 +140,71 @@ def test_notes_and_comments(tmp_path):
     assert found(path) == {"시트 견적": "금액\t5", "시트 견적 (메모)": "B1: 부가세 별도", "시트 명단 (숨김)": "이름", "시트 명단 (숨김, 메모)": "A1: 휴직 중\nA1: 3월 복귀"}
 
 
+def test_sheets_without_cells_are_found_by_name(tmp_path):
+    """차트만 있는 시트의 이름은 읽고, 프로그램이 지은 이름은 빼고, 파일에 없는 시트는 그렇다고 알린다."""
+    parts = workbook([Sheet("표", [["글"]]), Sheet("분기별 매출 추이"), Sheet("Chart1"), Sheet("차트 2")])
+    links = {"r1": ("worksheet", "worksheets/sheet1.xml"), "t": ("sharedStrings", "sharedStrings.xml")} | {f"r{i}": ("chartsheet", f"chartsheets/sheet{i}.xml") for i in (2, 3, 4)}
+    parts |= {f"xl/chartsheets/sheet{i}.xml": "<chartsheet/>" for i in (2, 3, 4)} | {"xl/_rels/workbook.xml.rels": relations(links)}
+    path = pack(tmp_path / "a.xlsx", parts)
+    assert found(path) == {"시트 표": "글", "시트 분기별 매출 추이": "분기별 매출 추이"} and office.read(str(path)).note is None
+    del parts["xl/chartsheets/sheet2.xml"]
+    path = pack(tmp_path / "b.xlsx", parts)
+    assert "시트 분기별 매출 추이" in found(path) and office.read(str(path)).note == office.DAMAGED
+
+
+def test_numbers_written_as_text_are_all_found(tmp_path):
+    """글 형식으로 적은 학번과 전화번호는 숫자만 있는 줄이라도 글이다. 뜻은 없으므로 벡터를 만들지 않는다."""
+    rows = [[f"2026{i:04}", Inline(f"010-5555-{i:04}")] for i in range(6000)]
+    reading = office.read(str(write_xlsx(tmp_path / "a.xlsx", Sheet("Sheet1", rows))))
+    text = "\n".join(piece.text for piece in reading.pieces)
+    assert all(f"2026{i:04}\t010-5555-{i:04}" in text for i in range(6000)) and reading.note is None
+    assert not any(piece.spoken for piece in reading.pieces)
+
+
+def test_rows_of_numbers_are_read_while_there_is_room(tmp_path):
+    reading = office.read(str(write_xlsx(tmp_path / "a.xlsx", Sheet("가", [[20260000 + i, i] for i in range(6000)]))))
+    assert "20265999\t5999" in reading.pieces[-1].text and reading.note is None and sum(piece.spoken is not None for piece in reading.pieces) == office.AGAIN
+
+
+def test_what_is_left_out_first(tmp_path, monkeypatch):
+    """자리가 모자라면 숫자만 있는 줄, 되풀이되는 줄, 번호의 차례로 버린다. 줄이 어느 시트에 있는지는 상관없다."""
+    monkeypatch.setattr(sheets, "MAX_CHARS", 3000)
+    sheet = {"숫자": [[i + .25] for i in range(40)], "되풀이": [["가나다"]] * 40, "번호": [[f"#{i:03}"] for i in range(40)]}
+    last = [[f"새 글 {i:04}"] for i in range(100)]
+
+    def left(count: int) -> tuple[dict[str, int], str | None]:
+        reading = office.read(str(write_xlsx(tmp_path / "a.xlsx", *(Sheet(name, rows) for name, rows in sheet.items()), Sheet("가장 큰 시트", last[:count]))))
+        text = "\n".join(office.own_text(piece.text) for piece in reading.pieces)
+        return {"숫자": text.count(".25"), "되풀이": text.count("가나다") - 1, "번호": text.count("#"), "새 글": text.count("새 글")}, reading.note
+
+    assert left(1) == ({"숫자": 40, "되풀이": 39, "번호": 40, "새 글": 1}, None)
+    monkeypatch.setattr(sheets, "MAX_CHARS", 2700)
+    counts, note = left(80)
+    assert counts["숫자"] < 40 and (counts["되풀이"], counts["번호"], counts["새 글"]) == (39, 40, 80) and note == sheets.MANY_NUMBERS
+    monkeypatch.setattr(sheets, "MAX_CHARS", 2200)
+    counts, note = left(80)
+    assert counts["숫자"] == 0 and 0 < counts["되풀이"] < 39 and (counts["번호"], counts["새 글"]) == (40, 80) and note == sheets.CUT
+    monkeypatch.setattr(sheets, "MAX_CHARS", 1700)
+    counts, note = left(80)
+    assert (counts["숫자"], counts["되풀이"]) == (0, 0) and 0 < counts["번호"] < 40 and counts["새 글"] == 80 and note == sheets.CUT
+
+
+def test_new_words_survive_the_limit_on_pieces(tmp_path, monkeypatch):
+    """조각의 수가 끝에 닿아도 되풀이되는 줄보다 새 글이 먼저 남고, 자리도 맞는다."""
+    monkeypatch.setattr(office, "MAX_CHUNKS", 20)
+    path = write_xlsx(tmp_path / "a.xlsx", Sheet("기록", [["서울지점", "정상", "특이 사항 없음"]] * 2000), Sheet("요약", [["부산지점은 누수로 휴점"]]))
+    reading = office.read(str(path))
+    assert len(reading.pieces) == 20 and "누수로" in reading.pieces[-1].text and reading.places == [(1, "시트 기록"), (20, "시트 요약")]
+    assert reading.note == office.CUT
+
+
 def test_numbers_do_not_crowd_out_words(tmp_path, monkeypatch):
-    """숫자만 있는 줄은 앞부분까지만, 글이 든 줄은 그 뒤에 있어도 읽는다."""
-    monkeypatch.setattr(sheets, "NUMBER_ROWS", 50)
+    """숫자만 있는 줄은 자리가 남는 만큼만, 글이 든 줄은 그 뒤에 있어도 읽는다."""
+    monkeypatch.setattr(sheets, "MAX_CHARS", 1000)
     rows = [["시각", "값"]] + [[i, i * 2] for i in range(5000)] + [["비고", "센서를 바꿈"]]
     reading = office.read(str(write_xlsx(tmp_path / "a.xlsx", Sheet("측정", rows), Sheet("설명", [["온도 기록"]]))))
     text = "\n".join(piece.text for piece in reading.pieces)
-    assert "49\t98" in text and "50\t100" not in text and "센서를 바꿈" in text and "온도 기록" in text
+    assert "49\t98" in text and "90\t180" not in text and "센서를 바꿈" in text and "온도 기록" in text
     assert reading.note == sheets.MANY_NUMBERS and len(reading.pieces) < 10
 
 
@@ -148,6 +218,25 @@ def test_new_words_come_before_repeated_ones(tmp_path, monkeypatch):
     rows = [["서울지점", "정상"]] * 2000 + [["부산지점", "누수로 휴점"]]
     reading = office.read(str(write_xlsx(tmp_path / "a.xlsx", Sheet("가", rows))))
     assert "누수로 휴점" in reading.pieces[-1].text and reading.note == sheets.CUT and reading.chars < 4000
+
+
+def test_vectors_have_one_limit_for_the_whole_file(tmp_path, monkeypatch):
+    """새 글과 되풀이를 더해 VECTORS개까지다."""
+    monkeypatch.setattr(office, "VECTORS", 30)
+    monkeypatch.setattr(office, "AGAIN", 10)
+    for new, vectors in ((2000, 30), (430, 30), (150, 20)):
+        rows = [[f"새로 적은 글 {i}", "설명을 길게 적은 칸이다"] for i in range(new)] + [["서울지점", "정상", "특이 사항 없음"]] * 2000
+        pieces = office.read(str(write_xlsx(tmp_path / "a.xlsx", Sheet("가", rows)))).pieces
+        assert abs(sum(piece.spoken is not None for piece in pieces) - vectors) <= (0 if vectors == 30 else 3)
+
+
+def test_a_very_long_cell_says_it_was_cut(tmp_path):
+    whole = "가" * office.MAX_PIECE
+    for value in (whole, Inline(whole), Inline("_x000D_" * 20_000 + "끝")):
+        reading = office.read(str(write_xlsx(tmp_path / "a.xlsx", Sheet("가", [[value]]))))
+        assert reading.note is None and sum(len(office.own_text(piece.text)) for piece in reading.pieces) in (office.MAX_PIECE, 1)
+    for sheet in (Sheet("가", [[whole + "나"]]), Sheet("가", [[Inline(whole + "나")]]), Sheet("가", [["글"]], notes={"A1": whole + "나"})):
+        assert office.read(str(write_xlsx(tmp_path / "a.xlsx", sheet))).note == office.LONG
 
 
 def test_repeated_pieces_get_few_vectors(tmp_path, monkeypatch):
@@ -193,10 +282,107 @@ def test_tables_charts_and_smartart(tmp_path):
     assert found(path) == {"슬라이드 1": "이름\t맡은 일\n조시우\t발표\n가입 경로\n올해\n소개, 검색\n모은다\n고른다"}
 
 
+def test_every_name_in_a_chart_is_read(tmp_path, monkeypatch):
+    names = [f"지점 {i}" for i in range(700)]
+    path = write_pptx(tmp_path / "a.pptx", Slide([Chart("매출", ["올해"], names)]))
+    text = found(path)["슬라이드 1"].replace("\n", " ")
+    assert all(f"{name}," in text + "," for name in names) and office.read(str(path)).note is None
+    monkeypatch.setattr(slides, "MAX_CHARS", 3000)
+    reading = office.read(str(path))
+    text = "\n".join(piece.text for piece in reading.pieces)
+    assert reading.note == office.CUT and "지점 50," in text and "지점 699" not in text
+
+
+def test_dates_in_a_chart_look_like_the_screen(tmp_path):
+    cat = "<c:cat><c:numRef><c:numCache><c:formatCode>{}</c:formatCode><c:pt><c:v>{}</c:v></c:pt></c:numCache></c:numRef></c:cat>"
+    for date1904, serial in (("", 45672), ('<c:date1904 val="1"/>', 44210)):
+        chart = f"<c:chartSpace>{date1904}<c:chart><c:ser>{cat.format('yyyy-mm-dd', serial)}</c:ser><c:ser>{cat.format('General', 7.0)}</c:ser></c:chart></c:chartSpace>"
+        assert found(write_pptx(tmp_path / "a.pptx", Slide([Chart("가", ["나"], [])]), extra={"ppt/charts/chart1_0.xml": chart})) == {"슬라이드 1": "2025-01-15, 7"}
+
+
+def test_what_people_wrote_is_read_even_if_it_looks_like_a_guide(tmp_path):
+    """비어 있는 자리의 안내 글은 레이아웃에만 있다. 슬라이드에 적힌 것은 누가 쓴 글이다."""
+    path = write_pptx(tmp_path / "a.pptx", Slide([Box([], "title"), Box(["제목을 입력하십시오."], "body"), Box(["Click to add text"])]), Slide([Box([], "title"), Box([], "body")]))
+    assert found(path) == {"슬라이드 1": "제목을 입력하십시오.\nClick to add text"}
+
+
+def test_paragraphs_with_any_prefix(tmp_path):
+    """DrawingML의 이름공간에 어떤 접두어를 붙여도 된다."""
+    inside = slide_xml(box(Box(["접두어가 바뀐 글"]))).replace("<a:", "<p:").replace("</a:", "</p:")
+    assert found(write_pptx(tmp_path / "a.pptx", Slide([]), extra={"ppt/slides/slide1.xml": inside})) == {"슬라이드 1": "접두어가 바뀐 글"}
+
+
+def test_only_one_of_the_choices_is_read(tmp_path):
+    def either(*choices: str, fallback: str = "") -> str:
+        return '<mc:AlternateContent xmlns:mc="m">' + "".join(f"<mc:Choice>{inside}</mc:Choice>" for inside in choices) + \
+            (f"<mc:Fallback>{fallback}</mc:Fallback>" if fallback else "") + "</mc:AlternateContent>"
+
+    def said(text: str) -> str:
+        return box(Box([text]))
+
+    for shape, text in ((either(said("새 방식"), said("옛 방식"), fallback=said("그림")), "새 방식"), (either("<p:pic/>", said("둘째"), said("셋째")), "둘째"),
+                        (either(fallback=said("이것뿐")), "이것뿐"), (either(either(said("안"), said("안의 둘째")), said("밖의 둘째")) + said("다음"), "안\n다음")):
+        assert found(write_pptx(tmp_path / "a.pptx", Slide([shape]))) == {"슬라이드 1": text}
+
+
+def test_equations_are_left_out_like_in_word(tmp_path):
+    math = '<m:oMath xmlns:m="m"><m:r><a:t>x+1</a:t></m:r></m:oMath>'
+    shape = f"<p:sp><p:txBody><a:p><a:r><a:t>앞 글</a:t></a:r>{math}<a:r><a:t> 뒷글</a:t></a:r></a:p><a:p><m:oMathPara>{math}</m:oMathPara></a:p></p:txBody></p:sp>"
+    assert found(write_pptx(tmp_path / "a.pptx", Slide([shape]))) == {"슬라이드 1": "앞 글 뒷글"}
+
+
+def test_a_missing_slide_keeps_its_number(tmp_path):
+    """없거나 깨진 슬라이드가 있어도 뒤 슬라이드의 번호가 당겨지지 않는다."""
+    show = [Slide([Box([f"{number}번 글"])]) for number in (1, 2, 3)]
+    links = {f"r{i}": ("slide", f"slides/slide{i}.xml") for i in (1, 2, 3)}
+    for extra in ({"ppt/_rels/presentation.xml.rels": relations({"r1": links["r1"], "r3": links["r3"]})},
+                  {"ppt/_rels/presentation.xml.rels": relations(links | {"r2": ("slideLayout", "slideLayouts/slideLayout1.xml")})},
+                  {"ppt/_rels/presentation.xml.rels": relations(links | {"r2": ("slide", "slides/none.xml")})},
+                  {"ppt/_rels/presentation.xml.rels": relations(links | {"r2": ("slide", "slideLayouts/slideLayout1.xml")})},
+                  {"ppt/slides/slide2.xml": "<p:sld><p:sp>"}):
+        path = write_pptx(tmp_path / "a.pptx", *show, extra=extra)
+        assert found(path) == {"슬라이드 1": "1번 글", "슬라이드 3": "3번 글"} and office.read(str(path)).note == office.DAMAGED
+    parts = deck(show)                          # 구역의 목록에는 같은 슬라이드가 한 번 더 있다
+    section = '<p:extLst><p:ext><p14:sectionLst xmlns:p14="p14"><p14:section><p14:sldIdLst><p14:sldId id="256"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst>'
+    path = pack(tmp_path / "b.pptx", parts | {"ppt/presentation.xml": parts["ppt/presentation.xml"].replace("</p:presentation>", section + "</p:presentation>")})
+    assert len(found(path)) == 3 and office.read(str(path)).note is None
+
+
+@pytest.mark.parametrize("part", ["ppt/charts/chart1_1.xml", "ppt/diagrams/data1_2.xml", "ppt/notesSlides/notes1.xml", "ppt/slides/_rels/slide1.xml.rels"])
+def test_a_missing_chart_or_note_is_told(tmp_path, part):
+    parts = deck([Slide([Box(["글"]), Chart("차트", ["가"], ["나"]), Smart(["그림 글"])], notes=["메모"])])
+    assert office.read(str(pack(tmp_path / "a.pptx", parts))).note is None
+    for bad in (None, parts[part][:-20], "<p:other/>" if "_rels" not in part else "<Relationships/>"):
+        reading = office.read(str(pack(tmp_path / "a.pptx", {name: data for name, data in (parts | {part: bad}).items() if data is not None})))
+        # 메모는 슬라이드의 글에 적혀 있지 않다: 가리키는 관계가 사라지면 있었는지 알 수 없다
+        assert reading.note == office.DAMAGED and reading.pieces[0].text.startswith("글")
+
+
+def test_an_effect_on_a_chart_is_not_a_chart(tmp_path):
+    shape = '<p:sp><p:txBody><a:p><a:r><a:t>글</a:t></a:r></a:p></p:txBody><a:chart seriesIdx="1"/></p:sp>'
+    assert office.read(str(write_pptx(tmp_path / "a.pptx", Slide([shape])))).note is None
+
+
+def test_one_slide_that_is_too_long_keeps_its_beginning(tmp_path, monkeypatch):
+    monkeypatch.setattr(slides, "MAX_CHARS", 2000)
+    long = [f"문단 {i:04}" for i in range(1000)]
+    for shape in (Box(long), Grid([[line, "칸"] for line in long]), Grid([long]), Smart(long), Chart("차트", ["가"], long)):
+        reading = office.read(str(write_pptx(tmp_path / "a.pptx", Slide([Box(["제목"], "title"), shape], hidden=True), Slide([Box(["다음 장"])]))))
+        text = "\n".join(piece.text for piece in reading.pieces)
+        assert reading.note == office.CUT and reading.places == [(1, "슬라이드 1 (숨김)")] and text.startswith("제목\n") and "문단 0050" in text and "문단 0999" not in text
+
+
+def test_too_many_relations_are_told(tmp_path, monkeypatch):
+    monkeypatch.setattr(office, "MAX_RELATIONS", 4)
+    assert office.read(str(write_pptx(tmp_path / "a.pptx", *(Slide([Box([f"글 {i}"])]) for i in range(4))))).note is None
+    path = write_pptx(tmp_path / "b.pptx", *(Slide([Box([f"글 {i}"])]) for i in range(6)))
+    assert office.CUT in office.read(str(path)).note and len(found(path)) == 4
+
+
 def test_guides_numbers_and_old_copies_are_left_out(tmp_path):
     number = '<p:sp><p:txBody><a:p><a:fld type="slidenum"><a:t>7</a:t></a:fld></a:p></p:txBody></p:sp>'
     twice = f'<mc:AlternateContent><mc:Choice>{box(Box(["한 번만"]))}</mc:Choice><mc:Fallback>{box(Box(["한 번만"]))}</mc:Fallback></mc:AlternateContent>'
-    path = write_pptx(tmp_path / "a.pptx", Slide([Box(["제목을 입력하십시오"], "title"), Box(["Click to add text"]), Box(["3"], "sldNum"), Box(["2026-01-01"], "dt"),
+    path = write_pptx(tmp_path / "a.pptx", Slide([Box([], "title"), Box(["3"], "sldNum"), Box(["2026-01-01"], "dt"),
                                                   Box(["회사 이름"], "ftr"), number, twice.replace("<mc:AlternateContent", '<mc:AlternateContent xmlns:mc="m"')]))
     assert found(path) == {"슬라이드 1": "한 번만"}
 
@@ -275,7 +461,44 @@ def test_missing_strings_are_not_guessed(tmp_path):
     sheet = Sheet("가", xml='<row><c t="s"><v>0 </v></c><c t="s"><v>99</v></c><c t="s"><v>-1</v></c><c t="s"><v>١</v></c><c s="77"><v>5</v></c><c><v>nan</v></c><c><v>1e999</v></c></row>')
     parts = workbook([sheet])
     parts["xl/sharedStrings.xml"] = "<sst><si><t>있는 글</t></si></sst>"
-    assert found(pack(tmp_path / "a.xlsx", parts)) == {"시트 가": "있는 글\t5"}
+    path = pack(tmp_path / "a.xlsx", parts)
+    assert found(path) == {"시트 가": "있는 글\t5"} and office.read(str(path)).note == office.DAMAGED
+
+
+def test_broken_files_do_not_say_too_big(tmp_path):
+    """깨진 것을 "표가 너무 커서"라고 하지 않고, 큰 것을 "손상돼"라고 하지 않는다."""
+    parts = workbook([Sheet("가", [["글"]]), Sheet("나", [["다른 글"]])])
+    path = pack(tmp_path / "a.xlsx", parts | {"xl/worksheets/sheet2.xml": parts["xl/styles.xml"]})
+    assert found(path) == {"시트 가": "글", "시트 나": "나"} and office.read(str(path)).note == office.DAMAGED
+    for name in ("xl/sharedStrings.xml", "xl/styles.xml"):
+        reading = office.read(str(pack(tmp_path / "b.xlsx", workbook([Sheet("가", [[Inline("글")]])]) | {name: parts["xl/worksheets/sheet1.xml"]})))
+        assert reading.note == office.DAMAGED and reading.pieces
+    twice = tmp_path / "c.xlsx"
+    with pytest.warns(UserWarning), zipfile.ZipFile(twice, "w") as archive:
+        for name, data in [*parts.items(), ("XL/worksheets/sheet1.xml", "<worksheet/>"), ("xl/worksheets/sheet2.xml", parts["xl/worksheets/sheet2.xml"])]:
+            archive.writestr(name, data)
+    assert office.read(str(twice)).note == office.DAMAGED
+
+
+def test_shared_strings_that_do_not_fit_are_told(tmp_path, monkeypatch):
+    monkeypatch.setattr(sheets, "MAX_TABLE_CHARS", 300)
+    assert office.read(str(write_xlsx(tmp_path / "a.xlsx", Sheet("가", [[f"글 {i}"] for i in range(100)])))).note == sheets.CUT
+
+
+def test_the_same_part_twice_is_fine_when_it_is_the_same(tmp_path):
+    path = tmp_path / "a.xlsx"
+    parts = workbook([Sheet("가", [["글"]])])
+    with pytest.warns(UserWarning), zipfile.ZipFile(path, "w") as archive:
+        for name, data in [*parts.items(), *parts.items()]:
+            archive.writestr(name, data)
+    assert office.read(str(path)).note is None
+
+
+def test_every_reason_is_told(tmp_path):
+    """까닭이 둘이면 둘 다 알린다."""
+    parts = workbook([Sheet("가", [["가" * 40_000, *range(150)]])])
+    reading = office.read(str(pack(tmp_path / "a.xlsx", parts | {"xl/styles.xml": "<a/>"})))
+    assert reading.note.split("\n") == [office.DAMAGED, office.LONG, sheets.MANY_NUMBERS]
 
 
 def test_entities_and_methods_that_office_never_writes(tmp_path):
@@ -300,15 +523,27 @@ def test_nothing_outside_the_file_is_opened(tmp_path, monkeypatch):
             real = open
             with monkeypatch.context() as patch:
                 patch.setattr("builtins.open", lambda name, *rest, **more: seen.append(str(name)) or real(name, *rest, **more))
-                assert found(path) == {"시트 가": "안의 글"}
+                assert found(path) == {"시트 가": "안의 글", "시트 나": "나"}
             assert seen == [str(path)]
+
+
+def test_a_relation_that_says_outside_is_not_looked_up_inside(tmp_path):
+    """바깥이라고 적은 관계는 안에 같은 이름의 부분이 있어도 읽지 않는다."""
+    sheet = workbook([Sheet("가", [["안의 글"]]), Sheet("나", [["다른 글"]])])
+    sheet["xl/_rels/workbook.xml.rels"] = relations({"r1": ("worksheet", "worksheets/sheet1.xml"), "t": ("sharedStrings", "sharedStrings.xml")})[:-len("</Relationships>")] + \
+        relations({"r2": ("worksheet", "worksheets/sheet2.xml")}, external=True)[len("<Relationships>"):]
+    assert found(pack(tmp_path / "a.xlsx", sheet)) == {"시트 가": "안의 글", "시트 나": "나"}
+    show = deck([Slide([Box(["글"]), Chart("차트 제목", ["가"], ["나"]), Smart(["그림 글"])], notes=["메모"])])
+    name = "ppt/slides/_rels/slide1.xml.rels"
+    show[name] = show[name].replace("/>", ' TargetMode="External"/>')
+    assert found(pack(tmp_path / "a.pptx", show)) == {"슬라이드 1": "글"}
 
 
 def test_parts_that_point_at_each_other(tmp_path):
     """시트 둘이 한 부분을, 슬라이드가 자신과 서로를, 차트와 SmartArt가 슬라이드를 가리킨다."""
     parts = workbook([Sheet(f"시트 이름 {i}", [["한 번"]]) for i in range(5)])
     parts["xl/_rels/workbook.xml.rels"] = relations({f"r{i}": ("worksheet", "worksheets/sheet1.xml") for i in range(1, 6)} | {"t": ("sharedStrings", "sharedStrings.xml")})
-    assert list(found(pack(tmp_path / "a.xlsx", parts)).values()) == ["한 번"]
+    assert list(found(pack(tmp_path / "a.xlsx", parts)).values()) == ["한 번"] + [f"시트 이름 {i}" for i in range(1, 5)]
     shape = Slide([Box(["글"], "body"), Chart("가", ["나"], ["다"]), Smart(["라"])], notes=["마"])
     parts = deck([shape, shape], order=[0, 1, 0, 0, 1])
     for number in (1, 2):
@@ -316,7 +551,7 @@ def test_parts_that_point_at_each_other(tmp_path):
         parts[f"ppt/slides/_rels/slide{number}.xml.rels"] = relations({"x1": ("chart", other), "d2": ("diagramData", other), "n": ("notesSlide", f"slide{number}.xml")})
         parts[f"ppt/slides/_rels/{other}.rels"] = parts[f"ppt/slides/_rels/slide{number}.xml.rels"]
     reading = office.read(str(pack(tmp_path / "a.pptx", parts)))
-    assert len(reading.places) == 4 and reading.chars < 100
+    assert [label for _, label in reading.places] == ["슬라이드 1", "슬라이드 2"] and reading.chars < 100 and reading.note == office.DAMAGED
 
 
 # 일부러 만든 큰 것: 읽는 양과 메모리에 끝이 있다
@@ -341,22 +576,26 @@ HUGE = {
     "합친 칸": lambda: row("<row>" + CELL.format("가") * 16_000 + "</row>") | {"xl/worksheets/sheet1.xml": workbook(
         [Sheet("가", [[f"이름{i}" for i in range(2000)], ["나"], ["다"]], merged=["A1:A1048576"] * 300_000)])["xl/worksheets/sheet1.xml"]},
     "깊은 시트": lambda: row("<a>" * (BIG // 3)),
+    "같은 글 형식의 번호": lambda: row(f"<row>{CELL.format('0101234')}</row>" * (BIG // 60)),
+    "숫자만 있는 줄": lambda: row("<row><c><v>12</v></c></row>" * (BIG // 27)),
     "깊은 슬라이드": lambda: one("<p:sp>" * (BIG // 6)),
     "빈 도형": lambda: one("<p:sp/>" * (BIG // 7)),
     "표의 빈 칸": lambda: one("<p:graphicFrame><a:tr>" + "<a:tc/>" * (BIG // 7) + "</a:tr></p:graphicFrame>"),
     "큰 문단": lambda: one(box(Box(["가" * (BIG // 3)]))),
-    "문단이 많은 차트": lambda: deck([Slide([Chart("가", ["나"], ["다"])])], extra={"ppt/charts/chart1_0.xml": "<c><title>" + "<p><t>가나다라</t></p>" * (BIG // 30) + "</title></c>"}),
-    "큰 차트": lambda: deck([Slide([Chart("가", ["나"], ["다"])])], extra={"ppt/charts/chart1_0.xml": f"<c><title><p><t>{'가' * (BIG // 3)}</t></p></title></c>"}),
+    "문단이 많은 차트": lambda: deck([Slide([Chart("가", ["나"], ["다"])])], extra={"ppt/charts/chart1_0.xml": "<chartSpace><title>" + "<p><t>가나다라</t></p>" * (BIG // 30) + "</title></chartSpace>"}),
+    "항목이 많은 차트": lambda: deck([Slide([Chart("가", ["나"], ["다"])])], extra={"ppt/charts/chart1_0.xml": "<chartSpace><cat>" + "".join(
+        f"<pt><v>{i}</v></pt>" for i in range(BIG // 24)) + "</cat></chartSpace>"}),
+    "큰 차트": lambda: deck([Slide([Chart("가", ["나"], ["다"])])], extra={"ppt/charts/chart1_0.xml": f"<chartSpace><title><p><t>{'가' * (BIG // 3)}</t></p></title></chartSpace>"}),
     "공유 문자열": lambda: row("<row/>") | {"xl/sharedStrings.xml": "<sst>" + "<si><t>가나</t></si>" * (BIG // 25) + "</sst>"},
     "공유 문자열 하나": lambda: row("<row/>") | {"xl/sharedStrings.xml": f"<sst><si><t>{'가' * (BIG // 3)}</t></si></sst>"},
-    "깊은 공유 문자열": lambda: row("<row/>") | {"xl/sharedStrings.xml": "<a>" * (BIG // 3)},
+    "깊은 공유 문자열": lambda: row("<row/>") | {"xl/sharedStrings.xml": "<sst>" + "<a>" * (BIG // 3)},
     "시트 이름": lambda: workbook([]) | {"xl/workbook.xml": "<workbook xmlns:r='r'>" + "".join(f'<sheet name="이름 {i}" r:id="r{i}"/>' for i in range(100_000)) + "</workbook>",
                                      "xl/_rels/workbook.xml.rels": relations({f"r{i}": ("worksheet", f"worksheets/s{i}.xml") for i in range(100_000)})},
-    "서식": lambda: row("<row/>") | {"xl/styles.xml": "<s><cellXfs>" + "<xf/>" * (BIG // 5) + "</cellXfs></s>"},
-    "긴 서식": lambda: row("<row/>") | {"xl/styles.xml": "<s><numFmts>" + "".join(f'<numFmt numFmtId="{i}" formatCode="{"0" * 40_000}"/>' for i in range(1000)) + "</numFmts></s>"},
+    "서식": lambda: row("<row/>") | {"xl/styles.xml": "<styleSheet><cellXfs>" + "<xf/>" * (BIG // 5) + "</cellXfs></styleSheet>"},
+    "긴 서식": lambda: row("<row/>") | {"xl/styles.xml": "<styleSheet><numFmts>" + "".join(f'<numFmt numFmtId="{i}" formatCode="{"0" * 40_000}"/>' for i in range(1000)) + "</numFmts></styleSheet>"},
     "관계": lambda: workbook([]) | {"_rels/.rels": "<R>" + '<Relationship Id="a" Target="b"/>' * (BIG // 33) + "</R>"},
     "긴 관계": lambda: workbook([]) | {"_rels/.rels": relations({str(i): ("a", "가" * 4000) for i in range(3000)})},
-    "메모": lambda: workbook([Sheet("가", [["글"]], notes={"A1": "가"})], extra={"xl/comments1.xml": "<c><comment ref='A1'><t>" + "가" * (BIG // 3) + "</t></comment></c>"}),
+    "메모": lambda: workbook([Sheet("가", [["글"]], notes={"A1": "가"})], extra={"xl/comments1.xml": "<comments><comment ref='A1'><t>" + "가" * (BIG // 3) + "</t></comment></comments>"}),
 }
 
 
@@ -378,7 +617,7 @@ def test_depth_has_an_end(tmp_path):
     deepest = []
     for depth in (office.MAX_XML_DEPTH - 20, office.MAX_XML_DEPTH * 3):
         nested = "<a>" * depth + "</a>" * depth
-        for parts in (row("<row>" + CELL.format("글") + "</row>" + nested), row("<row>" + CELL.format("글") + "</row>") | {"xl/styles.xml": f"<s>{nested}</s>"}):
+        for parts in (row("<row>" + CELL.format("글") + "</row>" + nested), row("<row>" + CELL.format("글") + "</row>") | {"xl/styles.xml": f"<styleSheet>{nested}</styleSheet>"}):
             deepest.append(read_or_reason(pack(tmp_path / "a", parts)))
     assert [getattr(result, "note", result) for result in deepest] == [None, None, sheets.CUT, office.TOO_BIG]
 
@@ -425,6 +664,7 @@ SHAPES = {
     "긴 칸": lambda n: workbook([Sheet("가", [["가나다 " * n * 20]])]),
     "슬라이드": lambda n: deck([Slide([Box(["글", "둘"]), Grid(ROWS[:1])], notes=["메모"])] * n),
     "차트": lambda n: deck([Slide([Chart("가", [f"계열 {i}" for i in range(n)], ["다"])])]),
+    "차트의 항목": lambda n: deck([Slide([Chart("가", ["나"], [f"항목 {i}" for i in range(n * 10)])])]),
     "겹친 도형": lambda n: deck([Slide(["<p:sp>" * 200 + "</p:sp>" * 200] * (n // 20))]),
 }
 

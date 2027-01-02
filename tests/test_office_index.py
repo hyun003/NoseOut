@@ -1,6 +1,7 @@
 """엑셀과 파워포인트의 색인, 자리 보이기, 미리보기, 이미 쓰던 색인과 이름 목록 (모델 없이)."""
 
 import ctypes
+import io
 import os
 from ctypes import wintypes
 from datetime import datetime
@@ -11,7 +12,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 from PySide6.QtGui import QTextCursor  # noqa: E402
 
-from noseout import extractors, look, narrowing, office, office_view, original, pace, rules, sheets, when_what  # noqa: E402
+from hangul_files import write_hwp, write_hwpx  # noqa: E402
+from noseout import extractors, hangul, look, narrowing, office, office_view, original, pace, prompts, rules, search_text, sheets, when_what  # noqa: E402
 from noseout.app import location  # noqa: E402
 from noseout.indexer import DOC_STEP, Indexer  # noqa: E402
 from noseout.names import NameIndex  # noqa: E402
@@ -119,6 +121,97 @@ def test_a_long_table_is_read_in_steps_but_unfolded_once(tmp_path, root, monkeyp
         assert location(hits(store, '"글 599"')["긴 표.xlsx"]) == "시트 가"
 
 
+@pytest.mark.parametrize("ending", ["txt", "docx", "hwpx", "xlsx"])
+def test_work_grows_with_the_length_of_a_document(tmp_path, root, monkeypatch, ending):
+    """나눠 읽는 단계마다 파일 전체를 다시 풀거나 조각을 모두 다시 만들지 않는다: 한 번 풀고, 조각마다 한 번씩만 다룬다."""
+    path, lines = root / f"긴 글.{ending}", [f"얼룩말 {i} " + "가나다 " * 60 for i in range(900)]
+    if ending == "txt":
+        path.write_text("\n".join(lines), encoding="utf-8")
+    elif ending == "docx":
+        import docx
+
+        document = docx.Document()
+        for line in lines:
+            document.add_paragraph(line)
+        document.save(path)
+    elif ending == "hwpx":
+        write_hwpx(path, lines)
+    else:
+        write_xlsx(path, Sheet("가", [[line] for line in lines]))
+    counts = dict.fromkeys(("read", "chunks", "has_words", "document", "excerpt"), 0)
+    for module, name, as_ in ((extractors, "read_text", "read"), (extractors, "docx_text", "read"), (hangul, "read", "read"), (office, "read", "read"), (extractors, "chunks", "chunks"),
+                              (search_text, "has_words", "has_words"), (prompts, "document", "document"), (search_text, "excerpt", "excerpt")):
+        def counted(*args, real=getattr(module, name), as_=as_, **more):
+            counts[as_] += 1
+            return real(*args, **more)
+        monkeypatch.setattr(module, name, counted)
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, FakeEmbedder()).sync([root])
+        pieces = len(bodies(store, path.name))
+        assert pieces > DOC_STEP * 3 and states(store)[path.name] == ("done", None)
+    assert counts["read"] == 1 and counts["chunks"] <= 1 and all(counts[name] <= pieces for name in ("has_words", "document", "excerpt")), counts
+
+
+def test_a_document_cut_at_a_limit_says_so(tmp_path, root, monkeypatch):
+    """끝까지 읽지 못한 것은 형식과 상관없이 알린다."""
+    import docx
+    import pypdfium2
+
+    words = [f"얼룩말 {i} " + "가나다 " * 60 for i in range(100)]
+    (root / "긴 글.txt").write_text("\n".join(words), encoding="utf-8")
+    document = docx.Document()
+    for line in words:
+        document.add_paragraph(line)
+    document.save(root / "긴 글.docx")
+    write_hwpx(root / "긴 글.hwpx", words)
+    pdf = pypdfium2.PdfDocument.new()
+    for _ in range(4):
+        pdf.new_page(200, 200)
+    pdf.save(root / "긴 글.pdf")
+    (root / "짧은 글.txt").write_text("얼룩말", encoding="utf-8")
+    monkeypatch.setattr(extractors, "MAX_CHUNKS", 10)
+    monkeypatch.setattr(extractors, "MAX_PAGES", 3)
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, FakeEmbedder()).sync([root])
+        notes = {Path(path).name: store.info(file).get("note") for file, path in store.db.execute("SELECT id, path FROM files")}
+        assert len(bodies(store, "긴 글.txt")) == 10
+        assert notes == dict.fromkeys(("긴 글.txt", "긴 글.docx", "긴 글.hwpx", "긴 글.pdf"), hangul.CUT) | {"짧은 글.txt": None}
+        monkeypatch.undo()
+        monkeypatch.setattr(extractors, "MAX_TEXT_BYTES", 100)
+        (root / "큰 글.txt").write_text("얼룩말 " * 50, encoding="utf-8")
+        Indexer(store, FakeEmbedder()).sync([root])
+        assert {Path(path).name: store.info(file).get("note") for file, path in store.db.execute("SELECT id, path FROM files")}["큰 글.txt"] == hangul.CUT
+
+
+@pytest.mark.parametrize("ending", ["docx", "hwpx", "hwp", "xlsx"])
+def test_a_document_is_closed_before_it_is_unfolded(tmp_path, root, monkeypatch, ending):
+    """푸는 동안 원본을 열어 두지 않는다: 그 사이에 문서를 통째로 바꿔 저장하는 것을 막지 않는다."""
+    import docx
+
+    path = root / f"글.{ending}"
+    if ending == "docx":
+        document = docx.Document()
+        document.add_paragraph("얼룩말")
+        document.save(path)
+    else:
+        {"hwpx": write_hwpx, "hwp": write_hwp}[ending](path, ["얼룩말"]) if ending != "xlsx" else write_xlsx(path, Sheet("가", [["얼룩말"]]))
+    module, name = {"docx": (extractors, "docx_text"), "xlsx": (office, "read")}.get(ending, (hangul, "read"))
+    opened, real = [], getattr(module, name)
+
+    def reads(file, *rest):
+        opened.append(hasattr(file, "fileno") and not isinstance(file, io.BytesIO))
+        return real(file, *rest)
+
+    monkeypatch.setattr(module, name, reads)
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        for held in (office.HELD, 10):
+            monkeypatch.setattr(office, "HELD", held)
+            os.utime(path, (held % 1000 + 1e9,) * 2)
+            Indexer(store, FakeEmbedder()).sync([root])
+            assert states(store) == {path.name: ("done", None)} and len(hits(store, "얼룩말")) == 1
+    assert opened == [False, True]
+
+
 def test_a_table_changed_between_steps_is_read_again(tmp_path, root):
     rows = [[Inline(f"글 {i} " + "가나다 " * 20), i] for i in range(600)]
     write_xlsx(root / "긴 표.xlsx", Sheet("가", rows))
@@ -146,17 +239,30 @@ def test_lock_files_cloud_files_and_old_formats_stay_names(tmp_path, root, monke
 
 
 def test_names_kept_from_before_become_documents(tmp_path, root):
-    for name in ("예산.xlsx", "발표.PPTX", "틀.potx", "~$예산.xlsx", "옛것.xls", "예산.xyz"):
+    for name in ("예산.xlsx", "발표.PPTX", "틀.potx", "~$예산.xlsx", "옛것.xls", "예산.xyz", "~$보고서.docx", "~$메모.txt", "~$그림.png"):
         (root / name).write_bytes(b"x")
     with NameIndex(tmp_path / "names.sqlite") as index:
         index.scan([root], [])
-        index.db.execute("UPDATE entries SET kind = 'other'")
+        index.db.execute("UPDATE entries SET kind = 'other' WHERE is_dir = 0")
+        index.db.execute("UPDATE entries SET kind = 'doc' WHERE name = '~$보고서.docx'")
         index.db.execute("UPDATE meta SET value = 'hwp' WHERE key = 'kinds'")
         index.db.commit()
     for _ in range(2):
         with NameIndex(tmp_path / "names.sqlite") as index:
             assert dict(index.db.execute("SELECT name, kind FROM entries WHERE is_dir = 0")) == {
-                "예산.xlsx": "doc", "발표.PPTX": "doc", "틀.potx": "doc", "~$예산.xlsx": "other", "옛것.xls": "other", "예산.xyz": "other"}
+                "예산.xlsx": "doc", "발표.PPTX": "doc", "틀.potx": "doc", "~$예산.xlsx": "other", "옛것.xls": "other", "예산.xyz": "other",
+                "~$보고서.docx": "other", "~$메모.txt": "doc", "~$그림.png": "image"}
+
+
+def test_only_locks_of_office_are_left_out(tmp_path, root):
+    """~$로 시작하는 이름은 Office의 문서일 때만 잠금 파일이다. 다른 파일은 사용자가 지은 이름이다."""
+    assert all(rules.classify(f"~$가.{ending}") == ("skip", "lock file") for ending in ("xlsx", "DOCX", "docm", "pptx", "xls", "ppt", "doc", "xlsb"))
+    assert [rules.classify(f"~$가.{ending}") for ending in ("txt", "pdf", "hwp", "png")] == [("index", "doc"), ("index", "pdf"), ("index", "doc"), ("index", "image")]
+    (root / "~$메모.txt").write_text("얼룩말", encoding="utf-8")
+    write_xlsx(root / "~$예산.xlsx", Sheet("가", [["얼룩말"]]))
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, FakeEmbedder()).sync([root])
+        assert list(hits(store, "얼룩말")) == ["~$메모.txt"]
 
 
 def test_a_kind_and_a_month_narrow_what_was_found_inside(tmp_path, root):
@@ -297,7 +403,7 @@ def test_changing_the_look_redraws_the_table_where_it_was(window, tmp_path, root
 def test_reasons_are_shown(window, tmp_path, root, monkeypatch):  # noqa: F811
     from hangul_files import compound
 
-    monkeypatch.setattr(sheets, "NUMBER_ROWS", 10)
+    monkeypatch.setattr(sheets, "MAX_CHARS", 300)
     write_xlsx(root / "측정.xlsx", Sheet("가", [["얼룩말 몸무게"]] + [[i] for i in range(99)]))
     write_pptx(root / "빈.pptx", Slide())
     (root / "암호.xlsx").write_bytes(compound({"EncryptedPackage": bytes(5000)}))

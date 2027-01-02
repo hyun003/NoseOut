@@ -553,6 +553,13 @@ def test_sections_that_are_missing(tmp_path, where):
     assert hangul.read(str(tmp_path / "a.hwpx")) == ("첫 구역\n셋째 구역", hangul.DAMAGED)
 
 
+def test_two_sections_with_one_name_are_told(tmp_path):
+    with pytest.warns(UserWarning), zipfile.ZipFile(tmp_path / "a.hwpx", "w") as archive:
+        for text in ("첫 구역", "바뀐 구역"):
+            archive.writestr("Contents/section0.xml", section_xml([text]))
+    assert hangul.read(str(tmp_path / "a.hwpx")) == ("바뀐 구역", hangul.DAMAGED)
+
+
 def test_fields_outside_a_paragraph(tmp_path):
     """문단 밖의 필드 하나 때문에 나머지 글까지 못 읽지 않는다."""
     field = '<fieldBegin><stringParam name="Direction">안내</stringParam></fieldBegin>'
@@ -878,8 +885,8 @@ def test_an_index_made_before_reads_only_the_new_documents(tmp_path, monkeypatch
         before = store.db.execute("SELECT id, vec FROM segments ORDER BY id").fetchall()
 
         read = []
-        real = hangul.read
-        monkeypatch.setattr(hangul, "read", lambda file, stop: read.append(Path(file.name).name) or real(file, stop))
+        real = Indexer._unpack
+        monkeypatch.setattr(Indexer, "_unpack", lambda self, source, how: read.append(Path(source.path).name) or real(self, source, how))
         indexer = Indexer(store, FakeEmbedder())
         assert indexer.versions.changed_components == []
         report = indexer.sync([root], should_stop=lambda: len(read) >= 2)

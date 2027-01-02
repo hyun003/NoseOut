@@ -35,7 +35,7 @@ from typing import Callable
 from . import erase, pathkey, places, rules, scope, search_text, spelling
 
 FORMAT = "2"              # 2: 검색 표에 stem (2026-10-14, 개발 중 측정 파일만 있었음)
-KINDS = "hwp, office"      # kind_of가 아는 종류가 바뀌면 바꾼다 (_update_kinds)
+KINDS = "hwp, office, locks"      # kind_of가 아는 종류가 바뀌면 바꾼다 (_update_kinds)
 FOLD = "nfkc-casefold-1"     # fold()를 바꾸면 올린다: 저장된 접힌 이름을 다시 만든다
 COMMIT_ROWS = 2000           # 처음 등록 중에도 앞부분부터 검색되도록 자주 커밋한다
 COMMIT_SECONDS = 0.5
@@ -276,12 +276,13 @@ class NameIndex:
         self.db.commit()
 
     def _update_kinds(self) -> None:
-        """한글 문서나 엑셀, 파워포인트가 "other"이던 때의 목록. 목록은 다시 걷지 않으므로 종류만 한 번 바꾼다."""
+        """한글 문서나 엑셀, 파워포인트가 "other"이고, 잠금 파일(~$보고서.docx)이 "doc"이던 때의 목록. 목록은 다시 걷지 않으므로 종류만 한 번 바꾼다."""
         if self._meta("kinds") == KINDS:
             return
         endings = sorted(rules.HANGUL_EXTENSIONS | rules.OFFICE_EXTENSIONS)
-        self.db.execute(f"""UPDATE entries SET kind = 'doc' WHERE kind = 'other' AND substr(name, 1, 2) != '~$'
-                            AND ({' OR '.join(['name LIKE ?'] * len(endings))})""", [f"%.{ending}" for ending in endings])
+        doubted = self.db.execute(f"""SELECT id, name, kind FROM entries WHERE is_dir = 0 AND (substr(name, 1, 2) = '~$' OR kind = 'other'
+                                      AND ({' OR '.join(['name LIKE ?'] * len(endings))}))""", [f"%.{ending}" for ending in endings]).fetchall()
+        self.db.executemany("UPDATE entries SET kind = ? WHERE id = ?", [(now, row) for row, name, kind in doubted if (now := kind_of(name, False)) != kind])
         self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('kinds', ?)", (KINDS,))
         self.db.commit()
 

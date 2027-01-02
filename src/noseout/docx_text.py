@@ -70,6 +70,7 @@ class _Word:
         self.depth = 0                                       # 표와 글상자가 겹친 깊이
         self.parts: dict[str, dict[str, object]] = {}        # 각주와 미주: 종류 → 번호 → 아직 읽지 않은 것
         self.boxes: dict[object, list] = {}                  # 그림 → 글상자. 아직 읽지 않은 것
+        self.damaged = False                                 # 각주나 미주가 없거나 깨졌다
 
     def read(self) -> tuple[str, str | None]:
         page = self.page
@@ -82,7 +83,7 @@ class _Word:
                 if line not in seen and any(map(str.isalnum, line)):
                     seen.add(line)
                     lines.append(line)
-        return "\n".join(lines), hangul.CUT if page.cut else hangul.DEEP if page.deep else hangul.WIDE if page.wide else None
+        return "\n".join(lines), hangul.CUT if page.cut else hangul.DEEP if page.deep else hangul.WIDE if page.wide else hangul.DAMAGED if self.damaged else None
 
     def _full(self) -> bool:
         """표가 너무 많다. 그만 읽고 그렇다고 알린다."""
@@ -186,8 +187,9 @@ class _Word:
                 # 줄만 그은 것(각주와 본문 사이의 선)은 종류가 적혀 있다
                 self.parts[kind] = {} if part is None else {
                     note.get(qn("w:id")): note for note in parse_xml(part.blob) if note.get(qn("w:type")) in (None, "normal")}
-            except XMLSyntaxError:                # 각주만 깨졌다: 본문은 읽는다
-                self.parts[kind] = {}
+                self.damaged = self.damaged or part is None
+            except XMLSyntaxError:                # 각주만 깨졌다: 본문은 읽고 그렇게 알린다
+                self.parts[kind], self.damaged = {}, True
         note = self.parts[kind].pop(reference.get(qn("w:id")), None)
         if note is not None:
             lines = [line for line in self._deeper(self._story, note) if line and not line.isspace()]

@@ -1279,7 +1279,7 @@ class Preview(QWidget):
             where = office.place(hit) or (f"{int(hit.loc)}번째 부분" if hit.loc > 1 else "")
         elif hit.segment == "cells" and hit.loc:
             where = f"{int(hit.loc)}번째 셀"
-        note = (getattr(hit, "info", None) or {}).get("note") if getattr(hit, "body", None) else None
+        note = (getattr(hit, "info", None) or {}).get("note") if getattr(hit, "body", None) or hit.loc is not None else None
         self.place.setText("\n".join(filter(None, (where, note))))
         self.place.setVisible(bool(where or note))
 

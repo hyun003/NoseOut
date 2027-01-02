@@ -25,7 +25,7 @@ from itertools import groupby
 from typing import BinaryIO, Callable
 from xml.parsers import expat
 
-from .extractors import (BLOCK, MAX_DOCX_XML_BYTES, MAX_TABLE_CHARS, Budget, ExtractError, Full, LeftOut, Metered, Stopped, Tidied, opened,
+from .extractors import (BLOCK, MAX_DOCX_XML_BYTES, MAX_TABLE_CHARS, Budget, ExtractError, Full, LeftOut, Metered, Stopped, Tidied, doubled, opened,
                          read_xml, table_lines, tidy_lines, tidy_pieces)
 
 log = logging.getLogger(__name__)
@@ -906,7 +906,7 @@ def _hwpx(file: BinaryIO, cancelled: Callable[[], bool]) -> tuple[str, str | Non
                 return _preview(preview.decode("utf-8").encode("utf-16-le"), LOCKED)
             except UnicodeDecodeError:
                 raise LeftOut(LOCKED) from None
-        page, note, left = _Page(budget), None if complete else DAMAGED, [MAX_BODY_BYTES]
+        page, note, left = _Page(budget), None if complete and not doubled(archive.infolist()) else DAMAGED, [MAX_BODY_BYTES]
         try:
             for name in sections:
                 budget.spend(SECTION)
