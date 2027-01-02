@@ -559,7 +559,8 @@ print(entered({path!r}) * 4, memory().peak - before)
 @pytest.mark.skipif(os.name != "nt", reason="Windows only")
 @pytest.mark.parametrize("name, mode, how", [("flat.jpg", "RGB", {}), ("turned.jpg", "RGB", turned(6)), ("slow.jpg", "RGB", {"progressive": True, "subsampling": 0}),
                                              ("grey.jpg", "L", {}), ("print.jpg", "CMYK", {}), ("clear.png", "RGBA", {}), ("turned.png", "RGB", turned(6)),
-                                             ("flat.webp", "RGB", {}), ("phone.heic", "RGB", turned(6)), ("flat.avif", "RGB", {})])
+                                             ("flat.webp", "RGB", {}), ("phone.heic", "RGB", turned(6)), ("full.heic", "RGB", {"chroma": 444}),
+                                             ("flat.avif", "RGB", {})])
 def test_what_is_counted_is_what_it_takes(tmp_path, name, mode, how):
     """세운 사본, RGB 사본, 형식이 더 쓰는 것까지. 새 프로세스에서 실제로 늘어난 최고치와 견준다."""
     picture = Image.radial_gradient("L").resize((3000, 2000))
@@ -723,6 +724,27 @@ def test_the_app_indexes_pictures_this_way(tmp_path, opened):
     service.run([str(root)])
     assert done[0]["done"] == 6 and sum(not own for _, own in opened) >= 4
     assert rules.classify("p00.jpg")[0] == "index"
+
+
+def test_two_ordinary_phone_pictures_are_read_together(tmp_path):
+    """1,200만 화소 HEIC 두 장은 한도 안에 든다. 넉넉히 세다가 한 장씩 읽게 되면 휴대폰 사진은 미리 읽는 것이 반으로 준다."""
+    for name in ("phone.heic", "phone.jpg"):
+        Image.new("RGB", (4032, 3024), "gray").save(tmp_path / name)
+        assert entered(tmp_path / name) * 2 <= ahead.PIXELS
+
+
+def test_what_is_no_longer_used_is_given_back_before_shrinking(tmp_path, monkeypatch):
+    """세운 사진은 풀 때만 두 장이다. 줄이는 동안에도 두 장으로 세면 다음 사진이 까닭 없이 기다린다."""
+    image = Image.new("RGB", (800, 500), "white")
+    turned = Image.Exif()
+    turned[274] = 6
+    image.save(tmp_path / "turned.jpg", exif=turned)
+    image.save(tmp_path / "plain.jpg")
+    room, real, used = ahead.Room(), ahead.image_sizing.shrink, []
+    monkeypatch.setattr(ahead.image_sizing, "shrink", lambda *args: used.append(room.used) or real(*args))
+    for name, screen in (("turned.jpg", False), ("plain.jpg", False), ("turned.jpg", True)):
+        ahead.read(original.look(str(tmp_path / name)), indexer.PHOTO_BUDGET, screen, room)
+    assert used == [400_000, 400_000, 600_000] and room.used == 0
 
 
 def test_a_screenshot_also_counts_the_picture_for_its_letters(tmp_path):

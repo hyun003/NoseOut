@@ -71,6 +71,10 @@ def read(source: Original, budget: int, screen: bool, room: Room, stopped: Calla
         if stopped():
             raise extractors.Stopped
         image = image if image.mode == "RGB" else image.convert("RGB")
+        left = min(held[0], round(image.width * image.height * (1.5 if screen else 1)))      # 세우고 바꾸던 사본은 이제 없다: 줄이는 동안 다음 것을 푼다
+        if left < held[0]:
+            room.leave(held[0] - left)
+            held[0] = left
         return Picture(info, image_sizing.shrink(image, budget, source.path), ocr.drawn(image) if screen else None)
     finally:
         image = None

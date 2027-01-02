@@ -707,13 +707,13 @@ def _webp_pixels(file: BinaryIO) -> int | None:
     return (number(26, 2) & 0x3FFF) * (number(28, 2) & 0x3FFF)
 
 
-def _copies(image: Image.Image) -> float:
+def _copies(image: Image.Image, least: float = 1) -> float:
     """연 그림을 풀어 세우고 RGB로 바꾸는 동안 가장 많이 쓰는 메모리가, 픽셀마다 4바이트인 RGB 그림 몇 장만큼인가. 형식마다 잰 값이다
     (docs/architecture.md 2.4.17)."""
     if image.format == "AVIF":
         return 2.8
-    if image.format == "HEIF":                       # 방향은 푸는 쪽이 세워서 준다
-        return 2.1
+    if image.format == "HEIF":                       # 방향은 푸는 쪽이 세워서 준다. 휴대폰 사진은 색을 줄여 담는다(4:2:0)
+        return 2.4 if image.info.get("chroma") == 444 else 2.1 if image.mode != "RGB" or least > 1 else 1.9
     own = {"1": 1, "L": 1, "P": 1, "I;16": 2, "I;16L": 2, "I;16B": 2}.get(image.mode, 4) / 4
     # PNG의 EXIF는 그림 뒤에 올 수도 있다. 앞에 없을 때 물으면 Pillow가 그림을 풀어 버리므로 묻지 않고 돌릴 그림으로 센다
     unknown = image.format == "PNG" and not {"exif", "Raw profile type exif"} & image.info.keys()
@@ -734,7 +734,7 @@ def decoded(source: str | BinaryIO, before: Callable[[int], None] = lambda pixel
                 before(webp * 4)
             with Image.open(file) as image:
                 if webp is None:
-                    before(round(image.width * image.height * max(least, _copies(image))))
+                    before(round(image.width * image.height * max(least, _copies(image, least))))
                 taken = _shot_at(image)
                 image.load()
                 # 돌릴 것이 없으면 exif_transpose는 사본을 준다: 큰 사진의 메모리를 두 배로 쓴다
