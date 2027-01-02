@@ -42,8 +42,8 @@ from .examples import Examples
 from .loading import TOO_LONG, Job, Loader
 from .parts_panel import BUNDLES, PartsPanel, usable_ffmpeg
 from .preview import Preview, duration_of, end_thread, start_thread
-from .results import HEAD, INDEX, MORE, MORE_LISTED, ROW, ResultList, Row, badge, find_words, held_enter, marked, numbers, whole_numbers
-from .searcher import doubtful, look_at, shown_at, terms
+from .results import HEAD, INDEX, MORE, MORE_LISTED, ROW, ResultList, Row, badge, clock, find_words, held_enter, marked, numbers, whole_numbers
+from .searcher import TIMED, doubtful, look_at, terms
 from .services import (CaptureService, IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
                        check_folder, check_name_folder, said)
 from .watcher import WatchService
@@ -303,9 +303,7 @@ def location(hit) -> str:
     if hit.segment in ("page", "page_image"):
         return f"{int(hit.loc)}쪽"
     if hit.segment in ("audio", "frame", "speech", "capture"):
-        seconds = int(hit.loc)
-        return f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}" if seconds >= 3600 \
-            else f"{seconds // 60}:{seconds % 60:02d}"
+        return clock(open_target(hit)[1])              # 여는 곳과 같은 시각
     if hit.segment == "chunk" and hit.loc > 1:
         return f"{int(hit.loc)}번째 부분"
     return ""
@@ -323,11 +321,9 @@ def open_target(hit) -> tuple[int | None, float | None]:
     같은 순간을 가리킨다."""
     if hit.loc is not None and hit.segment in ("page", "page_image"):
         return int(hit.loc), None
-    if getattr(hit, "parts", None) and hit.moments:        # 여러 키워드를 따로 찾았다: 가장 잘 맞은 것이 이름이어도 순간은 있을 수 있다
+    if getattr(hit, "moments", None):        # 가장 잘 맞은 것이 이름이어도 순간은 있을 수 있다
         return None, look_at(hit, duration_of(hit))
-    if hit.loc is not None and hit.segment in ("audio", "frame", "speech", "capture"):
-        return None, look_at(hit, duration_of(hit)) if getattr(hit, "moments", None) else float(hit.loc)
-    return None, None
+    return None, float(hit.loc) if hit.loc is not None and hit.segment in ("audio", "frame", "speech", "capture") else None
 
 
 def place(hit) -> str:
@@ -491,15 +487,13 @@ def left_note(left: list, engine_trouble: bool = False) -> str:
 
 
 def thumb_key(hit, grid: bool = True) -> tuple[str, float] | None:
-    """작은 그림의 열쇠 (경로, 초). 그림과 영상만 있다. 영상은 처음 나온 순간의 장면(여러 키워드를 따로 찾았으면
-    미리보기가 처음 보이는 장면). 이름으로만 찾은 그림은 내용을 분석하지 않은 파일일 수 있어, 사용자가 격자 보기를 골랐을 때만 연다."""
+    """작은 그림의 열쇠 (경로, 초). 그림과 영상만 있다. 영상은 미리보기가 처음 보이는 장면(open_target). 이름으로만 찾은 그림은 내용을 분석하지 않은 파일일 수 있어, 사용자가 격자 보기를 골랐을 때만 연다."""
     if getattr(hit, "source", "") == "name" and not grid:
         return None
     if hit.kind in ("image", "screenshot"):
         return hit.path, 0.0
     if hit.kind == "video" and getattr(hit, "moments", None):
-        together = hit.segment == "capture" or getattr(hit, "parts", None)
-        return hit.path, look_at(hit, duration_of(hit)) if together else shown_at(hit.moments[0], duration_of(hit))
+        return hit.path, open_target(hit)[1]
     return None
 
 
@@ -2038,7 +2032,7 @@ class SearchWindow(QWidget):
             return open_target(hit)
         page, seconds = open_target(self.preview.spot or hit)
         media = self.preview.media
-        return page, media.bar.position if seconds is not None and media.used else seconds
+        return page, media.bar.position if hit.kind in TIMED and media.used else seconds       # 이름만 맞은 영상도 옮긴 뒤에는 옮긴 곳에서
 
     @staticmethod
     def only_shown(hit) -> bool:

@@ -1,5 +1,5 @@
 """검색 창 오른쪽의 미리보기: 영상·녹음 재생과 시간 막대, PDF 한 쪽, 사진, 문서·코드의 찾은 부분. 여러 키워드를 따로 찾았으면 시간 막대가 키워드마다
-한 줄씩이고(KeywordBar), 사진과 문서에서는 키워드마다 어디에서 찾았는지 아래에 적는다(Places).
+한 줄씩이고(KeywordBar. 자리가 모자라면 줄을 넘겨 본다: Lines), 사진과 문서에서는 키워드마다 어디에서 찾았는지 아래에 적는다(Places).
 
 - 사진과 PDF는 loading.Loader가 자기 스레드에서 읽는다. 여기서는 받은 그림만 그린다.
 - 재생은 QtMultimedia(FFmpeg)다. 장면은 직접 그린다: QVideoWidget은 숨었다가 다시 보이면 Windows에서 검게 남는다(Qt 6.12).
@@ -15,20 +15,22 @@ import sys
 import time
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPixmap, QPolygon, QTextCursor, QTextOption
+from PySide6.QtGui import (QAccessible, QAccessibleAnnouncementEvent, QColor, QFontMetrics, QImage, QPainter, QPixmap, QPolygon,
+                           QTextCursor, QTextOption)
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QScrollArea,
                                QSizePolicy, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from . import keywords, look, pathkey, rules, stats
 from .controls import Button, Words, say_changed
 from .loading import Answer, FrameReader, Job, Loader
-from .results import clock, find_words, held_enter, paint_strip, spans
+from .results import clock, find_words, held_enter, paint_strip, pressed, spans
 from .searcher import TIMED, Moment, Part, Spot, look_at, shown_at, terms
 from .sentences import SentenceList, utf16
 from .when_line import OneLine
 
 log = logging.getLogger("noseout")
 
+DRAG_MS = 80              # 막대를 끄는 동안 재생 위치를 옮기는 사이. 움직일 때마다 옮기면 장면을 푸는 일이 밀려 화면이 늦게 따라온다
 SETTLE_MS = 90            # 화살표를 누르고 있는 동안에는 파일을 열지 않는다
 PICTURE_MS, PICTURE_MS_AV1 = 6000, 2500      # 영상을 열고 이 안에 그림이 하나도 나오지 않으면 풀지 못하는 것으로 본다 (나중에 나오면 다시 보여 준다)
 AUTOMATIC = "자동으로 받아쓴 글이라 틀린 곳이 있을 수 있습니다."
@@ -81,9 +83,11 @@ def _next(times: list[float], position: float, direction: int) -> float | None:
 
 
 class TimeBar(QWidget):
-    """시간 막대. 노란 표시를 누르면 그 순간으로, 다른 곳을 누르면 그 자리로 간다. 초점이 있을 때 ←→는 순간 이동, Space는 재생·멈춤."""
+    """시간 막대. 노란 표시를 누르면 그 순간으로, 다른 곳을 누르면 그 자리로 간다. 누른 채 끌면 따라간다. 초점이 있을 때 ←→는 순간 이동, Space는
+    재생·멈춤."""
 
     seek = Signal(float)
+    dragged = Signal(float)       # 누른 채 끄는 동안의 시각. 놓으면 그 자리로 seek이 온다
     step = Signal(int)
     toggle = Signal()
 
@@ -99,6 +103,8 @@ class TimeBar(QWidget):
         self.setAccessibleName("시간 막대")
         self.setMouseTracking(True)
         self._labels: list[tuple[QRect, int]] = []
+        self._held: float | None = None       # 막대를 누른 자리 (x). 놓거나 누를 것이 아닌 곳을 눌렀으면 None
+        self._dragging = False
 
     def _fit(self) -> None:
         self.setFixedHeight(look.STRIP_WIDE + 10 + look.px(18))      # 막대 아래에 시각 한 줄
@@ -110,8 +116,28 @@ class TimeBar(QWidget):
 
     def show_moments(self, moments: list[Moment], duration: float) -> None:
         self.moments, self.duration, self.position = list(moments), duration, 0.0
-        self.setAccessibleDescription("나온 순간: " + ", ".join(moment_label(m, duration) for m in moments) if moments else "")
+        self._describe()
         self.update()
+
+    # 화면 읽기 프로그램에는 짧게 말한다: 몇 번 나왔는지만 적고, 시각은 옮길 때마다 지금 것만 알린다.
+
+    def _describe(self) -> None:
+        self.setAccessibleDescription(f"나온 순간 {len(self.moments)}곳" if self.moments else "")
+
+    def say_here(self) -> None:
+        """사용자가 옮겼다: 지금 어디인지 알린다. 재생하는 동안 지나가는 것은 알리지 않는다."""
+        if QAccessible.isActive():
+            QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(self, self.here()))
+
+    def here(self) -> str:
+        index = self.current()
+        if index < 0:
+            return clock(self.position)
+        return f"{moment_label(self.moments[index], self.duration)}, 나온 순간 {len(self.moments)}곳 가운데 {index + 1}번째"
+
+    def _length(self) -> float:
+        """막대의 눈금. 길이를 아직 모르면 마지막 순간까지로 본다. 그리기, 누르기, 끌기가 모두 이것을 쓴다."""
+        return max([self.duration, *(moment.end for moment in self.moments)])
 
     def set_position(self, seconds: float) -> None:
         self.position = seconds
@@ -133,9 +159,10 @@ class TimeBar(QWidget):
     def paintEvent(self, _event):  # noqa: N802
         painter = QPainter(self)
         strip = self.strip()
-        paint_strip(painter, strip, self.moments, self.duration, self.colors)
-        if self.duration > 0:
-            x = min(strip.width() - 2, round(self.position / self.duration * strip.width()))
+        length = self._length()
+        paint_strip(painter, strip, self.moments, length, self.colors)
+        if length > 0:
+            x = min(strip.width() - 2, round(self.position / length * strip.width()))
             painter.fillRect(QRect(x, 0, 2, strip.height() + 6), QColor(self.colors.ink))
         if self.hasFocus():
             painter.setPen(QColor(self.colors.ink))
@@ -151,11 +178,13 @@ class TimeBar(QWidget):
         """표시 아래의 시각. 겹치면 지금 순간의 것을 먼저, 나머지는 왼쪽부터 자리가 있는 것만 적는다."""
         placed: list[tuple[QRect, int]] = []
         metrics = QFontMetrics(look.font(bold=True))
-        bounds = spans(self.moments, self.duration, self.width())
+        bounds = spans(self.moments, self._length(), self.width())
         here = self.current()
         for index in sorted(range(len(self.moments)), key=lambda i: (i != here, i)):
-            width = metrics.horizontalAdvance(moment_label(self.moments[index], self.duration)) + 4
             left, right = bounds[index]
+            if any(other.left() - 6 <= (left + right) // 2 <= other.right() + 6 for other, _ in placed):
+                continue                      # 순간이 천 개면 글의 폭을 재는 것만으로 오래 걸린다: 이미 적은 글에 가린 것은 재지 않는다
+            width = metrics.horizontalAdvance(moment_label(self.moments[index], self.duration)) + 4
             x = min(max(0, (left + right - width) // 2), max(0, self.width() - width))
             rect = QRect(x, self.strip().bottom() + 6, width, look.px(18))
             if not any(rect.adjusted(-6, 0, 6, 0).intersects(other) for other, _ in placed):
@@ -168,28 +197,52 @@ class TimeBar(QWidget):
                 return index
         if at.y() > self.strip().bottom() + 3:
             return -1
-        near = [(max(left - at.x(), at.x() - right, 0), i)
-                for i, (left, right) in enumerate(spans(self.moments, self.duration, self.width()))]
-        distance, index = min(near, default=(99, -1))
-        return index if distance <= 6 else -1
+        return pressed(self.moments, self._length(), self.width(), at.x())
+
+    def _target(self, at: QPoint) -> float | None:
+        """여기를 누르면 갈 시각. 표시나 적힌 시각이면 그 순간, 막대의 빈 곳이면 그 자리."""
+        index = self._moment_at(at)
+        return shown_at(self.moments[index], self.duration) if index >= 0 else self._time_at(at.x()) if self._on_strip(at) else None
+
+    def _on_strip(self, at: QPoint) -> bool:
+        return at.y() <= self.strip().bottom() + 3
+
+    def _time_at(self, x: float) -> float:
+        strip = self.strip()
+        time = min(max((x - strip.x()) / max(1, strip.width()), 0.0), 1.0) * self._length()
+        return min(time, self.duration) if self.duration > 0 else time
 
     def mousePressEvent(self, event):  # noqa: N802
-        if event.button() != Qt.MouseButton.LeftButton or self.duration <= 0:
+        if event.button() != Qt.MouseButton.LeftButton or self._length() <= 0:
             return
-        index = self._moment_at(event.position().toPoint())
-        if index >= 0:
-            self.seek.emit(shown_at(self.moments[index], self.duration))
-        elif event.position().y() <= self.strip().bottom() + 3:
-            self._seek_to(event.position().x())
+        at = event.position().toPoint()
+        self._held, self._dragging = event.position().x() if self._on_strip(at) else None, False
+        if (to := self._target(at)) is not None:
+            self.seek.emit(to)
+
+    def _drag(self, event) -> bool:
+        """누른 채 움직였으면 따라간다. 손이 조금 떨린 것은 누른 것이다."""
+        if self._held is None or not event.buttons() & Qt.MouseButton.LeftButton:
+            return False
+        self._dragging = self._dragging or abs(event.position().x() - self._held) > 4
+        if self._dragging:
+            self.dragged.emit(self._time_at(event.position().x()))
+        return True
+
+    def mouseReleaseEvent(self, event):  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        dragging, self._held, self._dragging = self._dragging, None, False
+        if dragging:
+            self.seek.emit(self._time_at(event.position().x()))
 
     def mouseMoveEvent(self, event):  # noqa: N802
+        if self._drag(event):
+            return
         over = self._moment_at(event.position().toPoint())
         self.setCursor(Qt.CursorShape.PointingHandCursor if over >= 0 else Qt.CursorShape.ArrowCursor)
         self.setToolTip("  ".join(t for t in (moment_label(self.moments[over], self.duration), self.moments[over].text) if t)
                         if over >= 0 else "")
-
-    def _seek_to(self, x: float) -> None:
-        self.seek.emit(min(max(x / max(1, self.width()), 0.0), 1.0) * self.duration)
 
     def keyPressEvent(self, event):  # noqa: N802
         if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right):
@@ -217,7 +270,9 @@ def found_in(part: Part) -> str:
 
 class KeywordBar(TimeBar):
     """키워드마다 시간 막대 한 줄. 왼쪽에 키워드, 오른쪽에 나온 횟수를 적고, 재생 위치는 모든 줄을 지나는 선 하나다. 아래에는 함께 나오는 곳.
-    초점이 있을 때 ←→는 함께 나오는 곳(없으면 모든 순간) 사이를 옮긴다. ↑↓로 키워드를 고르면 그 키워드의 순간 사이를 옮긴다."""
+    Alt+←→는 언제나 함께 나오는 곳(없으면 모든 순간) 사이를 옮긴다. 초점이 있을 때 ←→도 그렇고, ↑↓로 키워드를 고르면 그 키워드의 순간 사이다."""
+
+    row_chosen = Signal(QRect)    # 고른 줄의 자리 (Lines가 보이게 한다)
 
     parts: list[Part] = []
     spots: list[Spot] = []
@@ -229,30 +284,40 @@ class KeywordBar(TimeBar):
         self.setAccessibleName("키워드마다의 시간 막대")
 
     def show_parts(self, parts: list[Part], spots: list[Spot], moments: list[Moment], duration: float) -> None:
-        self.parts, self.spots, self.row, self._times = list(parts), list(spots), -1, []
+        # 고른 줄은 키워드로 지킨다: 새 결과에서는 줄의 차례가 달라지거나 없어질 수 있다
+        word = self.parts[self.row].word if 0 <= self.row < len(self.parts) else None
+        self.parts, self.spots, self._times = list(parts), list(spots), []
+        self.row = next((row for row, part in enumerate(self.parts) if part.word == word), -1)
+        self._last = max((moment.end for part in self.parts for moment in part.moments), default=0.0)
+        self._order = sorted(range(len(self.spots)), key=lambda i: (-len(self.spots[i].words), self.spots[i].at))      # 많은 키워드가 모인 곳부터
         self._fit()
         self.show_moments(moments, duration)
-        self._describe()
 
     def _describe(self) -> None:
-        if self.row >= 0:
-            text = self._said(self.row)
-        else:
-            best = [spot for spot in self.spots if len(spot.words) == self._most()]
-            text = ". ".join([*map(self._said, range(len(self.parts))), *([f"{self._together(self._most())} {', '.join(clock(s.at) for s in best)}"] if best else [])])
-        self.setAccessibleDescription(text)
+        said = [f"{part.word} {self._side(part)}" for part in self.parts]
+        self.setAccessibleDescription(said[self.row] if self.row >= 0 else ". ".join([*said, *([f"함께 나오는 곳 {len(self.spots)}곳"] if self.spots else [])]))
 
-    def _said(self, row: int) -> str:
-        part = self.parts[row]
-        times = ", ".join(moment_label(moment, self.duration) for moment in part.moments)
-        return f"{part.word} {self._side(part)}" + (f": {times}" if times else "")
+    def here(self) -> str:
+        """지금 순간: 시각, 어느 키워드, 몇 곳 가운데 몇 번째."""
+        if self.row >= 0:
+            part = self.parts[self.row]
+            index = self._inside([(shown_at(m, self.duration), m.end) for m in part.moments])
+            return f"{moment_label(part.moments[index], self.duration)}, {part.word}, {len(part.moments)}번 가운데 {index + 1}번째" if index >= 0 else clock(self.position)
+        index = self._inside([(spot.at, spot.end) for spot in self.spots])
+        if index >= 0:
+            spot = self.spots[index]
+            return f"{clock(spot.at)}, {', '.join(self.parts[number].word for number in spot.words)}, 함께 나오는 곳 {len(self.spots)}곳 가운데 {index + 1}번째"
+        held = [part.word for part in self.parts if self._inside([(shown_at(m, self.duration), m.end) for m in part.moments]) >= 0]
+        return ", ".join([clock(self.position), *held])
+
+    def _inside(self, times: list[tuple[float, float]]) -> int:
+        """지금 위치가 든 것의 번호. 여럿이면 가장 가까이에서 시작한 것."""
+        inside = [(self.position - at, i) for i, (at, end) in enumerate(times) if at <= self.position + 0.3 and self.position <= max(end, at + 1.5)]
+        return min(inside, default=(0, -1), key=lambda one: abs(one[0]))[1]
 
     @staticmethod
     def _side(part: Part) -> str:
         return f"{len(part.moments)}번" if part.moments else found_in(part)
-
-    def _most(self) -> int:
-        return max((len(spot.words) for spot in self.spots), default=0)
 
     @staticmethod
     def _together(count: int) -> str:
@@ -277,10 +342,6 @@ class KeywordBar(TimeBar):
         left, width, _ = self._columns()
         return QRect(left, row * self._pitch() + (self._pitch() - look.STRIP) // 2, width, look.STRIP)
 
-    def _seek_to(self, x: float) -> None:
-        strip = self.strip()
-        self.seek.emit(min(max((x - strip.x()) / strip.width(), 0.0), 1.0) * self.duration)
-
     def _row_at(self, at: QPoint) -> int:
         row = at.y() // self._pitch()
         return row if 0 <= row < len(self.parts) else -1
@@ -290,9 +351,8 @@ class KeywordBar(TimeBar):
         if row < 0 or not self.parts[row].moments:
             return None
         strip, moments = self.strip(row), self.parts[row].moments
-        near = [(max(strip.x() + left - at.x(), at.x() - strip.x() - right, 0), i) for i, (left, right) in enumerate(spans(moments, self.duration, strip.width()))]
-        distance, index = min(near)
-        return moments[index] if distance <= 6 else None
+        index = pressed(moments, self._length(), strip.width(), at.x() - strip.x())
+        return moments[index] if index >= 0 else None
 
     def _spot_at(self, at: QPoint) -> Spot | None:
         return next((self.spots[index] for rect, index in self._times if rect.contains(at)), None)
@@ -316,16 +376,16 @@ class KeywordBar(TimeBar):
             painter.drawText(QRect(self.width() - side, line.y(), side, line.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, self._side(part))
             if chosen:
                 painter.fillRect(QRect(strip.x(), strip.bottom() + 3, strip.width(), 1), QColor(self.colors.ink))
-        if self.duration > 0:
-            x = left + min(width - 2, round(self.position / self.duration * width))
+        if (length := self._length()) > 0:
+            x = left + min(width - 2, round(self.position / length * width))
             painter.fillRect(QRect(x, 0, 2, len(self.parts) * self._pitch()), QColor(self.colors.ink))
         if self.hasFocus() and self.row < 0:
             painter.fillRect(QRect(0, len(self.parts) * self._pitch(), self.width(), 1), QColor(self.colors.ink))
         self._paint_spots(painter)
 
     def _length(self) -> float:
-        """줄마다 같은 눈금: 길이를 아직 모르면 마지막 순간까지로 본다."""
-        return max([self.duration, *(moment.end for part in self.parts for moment in part.moments)])
+        """줄마다 같은 눈금 (TimeBar._length)."""
+        return max(self.duration, self._last)
 
     def _paint_spots(self, painter: QPainter) -> None:
         """많은 키워드가 모인 곳부터 적는다. 자리가 모자라면 남은 수만 적는다."""
@@ -335,8 +395,7 @@ class KeywordBar(TimeBar):
         plain, bold = look.font(), look.font(bold=True)
         metrics, wide = QFontMetrics(plain), QFontMetrics(bold)
         top, height, x = self.height() - look.px(18), look.px(18), 0
-        order = sorted(range(len(self.spots)), key=lambda i: (-len(self.spots[i].words), self.spots[i].at))
-        before = 0
+        order, before = self._order, 0
         for number, index in enumerate(order):
             spot, count = self.spots[index], len(self.spots[index].words)
             left = len(order) - number
@@ -369,25 +428,25 @@ class KeywordBar(TimeBar):
     # 누르기와 옮기기
 
     def next_from(self, direction: int) -> float | None:
-        if self.row >= 0:
-            times = [shown_at(moment, self.duration) for moment in self.parts[self.row].moments]
-        else:
-            times = [spot.at for spot in self.spots] or [shown_at(moment, self.duration) for moment in self.moments]
-        return _next(sorted(times), self.position, direction)
+        """함께 나오는 곳 사이. 줄을 골랐어도 같다: 화면의 안내(Alt+← →)가 말하는 것이 바뀌지 않는다."""
+        return _next(sorted([spot.at for spot in self.spots] or [shown_at(moment, self.duration) for moment in self.moments]), self.position, direction)
 
-    def mousePressEvent(self, event):  # noqa: N802
-        if event.button() != Qt.MouseButton.LeftButton or self.duration <= 0:
-            return
-        at = event.position().toPoint()
-        spot, mark = self._spot_at(at), self._mark_at(at)
-        if spot is not None:
-            self.seek.emit(spot.at)
-        elif mark is not None:
-            self.seek.emit(shown_at(mark, self.duration))
-        elif self._row_at(at) >= 0 and self.strip().left() <= at.x() <= self.strip().right():
-            self._seek_to(at.x())
+    def next_in_row(self, direction: int) -> float | None:
+        return _next(sorted(shown_at(moment, self.duration) for moment in self.parts[self.row].moments), self.position, direction)
+
+    def _target(self, at: QPoint) -> float | None:
+        if (spot := self._spot_at(at)) is not None:
+            return spot.at
+        if (mark := self._mark_at(at)) is not None:
+            return shown_at(mark, self.duration)
+        return self._time_at(at.x()) if self._on_strip(at) else None
+
+    def _on_strip(self, at: QPoint) -> bool:
+        return self._row_at(at) >= 0 and self.strip().left() - 6 <= at.x() <= self.strip().right() + 6
 
     def mouseMoveEvent(self, event):  # noqa: N802
+        if self._drag(event):
+            return
         at = event.position().toPoint()
         row, spot, mark = self._row_at(at), self._spot_at(at), self._mark_at(at)
         self.setCursor(Qt.CursorShape.PointingHandCursor if spot or mark else Qt.CursorShape.ArrowCursor)
@@ -400,6 +459,10 @@ class KeywordBar(TimeBar):
         self.setToolTip(tip)
 
     def keyPressEvent(self, event):  # noqa: N802
+        if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right) and self.row >= 0:
+            if (to := self.next_in_row(1 if event.key() == Qt.Key.Key_Right else -1)) is not None:
+                self.seek.emit(to)
+            return
         if event.key() not in (Qt.Key.Key_Up, Qt.Key.Key_Down) or event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier:
             super().keyPressEvent(event)
             return
@@ -407,12 +470,44 @@ class KeywordBar(TimeBar):
         self._describe()
         say_changed(self)
         self.update()
+        self.row_chosen.emit(QRect(0, max(self.row, 0) * self._pitch(), 1, self._pitch()))
 
     def focusOutEvent(self, event):  # noqa: N802
         super().focusOutEvent(event)
         if self.row >= 0:
             self.row = -1
             self._describe()
+
+
+class Lines(QScrollArea):
+    """키워드마다의 줄이 든 자리. 글자가 크고 화면이 낮으면 다섯 줄이 창을 화면 밖으로 밀어낸다. 그때는 영상이 아니라 이 줄들을 줄이고 세로로 넘겨 보게
+    한다: 영상은 120px보다 낮으면 무엇인지 알아볼 수 없지만, 줄은 둘만 보여도 쓸 수 있고 ↑↓로 고르면 그 줄이 보인다."""
+
+    def __init__(self, bar: KeywordBar):
+        super().__init__()
+        self.bar = bar
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        self.setObjectName("lines")
+        self.viewport().setAutoFillBackground(False)
+        self.setWidget(bar)
+        bar.setAutoFillBackground(False)
+        bar.row_chosen.connect(lambda line: self.ensureVisible(0, line.center().y(), 0, line.height()))
+        bar.installEventFilter(self)
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        if watched is self.bar and event.type() == QEvent.Type.Resize:
+            self.updateGeometry()
+        return super().eventFilter(watched, event)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(self.bar.minimumWidth(), self.bar.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(self.bar.minimumWidth(), min(self.bar.height(), 2 * self.bar._pitch() + 2))
 
 
 class Place(QAbstractButton):
@@ -584,10 +679,11 @@ class MediaView(QWidget):
         self.time = QLabel()
         self.time.setAccessibleName("현재 시각과 전체 길이")
         self.hint = OneLine()
-        self.hint.setText("Ctrl+P 재생   Alt+← → 순간 이동")
+        self.hint.setText("Ctrl+P 재생   Alt+← → 찾은 곳 이동")
         self.hint.setObjectName("sub")
         self.single, self.each = TimeBar(), KeywordBar()
-        self.each.hide()
+        self.lines = Lines(self.each)
+        self.lines.hide()
         self.bar: TimeBar = self.single       # 지금 보이는 것: 여러 키워드를 따로 찾았으면 each
         self.layout_ = QVBoxLayout(self)
         self.layout_.setContentsMargins(0, 0, 0, 0)
@@ -604,7 +700,7 @@ class MediaView(QWidget):
         row.addWidget(self.hint)
         inside.addLayout(row)
         inside.addWidget(self.single)
-        inside.addWidget(self.each)
+        inside.addWidget(self.lines)
         self.sentences = SentenceList()
         self.sentences.chosen.connect(self.go)
         self.note = Words()
@@ -618,9 +714,15 @@ class MediaView(QWidget):
         self.show_lines([], [])
         self.play_button.clicked.connect(self.toggle)
         for bar in (self.single, self.each):
-            bar.seek.connect(self.go)
+            bar.seek.connect(self._put)
+            bar.dragged.connect(self._drag)
             bar.step.connect(self.step)
             bar.toggle.connect(self.toggle)
+        self._resume = False          # 끌기 전에 재생하고 있었다: 놓으면 이어서 재생한다
+        self._dragged: float | None = None        # 끄는 중인 시각
+        self.following = QTimer(self)             # 끄는 동안 재생 위치를 옮긴다
+        self.following.setInterval(DRAG_MS)
+        self.following.timeout.connect(self._follow)
         self.waiting = QTimer(self)
         self.waiting.setSingleShot(True)
         self.waiting.setInterval(PICTURE_MS)
@@ -684,16 +786,17 @@ class MediaView(QWidget):
     def _show_moments(self, moments: list[Moment], duration: float, parts: list[Part] = (), spots: list[Spot] = ()) -> None:
         bar = self.each if parts else self.single
         if bar is not self.bar:
-            focused, before, self.bar = self.bar.hasFocus(), self.bar, bar
-            bar.show()
+            focused, self.bar = self.bar.hasFocus(), bar
+            shown, hidden = (self.lines, self.single) if parts else (self.single, self.lines)
+            shown.show()
             if focused:
                 bar.setFocus()
-            before.hide()
+            hidden.hide()
         if parts:
             self.each.show_parts(parts, spots, moments, duration)
         else:
             self.single.show_moments(moments, duration)
-        self.hint.setText("Ctrl+P 재생" + ("   Alt+← → 함께 나오는 곳" if spots else "   Alt+← → 순간 이동" if moments else ""))
+        self.hint.setText("Ctrl+P 재생" + ("   Alt+← → 함께 나오는 곳" if spots else "   Alt+← → 찾은 곳 이동" if moments else ""))
 
     def refresh(self, moments: list[Moment], lines: list, words: list[str], read_to: float | None, parts: list[Part] = (), spots: list[Spot] = ()) -> None:
         """열어 둔 파일의 순간과 문장만 바꾼다. 재생과 재생 위치는 그대로다."""
@@ -706,6 +809,8 @@ class MediaView(QWidget):
     def close_file(self) -> None:
         """재생을 멈추고 원본을 놓는다."""
         self.waiting.stop()
+        self.following.stop()
+        self._dragged, self._resume = None, False
         self.path, self._ready, self.used, self._pictures, self._frame = "", False, False, 0, None
         self._number += 1
         if self.reader is not None:
@@ -790,7 +895,7 @@ class MediaView(QWidget):
             self.bar.update()
 
     def _moved(self, milliseconds: int) -> None:
-        if self.path and self._ready:
+        if self.path and self._ready and self._dragged is None:       # 끄는 동안은 손이 가리키는 시각이 먼저다
             self._show_time(milliseconds / 1000)
 
     def _show_time(self, seconds: float, jump: bool = False) -> None:
@@ -817,10 +922,37 @@ class MediaView(QWidget):
             self.player.setPosition(round(seconds * 1000))
             self._show_time(seconds, jump=True)
 
+    def _put(self, seconds: float) -> None:
+        """막대에서 골랐거나, 끌다가 놓았다."""
+        self.following.stop()
+        resume, self._dragged, self._resume = self._resume, None, False
+        self.go(seconds)
+        self.bar.say_here()
+        if resume:
+            self.player.play()
+
+    def _drag(self, seconds: float) -> None:
+        """끄는 동안. 시각과 선은 바로 따라가고, 재생 위치는 DRAG_MS마다 한 번 옮긴다. 소리가 토막토막 나지 않게 재생은 멈춰 둔다."""
+        if self.player is None or not self._ready:
+            return
+        if self._dragged is None and self.play_button.playing:
+            self._resume = True
+            self.player.pause()
+        self._dragged, self.used = seconds, True
+        self._show_time(seconds, jump=True)
+        if not self.following.isActive():
+            self._follow()
+            self.following.start()
+
+    def _follow(self) -> None:
+        if self._dragged is not None and self.player.position() != round(self._dragged * 1000):
+            self.player.setPosition(round(self._dragged * 1000))
+
     def step(self, direction: int) -> None:
         to = self.bar.next_from(direction)
         if to is not None:
             self.go(to)
+            self.bar.say_here()
 
     def paint_with(self, colors: look.Look) -> None:
         self.play_button.colors = colors
@@ -1017,8 +1149,7 @@ class Preview(QWidget):
         """같은 결과를 다시 고르면(이름 결과가 다시 그려질 때) 재생하던 것을 그대로 둔다."""
         if self.hit is not None and self.hit is hit and self.words == words:
             return
-        same = self.hit is not None and (self.hit.path, self.hit.segment, self.hit.loc, self.words) == \
-            (hit.path, hit.segment, hit.loc, words) and _moments(self.hit) == _moments(hit) and _parts(self.hit) == _parts(hit)
+        same = self.hit is not None and self.words == words and _shown(self.hit) == _shown(hit)
         if same:
             self.hit = hit
             return
@@ -1030,12 +1161,13 @@ class Preview(QWidget):
             self.hit, self.spot, self.words = hit, hit, words
             self.settle.start()
             return
+        turned = self._turned(hit)
         self.clear("")
         self.hit, self.spot, self.words = hit, hit, words
         self.path.setPlainText(hit.path)
         self.path.show()
         self._show_place()
-        if hit.kind not in TIMED and _parts(hit):
+        if hit.kind not in TIMED and _together(hit)[0]:
             self.places.show_parts(hit.parts, hit.kind in ("pdf", "doc"))
             self.places.mark(hit)
         body = getattr(hit, "body", None)
@@ -1051,6 +1183,15 @@ class Preview(QWidget):
             self._say(self._about(hit))
             if rules.extension(hit.path) in rules.HANGUL_EXTENSIONS and not getattr(hit, "is_dir", False):
                 self.settle.start()
+        if turned is not None:
+            self._turn_to(turned)
+
+    def _turned(self, hit) -> int | None:
+        """같은 문서를 다시 그리는데, 키워드의 줄을 눌러 다른 곳을 보고 있었으면 새 결과에서 그 키워드의 번호."""
+        if self.hit is None or self.spot is self.hit or self.hit.path != hit.path or not hasattr(hit, "parts"):
+            return None
+        word = next((part.word for part in _together(self.hit)[0] if part.hit is self.spot), None)
+        return next((i for i, part in enumerate(hit.parts) if part.word == word and part.hit is not None and part.hit.segment != "name"), None)
 
     def _turn_to(self, number: int) -> None:
         """문서에서 이 키워드를 찾은 쪽이나 부분을 보인다."""
@@ -1066,8 +1207,8 @@ class Preview(QWidget):
             self._load()
 
     def _using(self, hit) -> bool:
-        """사용자가 재생하거나 자리를 옮긴 파일이다."""
-        return self.media.used and pathkey.key(self.media.path) == pathkey.key(hit.path) \
+        """사용자가 재생하거나 자리를 옮긴 파일이다. 시간 막대에서 키워드를 고르고 있는 것도 같다."""
+        return (self.media.used or self.media.bar.hasFocus()) and pathkey.key(self.media.path) == pathkey.key(hit.path) \
             and getattr(hit, "status", None) != "unavailable"
 
     def _show_place(self, pages: int = 0) -> None:
@@ -1151,6 +1292,7 @@ class Preview(QWidget):
         moments = _moments(hit)
         if self._using(hit):
             self.media.refresh(moments, answer.lines, self.words, answer.read_to, *_together(hit))
+            self.media.used = self.media.used or self.media.bar.position > 0       # 새 결과의 처음 자리가 달라도, 여는 곳은 지금 보이는 시각이다
             return
         duration = duration_of(hit)
         start = look_at(hit, duration)
@@ -1245,9 +1387,13 @@ def _together(hit) -> tuple[list[Part], list[Spot]]:
     return list(getattr(hit, "parts", None) or []), list(getattr(hit, "spots", None) or [])
 
 
-def _parts(hit) -> list[tuple]:
-    """키워드마다 찾은 곳. 이것이 다르면 미리보기에 보일 것이 다르다."""
-    return [(part.word, part.moments, part.hit and (part.hit.segment, part.hit.loc)) for part in _together(hit)[0]]
+def _shown(hit) -> tuple:
+    """미리보기에 보일 것 모두. 이것이 다르면 다시 그린다: 같은 자리라도 파일이 바뀌어 본문이 달라졌을 수 있고, 사진과 PDF는 다시 분석했으면 구간의 번호가
+    다르다."""
+    def one(found) -> tuple | None:
+        return found and (found.segment, found.loc, getattr(found, "body", None), getattr(found, "focus", None), None if found.kind in TIMED else getattr(found, "segment_id", None))
+
+    return hit.path, one(hit), _moments(hit), [(part.word, part.moments, one(part.hit)) for part in _together(hit)[0]], _together(hit)[1]
 
 
 def duration_of(hit) -> float:

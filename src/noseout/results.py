@@ -118,6 +118,16 @@ def spans(moments: list[Moment], duration: float, width: int) -> list[tuple[int,
     return out
 
 
+def pressed(moments: list[Moment], duration: float, width: int, x: int) -> int:
+    """막대의 `x`를 누르면 갈 순간의 번호, 없으면 -1. 표시는 짧아도 보이게 넓혀 그리므로(spans) 촘촘하면 서로 겹친다: 누른 자리의 시각이 든 순간이
+    먼저이고, 없으면 그 시각에 가장 가까운 것이다. 그리는 것과 같은 눈금을 쓴다."""
+    length = max(duration, max((m.end for m in moments), default=0.0), 0.001)
+    time = x / max(1, width) * length
+    near = [(max(m.start - time, time - m.end, 0.0), abs(m.start - time), i) for i, (m, (left, right)) in enumerate(zip(moments, spans(moments, duration, width)))
+            if left - 6 <= x <= right + 6]
+    return min(near)[2] if near else -1
+
+
 def cover(pixmap: QPixmap, size: QSize, ratio: float) -> QPixmap:
     """칸을 채우게 줄이고 넘치는 쪽을 자른다."""
     want = QSize(round(size.width() * ratio), round(size.height() * ratio))

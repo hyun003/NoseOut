@@ -1,13 +1,15 @@
 """쉼표로 나눠 찾은 것을 화면에서 쓰기: 검색 칸 아래의 줄, 결과 줄의 글, 키워드마다의 시간 막대, 문서와 사진에서 찾은 곳."""
 
 import os
+import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
-from PySide6.QtCore import QPoint, Qt  # noqa: E402
-from PySide6.QtGui import QAccessible  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QAccessible, QMouseEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from noseout import app, keywords, look, preview  # noqa: E402
 from noseout.keywords import Find  # noqa: E402
@@ -86,10 +88,34 @@ def test_one_sentence_stays_for_the_same_words_and_ends_with_new_ones(window):
     assert line(window)[0] == "세 가지를 따로 찾았습니다"
 
 
-@pytest.mark.parametrize("text", ["바다", "바다 강아지", "1,000원", "foo(a, b)", "바다,", ""])
+@pytest.mark.parametrize("text", ["바다", "바다 강아지", "1,000원", "foo(a, b)", ""])
 def test_without_a_list_the_line_is_empty(window, text):
     type_in(window, text)
     assert line(window) == [] and not window.when.isVisible() and window.when.find is None and window.when.meant is None
+
+
+@pytest.mark.parametrize("text, same, label", [("바다,", "바다", []), ("고양이, 고양이", "고양이", []), ("올해 영상, 바다", "바다 올해 영상", ["끄기"])])
+def test_one_thing_to_find_looks_and_searches_as_without_commas(window, text, same, label):
+    """나눌 것이 하나뿐이면 나눴다는 줄도 단추도 없고, 엔진과 이름에 보내는 말도 쉼표 없이 쓴 것이다."""
+    type_in(window, text)
+    find = window.sent[-1][1]
+    assert line(window)[1:] == label and (find.sentence, find.plain, find.words) == (same, (), ())
+    window.when.switch_join()                                            # 이을 것이 없다
+    assert window.when.joined is None and len(window.sent) == 1
+
+
+def test_names_are_searched_without_the_commas_when_one_thing_is_left(window):
+    asked = []
+
+    class App:                                                            # App._name_query가 쓰는 것만
+        erasing, window, name_search = False, None, type("Service", (), {"latest": 0})()
+        name_request = type("Signal", (), {"emit": staticmethod(lambda *a: asked.append((a[1], a[4])))})()
+
+    App.window = window
+    for text in ("고양이, 고양이", "바다, 강아지", "바다"):
+        type_in(window, text)
+        app.App._name_query(App, window.request, text)
+    assert asked == [("고양이, 고양이", "고양이"), ("바다, 강아지", ""), ("바다", "")]
 
 
 def test_more_than_five_says_only_the_first_five_were_searched(window):
@@ -256,10 +282,10 @@ def test_a_file_whose_name_has_the_comma_is_found_by_name_as_before(window):
 # 키워드마다의 시간 막대
 
 
-def bar_of(found, width: int = 420):
+def bar_of(found, width: int = 420, duration: float = 120):
     bar = preview.KeywordBar()
     bar.resize(width, 10)
-    bar.show_parts(found.parts, found.spots, found.moments, 120)
+    bar.show_parts(found.parts, found.spots, found.moments, duration)
     bar.grab()
     bar.went = []
     bar.seek.connect(bar.went.append)
@@ -271,7 +297,7 @@ def test_each_keyword_has_a_line_with_its_count(qt):  # noqa: F811
     assert [bar._side(part) for part in bar.parts] == ["2번", "1번", "못 찾음"]
     strips = [bar.strip(row) for row in range(3)]
     assert len({(strip.x(), strip.width()) for strip in strips}) == 1 and strips[0].bottom() < strips[1].top() < strips[2].top()
-    assert bar.accessibleDescription() == "바다 2번: 0:11, 1:31. 강아지 1번: 0:15. 생일 케이크 못 찾음. 두 가지가 함께 나오는 곳 0:11"
+    assert bar.accessibleDescription() == "바다 2번. 강아지 1번. 생일 케이크 못 찾음. 함께 나오는 곳 1곳"
     named = preview.Part("바다", hit(r"C:\d\바다.mp4", "video", "name"))
     assert bar._side(named) == "이름에서 찾음"
 
@@ -310,16 +336,19 @@ def test_moving_goes_between_places_together_then_one_keyword(qt):  # noqa: F811
     assert bar.next_from(1) == 11.5
     bar.set_position(11.5)
     assert bar.next_from(1) == 91.5
+    steps = []
+    bar.step.connect(steps.append)
     press(bar, Qt.Key.Key_Down)
-    assert bar.row == 0 and bar.next_from(1) == 41.5 and bar.accessibleDescription().startswith("바다 3번")
+    press(bar, Qt.Key.Key_Right)
+    assert bar.row == 0 and bar.went == [41.5] and bar.accessibleDescription() == "바다 3번"
+    assert bar.next_from(1) == 91.5                                   # Alt+→는 줄을 골랐어도 함께 나오는 곳으로
     for _ in range(5):
         press(bar, Qt.Key.Key_Down)
-    assert bar.row == 2 and bar.next_from(1) == 61.5
+    press(bar, Qt.Key.Key_Right)
+    assert bar.row == 2 and bar.went == [41.5, 61.5] and not steps
     for _ in range(5):
         press(bar, Qt.Key.Key_Up)
     assert bar.row == -1 and bar.next_from(1) == 91.5
-    steps = []
-    bar.step.connect(steps.append)
     press(bar, Qt.Key.Key_Right)
     press(bar, Qt.Key.Key_Left)
     assert steps == [1, -1]
@@ -337,10 +366,154 @@ def test_long_keywords_and_narrow_windows_keep_the_strip(qt, width):  # noqa: F8
     assert strip.width() >= 20 and strip.right() < width and strip.x() <= width * .3 + look.GAP
     assert bar._times and all(rect.right() <= width for rect, _ in bar._times[1:])
     QTest.mouseMove(bar, QPoint(5, 5))
-    from PySide6.QtCore import QEvent, QPointF
-    from PySide6.QtGui import QMouseEvent
     bar.mouseMoveEvent(QMouseEvent(QEvent.Type.MouseMove, QPointF(5, 5), QPointF(5, 5), Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
     assert bar.toolTip() == words[0]
+
+
+def mouse(bar, what: str, x: float, y: float, held: bool = True) -> None:
+    """누르기, 누른 채 움직이기, 놓기. 진짜 마우스는 쓰지 않는다."""
+    kind = {"press": QEvent.Type.MouseButtonPress, "move": QEvent.Type.MouseMove, "release": QEvent.Type.MouseButtonRelease}[what]
+    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    QApplication.sendEvent(bar, QMouseEvent(kind, QPointF(x, y), QPointF(x, y), none if what == "move" else left,
+                                            left if held and what != "release" else none, Qt.KeyboardModifier.NoModifier))
+
+
+def single(moments, duration: float, width: int = 420):
+    bar = preview.TimeBar()
+    bar.resize(width, 40)
+    bar.show_moments(moments, duration)
+    bar.grab()
+    bar.went = []
+    bar.seek.connect(bar.went.append)
+    return bar
+
+
+def crowded(width: int = 300) -> list[Moment]:
+    """한 시간짜리에서 30초마다 1초씩: 그린 표시가 서로 겹친다."""
+    return [Moment(at, at + 1, "audio") for at in range(0, 3600, 20)]
+
+
+def test_pressing_crowded_marks_goes_to_the_nearest_moment(qt):  # noqa: F811
+    """표시가 겹쳐도 누른 자리의 시각에 가장 가까운 순간이다. 처음 것이 아니다. 한 줄짜리 막대도 같다."""
+    moments = crowded()
+    alone = single(moments, 3600, 300)
+    each = bar_of(joined(WORDS, [hit(r"C:\d\긴 것.mp4", "video", "audio", 0, moments=moments, info={"duration": "3600"}), None, None]), 420, 3600)
+    for bar in (alone, each):
+        strip = bar.strip()
+        for x in range(2, strip.width() - 2, 7):
+            bar.went.clear()
+            mouse(bar, "press", strip.x() + x, strip.center().y())
+            mouse(bar, "release", strip.x() + x, strip.center().y())
+            time = x / strip.width() * 3600
+            assert bar.went == [min((m.start for m in moments), key=lambda start: max(start - time, time - start - 1, 0))], x
+
+
+def test_a_long_moment_is_not_lost_to_a_short_one_beside_it(qt):  # noqa: F811
+    bar = single([Moment(0, 80, "audio"), Moment(82, 83, "audio")], 100, 300)
+    mouse(bar, "press", 237, 8)                                           # 79초: 긴 것의 끝이지만 그 안이다
+    assert bar.went == [0]
+
+
+def test_without_a_known_length_marks_are_pressed_where_they_are_drawn(qt):  # noqa: F811
+    moments = [Moment(10, 13, "audio"), Moment(50, 53, "audio"), Moment(97, 100, "audio")]
+    alone = single(moments, 0)
+    each = bar_of(joined(WORDS, [hit(r"C:\d\a.mp4", "video", "audio", 10, moments=moments[:2]), hit(r"C:\d\a.mp4", "video", "audio", 97, moments=moments[2:]), None]), 420, 0)
+    for bar, rows in ((alone, (0, 0, 0)), (each, (0, 0, 1))):
+        image, scale = bar.grab().toImage(), bar.devicePixelRatioF()
+        for moment, row in zip(moments, rows):
+            strip = bar.strip(row) if bar is each else bar.strip()
+            x = strip.x() + round((moment.start + 1.5) / 100 * strip.width())
+            assert image.pixelColor(round(x * scale), round(strip.center().y() * scale)).name() == look.LIGHT.found.lower()
+            bar.went.clear()
+            mouse(bar, "press", x, strip.center().y())
+            assert bar.went == [moment.start]
+        bar.set_position(50)                                              # 재생 위치도 같은 눈금이다
+        middle = strip.x() + round(strip.width() / 2)
+        image = bar.grab().toImage()
+        assert image.pixelColor(round(middle * scale), round(strip.center().y() * scale)).name() == look.LIGHT.ink.lower()
+
+
+@pytest.mark.parametrize("many", [False, True])
+def test_dragging_follows_and_ends_where_it_is_let_go(qt, many):  # noqa: F811
+    bar = bar_of(film(places=((10,), (60,), ()))) if many else single([Moment(10, 13, "frame")], 120)
+    strip, followed = bar.strip(), []
+    bar.dragged.connect(followed.append)
+    y = strip.center().y()
+    mouse(bar, "press", strip.x() + strip.width() * .3, y)
+    mouse(bar, "move", strip.x() + strip.width() * .3 + 2, y)             # 손이 조금 떨린 것은 누른 것이다
+    assert bar.went == [pytest.approx(36, abs=.5)] and not followed
+    for part in (.4, .5, .6):
+        mouse(bar, "move", strip.x() + strip.width() * part, y + 200)     # 막대 밖으로 나가도 따라간다
+    assert followed == [pytest.approx(120 * part, abs=.5) for part in (.4, .5, .6)] and len(bar.went) == 1
+    mouse(bar, "release", strip.x() + strip.width() * 3, y)
+    assert bar.went[1:] == [120]
+    mouse(bar, "move", strip.x() + 30, y, held=False)
+    mouse(bar, "release", strip.x() + 30, y)
+    assert len(followed) == 3 and len(bar.went) == 2
+
+
+def test_the_chosen_keyword_is_kept_by_its_word(qt):  # noqa: F811
+    """새 결과가 와도 고른 키워드가 그대로다. 줄의 차례가 바뀌면 그 줄로 따라가고, 없어지면 고르지 않은 것이 된다."""
+    bar = bar_of(film())
+    press(bar, Qt.Key.Key_Down)
+    press(bar, Qt.Key.Key_Down)
+    assert bar.parts[bar.row].word == "강아지"
+    again = film(places=((20,), (24, 70), (28,)))
+    bar.show_parts(again.parts, again.spots, again.moments, 120)
+    assert bar.row == 1 and bar.accessibleDescription() == "강아지 2번"
+    turned = film(words=["고양이", "새", "강아지"])
+    bar.show_parts(turned.parts, turned.spots, turned.moments, 120)
+    assert bar.row == 2
+    bar.show_parts(film(words=["고양이", "새", "말"]).parts, [], [], 120)
+    assert bar.row == -1
+
+
+def test_where_it_is_now_is_said_shortly(qt):  # noqa: F811
+    bar = bar_of(film(places=((10, 40, 90), (14, 92), (60,))))
+    said = []
+    for at in (11.5, 91.5, 41.5, 30):
+        bar.set_position(at)
+        said.append(bar.here())
+    assert said == ["0:11, 바다, 강아지, 함께 나오는 곳 2곳 가운데 1번째", "1:31, 바다, 강아지, 함께 나오는 곳 2곳 가운데 2번째", "0:41, 바다", "0:30"]
+    press(bar, Qt.Key.Key_Down)
+    bar.set_position(41.5)
+    assert bar.here() == "0:41, 바다, 3번 가운데 2번째"
+    alone = single([Moment(10, 13, "frame"), Moment(50, 53, "frame")], 120)
+    alone.set_position(51.5)
+    assert alone.here() == "0:51, 나온 순간 2곳 가운데 2번째" and alone.accessibleDescription() == "나온 순간 2곳"
+    many = [Moment(at, at + 1, "audio") for at in range(0, 2000, 2)]
+    long = bar_of(joined(WORDS, [hit(r"C:\d\a.mp4", "video", "audio", 0, moments=many, info={"duration": "2000"}) for _ in range(2)] + [None]), 420, 2000)
+    assert len(long.accessibleDescription()) < 100 and len(single(many, 2000).accessibleDescription()) < 100
+
+
+def test_a_thousand_places_are_counted_once(qt, monkeypatch):  # noqa: F811
+    """줄을 옮길 때마다 함께 나오는 곳을 모두 다시 세지 않는다: 천 곳에서 86ms가 걸렸다."""
+    words = WORDS[:2]
+    found = joined(words, [hit(r"C:\d\a.mp4", "video", "audio", 0, moments=[Moment(at + shift, at + shift + 1, "audio") for at in range(0, 30_000, 30)], info={"duration": "30000"})
+                           for shift in (0, 4)])
+    assert len(found.spots) == 1000
+    counted = []
+
+    class Counted(tuple):
+        def __len__(self):
+            counted.append(1)
+            return super().__len__()
+
+    for spot in found.spots:
+        spot.words = Counted(spot.words)
+    bar = bar_of(found, 420, 30_000)
+    counted.clear()
+    for key in (Qt.Key.Key_Down, Qt.Key.Key_Down, Qt.Key.Key_Up):
+        press(bar, key)
+        bar.grab()
+    assert len(counted) < 100
+    took = []
+    for _ in range(9):
+        began = time.perf_counter()
+        press(bar, Qt.Key.Key_Down if len(took) % 2 else Qt.Key.Key_Up)
+        bar.grab()
+        took.append(time.perf_counter() - began)
+    assert sorted(took)[4] < .05                                          # 이 PC에서 재면 2ms쯤. 느린 시험 컴퓨터의 여유를 둔다
 
 
 # 미리보기
@@ -349,19 +522,19 @@ def test_long_keywords_and_narrow_windows_keep_the_strip(qt, width):  # noqa: F8
 def test_a_recording_starts_where_most_keywords_are_and_moves_between(window, tmp_path):
     from PySide6.QtMultimedia import QMediaPlayer
     path = tone(tmp_path / "녹음.wav", 60)
-    found = film(path, ((2, 30), (40,), (44,)), kind="audio", duration=60)
+    found = film(path, ((2, 37), (40,), (44,)), kind="audio", duration=60)
     type_in(window, THREE)
     answer(window, found)
     window.move_selection(1)
     view = window.preview.media
-    assert wait_for(lambda: view._ready and abs(position(window) - 30) < .2, 10)         # 세 가지가 이어져 나오는 곳의 처음
+    assert wait_for(lambda: view._ready and abs(position(window) - 39) < .2, 10)         # 세 가지가 이어져 나오는 곳: 마지막 것의 5초 앞
     assert view.bar is view.each and view.each.isVisible() and not view.single.isVisible() and "함께 나오는 곳" in view.hint.text()
     assert view.player.playbackState() == QMediaPlayer.PlaybackState.PausedState
     view.bar.seek.emit(44.0)
     assert wait_for(lambda: abs(position(window) - 44) < .2, 5)
     assert window.target(window.current_hit()) == (None, pytest.approx(44, abs=.2))         # Enter와 메뉴도 옮긴 시각에서
     QTest.keyClick(window, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
-    assert wait_for(lambda: abs(position(window) - 30) < .2, 5) and not view.play_button.playing
+    assert wait_for(lambda: abs(position(window) - 39) < .2, 5) and not view.play_button.playing
     # 한 문장으로 찾으면 막대가 하나인 지금의 미리보기로, 되돌리면 다시 키워드마다
     window.when.switch_join()
     answer(window, media_hit(path, 50, kind="audio", duration=60))
@@ -373,6 +546,139 @@ def test_a_recording_starts_where_most_keywords_are_and_moves_between(window, tm
     assert wait_for(lambda: view.bar is view.each and view.each.isVisible(), 10)
     window.escape()
     assert view.player.source().isEmpty()
+
+
+def test_dragging_moves_the_player_at_intervals_and_stops_where_let_go(window, tmp_path):
+    from PySide6.QtMultimedia import QMediaPlayer
+    path = tone(tmp_path / "녹음.wav", 60)
+    type_in(window, THREE)
+    answer(window, film(path, ((2, 37), (40,), (44,)), kind="audio", duration=60))
+    window.move_selection(1)
+    view = window.preview.media
+    assert wait_for(lambda: view._ready and abs(position(window) - 39) < .2, 10)
+    view.sound.setMuted(True)
+    view.toggle()
+    assert wait_for(lambda: view.play_button.playing, 5)
+    moved, real = [], view.player.setPosition
+    view.player.setPosition = lambda at: (moved.append(at), real(at))
+    for i in range(200):
+        view.bar.dragged.emit(5 + i * .1)
+    assert len(moved) == 1 and view.bar.position == pytest.approx(24.9) and view.time.text().startswith("0:24")      # 시각과 선은 바로, 재생 위치는 모아서
+    assert wait_for(lambda: moved[-1] == 24900, 5) and view.player.playbackState() == QMediaPlayer.PlaybackState.PausedState
+    view.bar.seek.emit(30.0)
+    assert moved[-1] == 30000 and not view.following.isActive() and wait_for(lambda: view.play_button.playing, 5)       # 듣던 중이었으면 이어서 듣는다
+    view.toggle()
+    assert wait_for(lambda: not view.play_button.playing, 5) and 29.9 < position(window) < 33
+    view.bar.dragged.emit(10.0)
+    window.escape()                                                       # 끄는 도중에 닫아도 남는 것이 없다
+    assert not view.following.isActive() and view._dragged is None
+
+
+def test_a_file_found_only_by_name_opens_where_it_was_moved_to(window, tmp_path):
+    path = tone(tmp_path / "바다.wav", 30)
+    type_in(window, "바다")
+    for found in (name_hit(path, "audio"), hit(path, "audio", "name", info={"duration": "30"})):
+        window.preview.clear()
+        answer(window, *([] if found.__class__ is not Hit else [found]), names=[found] if found.__class__ is not Hit else ())
+        window.move_selection(1)
+        view = window.preview.media
+        assert wait_for(lambda: view._ready, 10)
+        assert window.target(window.current_hit()) == (None, None)            # 옮기지 않았으면 처음부터
+        view.bar.seek.emit(12.0)
+        assert window.target(window.current_hit()) == (None, 12.0) and window.uses.moment(window.current_hit()) == 12.0
+
+
+def test_choosing_a_keyword_survives_a_new_answer_while_in_the_bar(window, tmp_path):
+    """재생하지 않고 막대에서 키워드만 고른 동안 색인이 바뀌어 새 답이 와도, 막대와 고른 키워드가 그대로다."""
+    path = tone(tmp_path / "녹음.wav", 60)
+    type_in(window, THREE)
+    answer(window, film(path, ((2, 37), (40,), (44,)), kind="audio", duration=60))
+    window.move_selection(1)
+    view = window.preview.media
+    assert wait_for(lambda: view._ready, 10)
+    view.each.setFocus()
+    press(view.each, Qt.Key.Key_Down)
+    press(view.each, Qt.Key.Key_Down)
+    window.engine_is_ready("준비됨")
+    answer(window, film(path, ((2, 37), (40, 50), (44,)), kind="audio", duration=60))
+    assert wait_for(lambda: len(view.each.parts[1].moments) == 2, 10)
+    assert view.each.hasFocus() and view.each.row == 1 and view.path == path
+    assert window.target(window.current_hit()) == (None, pytest.approx(position(window), abs=.05))
+
+
+def test_a_changed_document_is_drawn_again_where_it_was_being_read(window):
+    path = r"C:\d\글.txt"
+
+    def note(first: str, fourth: str) -> Hit:
+        return joined(WORDS, [hit(path, "doc", "chunk", 1, 2.0, body=first), hit(path, "doc", "chunk", 4, body=fourth), None])
+
+    type_in(window, THREE)
+    answer(window, note("옛 바다", "옛 강아지"))
+    window.move_selection(1)
+    QTest.mouseClick(window.preview.places.rows[1], Qt.MouseButton.LeftButton)
+    window.engine_is_ready("준비됨")
+    answer(window, note("새 바다", "새 강아지"))
+    assert window.preview.text.toPlainText() == "새 강아지" and window.target(window.current_hit()) == (None, None)
+    assert [row.shown for row in window.preview.places.rows] == [False, True, False]
+    type_in(window, "바다")                                                # 키워드가 하나여도 같다
+    for body in ("옛 본문", "새 본문"):
+        window.engine_is_ready("준비됨")
+        answer(window, hit(path, "doc", "chunk", 1, body=body))
+        if window.preview.hit is None:
+            window.move_selection(1)
+        assert window.preview.text.toPlainText() == body
+
+
+@pytest.mark.parametrize("scale, tall", [(2.0, 640), (1.0, 640)])
+def test_five_keywords_do_not_push_the_window_off_a_small_screen(window, qt, monkeypatch, scale, tall):  # noqa: F811
+    """1366×768에서 글자 크기 200%: 줄이 늘어도 창은 그대로이고, 남는 줄은 넘겨 본다. 영상은 120px를 지킨다."""
+    monkeypatch.setattr(look, "_scale", scale)
+    window.restyle()
+    window.setGeometry(0, 0, 900, tall)
+    words, view = ["바다", "강아지", "생일 케이크", "불꽃놀이", "눈사람"], window.preview.media
+    heights = []
+    type_in(window, ", ".join(words))
+    answer(window, film())
+    window.move_selection(1)
+    window.preview.settle.stop()
+    window.preview.stack.setCurrentWidget(view)
+    view.screen.show()
+    for count in (2, 5):
+        found = film(words=words[:count], places=tuple((10 + 3 * i, 60 + 3 * i) for i in range(count)))
+        view._show_moments(found.moments, 120, found.parts, found.spots)
+        for _ in range(5):
+            qt.processEvents()
+        heights.append(window.height())
+    assert heights == [tall, tall] and view.screen.height() >= 120
+    lines = view.lines
+    assert lines.height() >= 2 * view.each._pitch() and (scale == 2.0) == (lines.verticalScrollBar().maximum() > 0)
+    view.each.setFocus()
+    for row in range(5):
+        press(view.each, Qt.Key.Key_Down)
+        top = view.each.mapTo(lines.viewport(), QPoint(0, row * view.each._pitch())).y()
+        assert 0 <= top and top + view.each._pitch() <= lines.viewport().height()          # 고른 줄은 언제나 보인다
+
+
+@pytest.mark.parametrize("found", [
+    joined(WORDS[:2], [hit(r"C:\d\말.mp4", "video", "speech", 90, 9.0, excerpt="«바다» 바다", moments=[Moment(38, 39.5, "speech", "바다가 보여"), Moment(90, 91, "speech", "바다 바다")]),
+                       hit(r"C:\d\말.mp4", "video", "frame", 40, moments=[Moment(40, 43, "frame")])]),
+    hit(r"C:\d\장면.mp4", "video", "frame", 70, moments=[Moment(10, 13, "frame"), Moment(70, 73, "frame")], info={"duration": "100"}),
+    hit(r"C:\d\말.mp4", "video", "speech", 70, excerpt="«바다» 바다", moments=[Moment(10, 13, "frame"), Moment(70, 73, "speech", "바다 바다")], info={"duration": "100"}),
+    hit(r"C:\d\바다.mp4", "video", "name", None, moments=[Moment(10, 13, "frame")], info={"duration": "100"}),
+], ids=["keywords", "scene", "sentence", "name"])
+def test_everything_in_the_list_points_at_one_moment(window, monkeypatch, found):
+    """목록의 시각, 그림, 글, 도구 설명, 격자, 미리보기의 처음 자리, Enter, 메뉴."""
+    monkeypatch.setattr(app.uses.opener, "starts_at", lambda *_: True)
+    monkeypatch.setattr(app.uses, "condition", lambda path: "")
+    type_in(window, "바다, 강아지" if found.parts else "바다")
+    answer(window, found)
+    at = look_at(found, app.duration_of(found))
+    assert app.thumb_key(found) == (found.path, at) and window.target(window.hits[0]) == (None, at) == app.open_target(found) and window.uses.moment(window.hits[0]) == at
+    row, shown = window.items[0].data(app.ROW), preview.clock(at)
+    for item in (window.items[0], window.grid.item(0)):
+        assert item.data(app.ROW).at in ("", shown) and (found.segment == "name" or shown in item.toolTip())
+    if found.segment == "speech":
+        assert row.at == shown and row.detail == next(moment.text for moment in found.moments if moment.kind == "speech" and moment.start == at)
 
 
 def test_a_document_turns_to_where_each_keyword_is(window):
