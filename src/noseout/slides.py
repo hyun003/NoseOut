@@ -45,6 +45,7 @@ def read(package: Package, main: str) -> tuple[list[Place], str | None]:
         except Full:
             note = office.CUT
         places += reader.places(number)
+        note = office.CUT if reader.cut else note
         left -= reader.size
         if note and (reader.full or left <= 0):
             break
@@ -65,7 +66,7 @@ class _Slide:
     def __init__(self, package: Package, room: int):
         self.package, self.room = package, room
         self.size = 0
-        self.full = False
+        self.full = self.cut = False
         self.hidden = False
         self.shapes: list[_Shape] = []
         self.notes: list[str] = []
@@ -169,6 +170,7 @@ class _Text:
         if name == "t":
             self.take = False
         elif name == "p" and self.words is not None:
+            self.slide.cut = self.slide.cut or self.words.left < 0
             line, self.words = " ".join(self.words.take().split()), None
             if line:
                 self._line(line)

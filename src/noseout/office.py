@@ -86,6 +86,7 @@ class Reading:
 
 def hold(file: BinaryIO) -> BinaryIO | None:
     """파일을 메모리에 옮긴 것. 너무 크면 None: 열어 둔 채로 읽는다."""
+    file.seek(0)
     size = os.fstat(file.fileno()).st_size
     return io.BytesIO(file.read()) if size <= HELD else None
 
@@ -204,7 +205,7 @@ class Package:
         found: dict[str, tuple[str, str]] = {}
 
         def start(tag: str, attributes: dict[str, str]) -> None:
-            self.budget.spend()
+            self.budget.spend(4)            # 경로를 맞추는 일
             target = attributes.get("Target", "").replace("\\", "/")
             if local(tag) != "Relationship" or attributes.get("TargetMode", "").lower() == "external" or len(target) > MAX_TARGET \
                     or len(found) >= MAX_RELATIONS:
