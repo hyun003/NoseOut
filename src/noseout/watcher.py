@@ -442,9 +442,9 @@ class WatchService(QObject):
         self._sync_watchers()
         self._update_state()
 
-    def shutdown(self) -> None:
-        """감시를 끝낸다. 모두 합쳐 5초까지만 기다린다. 남는 것은 프로세스와 함께 끝난다."""
-        until = time.monotonic() + 5
+    def shutdown(self, until: float | None = None) -> None:
+        """감시를 끝낸다. `until`(time.monotonic, 없으면 5초 뒤)까지만 기다린다. 남는 것은 프로세스와 함께 끝난다."""
+        until = time.monotonic() + 5 if until is None else until
         self.closed = True
         self.timer.stop()
         self.idle.stop()

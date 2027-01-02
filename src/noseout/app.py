@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
@@ -53,7 +54,7 @@ NAME_PREVIEW = 8          # 내용 결과가 있을 때 이름 일치는 이만�
 LISTED_PREVIEW = 3        # 날짜와 상관없이 찾은 것이 있을 때, 그 위의 날짜와 종류가 맞는 것은 이만큼만 (arranged)
 REFRESH_MS = 3000         # AI 색인 중 의미 검색 벡터를 다시 읽는 간격 (다시 읽기 시간은 docs/progress.md)
 SPEECH_REFRESH_MS = 20_000   # 받아쓰는 중 새 문장을 검색에 반영하는 간격
-QUIT_SECONDS = 30.0          # 앱을 끌 때 하던 일을 모두 합쳐 이만큼만 기다린다. 창은 먼저 숨긴다. 보통은 1초 안에 끝난다
+QUIT_SECONDS = 30.0          # 앱을 끌 때 누른 순간부터 프로세스가 끝날 때까지 모두 합친 시간. 창은 먼저 숨긴다. 보통은 1초 안에 끝난다
 SPEECH_AGAIN = (300, 900, 3600)     # 받아쓰기 엔진이 멈추면 이만큼(초) 지나 다시 해 본다. 거듭 멈추면 점점 뜸하게
 SPEECH_LOOK_MS = 30_000      # 다시 할 때가 되었고 PC가 한가한지 보는 간격
 SPEECH_WAIT_MS = 5000        # 앱을 켠 뒤 놓친 변경 확인을 기다렸다 받아쓰기를 시작하는 시간
@@ -1844,9 +1845,9 @@ class SearchWindow(QWidget):
     def set_view(self, view: str) -> None:
         self.view_mode.setCurrentIndex(max(0, self.view_mode.findData(view)))
 
-    def shutdown(self) -> bool:
-        """앱을 끝낼 때: 미리보기와 작은 그림을 읽던 스레드를 끝낸다. 5초 안에 모두 끝나면 True."""
-        until = time.monotonic() + 5
+    def shutdown(self, until: float | None = None) -> bool:
+        """앱을 끝낼 때: 미리보기와 작은 그림을 읽던 스레드를 끝낸다. `until`(time.monotonic, 없으면 5초 뒤)까지 모두 끝나면 True."""
+        until = time.monotonic() + 5 if until is None else until
         self._drop_thumb_jobs()
         if self._thumb_loader is not None:
             self._thumb_thread.quit()
@@ -3245,6 +3246,7 @@ class App(QObject):
             self.window.notice.show()
             self.folders.log.appendPlainText(settings_notice)
         self.quitting = False
+        self.end_process = None      # 끄기 시작하고 QUIT_SECONDS가 지나면 부른다. main()이 정한다
         self.qt.aboutToQuit.connect(self.quit)
 
     def _settings_notice(self, problem: SettingsUnreadable) -> str:
@@ -4175,58 +4177,77 @@ class App(QObject):
         self._tell_parts()
 
     def quit(self) -> None:
-        """진행 중인 색인을 멈추고 엔진들을 끈 뒤 끝낸다."""
+        """진행 중인 색인을 멈추고 엔진들을 끈 뒤 끝낸다. 누른 순간부터 모두 합쳐 QUIT_SECONDS를 넘기지 않는다."""
         if self.quitting:
             return
-        self.indexing.note.hold()    # 여기서부터 프로세스가 끊겨도(Windows 종료 포함) 읽던 파일 탓이 아니다
-        # 여기서부터 엔진에 새로 보내지 않는다. 멈추라는 신호를 모두 보낸 다음에 기다린다: 미리보기와 감시 스레드를 기다리는 동안 계속 보내지 않게
-        self.indexing.begin_quit()
-        self.indexing.stop_transcripts()
-        self.search.request_stop()
-        self.captures.request_stop()
-        self.names.request_stop()    # 걷는 중이면 다음 폴더 앞에서 멈춘다 (커밋한 것은 남는다)
-        self._save_window()          # 창이 이미 숨겨져 있어도 마지막 크기·위치를 남긴다
         self.quitting = True
-        self.hotkey.unregister()
-        self.qt.removeNativeEventFilter(self.hotkey)
+        ends = time.monotonic() + QUIT_SECONDS
+        if self.end_process is not None:       # 아래 어디에서든(파이썬이 끝나는 동안에도) 멈춰 있으면 그때 끝낸다
+            timer = threading.Timer(QUIT_SECONDS, self.end_process)
+            timer.daemon = True
+            timer.start()
+        until = ends - min(1.0, QUIT_SECONDS / 10)        # 정리를 마치고 프로세스가 끝날 시간을 남긴다
+        self._save_window()          # 창이 이미 숨겨져 있어도 마지막 크기·위치를 남긴다
         self.tray.hide()
         self.window.hide()
         self.preferences.hide()
-        until = time.monotonic() + QUIT_SECONDS
+        # 여기서부터 프로세스가 끊겨도(Windows 종료 포함) 읽던 파일 탓이 아니다. 파일을 지우는 일이라 디스크가 느리면 기다리지 않는다
+        closing = {"note": _aside(self.indexing.note.hold)}
+        closing["note"].join(1)
+        # 엔진에 새로 보내지 않는다. 멈추라는 신호를 모두 보낸 다음에 기다린다: 미리보기와 감시 스레드를 기다리는 동안 계속 보내지 않게.
+        # 엔진을 닫는 것은 잠금과 프로세스를 기다릴 수 있어 옆에서 한다
+        self.indexing.begin_quit()
+        self.names.request_stop()    # 걷는 중이면 다음 폴더 앞에서 멈춘다 (커밋한 것은 남는다)
+        closing |= {"speech engine": _aside(self.indexing.stop_transcripts), "search engine": _aside(self.search.request_stop),
+                    "capture engine": _aside(self.captures.request_stop)}
+        self.hotkey.unregister()
+        self.qt.removeNativeEventFilter(self.hotkey)
+        for timer in (self._stats_timer, self._refresh_timer, self._speech_refresh, self._speech_look, self._names_timer, self._poll_timer):
+            timer.stop()
         # 먼저 모두에게 끝내라고 한 다음 기다린다. 서비스는 제 스레드가 끝날 때 스스로 닫는다(App.__init__의 thread.finished)
         services = {"search": self.search_thread, "capture": self.capture_thread, "names": self.name_thread,
                     "name search": self.name_search_thread, "stats": self.stats_thread}
         for thread in services.values():
             thread.quit()
-        self.left = [] if self.window.shutdown() else ["preview"]          # 이 셋은 저마다 5초까지만 기다린다
-        if not self.preferences.parts.close_down():      # 받던 부품은 다음에 이어 받는다
+
+        def soon() -> float:
+            return min(until, time.monotonic() + 5)
+        self.left = [] if self.window.shutdown(soon()) else ["preview"]
+        if not self.preferences.parts.close_down(soon()):      # 받던 부품은 다음에 이어 받는다
             self.left.append("parts")
         self.updates.close()
-        self._stats_timer.stop()
-        self.watch.shutdown()
-        self._refresh_timer.stop()
-        self._speech_refresh.stop()
-        self._speech_look.stop()
-        self._names_timer.stop()
-        self._poll_timer.stop()
+        self.watch.shutdown(soon())
+        # 이미 보낸 것의 답이 금방 오지 않으면 엔진을 끊어 되돌리고 끝낸다(파일마다 커밋하므로 이미 읽은 것은 남는다)
+        answer = min(until, time.monotonic() + 3)
+        while self.indexing.running and time.monotonic() < answer:
+            self.qt.processEvents()
+            QThread.msleep(50)
         if self.indexing.running:
-            # 이미 보낸 것의 답이 금방 오지 않으면 엔진을 끊어 되돌리고 끝낸다(파일마다 커밋하므로 이미 읽은 것은 남는다)
-            deadline = 3000
-            waited = 0
-            while self.indexing.running and waited < deadline:
-                self.qt.processEvents()
-                QThread.msleep(50)
-                waited += 50
-            if self.indexing.running:
-                self.indexing.abort_engine()
+            closing["index engine"] = _aside(self.indexing.abort_engine)
         if not end_thread(self.index_thread, until):
-            self.indexing.note.unfinished()    # 엔진·ffmpeg를 끊고도 그 파일에서 돌아오지 않는다: 다음에는 건너뛴다
+            unfinished = _aside(self.indexing.note.unfinished)     # 엔진·ffmpeg를 끊고도 그 파일에서 돌아오지 않는다: 다음에는 건너뛴다
+            unfinished.join(max(0.1, ends - time.monotonic() - 0.2))
             self.left.append("index")
-        until = max(until, time.monotonic() + 1)
         self.left += [name for name, thread in services.items() if not end_thread(thread, until)]
+        for name, thread in closing.items():
+            thread.join(max(0.0, until - time.monotonic()))
+            if thread.is_alive():
+                self.left.append(name)
         if self.left:
             log.warning("still busy while quitting: %s", ", ".join(self.left))
         self.qt.quit()
+
+
+def _aside(work) -> threading.Thread:
+    """끄는 동안 오래 걸릴 수 있는 일을 옆에서 한다. 끝나지 않아도 프로세스가 끝나는 것을 막지 않는다."""
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    return thread
+
+
+def _end_process() -> None:
+    """정해 둔 시간이 지나도 끝나지 않았다. 커밋한 것은 남고, 띄운 엔진은 작업 개체가 함께 끝낸다."""
+    os._exit(0)
 
 
 def setup_logging(base: Path) -> None:
@@ -4279,6 +4300,7 @@ def main() -> int:
     app = None
     try:
         app = App(qt_app, base)
+        app.end_process = _end_process
         app.start()
         return qt_app.exec()
     finally:

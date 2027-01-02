@@ -76,6 +76,65 @@ def test_everything_is_closed_in_its_own_thread_when_quitting(made, monkeypatch)
     assert made.names in closed and threading.get_ident() not in closed.values()
 
 
+class Stuck:
+    """닫는 잠금을 다른 스레드가 쥐고 놓지 않는 엔진."""
+
+    def __init__(self, release: threading.Event):
+        self._release, self._close_lock = release, threading.Lock()
+        self._close_lock.acquire()
+
+    def close(self) -> None:
+        self._release.wait(20)
+
+
+@pytest.mark.parametrize("where", ["search", "capture", "speech", "index", "note", "all"])
+def test_the_limit_counts_from_the_moment_of_quitting_whatever_is_stuck(made, monkeypatch, where):
+    """엔진을 닫는 잠금과 프로세스를 기다리는 것도 그 시간 안이다. 화면 스레드에서 기다리면 한도를 재기도 전에 멈춘다."""
+    monkeypatch.setattr(app, "QUIT_SECONDS", 2.0)
+    release = threading.Event()
+    stuck = Stuck(release)
+    everything = where == "all"
+    if where == "search" or everything:
+        made.search.embedder = stuck
+    if where == "capture" or everything:
+        made.captures._engine = stuck
+    if where == "speech" or everything:
+        monkeypatch.setattr(made.indexing, "_transcriber", type("Busy", (), {"interrupt": stuck.close})())
+    if where == "note" or everything:
+        monkeypatch.setattr(made.indexing.note, "hold", stuck.close)
+    if where == "index" or everything:
+        hold(made.indexing, release)
+        made.indexing._embedder = stuck
+        monkeypatch.setattr(type(made.indexing), "running", property(lambda self: not release.is_set()), raising=False)
+    if everything:
+        for name in ("search", "captures", "names", "name_search", "stats_service"):
+            hold(getattr(made, name), release)
+        made.preferences.parts.thread_.start()
+        hold(made.preferences.parts.receiver, release)
+    made.window.show()
+    started = time.monotonic()
+    try:
+        made.quit()
+        assert time.monotonic() - started < 2.4
+        assert made.left and not made.window.isVisible()
+    finally:
+        release.set()
+        made.search.embedder = made.indexing._embedder = None
+    threads = (made.search_thread, made.capture_thread, made.name_thread, made.name_search_thread, made.stats_thread, made.index_thread,
+               made.preferences.parts.thread_)
+    assert wait_for(lambda: not any(thread.isRunning() for thread in threads))
+
+
+def test_the_process_is_ended_when_quitting_itself_is_stuck(made, monkeypatch):
+    """끄는 일이나 파이썬이 끝나는 일이 화면 스레드에서 멈춰 있어도 정해 둔 시간에 끝난다."""
+    monkeypatch.setattr(app, "QUIT_SECONDS", 0.5)
+    ended, started = [], time.monotonic()
+    made.end_process = lambda: ended.append(time.monotonic() - started)
+    monkeypatch.setattr(made.watch, "shutdown", lambda *a: time.sleep(1.2))
+    made.quit()
+    assert len(ended) == 1 and 0.4 < ended[0] < 1.0
+
+
 @pytest.mark.parametrize("left", [[], ["search"]])
 def test_the_process_ends_even_if_a_thread_does_not(monkeypatch, tmp_path, left):
     """파이썬은 끝날 때 남은 스레드를 기다린다. 돌아오지 않는 것이 있으면 바로 끝낸다."""
@@ -86,7 +145,7 @@ def test_the_process_ends_even_if_a_thread_does_not(monkeypatch, tmp_path, left)
             self.left = []
 
         def start(self):
-            pass
+            assert self.end_process is app._end_process
 
         def quit(self):
             self.left = left

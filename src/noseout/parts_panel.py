@@ -424,10 +424,10 @@ class PartsPanel(QScrollArea):
         seconds = (total - received) * spent / (received - had)
         return f" · 약 {seconds / 60:,.0f}분 남음" if seconds >= 90 else " · 1분쯤 남음" if seconds >= 30 else " · 곧 끝남"
 
-    def close_down(self) -> bool:
-        """앱을 끌 때. 받던 것은 남겨 다음에 이어 받는다. 5초 안에 끝나면 True."""
+    def close_down(self, until: float | None = None) -> bool:
+        """앱을 끌 때. 받던 것은 남겨 다음에 이어 받는다. `until`(time.monotonic, 없으면 5초 뒤)까지 끝나면 True."""
         self.receiver.close()
-        if end_thread(self.thread_, time.monotonic() + 5):
+        if end_thread(self.thread_, time.monotonic() + 5 if until is None else until):
             return True
         log.warning("receiving parts did not stop in time")
         return False
