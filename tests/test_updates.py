@@ -7,6 +7,7 @@ import os
 import socket
 import threading
 import time
+from dataclasses import replace
 from datetime import date, datetime
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -18,7 +19,7 @@ from PySide6.QtCore import QCoreApplication, Qt, QTimer, QUrl  # noqa: E402
 from PySide6.QtNetwork import QNetworkProxy  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
-from noseout import app, fetch, prefs, services, updates  # noqa: E402
+from noseout import app, fetch, look, prefs, services, start, updates  # noqa: E402
 from noseout.results import INDEX, MORE_LISTED  # noqa: E402
 from parts_shop import Shop, qt, status  # noqa: E402,F401
 from test_names_app import name_hit  # noqa: E402
@@ -614,6 +615,7 @@ def make_app(qt, tmp_path, monkeypatch, shop):  # noqa: F811
     made = []
     monkeypatch.setattr(services.SearchService, "start", lambda self: None)
     monkeypatch.setattr(updates, "ADDRESS", shop.url + "/latest")
+    monkeypatch.setattr(app, "QUIET_SECONDS", 0.0)
     monkeypatch.setattr(updates, "FIRST_MS", 10)
     monkeypatch.setattr(updates, "EVERY_MS", 10)
     monkeypatch.setattr(updates, "current_version", lambda: "0.2.0")
@@ -631,12 +633,20 @@ def make_app(qt, tmp_path, monkeypatch, shop):  # noqa: F811
         made.append(one)
         if start:
             one.start()
+            wait_for(lambda: one._counted and not one.index_active and one.name_job["state"] not in ("checking", "running"))
+            one._one_line()
         return one
 
     make.path = tmp_path / "home" / "settings.json"
     yield make
     for one in made:
         one.quit()
+
+
+def let(one, ok):
+    """검색 창 아래의 자리를 비운다(ok), 또는 먼저 보일 일이 생긴다. 차례는 App._one_line이 정한다."""
+    one._counted, one.name_job = True, {"state": "idle" if ok else "running", "added": 0 if ok else 3}
+    one._one_line()
 
 
 def someone(tmp_path, **more):
@@ -658,8 +668,8 @@ def test_no_connection_before_it_is_turned_on(make_app, shop, tmp_path, state):
             one.window.hide()
             one.window.show()
             wait_for(lambda: False, 0.1)
-        one.preferences.show()
-        one.preferences.apply_now()
+        one.show_settings("general")
+        one.preferences.close_button.click()
         one.updates.tick()
         wait_for(lambda: False, 0.2)
         one.quit()
@@ -685,6 +695,22 @@ def test_ask_then_turn_on_then_tell(make_app, shop, tmp_path):
     assert not again.window.update_line.isVisible() and saved(make_app)["update_skipped"] == "v0.3.0"
 
 
+def test_what_was_pressed_is_done_even_if_a_newer_version_comes_meanwhile(make_app, tmp_path):
+    """[건너뛰기]와 [받으러 가기]를 누르고 있는 사이에 더 새 버전이 확인됐다: 누른 그 버전의 것을 한다."""
+    one = make_app(someone(tmp_path, update_check="on", update_latest="v0.3.0", update_tried=time.time()))
+    line, pages = one.window.update_line, []
+    one.updates.open_url = lambda url: pages.append(url) or True
+    one.window.show()
+    let(one, True)
+    for button, latest in ((line.go, "v0.3.1"), (line.skip, "v0.3.2")):
+        assert button.isVisible()
+        QTest.mousePress(button, Qt.MouseButton.LeftButton)
+        one.settings.update_latest = latest
+        one.updates.changed.emit()
+        QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
+    assert pages == [updates.page("v0.3.0")] and one.settings.update_skipped == "v0.3.1" and "0.3.2" in line.text.text()
+
+
 def test_closing_without_an_answer(make_app, tmp_path):
     window = make_app(someone(tmp_path)).window
     for expected in (True, True, False, False):
@@ -705,7 +731,6 @@ def test_first_run_says_nothing(make_app, shop, tmp_path, monkeypatch, finish):
     for box, _path in one.setup.boxes:
         box.setChecked(True)
     one.setup.drive_box.setChecked(False)
-    one.setup.start_box.setChecked(False)
     getattr(one.setup, finish)()
     now = saved(make_app)
     assert now["folders"] == ([str(docs)] if finish == "accept" else []) and now["first_day"] == date.today().isoformat()
@@ -722,13 +747,14 @@ def test_first_run_says_nothing(make_app, shop, tmp_path, monkeypatch, finish):
 def test_someone_else_can_take_the_place(make_app, tmp_path):
     one = make_app(someone(tmp_path), start=False)
     line = one.window.update_line
-    line.allow(False)
+    let(one, False)
     one.window.show()
     assert not line.isVisible() and one.updates.settings().update_asks == 0
-    line.allow(True)
+    let(one, True)
     assert line.isVisible() and one.updates.settings().update_asks == 1
-    line.allow(False)
-    line.allow(True)
+    let(one, False)
+    assert not line.isVisible() and one.window.jobs.isVisible()
+    let(one, True)
     assert line.isVisible() and one.updates.settings().update_asks == 1
 
 
@@ -761,7 +787,7 @@ def test_browser_that_does_not_open(make_app, tmp_path):
     one.show_settings("general")
     one.updates.result, one.updates.found = "새 버전 0.3.0이 나왔습니다.", "v0.3.0"
     one.updates.changed.emit()
-    row.result.linkActivated.emit("page")
+    row.go.click()
     one.updates.changed.emit()
     assert updates.page("v0.3.0") in row.result.text() and row.result.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse
     one.window.hide()
@@ -774,40 +800,39 @@ def test_settings_tab(make_app, shop, tmp_path):
     one = make_app(someone(tmp_path), start=False)
     dialog, row = one.preferences, one.preferences.update_row
     one.show_settings("general")
-    assert not row.box.isChecked() and not dialog.pending() and "아직 없음" in row.note.text()
+    assert not row.box.isChecked() and not row.checked.isVisible()
     dialog.theme_box.setCurrentIndex(1)                             # 다른 것만 바꿔도 '아직 묻지 않음'은 그대로다
-    assert dialog.apply_now() and saved(make_app)["update_check"] == "ask" and not shop.asked
+    assert saved(make_app)["theme"] != "system" and saved(make_app)["update_check"] == "ask" and not shop.asked
     row.button.click()
     assert not row.button.isEnabled() and row.result.text() == "확인하는 중…"
     assert wait_for(row.button.isEnabled)
-    assert "새 버전 0.3.0이 나왔습니다" in row.result.text() and "받으러 가기" in row.result.text() and "아직 없음" not in row.note.text()
-    row.result.linkActivated.emit("page")
+    assert "새 버전 0.3.0이 나왔습니다" in row.result.text() and row.go.isVisible() and row.checked.isVisible()
+    row.go.click()
     assert one.opened == [updates.page("v0.3.0")]
     assert saved(make_app)["update_check"] == "ask" and not one.window.update_line.go.isVisible()
     row.box.setChecked(True)
-    assert dialog.pending() and dialog.apply_now() and saved(make_app)["update_check"] == "on"
+    assert saved(make_app)["update_check"] == "on"
     assert one.updates.news() == "0.3.0" and len(shop.asked) == 1   # 방금 확인했으니 또 묻지 않는다
-    dialog.confirm = lambda title, text: "새 버전 알리기: 켬 → 끔" in text
-    assert dialog.restore_defaults() and dialog.apply_now() and saved(make_app)["update_check"] == "off"
+    assert dialog.restore_defaults() and "새 버전 알리기" in dialog.general_undo.text.text() and saved(make_app)["update_check"] == "off"
 
 
 def test_the_link_in_settings_by_keyboard(make_app, tmp_path):
-    """[지금 확인] → Tab → 링크에서 Enter. 신호를 직접 보내지 않고 키만 누른다."""
+    """[지금 확인] → Tab → [받으러 가기]에서 Enter. 신호를 직접 보내지 않고 키만 누른다."""
     one = make_app(someone(tmp_path), start=False)
     one.show_settings("general")
     dialog, row = one.preferences, one.preferences.update_row
     dialog.activateWindow()
     row.button.setFocus()
     QTest.keyClick(row.button, Qt.Key.Key_Space)
-    assert wait_for(lambda: row.button.isEnabled() and "받으러 가기" in row.result.text())
+    assert wait_for(lambda: row.button.isEnabled() and row.go.isVisible())
     row.button.setFocus()
     seen = []
-    while not one.opened and len(seen) < 6:                         # 글에 닿은 뒤 Tab을 한 번 더 누르면 링크로 간다
+    while not one.opened and len(seen) < 6:
         QTest.keyClick(dialog.focusWidget(), Qt.Key.Key_Tab)
         seen.append(dialog.focusWidget())
-        if row.result.hasFocus():
-            QTest.keyClick(row.result, Qt.Key.Key_Return)
-    assert one.opened == [updates.page("v0.3.0")] and dialog.isVisible() and row.result in seen
+        if row.go.hasFocus():
+            QTest.keyClick(row.go, Qt.Key.Key_Return)
+    assert one.opened == [updates.page("v0.3.0")] and dialog.isVisible() and row.go in seen
 
 
 def choices(make_app):
@@ -825,7 +850,7 @@ def test_turning_it_on_that_cannot_be_saved(make_app, shop, tmp_path):
         wait_for(lambda: False, 0.2)
         assert line.isVisible() and line.yes.isVisible() and line.no.isVisible()
         assert line.text.text() == f"{updates.QUESTION}\n{updates.NOT_SAVED}"
-        assert one.updates.state() == "ask" and not row.box.isChecked() and not one.preferences.pending() and not shop.asked
+        assert one.updates.state() == "ask" and not row.box.isChecked() and not shop.asked
     assert choices(make_app) == {"update_check": "ask", "update_tried": 0.0, "update_skipped": ""}
     one._persist()                                                  # 다른 저장이 하지 않은 일을 적어 넣지 않는다
     assert choices(make_app) == {"update_check": "ask", "update_tried": 0.0, "update_skipped": ""}
@@ -865,8 +890,8 @@ def test_a_skip_that_cannot_be_saved_holds_until_the_app_ends(make_app, tmp_path
         one.window.hide()
         one.window.show()
     else:                                                           # 같은 자리에 다른 줄이 나왔다
-        line.allow(False)
-        line.allow(True)
+        let(one, False)
+        let(one, True)
     assert not line.isVisible() and saved(make_app)["update_skipped"] == ""
     one.settings.update_latest = "v0.3.1"                           # 그다음 버전은 알린다
     one.updates.changed.emit()
@@ -885,7 +910,7 @@ def test_meeting_a_trial_version(make_app, shop, tmp_path, flag):
     row.button.click()
     assert wait_for(row.button.isEnabled) and shop.asked
     assert one.window.update_line.isVisible() and "0.3.0" in one.window.update_line.text.text()
-    assert row.result.text() == updates.ANSWERS["trial"] and "받으러" not in row.result.text()
+    assert row.result.text() == updates.ANSWERS["trial"] and not row.go.isVisible()
     assert saved(make_app)["update_latest"] == "v0.3.0" and saved(make_app)["update_checked"] == 1e9
 
 
@@ -961,7 +986,7 @@ def test_the_right_line_comes_back_at_once(make_app, shop, tmp_path, meanwhile):
     one = make_app(someone(tmp_path, **({} if asking else {"update_check": "on", "update_tried": time.time()})))
     line = one.window.update_line
     assert line.isVisible() == asking
-    line.allow(False)
+    let(one, False)
     assert not line.isVisible()
     if meanwhile == "turned-on":
         one.updates.turn(True)
@@ -972,7 +997,7 @@ def test_the_right_line_comes_back_at_once(make_app, shop, tmp_path, meanwhile):
     elif meanwhile == "declined":
         one.updates.turn(False)
     assert not line.isVisible()
-    line.allow(True)
+    let(one, True)
     want = {"nothing": updates.QUESTION, "declined": ""}.get(meanwhile, "새 버전 0.3.0이 나왔습니다")
     assert line.text.text() == want and line.isVisible() == bool(want)
     assert line.yes.isVisible() == line.no.isVisible() == (meanwhile == "nothing") and line.go.isVisible() == line.skip.isVisible() == ("나왔" in want)
@@ -986,7 +1011,7 @@ def results(make_app, tmp_path):
     """결과 20개를 보이고 줄은 막아 둔 검색 창."""
     one = make_app(someone(tmp_path), start=False)
     window, asked_for = one.window, []
-    window.update_line.allow(False)
+    let(one, False)
     window.show()
     window.engine_is_ready("")
     window.query.connect(lambda request, text: asked_for.append(request))
@@ -1001,6 +1026,46 @@ def whole(view) -> bool:
     return view.viewport().rect().contains(view.visualItemRect(view.currentItem()))
 
 
+@pytest.mark.parametrize("line", ["", "parts", "version"])
+@pytest.mark.parametrize("how", ["list", "grid"])
+def test_the_first_result_is_whole_in_the_smallest_window(results, how, line):
+    """가장 작은 창에서도 첫 결과 하나는 이름까지 온전히 보인다. 아래에 한 줄이 있을 때도."""
+    window = results.window
+    results.updates.question = lambda: line == "version"
+    results._ask = start.Ask("media", "영상이 24개 있습니다. 장면으로도 찾으려면 163MB를 받아야 합니다.") if line == "parts" else start.Ask()
+    window.set_view(how)
+    window.resize(1, 1)
+    let(results, True)
+    wait_for(lambda: False, 0.1)
+    window.resize(1, 1)
+    wait_for(lambda: False, 0.1)
+    view = getattr(window, how)
+    view.setCurrentRow(0)
+    view.scrollToTop()
+    assert [one for one in window.lines if one.isVisible()] == ([] if not line else [window.ask if line == "parts" else window.update_line])
+    assert whole(view) and view.viewport().height() >= view.visualItemRect(view.item(0)).height() > 40
+
+
+def test_the_smallest_window_grows_with_the_view_and_the_text(results, monkeypatch):
+    """목록에서 줄여 둔 창을 격자로 바꾸거나 글자를 키우면, 첫 결과가 보일 만큼만 커진다."""
+    window = results.window
+    results.updates.question = lambda: False
+    window.set_view("list")
+    window.resize(1, 1)
+    wait_for(lambda: False, 0.1)
+    low = window.height()
+    window.set_view("grid")
+    assert wait_for(lambda: window.height() > low)
+    window.grid.setCurrentRow(0)
+    assert whole(window.grid)
+    monkeypatch.setattr(look, "text_scale", lambda: 2.25)
+    window.restyle()
+    wait_for(lambda: False, 0.1)
+    window.grid.setCurrentRow(0)
+    window.grid.scrollToTop()
+    assert whole(window.grid)
+
+
 @pytest.mark.parametrize("how", ["list", "grid", "small"])
 def test_the_chosen_result_is_not_covered(results, how):
     window, line = results.window, results.window.update_line
@@ -1012,7 +1077,7 @@ def test_the_chosen_result_is_not_covered(results, how):
     view.scrollToBottom()
     wait_for(lambda: False, 0.05)
     assert whole(view)
-    line.allow(True)
+    let(results, True)
     assert line.isVisible() and whole(view) and view.currentRow() == view.count() - 1
     results.updates.save(update_check="on", update_tried=time.time(), update_latest="v0.3.0")
     results.updates.changed.emit()
@@ -1021,6 +1086,29 @@ def test_the_chosen_result_is_not_covered(results, how):
     assert updates.PAGE in line.text.text() and whole(view)
     wait_for(lambda: False, 0.05)
     assert whole(view)
+
+
+@pytest.mark.parametrize("how", ["list", "grid"])
+@pytest.mark.parametrize("first", ["jobs", "ask"])
+def test_the_chosen_result_is_not_covered_by_the_other_lines(results, monkeypatch, how, first):
+    """하고 있는 일, 부품을 받을지 묻는 줄이 나오거나 서로 바뀌어도 같다."""
+    window, doing = results.window, [start.Doing("2,192개 중 833개를 읽었습니다 · 약 6분 남음", "pause")]
+    monkeypatch.setattr(results, "_doing", lambda: doing[0])
+    window.set_view(how)
+    window.resize(560, 400)
+    view = window.grid if how == "grid" else window.list
+    wait_for(lambda: False, 0.1)
+    view.setCurrentRow(view.count() - 1)
+    view.scrollToBottom()
+    wait_for(lambda: False, 0.05)
+    assert whole(view)
+    results._ask = start.Ask("media", "영상이 24개 있습니다. 장면으로도 찾으려면 163MB를 받아야 합니다.")
+    for line in (window.jobs, window.ask) if first == "jobs" else (window.ask, window.jobs):
+        doing[0] = replace(doing[0], go="read" if line is window.ask else "pause")
+        let(results, True)
+        assert [one for one in window.lines if one.isVisible()] == [line] and whole(view)
+        wait_for(lambda: False, 0.05)
+        assert whole(view) and view.currentRow() == view.count() - 1
 
 
 @pytest.mark.parametrize("how", ["list", "grid"])
@@ -1034,7 +1122,7 @@ def test_a_chosen_result_out_of_sight_is_not_followed(results, how):
     bar.setValue(0)
     wait_for(lambda: False, 0.05)
     assert not view.viewport().rect().intersects(view.visualItemRect(view.currentItem()))
-    window.update_line.allow(True)
+    let(results, True)
     wait_for(lambda: False, 0.05)
     assert window.update_line.isVisible() and bar.value() == 0
 
@@ -1043,7 +1131,7 @@ def test_closing_the_preview_goes_back_to_the_small_window(results):
     """줄이 보이는 채로 미리보기를 열었다 닫아도 창은 원래 크기다."""
     window = results.window
     window.resize(420, 330)
-    window.update_line.allow(True)
+    let(results, True)
     wait_for(lambda: False, 0.05)
     before = window.size()
     window.open_preview()
@@ -1057,8 +1145,6 @@ def test_closing_the_preview_goes_back_to_the_small_window(results):
 def test_nothing_is_cut_in_the_smallest_window(results):
     """묻는 글, 알리는 글, 저장하지 못했다는 글, 주소까지. 아래 단추와 겹치지도 않는다."""
     window, line, seen = results.window, results.window.update_line, []
-    window.jobs.setText("이름 등록: 완료 (0개) · 내용 분석: 대기 · 검색 가능 0개 · 남은 분석 0개 + 분석 시작 전 폴더 1개")
-    window.jobs.show()
     window.resize(1, 1)
     wait_for(lambda: False, 0.05)
 
@@ -1071,7 +1157,7 @@ def test_nothing_is_cut_in_the_smallest_window(results):
             assert line.geometry().bottom() < window.settings_button.parentWidget().y()
         seen.append(line.text.text())
 
-    line.allow(True)
+    let(results, True)
     check()
     with locked(results.settings_path):
         line.yes.click()
@@ -1099,7 +1185,7 @@ def test_the_line_does_not_disturb_the_syllable_being_typed(results):
     assert window.box.query().endswith("고양이")
     typed, chosen = window.box.query(), window.list.currentRow()
     for ok in (True, False, True):
-        window.update_line.allow(ok)
+        let(results, ok)
         wait_for(lambda: False, 0.03)
         assert window.update_line.isVisible() == ok and window.box.hasFocus()
         assert window.box.query() == typed and window.list.currentRow() == chosen
@@ -1124,7 +1210,7 @@ def test_the_line_keeps_the_row_that_shows_more(results):
     window.touched = True
     window.list.scrollToItem(more, window.list.ScrollHint.PositionAtBottom)
     for ok in (True, False, True):
-        window.update_line.allow(ok)
+        let(results, ok)
         wait_for(lambda: False, 0.03)
         assert window.update_line.isVisible() == ok and window.when.isVisible()
         assert window.list.currentItem() is more and whole(window.list)
@@ -1137,7 +1223,7 @@ def test_the_note_under_the_list_and_the_line_fit_together(results):
     window, line = results.window, results.window.update_line
     window.resize(1, 1)
     newer_came(results)
-    line.allow(True)
+    let(results, True)
     wait_for(lambda: False, 0.05)
     window.status.setText("내용 검색을 쓸 수 없습니다. 검색 엔진이 끝나서 다시 시작하는 중입니다. 이름으로 찾기는 그대로 됩니다.")
     wait_for(lambda: False, 0.05)
@@ -1147,16 +1233,80 @@ def test_the_note_under_the_list_and_the_line_fit_together(results):
     assert window.status.geometry().bottom() < line.y() and line.geometry().bottom() < window.settings_button.parentWidget().y()
     both = window.list.viewport().height()
     window.status.quiet("")
-    line.allow(False)
+    let(results, False)
     wait_for(lambda: False, 0.05)
     assert window.list.viewport().height() > both
+
+
+@pytest.mark.parametrize("state", ["ask", "off", "on"])
+def test_the_switch_in_settings_that_cannot_be_saved_goes_back(make_app, shop, tmp_path, state):
+    """스위치는 제자리로 돌아가고 까닭을 그 자리에 보인다. 접속하지 않는다. 다시 누르면 되고, 그때도 이 기능의 칸만 바꾼다."""
+    one = make_app(someone(tmp_path, update_check=state, update_asks=updates.ASKS, update_tried=time.time()))
+    one.show_settings("general")
+    row, want = one.preferences.update_row, state != "on"
+    with locked(make_app.path):
+        row.box.setChecked(want)
+        assert row.box.isChecked() != want and row.problem.isVisible() and row.problem.text() == updates.NOT_SAVED
+        assert one.updates.state() == state
+        wait_for(lambda: False, 0.1)
+    assert saved(make_app)["update_check"] == state and not shop.asked
+    now = {**saved(make_app), "exclusions": ["D:\\밖에서"], "from_a_newer_version": 1}
+    make_app.path.write_text(json.dumps(now), encoding="utf-8")
+    row.box.setChecked(want)
+    assert row.box.isChecked() == want and not row.problem.isVisible()
+    assert saved(make_app) == {**now, "update_check": "on" if want else "off"}
+
+
+def test_the_reason_goes_away_when_the_line_settles_it(make_app, tmp_path):
+    one = make_app(someone(tmp_path))
+    one.show_settings("general")
+    row = one.preferences.update_row
+    with locked(make_app.path):
+        row.box.setChecked(True)
+        assert row.problem.isVisible() and not row.box.isChecked()
+        row.button.click()                                          # 확인한 결과와 섞이지 않는다
+        assert not row.problem.isVisible() and wait_for(row.button.isEnabled) and row.result.text() == "새 버전 0.3.0이 나왔습니다."
+        row.box.setChecked(True)
+        assert row.problem.isVisible() and not row.box.isChecked()
+    one.window.update_line.yes.click()
+    assert row.box.isChecked() and not row.problem.isVisible()
+
+
+def test_counting_searches_and_parts_later_write_only_their_own_part(make_app, tmp_path):
+    """찾아 본 횟수와 부품의 [나중에]도 그 칸만 쓴다. 쓰지 못했으면 지금은 그렇게 하고, 다음에 함께 쓴다."""
+    one = make_app(someone(tmp_path, searches=1, update_check="off"))
+    now = {**saved(make_app), "theme": "light"}
+    make_app.path.write_text(json.dumps(now), encoding="utf-8")
+    one._searched()
+    assert saved(make_app) == {**now, "searches": 2}
+    one.window.ask.show_ask(start.Ask("media", "영상이 2개 있습니다."))
+    with locked(make_app.path):
+        one.window.ask.later.click()
+        assert one.settings.parts_later == ["media"]
+    one._searched()
+    assert saved(make_app) == {**now, "searches": 3, "parts_later": ["media"]}
+
+
+def test_what_is_left_is_said_when_it_may_not_ask(make_app, tmp_path, monkeypatch):
+    """물은 횟수를 적지 못해 묻지 않는 동안에는 일이 끝난 뒤에 남은 안내가 그 자리에 나온다."""
+    one = make_app(someone(tmp_path), start=False)
+    monkeypatch.setattr(one, "_doing", lambda: start.Doing("아직 다 읽지 않은 파일이 3개 있습니다", "read"))
+    with locked(make_app.path):
+        let(one, True)
+        one.window.show()
+        for _ in range(2):
+            assert one.window.jobs.isVisible() and not one.window.update_line.isVisible()
+            one._one_line()
+    one.window.hide()
+    one.window.show()                        # 다음에 열면 묻는다
+    assert one.window.update_line.isVisible() and not one.window.jobs.isVisible() and saved(make_app)["update_asks"] == 1
 
 
 def test_answering_while_settings_are_open(make_app, tmp_path):
     one = make_app(someone(tmp_path))
     one.show_settings("general")
     one.window.update_line.yes.click()
-    assert one.preferences.update_row.box.isChecked() and not one.preferences.pending()
+    assert one.preferences.update_row.box.isChecked() and saved(make_app)["update_check"] == "on"
 
 
 def test_quitting_does_not_wait_for_the_server(make_app, shop, tmp_path):

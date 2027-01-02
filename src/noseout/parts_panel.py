@@ -1,4 +1,4 @@
-"""설정의 '영상·녹음' 탭: 따로 받는 부품의 상태를 보이고 버튼으로 받는다. 받는 일은 자기 스레드에서 한다(parts.get, fetch.fetch).
+"""설정의 '영상·녹음' 묶음: 따로 받는 부품의 상태를 보이고 버튼으로 받는다. 받는 일은 자기 스레드에서 한다(parts.get, fetch.fetch).
 
 이 탭은 [받기]를 눌렀을 때만 인터넷에 접속한다. 탭을 열 때 하는 확인은 이 PC에 있는 파일을 읽는 것뿐이다.
 """
@@ -14,10 +14,10 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QGuiApplication
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QScrollArea, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QProgressBar, QVBoxLayout, QWidget
 
 from . import look, media, opener, parts
+from .controls import Button, Copyable, Flow, Words, heading, line, on_press, words
 from .fetch import fetch
 from .preview import end_thread
 
@@ -34,9 +34,11 @@ class Bundle:
 
 
 BUNDLES = {b.key: b for b in (
-    Bundle("media", "영상·녹음 분석", "영상의 장면과 소리, 녹음을 분석해 내용으로 찾습니다. 캡처로 영상의 시각을 찾을 때도 씁니다.", ("ffmpeg",)),
-    Bundle("speech", "말한 내용 찾기", "영상과 녹음에서 말한 내용을 이 PC 안에서 받아써 찾습니다. '영상·녹음 분석'도 있어야 합니다.",
+    Bundle("media", "영상·녹음 읽기", "영상의 장면과 소리, 녹음을 읽어 내용으로 찾습니다. 캡처로 영상의 시각을 찾을 때도 씁니다.", ("ffmpeg",)),
+    Bundle("speech", "말한 내용 찾기", "영상과 녹음에서 말한 내용을 이 PC 안에서 받아써 찾습니다. '영상·녹음 읽기'도 있어야 합니다.",
            ("engine", "model")))}
+
+NEXT = {"read": "지금 읽기", "status": "까닭 보기"}      # App.go가 아는 이름 → 단추의 글
 
 
 def megabytes(size: int) -> str:
@@ -147,10 +149,10 @@ class Card(QWidget):
         head = QHBoxLayout()
         head.addWidget(title)
         head.addWidget(self.state, 1)
-        use = QLabel(bundle.use)
-        use.setWordWrap(True)
+        use = Words(bundle.use)
         sizes = QLabel(f"받는 크기 {megabytes(sum(p.size for p in chosen))} · 설치 뒤 {megabytes(sum(p.unpacked for p in chosen))}")
         sizes.setObjectName("sub")
+        sizes.setWordWrap(True)
         sources = QLabel()
         sources.setObjectName("sub")
         sources.setWordWrap(True)
@@ -162,20 +164,14 @@ class Card(QWidget):
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setAccessibleName(f"{bundle.title} 진행")
-        self.note = QLabel()
-        self.note.setWordWrap(True)
-        self.note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.get_button = QPushButton("받기")
-        self.cancel_button = QPushButton("취소")
-        for button in (self.get_button, self.cancel_button):
-            button.setObjectName("plain")
-            button.setAutoDefault(False)
-        buttons = QHBoxLayout()
-        buttons.addWidget(self.get_button)
-        buttons.addWidget(self.cancel_button)
-        buttons.addStretch(1)
+        self.note = Copyable(f"{bundle.title} 안내")
+        self.get_button = Button("받기")
+        self.cancel_button = Button("취소")
+        self.read_button = Button()                    # 받은 뒤의 일에 할 것이 있을 때 (NEXT)
+        self.read_button.hide()
+        buttons = Flow(self.get_button, self.cancel_button, self.read_button)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(look.PAD, look.GAP, look.PAD, look.PAD)
+        layout.setContentsMargins(0, look.GAP, 0, look.PAD)
         layout.setSpacing(6)
         layout.addLayout(head)
         for widget in (use, sizes, sources, self.bar, self.note):
@@ -186,9 +182,9 @@ class Card(QWidget):
         self.sources.setText("<br>".join(f"{p.name} · {p.source} · {p.license} (<a href='{p.key}' style='color: {ink}'>라이선스 보기</a>)"
                                          for p in (parts.PARTS[name] for name in self.bundle.parts)))
 
-    def show_state(self, state: str, note: str = "", get: str = "", cancel: bool = False, percent: int | None = None) -> None:
+    def show_state(self, state: str, note: str = "", get: str = "", cancel: bool = False, percent: int | None = None, go: str = "") -> None:
         """`get`: 받기 단추의 글. 비어 있으면 숨긴다. `percent`: 막대. None이면 숨긴다."""
-        focused = self.get_button.hasFocus() or self.cancel_button.hasFocus()
+        focused = any(button.hasFocus() for button in (self.get_button, self.cancel_button, self.read_button))
         self.state.setText(state)
         self.note.setText(note)
         self.note.setVisible(bool(note))
@@ -197,16 +193,21 @@ class Card(QWidget):
         self.cancel_button.setAccessibleName(f"{self.bundle.title} 취소")
         self.get_button.setVisible(bool(get))
         self.cancel_button.setVisible(cancel)
+        self.read_button.setText(NEXT.get(go, ""))
+        self.read_button.setVisible(bool(go))
         self.bar.setVisible(percent is not None)
         self.bar.setValue(percent or 0)
         if focused:          # 누른 단추가 사라져도 키보드의 자리를 잃지 않게
-            (self.get_button if get else self.cancel_button if cancel else self.sources).setFocus()
+            (self.get_button if get else self.cancel_button if cancel else self.read_button if go else self.sources).setFocus()
 
 
-class PartsPanel(QScrollArea):
+class PartsPanel(QWidget):
+    changed = Signal()                   # 받는 일이 나아갔거나 끝났다. 검색 창의 묻는 줄이 듣는다
     ready = Signal(str)                  # 묶음을 다 받았다. App이 이어서 할 일을 정하고 tell로 알린다
+    go = Signal(str)                     # 받은 뒤의 일에 붙은 단추 (NEXT의 열쇠)
     _get = Signal(str)
     _look = Signal()
+    _turned = Signal()                   # 다른 스레드가 쓰기 전에 확인하다 상태가 바뀐 것을 알았다 (parts.listeners)
 
     def __init__(self, root: Path | None = None, fetcher: Callable = fetch, parent=None):
         super().__init__(parent)
@@ -214,6 +215,7 @@ class PartsPanel(QScrollArea):
         self.busy: dict[str, tuple[str, int, int]] = {}      # 받는 묶음 → (waiting | receiving | checking | stopping, 받은 바이트, 모두)
         self.notes: dict[str, str] = {}                      # 받지 못한 까닭
         self.after: dict[str, str] = {}                      # 받은 뒤에 하는 일이 어디까지 됐는지 (App이 바뀔 때마다 알린다)
+        self.next = ""
         self._started: dict[str, tuple[float, int]] = {}     # 남은 시간을 재는 기준: 받기 시작한 때와 그때 받은 바이트
         self.ask_both = self._ask_both                       # 테스트가 바꾼다
         self.open_page = lambda url: QDesktopServices.openUrl(QUrl(url))
@@ -227,50 +229,37 @@ class PartsPanel(QScrollArea):
         self.receiver.doing.connect(self._doing)
         self.receiver.ended.connect(self._ended)
         self.receiver.looked.connect(self.refresh)
+        self._turned.connect(self.refresh, Qt.ConnectionType.QueuedConnection)
+        self._listener = lambda: self._turned.emit()
+        parts.listeners.append(self._listener)
 
-        page = QWidget()
-        page.setObjectName("parts")
-        layout = QVBoxLayout(page)
+        layout = self._layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        intro = QLabel("영상과 녹음에 쓰는 부품은 크기가 커서 따로 받습니다. 받기를 눌러야 받습니다.")
-        intro.setWordWrap(True)
-        intro.setContentsMargins(look.PAD, look.GAP, look.PAD, look.GAP)
-        layout.addWidget(intro)
+        layout.addWidget(heading("따로 받는 부품"))
+        layout.addWidget(words("크기가 커서 따로 받습니다. 받기를 눌러야 받습니다.", sub=True))
+        layout.addSpacing(look.GAP)
         self.cards = {key: Card(bundle, self.open_license) for key, bundle in BUNDLES.items()}
         for key, card in self.cards.items():
-            line = QFrame()
-            line.setObjectName("line")
-            line.setFixedHeight(1)
-            layout.addWidget(line)
+            layout.addWidget(line())
             layout.addWidget(card)
             card.get_button.clicked.connect(lambda _=False, key=key: self.start(key))
             card.cancel_button.clicked.connect(lambda _=False, key=key: self.cancel(key))
+            on_press(card.read_button, lambda: self.next, self.go.emit)
         layout.addStretch(1)
-        self.setWidget(page)
-        self.setWidgetResizable(True)
-        self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._hints = QGuiApplication.styleHints()
         self._hints.colorSchemeChanged.connect(self.restyle)
         self.restyle()
         self.refresh()
 
+    def add_above(self, widget: QWidget) -> None:
+        """부품보다 위에 둘 설정."""
+        self._layout.insertWidget(0, widget)
+        self._layout.insertSpacing(1, look.GAP)
+
     def restyle(self, *_args) -> None:
-        colors = look.current()
-        self.setStyleSheet(f"""
-#parts, #parts QLabel {{ background: {colors.ground}; color: {colors.ink}; }}
-#parts QLabel#title {{ font-weight: bold; }}
-#parts QLabel#sub {{ color: {colors.sub}; }}
-#parts #line {{ background: {colors.line}; }}
-#parts QProgressBar {{ border: 1px solid {colors.edge}; background: {colors.ground}; min-height: 6px; max-height: 6px; }}
-#parts QProgressBar::chunk {{ background: {colors.strip}; }}
-#parts QPushButton#plain {{ border: 1px solid {colors.edge}; background: {colors.ground}; color: {colors.ink}; padding: 6px 12px; }}
-#parts QPushButton#plain:hover, #parts QPushButton#plain:focus {{ background: {colors.chosen}; color: {colors.chosen_ink}; }}
-#parts QPushButton#plain:disabled {{ color: {colors.sub}; background: {colors.ground}; }}
-""")
         for card in self.cards.values():
-            card.paint_with(colors.ink)
+            card.paint_with(look.current().ink)
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
@@ -307,8 +296,8 @@ class PartsPanel(QScrollArea):
 
     def _ask_both(self) -> bool | None:
         """True: 함께, False: 이것만, None: 받지 않는다."""
-        size = {key: megabytes(sum(parts.PARTS[name].size for name in bundle.parts)) for key, bundle in BUNDLES.items()}
-        box = QMessageBox(QMessageBox.Icon.NoIcon, "말한 내용 찾기", f"말한 내용을 찾으려면 '영상·녹음 분석'({size['media']})도 있어야 합니다. "
+        size = ("남은 " if self.begun("media") else "") + self.size_text("media")
+        box = QMessageBox(QMessageBox.Icon.NoIcon, "말한 내용 찾기", f"말한 내용을 찾으려면 '영상·녹음 읽기'({size})도 있어야 합니다. "
                           "함께 받을까요?", parent=self.window())
         both = box.addButton("함께 받기", QMessageBox.ButtonRole.AcceptRole)
         only = box.addButton("이것만 받기", QMessageBox.ButtonRole.ActionRole)
@@ -361,10 +350,10 @@ class PartsPanel(QScrollArea):
             self.ready.emit(key)
             self.refresh()
 
-    def tell(self, after: dict[str, str]) -> None:
-        """받은 뒤에 이어지는 일이 지금 어디까지 됐는지. 받은 묶음에만 보인다."""
-        if after != self.after:
-            self.after = after
+    def tell(self, after: dict[str, str], go: str = "") -> None:
+        """받은 뒤에 이어지는 일이 지금 어디까지 됐는지. 받은 묶음에만 보인다. `go`: 영상·녹음에 할 것이 있으면 그 단추 (NEXT의 열쇠)."""
+        if (after, go) != (self.after, self.next):
+            self.after, self.next = after, go
             self.refresh()
 
     # 보이기
@@ -373,7 +362,31 @@ class PartsPanel(QScrollArea):
         for key in self.cards:
             self._show(key)
 
+    def size_text(self, key: str) -> str:
+        """이제 받을 크기. 받아 둔 부품과 받다가 멈춘 만큼은 뺀다."""
+        missing = self._missing(key)
+        return megabytes(sum(part.size - parts.part_received(part, self.root) for part in missing or [parts.PARTS[name] for name in BUNDLES[key].parts]))
+
+    def begun(self, key: str) -> bool:
+        """받다가 멈췄다: 다시 누르면 이어 받는다."""
+        return any(parts.part_received(part, self.root) for part in self._missing(key))
+
+    def _missing(self, key: str) -> list[parts.Part]:
+        return [part for name in BUNDLES[key].parts if parts.state(part := parts.PARTS[name], self.root) != parts.READY]
+
+    def progress_text(self, key: str) -> str:
+        """받는 동안 검색 창에 보일 한 줄."""
+        doing, received, total = self.busy[key]
+        what = f"'{BUNDLES[key].title}' 부품"
+        if doing == "receiving" and total:
+            return f"{what}을 받는 중입니다 · {int(100 * received / total)}%{self._left(key, received, total)}"
+        return {"checking": f"받은 {what}을 확인하는 중입니다", "stopping": "받기를 멈추는 중입니다"}.get(doing, f"{what}을 받을 차례를 기다리는 중입니다")
+
     def _show(self, key: str) -> None:
+        self._draw(key)
+        self.changed.emit()
+
+    def _draw(self, key: str) -> None:
         card, note = self.cards[key], self.notes.get(key, "")
         if key in self.busy:
             doing, received, total = self.busy[key]
@@ -395,10 +408,12 @@ class PartsPanel(QScrollArea):
             if own:
                 card.show_state("받음", f"환경 변수 {own}으로 정한 FFmpeg를 먼저 쓰고 있습니다. 받은 것을 쓰려면 그 환경 변수를 지우고 "
                                 "NoseOut을 다시 켜세요.")
+            elif key == "media" and parts.busy(chosen[0], self.root):
+                card.show_state("지금은 쓸 수 없음", "다른 프로그램이 이 파일을 쓰고 있습니다. 잠시 뒤에 다시 됩니다.")
             elif key == "media" or usable_ffmpeg():
-                card.show_state("사용 중", self.after.get(key, ""))
+                card.show_state("사용 중", self.after.get(key, ""), go=self.next if key == "media" else "")
             else:
-                card.show_state("받음", "'영상·녹음 분석'도 받아야 시작합니다.")
+                card.show_state("받음", "'영상·녹음 읽기'도 받아야 시작합니다.")
         elif key == "media" and usable_ffmpeg():
             card.show_state("사용 중", note or (f"환경 변수 {own}으로 정한 FFmpeg를 쓰고 있습니다. 받아도 그것을 먼저 씁니다." if own else
                                             "이 PC에 따로 있는 FFmpeg를 쓰고 있습니다. 받으면 받은 것을 씁니다."), "받기")
@@ -427,6 +442,8 @@ class PartsPanel(QScrollArea):
     def close_down(self, until: float | None = None) -> bool:
         """앱을 끌 때. 받던 것은 남겨 다음에 이어 받는다. `until`(time.monotonic, 없으면 5초 뒤)까지 끝나면 True."""
         self.receiver.close()
+        if self._listener in parts.listeners:
+            parts.listeners.remove(self._listener)
         if end_thread(self.thread_, time.monotonic() + 5 if until is None else until):
             return True
         log.warning("receiving parts did not stop in time")

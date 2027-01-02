@@ -224,7 +224,7 @@ def test_nothing_found_says_how_to_turn_it_off(window):
     type_in(window, "지난달 PDF")
     window.set_dating(True)
     window.show_name_results(window.request, "지난달 PDF", [])
-    assert window.status.text().startswith("일치하는 파일 없음") and "끄기" in window.status.text()
+    assert window.status.text().startswith("맞는 파일이 없습니다.") and "끄기" in window.status.text()
     assert "아직 일부" in window.status.text()          # 이름 목록의 날짜를 채우는 중
     window.set_dating(False)
     window._render()

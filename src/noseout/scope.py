@@ -15,6 +15,11 @@ def contains(folder: str | Path, path: str | Path) -> bool:
     return path == folder or path.startswith(folder + os.sep)
 
 
+def same(one: str | Path, other: str | Path) -> bool:
+    """같은 자리인가. 끝에 구분자를 붙였는지와 대소문자는 가리지 않는다."""
+    return contains(one, other) and contains(other, one)
+
+
 def excluded(path: str | Path, folders: list[str | Path]) -> bool:
     return any(contains(folder, path) for folder in folders)
 

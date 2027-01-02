@@ -1,4 +1,4 @@
-"""설정창(2026-10-14): 설정 저장·복원, 적용·취소·기본값, 저장 실패 보존, 단축키 충돌 복구, 로그인 시 실행(대체 구현),
+"""설정창: 설정 저장·복원, 바꾸는 즉시 저장, 처음 값과 되돌리기, 저장 실패 보존, 단축키 충돌 복구, 로그인 시 실행(대체 구현),
 테마·보기·창 위치, 색인 현황·작업 상태·결과 없음 안내. 실제 Windows 시작 항목·전역 단축키·사용자 설정은 쓰지 않는다
 (conftest의 no_real_startup_entries, 가짜 RegisterHotKey, pytest 임시 폴더)."""
 
@@ -84,6 +84,12 @@ def make_app(qt, tmp_path, monkeypatch):
     yield make
     for application in made:
         application.quit()
+
+
+def press(dialog, keys: str) -> None:
+    """단축키 칸에서 누른 것처럼."""
+    dialog.hotkey_edit.setKeySequence(QKeySequence(keys))
+    dialog.hotkey_edit.editingFinished.emit()
 
 
 def saved(base: Path) -> dict:
@@ -201,10 +207,10 @@ def test_window_rect_stays_on_a_visible_screen():
     assert prefs.fit_rect([], screens, (820, 540))[2:] == (820, 540)
 
 
-# 앱: 적용·취소·기본값·실패 복구
+# 앱: 바로 저장, 처음 값과 되돌리기, 실패 복구
 
 
-def test_apply_saves_and_changes_hotkey_startup_theme_view(make_app, monkeypatch):
+def test_every_change_is_saved_and_used_at_once(make_app, monkeypatch):
     themes = []
     monkeypatch.setattr(app, "apply_theme", lambda _qt, theme: themes.append(theme))
     run = prefs.MemoryRun()
@@ -212,14 +218,12 @@ def test_apply_saves_and_changes_hotkey_startup_theme_view(make_app, monkeypatch
     application.hotkey.register()
     dialog = application.preferences
     dialog.load(application.settings)
-    assert not dialog.apply_button.isEnabled()                          # 바꾼 것이 없으면 적용할 것도 없다
-    dialog.hotkey_edit.setKeySequence(QKeySequence("Ctrl+Alt+K"))
+    press(dialog, "Ctrl+Alt+K")
+    assert saved(base)["hotkey"] == "Ctrl+Alt+K"                        # 누를 단추가 따로 없다
     dialog.launch_box.setChecked(True)
     dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("dark"))
     dialog.view_box.setCurrentIndex(dialog.view_box.findData("grid"))
     dialog.start_mode.setCurrentIndex(1)
-    assert dialog.apply_button.isEnabled()
-    assert dialog.apply_now()
     data = saved(base)
     assert (data["hotkey"], data["launch_at_login"], data["theme"], data["result_view"], data["start_in_tray"]) == \
         ("Ctrl+Alt+K", True, "dark", "grid", True)
@@ -232,38 +236,53 @@ def test_apply_saves_and_changes_hotkey_startup_theme_view(make_app, monkeypatch
     assert (again.hotkey, again.launch_at_login, again.theme, again.result_view) == ("Ctrl+Alt+K", True, "dark", "grid")
 
 
-def test_cancel_discards_only_unapplied_changes(make_app):
-    application, base = make_app(app.Settings())
+def test_opening_and_closing_changes_nothing(make_app):
+    application, base = make_app(app.Settings(theme="light"))
+    before = (base / "settings.json").read_bytes()
     dialog = application.preferences
-    dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("light"))
-    assert dialog.apply_now()                                           # 적용한 것
-    dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("dark"))
-    dialog.view_box.setCurrentIndex(dialog.view_box.findData("grid"))   # 적용하지 않은 것
-    dialog.reject()
-    assert application.settings.theme == "light" and saved(base)["theme"] == "light"   # 적용한 것은 남는다
-    assert saved(base)["result_view"] == "list"
-    assert dialog.values()["theme"] == "light" and dialog.values()["result_view"] == "list"   # 입력도 적용 값으로
+    for tab in dialog.TABS:
+        application.show_settings(tab)
+    dialog.close_button.click()
+    assert not dialog.isVisible() and (base / "settings.json").read_bytes() == before
+    dialog.reject()                                                     # Esc도 닫기다
 
 
-def test_hotkey_conflict_keeps_the_old_hotkey_and_settings(make_app):
+def test_hotkey_conflict_keeps_the_old_hotkey_and_says_why_in_place(make_app):
     keys = FakeKeys(taken=["Ctrl+Alt+K"])
     application, base = make_app(app.Settings(), keys=keys)
     application.hotkey.register()
     before = (base / "settings.json").read_bytes()
     dialog = application.preferences
-    messages = []
-    dialog.warn = lambda title, text: messages.append(text)
-    dialog.hotkey_edit.setKeySequence(QKeySequence("Ctrl+Alt+K"))
-    dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("dark"))
-    assert not dialog.apply_now()
-    assert "다른 프로그램" in messages[-1] and "Ctrl+Shift+Space" in messages[-1]
+    press(dialog, "Ctrl+Alt+K")
+    assert not dialog.hotkey_note.isHidden()
+    assert "다른 프로그램" in dialog.hotkey_note.text() and "Ctrl+Shift+Space" in dialog.hotkey_note.text()
     assert keys.combos() == {hotkey.parse("Ctrl+Shift+Space")} and application.hotkey.registered
-    assert (base / "settings.json").read_bytes() == before and application.settings.theme == "system"
-    assert dialog.values()["hotkey"] == "Ctrl+Alt+K"                     # 입력은 남겨 고칠 수 있게
+    assert (base / "settings.json").read_bytes() == before
+    assert dialog.values()["hotkey"] == "Ctrl+Shift+Space"               # 칸도 전의 값으로
     # 잘못된 조합은 등록해 보기 전에 거른다
-    dialog.hotkey_edit.setKeySequence(QKeySequence("Shift+A"))
-    assert not dialog.apply_now() and "Shift" in messages[-1]
-    assert keys.combos() == {hotkey.parse("Ctrl+Shift+Space")}
+    press(dialog, "Shift+A")
+    assert "Shift" in dialog.hotkey_note.text() and keys.combos() == {hotkey.parse("Ctrl+Shift+Space")}
+    dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("dark"))  # 다른 것은 그대로 바꿀 수 있다
+    assert saved(base)["theme"] == "dark" and saved(base)["hotkey"] == "Ctrl+Shift+Space"
+    press(dialog, "Ctrl+Alt+J")
+    assert dialog.hotkey_note.isHidden() and keys.combos() == {hotkey.parse("Ctrl+Alt+J")}
+    dialog.hotkey_default.click()
+    assert saved(base)["hotkey"] == "Ctrl+Shift+Space"
+
+
+def test_a_change_that_cannot_be_saved_goes_back_and_says_why(make_app, monkeypatch):
+    application, base = make_app(app.Settings())
+    dialog, before = application.preferences, (base / "settings.json").read_bytes()
+    monkeypatch.setattr(os, "replace", lambda *a: (_ for _ in ()).throw(OSError(13, "액세스가 거부되었습니다")))
+    for name, act, value in (("transcribe", lambda: dialog.speech_box.setChecked(False), True),
+                             ("theme", lambda: dialog.theme_box.setCurrentIndex(2), "system"),
+                             ("update_check", lambda: dialog.update_row.box.setChecked(True), "off")):
+        act()
+        assert dialog.values()[name] == value and "저장하지 못했습니다" in dialog.rows[name].problem.text()
+        assert not dialog.rows[name].problem.isHidden()
+    assert (base / "settings.json").read_bytes() == before
+    dialog.opened()
+    assert all(row.problem.isHidden() for row in dialog.rows.values())
 
 
 def test_save_failure_rolls_back_hotkey_and_startup(make_app, monkeypatch):
@@ -294,7 +313,7 @@ def test_startup_failure_rolls_back_hotkey(make_app):
     application.hotkey.register()
     error = application.apply_preferences({"hotkey": "Ctrl+Alt+J", "launch_at_login": True, "start_in_tray": False,
                                            "theme": "system", "result_view": "list"})
-    assert error and "시작 항목" in error
+    assert error and "시작 프로그램" in error
     assert application.keys.combos() == {hotkey.parse("Ctrl+Shift+Space")}
     assert saved(base)["hotkey"] == "Ctrl+Shift+Space" and saved(base)["launch_at_login"] is False
 
@@ -307,55 +326,58 @@ def test_turning_off_removes_only_our_entry_and_source_run_cannot_turn_on(make_a
     assert application.apply_preferences({"launch_at_login": False}) is None
     assert run.values == {"Other": r'"C:\Other\other.exe"'} and saved(base)["launch_at_login"] is False
     source, _ = make_app(None, run=prefs.MemoryRun(), exe="")
-    assert not source.preferences.launch_box.isEnabled() and "소스" in source.preferences.launch_note.text()
+    assert not source.preferences.launch_box.isEnabled() and "설치한 NoseOut" in source.preferences.launch_note.text()
     assert "소스" in source.apply_preferences({"launch_at_login": True})
 
 
-def test_restore_defaults_shows_changes_and_leaves_scope(make_app, tmp_path):
+def test_restore_defaults_can_be_undone_and_leaves_scope(make_app, tmp_path):
     settings = app.Settings(["D:\\docs"], hotkey="Ctrl+Alt+K", exclusions=["D:\\docs\\tmp"], name_folders=["D:\\"],
                             extra_files=["D:\\x\\a.txt"], theme="dark", result_view="grid", start_in_tray=True,
                             window_small=[10, 40, 700, 500])
     application, base = make_app(settings)
     dialog = application.preferences
-    dialog.load(application.settings)
-    shown = []
-    dialog.confirm = lambda title, text: shown.append(text) or True
-    assert dialog.restore_defaults()
-    text = shown[-1]
-    for line in ("검색 창 단축키: Ctrl+Alt+K → Ctrl+Shift+Space", "테마: 어둡게 → 시스템 설정 따르기",
-                 "검색 결과 기본 보기: 그림 격자 → 목록", "앱 시작 시: 트레이에서 시작 → 검색 창 표시",
-                 "검색창 크기·위치: 저장한 크기·위치 유지 → 기본 크기·화면 가운데로 초기화"):
-        assert line in text
-    assert "검색 범위·제외 규칙·개별 분석 파일·색인은 바꾸지 않습니다" in text
-    assert saved(base)["theme"] == "dark"                               # 적용 전에는 아무것도 바뀌지 않는다
-    assert dialog.apply_now()
+    before = saved(base)
+    application.show_settings("general")
+    dialog.general_fold.unfold()
+    dialog.defaults_button.click()
     data = saved(base)
-    assert (data["hotkey"], data["theme"], data["result_view"], data["start_in_tray"], data["window_small"]) == \
-        ("Ctrl+Shift+Space", "system", "list", False, [])
-    assert (data["folders"], data["exclusions"], data["name_folders"], data["extra_files"]) == \
-        (["D:\\docs"], ["D:\\docs\\tmp"], ["D:\\"], ["D:\\x\\a.txt"])
-    dialog.confirm = lambda title, text: pytest.fail("이미 기본값이면 묻지 않는다")
-    dialog.warn = lambda title, text: shown.append(text)
-    assert not dialog.restore_defaults() and "이미 기본값" in shown[-1]
+    assert (data["hotkey"], data["theme"], data["result_view"], data["start_in_tray"]) == ("Ctrl+Shift+Space", "system", "list", False)
+    told = dialog.general_undo.text.text()
+    assert dialog.general_undo.isVisible() and all(word in told for word in ("단축키", "밝기", "찾은 것 보기", "켤 때")) and "받아쓰기" not in told
+    assert (data["folders"], data["exclusions"], data["name_folders"], data["extra_files"], data["window_small"]) == \
+        (["D:\\docs"], ["D:\\docs\\tmp"], ["D:\\"], ["D:\\x\\a.txt"], [10, 40, 700, 500])
+    dialog.general_undo.button.click()
+    assert saved(base) == before and not dialog.general_undo.isVisible()
+    # 창의 자리는 따로 되돌린다
+    dialog.reset_window_button.click()
+    assert saved(base)["window_small"] == [] and saved(base)["hotkey"] == "Ctrl+Alt+K"
+    dialog.general_undo.button.click()
+    assert saved(base)["window_small"] == [10, 40, 700, 500]
+    dialog.defaults_button.click()
+    dialog.close_button.click()                                         # 닫으면 더는 되돌리지 않는다
+    application.show_settings("general")
+    assert not dialog.general_undo.isVisible()
+    assert not dialog.restore_defaults() and "이미" in dialog.general_undo.text.text()
 
 
-def test_scope_tab_is_the_same_folder_screen_and_saves_immediately(make_app, tmp_path):
+def test_folders_are_a_group_of_the_settings_and_save_immediately(make_app, tmp_path):
     application, base = make_app(app.Settings())
     dialog = application.preferences
-    assert dialog.tabs.widget(dialog.TABS.index("scope")) is application.folders
-    assert [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())] == ["일반", "검색 범위", "화면", "색인 현황", "영상·녹음"]
-    tabs = application.folders.tabs
-    assert [tabs.tabText(i) for i in range(tabs.count())] == \
-        ["AI 분석 폴더", "코드 폴더", "제외 폴더(공통)", "이름 검색 범위", "AI 분석 개별 파일"]
+    assert dialog.isAncestorOf(application.folders)
+    assert [dialog.nav.item(i).text() for i in range(dialog.nav.count())] == ["폴더", "영상·녹음", "일반", "상태"]
+    assert [section.list.accessibleName() for section in application.folders.sections] == \
+        ["내용으로 찾는 폴더", "이름으로만 찾는 곳", "찾지 않는 폴더", "코드 폴더", "하나씩 고른 파일"]
     folder = tmp_path / "docs"
     folder.mkdir()
-    dialog.theme_box.setCurrentIndex(dialog.theme_box.findData("dark"))   # 적용하지 않은 화면 설정
     assert application.folders.add_folder(str(folder))
-    assert saved(base)["folders"] == [str(folder)]                      # 범위는 누르는 즉시 저장
+    assert saved(base)["folders"] == [str(folder)]
     dialog.reject()
-    assert saved(base)["folders"] == [str(folder)] and saved(base)["theme"] == "system"
+    assert saved(base)["folders"] == [str(folder)]
     application.show_folders()
-    assert dialog.isVisible() and dialog.tabs.currentIndex() == dialog.TABS.index("scope")
+    assert dialog.isVisible() and dialog.tab() == "folders"
+    for name, tab in (("scope", "folders"), ("code", "folders"), ("parts", "media"), ("hotkey", "general"), ("status", "status")):
+        application.show_settings(name)                                 # 안내의 단추가 가는 곳
+        assert dialog.tab() == tab
     assert any(a.text() == "설정…" for a in application.tray_menu.actions())
     assert application.window.settings_button.text() == "설정…"
 
@@ -436,17 +458,17 @@ def test_stats_count_only_the_current_scope(tmp_path):
 
 @pytest.mark.parametrize("info, expected", [
     ({}, ""),
-    ({"searchable": 0, "scope": False}, "내용 분석 범위가 없습니다"),
-    ({"searchable": 0, "scope": True, "running": True, "remaining": None}, "아직 내용 분석 전입니다"),
-    ({"searchable": 5, "scope": True, "running": True, "remaining": None}, "분석 중이며 완료된 5개만 검색했습니다"),
-    ({"searchable": 5, "scope": True, "remaining": 3}, "남은 3개는 아직 다 분석하지 못해 읽은 부분만 찾습니다"),
-    ({"searchable": 5, "scope": True, "remaining": 0, "unchecked": 1}, "분석을 시작하지 않은 폴더"),
-    ({"searchable": 5, "scope": True, "remaining": 0}, "분석을 마친 5개에서 찾았습니다."),
+    ({"searchable": 0, "scope": False}, "파일 이름으로만 찾습니다"),
+    ({"searchable": 0, "scope": True, "running": True, "remaining": None}, "아직 읽는 중이라 나오지 않았을 수 있습니다"),
+    ({"searchable": 5, "scope": True, "running": True, "remaining": None}, "아직 읽는 중이라 나오지 않았을 수 있습니다"),
+    ({"searchable": 5, "scope": True, "remaining": 3}, "다 읽지 못한 파일이 3개 있습니다"),
+    ({"searchable": 5, "scope": True, "remaining": 0, "unchecked": 1}, "아직 읽지 않은 폴더"),
+    ({"searchable": 5, "scope": True, "remaining": 0}, ""),
 ])
 def test_content_note(info, expected):
     note = app.content_note(info)
     assert expected in note if expected else note == ""
-    assert "일치할" not in note and "있을 수" not in note                 # 미분석 파일이 맞을 것처럼 말하지 않는다
+    assert "일치할" not in note                                         # 아직 읽지 않은 파일이 맞을 것처럼 말하지 않는다
 
 
 def test_job_states_and_empty_results(make_app, tmp_path, monkeypatch):
@@ -460,48 +482,48 @@ def test_job_states_and_empty_results(make_app, tmp_path, monkeypatch):
     application.refresh_stats()
     application.stats_thread.start()
     assert wait_for(lambda: application.last_stats.get("ai", {}).get("exists"))
-    assert "검색 가능 1개" in window.jobs.text() and "남은 분석 1개" in window.jobs.text()
-    assert "내용 분석: 대기" in window.jobs.text()
-    # 이름 등록과 AI 분석이 동시에 진행: 따로 보인다. 분석 목록을 정하기 전에는 남은 수를 짐작하지 않는다.
+    line = window.jobs.text
+    texts = application._job_texts
+    assert texts()["searchable"] == "1개" and texts()["remaining"] == "1개" and texts()["ai"] == "할 일 없음"
+    assert line.text() == "아직 다 읽지 않은 파일이 1개 있습니다" and window.jobs.button.text() == "이어서 읽기"
+    # 이름 모으기와 읽기가 동시에 진행: 검색 창에는 읽기만, 설정에는 따로 보인다. 읽을 목록을 정하기 전에는 남은 수를 짐작하지 않는다.
     application._name_progress(1234, str(tmp_path))
-    application.ai_job = {"state": "running", "done": 0, "total": 0, "planned": False}
+    assert line.text() == "파일 이름을 모으는 중입니다 · 1,234개"
+    application.ai_job = {"state": "running", "done": 0, "total": 0, "planned": False, "standing": None}
     application._update_jobs()
-    text = window.jobs.text()
-    assert "이름 등록: 등록 중 (새 이름 1,234개)" in text and "내용 분석: 분석 중 (목록 확인 중)" in text
-    assert "남은 분석 확인 중" in text
+    assert texts()["names"] == "모으는 중(새 이름 1,234개)" and texts()["ai"] == "읽을 파일을 살피는 중" and texts()["remaining"] == "세는 중"
     application._index_progress(1, 3, str(folder / "a.txt"), "done")
-    assert "분석 중 1/3" in window.jobs.text() and "남은 분석 1개" in window.jobs.text()
-    # 결과 없음: 분석 중이면 완료된 파일만 찾았다고 안내
+    assert texts()["ai"] == "읽는 중 1/3" and texts()["remaining"] == "1개"
+    # 결과 없음: 읽는 중이면 그래서 안 나왔을 수 있다고 안내
     window.engine_ready, window.content_state = True, "done"
     window.box.setText("없는말")
     window.show_results(window.request, "없는말", [])
-    assert window.status.text().startswith("일치하는 파일 없음 · 분석 중이며 완료된 1개만 검색했습니다")
-    assert "이름 등록이 진행 중" in window.status.text()
+    assert window.status.text().startswith("맞는 파일이 없습니다. 아직 읽는 중이라 나오지 않았을 수 있습니다.")
     application._name_paused(True)
     application._index_paused(True)
-    assert "이름 등록: 일시정지" in window.jobs.text() and "내용 분석: 일시정지 1/3" in window.jobs.text()
+    assert texts()["names"] == "잠시 멈춤" and texts()["ai"] == "잠시 멈춤 1/3"
     application._names_finished({"added": 0, "files": 3, "folders": 1})
     application._index_finished({"added": 0, "changed": 0, "removed": 0, "unchanged": 0, "done": 1, "skipped": 0,
                                  "failed": 1, "results": {}, "errors": []})
-    assert wait_for(lambda: "내용 분석: 완료" in window.jobs.text() and "이름 등록: 완료" in window.jobs.text())
+    assert wait_for(lambda: texts()["ai"] == "다 읽음" and texts()["names"] == "다 모음")
     told = []
     monkeypatch.setattr(application.tray, "showMessage", lambda title, *rest: told.append((title, rest[0])))
     for left, stopped in (([], False), ([retries.Left("x", 0.0)], False), ([], True)):
         application._show_finished({**services.IndexService._summary(), "left": left, "stopped": stopped})
-    assert [title for title, _ in told] == ["색인을 마쳤습니다", "색인을 마쳤지만 다 읽지 못한 파일이 있습니다", "색인을 중지했습니다"]
+    assert [title for title, _ in told] == ["다 읽었습니다", "읽기를 마쳤지만 다 읽지 못한 파일이 있습니다", "읽기를 그만두었습니다"]
     assert told[1][1].endswith("다 읽지 못함 1")
     application._show_finished({**services.IndexService._summary(), "left": [retries.Left("x", 0.0)]})
-    assert "내용 분석: 완료 (다 읽지 못한 파일 1개)" in window.jobs.text()
+    assert texts()["ai"] == "다 읽지 못한 파일 1개"
     window.show_results(window.request, "없는말", [])
-    assert "남은 1개는 아직 다 분석하지 못해 읽은 부분만 찾습니다" in window.status.text()
+    assert "다 읽지 못한 파일이 1개 있습니다" in window.status.text()
     application._index_failed("검색 엔진을 시작하지 못했습니다.")
-    assert "내용 분석: 실패" in window.jobs.text()
-    # 설정 > 색인 현황: 실패 이유와 저장 공간
+    assert texts()["ai"] == "읽다가 멈춤" and line.text() == "파일을 읽다가 멈췄습니다" and window.jobs.button.text() == "까닭 보기"
+    # 설정 > 상태: 읽지 못한 까닭과 쓰는 공간
     application.show_settings("status")
-    assert wait_for(lambda: "실패 1" in application.preferences.stats_labels["ai"].text())
+    assert wait_for(lambda: "읽지 못함 1개" in application.preferences.stats_labels["ai"].text())
     application.preferences.failures.setCurrentRow(0)
     assert "깨진 파일" in application.preferences.failure_reason.text()
-    assert "합계" in application.preferences.stats_labels["storage"].text()
+    assert "모두" in application.preferences.stats_labels["storage"].text()
     opened = []
     application.preferences.open_folder = opened.append
     application.preferences.open_logs_button.click()
@@ -522,8 +544,8 @@ def test_no_index_state(make_app):
     window.engine_ready = True
     window.box.setText("아무거나")
     window.show_results(window.request, "아무거나", [])
-    assert window.status.text() == "일치하는 파일 없음 · 내용 분석 범위가 없습니다. 설정 > 검색 범위에서 폴더를 고르면 " \
-                                   "내용으로도 찾습니다."
+    assert window.status.text() == "맞는 파일이 없습니다. 지금은 파일 이름으로만 찾습니다. 폴더를 고르면 내용으로도 찾습니다."
+    assert window.empty.isVisibleTo(window) and window.status.go == "folders"      # 바로 옆에 [폴더 고르기]
     assert not (base / "index.sqlite").exists() and not (base / "names.sqlite").exists()
 
 
