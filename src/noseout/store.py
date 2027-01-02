@@ -156,9 +156,10 @@ class IndexStore:
         self.db.execute("UPDATE segments SET vec = NULL, modality = 'none' WHERE file = ? AND vec = ?", (file_id, vector))
         self.db.execute("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", (file_id,))
 
-    def odd_lines(self) -> list[tuple[int, str]]:
-        """벡터를 다시 만들 문장 (번호, 글). 받아쓴 글은 그대로 쓴다."""
-        return self.db.execute(f"SELECT id, text FROM lines WHERE {ODD} ORDER BY id").fetchall() if self.has_transcripts() else []
+    def odd_lines(self) -> list[tuple[int, str, str]]:
+        """벡터를 다시 만들 문장 (번호, 글, 파일의 경로). 받아쓴 글은 그대로 쓴다."""
+        return self.db.execute(f"SELECT lines.id, text, path FROM lines JOIN files ON files.id = lines.file WHERE {ODD} ORDER BY lines.id").fetchall() \
+            if self.has_transcripts() else []
 
     def set_line_vector(self, line: int, vector: np.ndarray | None) -> None:
         self.db.execute("UPDATE lines SET vec = ? WHERE id = ?", (None if vector is None else np.asarray(vector, np.float16).tobytes(), line))

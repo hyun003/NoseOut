@@ -390,14 +390,19 @@ class SearchService(QObject):
                 log.warning("search engine connection lost; launching it again", exc_info=True)
                 continue
             finally:
-                if engine.doubts(self.embedder):     # 전에 받아 둔 검색어의 벡터도 믿을 수 없다
-                    self._vectors.clear()
+                self._forget_doubted()
             self._launches = 0
             self._vectors[prompt] = vector
             if len(self._vectors) > VECTORS:
                 del self._vectors[next(iter(self._vectors))]
             return None if request < self.latest else vector
         return None
+
+    def _forget_doubted(self) -> None:
+        """엔진이 다른 말에도 똑같은 벡터를 냈다: 전에 받아 둔 검색어와 예시의 벡터도 믿을 수 없다."""
+        if engine.doubts(self.embedder):
+            self._vectors.clear()
+            self._example_vectors.clear()
 
     def _checked(self, path: Path, key: str, components=None) -> IndexStore | None:
         """색인을 열되, 이 프로그램의 벡터와 섞을 수 없으면(엔진이 다름 등) 닫고 안내만 남긴다. 색인은 바꾸지 않는다."""
@@ -565,7 +570,11 @@ class SearchService(QObject):
             if self.resting and prompt not in self._example_vectors:
                 return None
             if prompt not in self._example_vectors:      # 글이 정해져 있어 한 번만 셈한다: 읽는 동안 다시 확인해도 엔진을 쓰지 않는다
-                self._example_vectors[prompt] = self.embedder.embed_texts([prompt])[0]
+                try:
+                    vector = self.embedder.embed_texts([prompt])[0]
+                finally:
+                    self._forget_doubted()
+                self._example_vectors[prompt] = vector
             return self._example_vectors[prompt] if number == self.probing else None
 
         if number != self.probing or self._stop.is_set():
@@ -1305,7 +1314,7 @@ class IndexService(QObject):
         self._abort = threading.Event()     # 앱을 끄는 중: 지금 파일도 끝내지 않고 더 보내지 않는다
         self._job = retries.Job()           # 지금 작업. 엔진을 띄운 횟수와 끊긴 파일을 색인기 여럿이 함께 센다
         self._engine_used = False          # 이번 자동 반영이 엔진을 썼는가
-        self.probe: float | None = None     # 이 PC의 빠르기 (pace.probe). App이 재어 넣는다
+        self.pace: Callable[[], float | None] = lambda: None      # 이 PC의 빠르기 (pace.probe). App이 넣는다
         self._tally = pace.Tally()          # 지금 작업의 진행
         self.note = ReadingNote()           # 지금 읽는 파일 (앱이 읽다가 죽으면 다음 색인이 그 파일을 맨 끝으로 미룬다)
         # 받아쓰기는 색인의 중지와 따로 멈춘다: 다른 작업에 자리를 내주는 것과 그만두는 것이 다르다
@@ -1696,8 +1705,12 @@ class IndexService(QObject):
 
     @Slot()
     def tidy(self) -> None:
-        """앱을 시작할 때 한 번: 지난번에 앱이 갑자기 꺼져 색인 옆에 남은 임시 폴더를 지우고, 그래픽카드나 앱이 바뀌었으면 무엇으로 돌릴지 정해 둔다."""
+        """앱을 시작할 때 한 번: 지난번에 앱이 갑자기 꺼져 색인 옆에 남은 임시 폴더를 지운다."""
         sweep(self.db.parent)
+
+    @Slot()
+    def settle_device(self) -> None:
+        """아직 정하지 않았거나 그래픽카드나 앱이 바뀌었으면 무엇으로 읽을지 정해 둔다. 처음이면 몇십 초 걸리기도 해서, 켤 때의 지우기보다 뒤에 한다."""
         if self._own_engine and engine.chooser is not None:
             engine.chooser.settle(self._stop.is_set)
 
@@ -1736,7 +1749,7 @@ class IndexService(QObject):
         """사용자가 보는 작업 하나. 색인기를 주는 함수(코드 색인인가)를 준다. 나갈 때, 읽다가 끊긴 파일을 두 색인에서 모아 한 번 더 읽고 결과를 모은다.
         그래서 두 색인을 끝까지 열어 둔다."""
         self._job = retries.Job(asked=not summary["auto"])
-        self._tally = pace.Tally(self.probe)
+        self._tally = pace.Tally(self.pace())
         with ExitStack() as opened:
             def indexer(code: bool) -> Indexer:
                 store = opened.enter_context(IndexStore(self.code_db if code else self.db))
@@ -1934,7 +1947,7 @@ class IndexService(QObject):
             if self.db.exists():
                 with IndexStore(self.db) as store:
                     allowed = Chosen(folders, exclusions, self.extra_files, known=places.load(store.db)).allows
-                    if not version_problem(store) and (transcripts.waiting(store, allowed) or store.odd_lines()):
+                    if not version_problem(store) and (transcripts.waiting(store, allowed) or transcripts.odd(store, allowed)):
                         self._close_engine()     # 자동 갱신 뒤 남겨 둔 색인 엔진: 받아쓰는 동안은 필요 없다
                         self._transcriber = transcripts.Transcriber(
                             store, *self._speech_factory, should_stop=self._speech_stop.is_set,

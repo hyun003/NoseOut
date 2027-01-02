@@ -3282,8 +3282,9 @@ class SettingsDialog(QDialog):
 
     def forget(self) -> None:
         """저장된 내용을 모두 지우는 중: 지난 현황에는 파일의 이름이 있다."""
-        for label in self.stats_labels.values():
-            label.setText("지우는 중")
+        for key, label in self.stats_labels.items():
+            if key != "device":              # 지우지 않는다: 그래픽카드의 이름뿐이다
+                label.setText("지우는 중")
         self.stats_state.clear()
         self._failure_rows = []
         self.failures.clear()
@@ -3393,6 +3394,8 @@ class App(QObject):
     speech_missing = staticmethod(speech.missing)     # 받아쓰기에 없는 부품. 테스트가 바꾼다
     choose_device = True                              # 테스트는 끈다: 이 PC의 그래픽카드를 재지 않는다
     ask_pace = Signal()                          # 이 PC의 빠르기 재기 (SearchService.measure)
+    settle_device = Signal()                     # 무엇으로 읽을지 정해 두기 (IndexService.settle_device)
+    device_changed = Signal()                    # 무엇으로 읽을지 정했거나 바뀌었다 (Chooser.changed)
 
     def __init__(self, qt_app: QApplication, base: Path, search_config=None, index_factory=None,
                  register_hotkey: bool = True, setup: bool = True, hotkey_backend=None, startup=None,
@@ -3531,7 +3534,9 @@ class App(QObject):
         self.search_probe.connect(self.search.probe)
         self.search.probed.connect(self.examples.answer)
         self.search.ready.connect(self._search_ready)
-        self._pace_asked = False
+        self._pace_asked = self._pace_waits = self._pace_known = False
+        self._search_pace: float | None = None  # 글로 찾는 엔진의 빠르기 (pace.probe)
+        self.device_changed.connect(self._device_changed)
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(REFRESH_MS)
@@ -3625,6 +3630,8 @@ class App(QObject):
         # 말한 내용 받아쓰기: 색인 스레드가 비었을 때만 돈다
         self.run_transcripts.connect(self.indexing.transcribe)
         self.tidy_index.connect(self.indexing.tidy)
+        self.settle_device.connect(self.indexing.settle_device)
+        self.indexing.pace = self._pace
         self.indexing.heard.connect(self._speech_progress)
         self.indexing.transcribed.connect(self._speech_ended)
         self.folders.pause_speech.connect(self._pause_speech)
@@ -3792,6 +3799,7 @@ class App(QObject):
         self._scope_changed()
         if self.settings.watch != before.watch:
             self.watch.set_enabled(self.settings.watch)
+        self._choose_device()
         if saved.transcribe != before.transcribe:
             self._speech_toggled()
         self.updates.regained(self._newcomer(saved))
@@ -3872,6 +3880,7 @@ class App(QObject):
     def start(self) -> None:
         if self._own_engines:
             self.chooser = engine.chooser = devices.Chooser(self.base, only_cpu=self.settings.device == "cpu")
+            self.chooser.changed = self.device_changed.emit
         if self._still is not None:          # 스레드보다 먼저: 아직 지우지 못한 색인을 열지 않는다
             self.settings = replace(self.settings, **erase.FRESH)
             self._seal({"old": bool((erase.asked(self.base) or {}).get("old")), "had_old": False})
@@ -3901,6 +3910,7 @@ class App(QObject):
             self.erase_request.emit(True)
         else:
             self._all_erased(self._still)
+        self.settle_device.emit()    # 켤 때의 지우기보다 뒤에: 처음이면 몇십 초 걸리기도 한다
         self.updates.start(note_day=not self.settings_lost)
         self.watch.start()
         if parts.state(parts.PARTS["ffmpeg"], self.preferences.parts.root) == parts.READY:
@@ -3957,15 +3967,46 @@ class App(QObject):
             self.go("folders")
 
     def _ask_pace(self) -> None:
-        """이 PC의 빠르기를 한 번 잰다. 검색 엔진이 준비된 다음 차례라 기다리지 않아도 된다."""
-        if not self._pace_asked:
+        """이 PC의 빠르기를 한 번 잰다. 검색 엔진이 준비된 다음 차례라 기다리지 않아도 된다. 무엇으로 읽을지 정하느라 재는 중이면 서로 느려지므로
+        정한 뒤에 한다 (_device_changed)."""
+        self._pace_waits = not self._pace_asked and self.chooser is not None and self.chooser.undecided
+        if not self._pace_asked and not self._pace_waits:
             self._pace_asked = True
             self.ask_pace.emit()
 
     def _paced(self, probe: float | None) -> None:
-        self.indexing.probe = probe
+        self._search_pace, self._pace_known = probe, True
+        self._tell_pace()
+
+    def _pace(self) -> float | None:
+        """파일을 읽는 빠르기. 모르면 None. 색인 스레드에서도 부른다."""
+        return self._search_pace if self.chooser is None else self.chooser.pace(self._search_pace)
+
+    def _tell_pace(self) -> None:
         if self.setup is not None:
-            self.setup.set_probe(probe)
+            pace = self._pace()
+            self.setup.set_probe(pace, pace is None and (not self._pace_known or self.chooser is not None and self.chooser.undecided))
+
+    def _device_changed(self) -> None:
+        if self.quitting:
+            return
+        if self._pace_waits:
+            self._ask_pace()
+        self._tell_pace()
+        self._update_jobs()
+
+    def _choose_device(self) -> None:
+        """설정의 '파일을 읽는 장치'를 따른다. 떠 있는 엔진은 다음 요청부터 바뀐다."""
+        only_cpu = self.settings.device == "cpu"
+        if self.chooser is None or self.chooser.only_cpu == only_cpu:
+            return
+        self.chooser.only_cpu = only_cpu
+        self._search_pace, self._pace_known, self._pace_asked = None, False, False
+        if not only_cpu:
+            self.settle_device.emit()
+        if self.setup is not None:
+            self._ask_pace()
+        self._device_changed()
 
     def _nothing_chosen(self) -> bool:
         return not (self.settings.folders or self.settings.name_folders or self.settings.code_folders or self.settings.extra_files)
@@ -3977,8 +4018,8 @@ class App(QObject):
         if where == "folders" and self.may_setup and self._nothing_chosen() and not self.settings_lost:
             if self.setup is None:
                 self.setup = self._new_setup()
-                self.setup.set_probe(self.indexing.probe)
             self._ask_pace()
+            self._tell_pace()
             self.setup.show()
             self.setup.raise_()
             self.setup.activateWindow()
@@ -4647,8 +4688,7 @@ class App(QObject):
             return f"설정 파일을 저장하지 못했습니다({error.strerror or error}). 전의 설정을 그대로 둡니다."
         speech_changed = new.transcribe != self.settings.transcribe
         self.settings = new
-        if self.chooser is not None:
-            self.chooser.only_cpu = new.device == "cpu"
+        self._choose_device()
         if speech_changed:
             self._speech_toggled()
         self.updates.settled()

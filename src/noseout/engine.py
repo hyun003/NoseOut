@@ -176,6 +176,29 @@ class _Patience:
         return self.still > self.idle or self.waited > self.limit
 
 
+def start(args: list[str], own: dict[str, str], stdout, stderr) -> tuple[subprocess.Popen, _ServerJob | None]:
+    """엔진 프로그램을 실행하는 곳은 여기뿐이다: (프로세스, 작업 개체). 앱이 정한 환경(environment와 `own`)만 넘기고, 멈춘 채로 띄워 작업 개체에 묶은
+    뒤에 돌게 한다. 묶지 못하면 돌리지 않고 끝낸 뒤 오류를 낸다."""
+    job = _ServerJob() if os.name == "nt" else None
+    process = None
+    try:
+        process = subprocess.Popen(
+            args, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, cwd=Path(args[0]).parent, env={**environment(), **own},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | (_ServerJob.PAUSED if job else 0))
+        if job:
+            job.assign(process)
+        return process, job
+    except BaseException:
+        if process is not None:
+            process.kill()
+            process.wait(10)
+            if process.stdout:
+                process.stdout.close()
+        if job:
+            job.close()
+        raise
+
+
 class Embedder:
     """llama-server 하나를 소유하는 임베더. `with Embedder() as e:` 로 쓰면 끝날 때 서버를 종료한다."""
 
@@ -220,17 +243,9 @@ class Embedder:
         self.http.trust_env = False
         self._log = open(self.config.log, "ab") if self.config.log else None
         # 서버는 실행마다 무작위 media marker를 쓴다: 프롬프트에 넣을 수 있게 고정한다.
-        env = {**environment(), "LLAMA_MEDIA_MARKER": MEDIA_MARKER, **(device_env(self.config.device) if self.config.device else {})}
+        own = {"LLAMA_MEDIA_MARKER": MEDIA_MARKER, **(device_env(self.config.device) if self.config.device else {})}
         try:
-            if os.name == "nt":
-                self._job = _ServerJob()
-            self.process = subprocess.Popen(
-                args, stdout=self._log or subprocess.DEVNULL, stderr=self._log or subprocess.DEVNULL,
-                cwd=self.config.exe.parent, env=env,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | (_ServerJob.PAUSED if self._job else 0),
-            )
-            if self._job:
-                self._job.assign(self.process)
+            self.process, self._job = start(args, own, self._log or subprocess.DEVNULL, self._log or subprocess.DEVNULL)
             self.load_seconds = self._wait_ready(startup_timeout)
             self.eos = self._tokenize("")[-1]  # add_special=True면 <bos> … <eos>
         except BaseException:

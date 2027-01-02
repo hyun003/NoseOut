@@ -37,7 +37,7 @@ from typing import Callable, Iterator
 import numpy as np
 import requests
 
-from . import engine, image_sizing, prefs, prompts
+from . import engine, image_sizing, pace, prefs, prompts
 
 log = logging.getLogger("noseout")
 
@@ -55,9 +55,7 @@ LIST_SECONDS = 30.0
 REST, LONGEST_REST = 600.0, 3600.0       # 문제가 생긴 그래픽카드를 쉬게 하는 시간. 되풀이되면 두 배씩 늘린다
 SOFTWARE = ("direct3d12", "llvmpipe", "swiftshader", "basic render")      # 그래픽카드가 아니라 CPU나 다른 층으로 흉내 내는 것
 
-# 이 PC의 빠르기를 어림할 때도 쓸 수 있는 글 (Chooser.text_seconds)
-TEXT = ("지난 분기의 매출과 이번 분기의 계획을 견주어 보고, 담당하는 사람과 마칠 날을 정했다. "
-        "The quarterly report compares the budget with the actual spending of each team. ") * 12
+TEXT = pace.PROBE              # 걸리는 시간을 어림할 때 재는 글과 같다: 정할 때 잰 값을 거기에도 쓴다 (Chooser.pace)
 
 
 class WrongAnswers(RuntimeError):
@@ -178,20 +176,11 @@ def cards(should_stop: Callable[[], bool] | None = None) -> list[Card]:
     """엔진에게 묻는다(0.2초쯤). 그래픽 드라이버를 이 프로세스에 불러오지 않는다: 드라이버가 죽어도 앱은 그대로다."""
     ours = engine.device_env("Vulkan")
     del ours["CUDA_VISIBLE_DEVICES"]        # 여기서는 CUDA도 보여야 한다
-    env, job = {**engine.environment(), **ours}, None
     try:
-        asking = subprocess.Popen([str(engine.SERVER_EXE), "-v", "--list-devices"], cwd=engine.SERVER_EXE.parent, env=env,
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        asking, job = engine.start([str(engine.SERVER_EXE), "-v", "--list-devices"], ours, subprocess.PIPE, subprocess.STDOUT)
     except OSError:
         log.warning("the graphics cards could not be listed", exc_info=True)
         return []
-    try:                                    # 드라이버가 멎어 답이 없을 때 앱이 강제로 꺼져도 함께 끝난다
-        job = engine._ServerJob() if os.name == "nt" else None
-        if job:
-            job.assign(asking)
-    except OSError:                         # 묻는 일이 벌써 끝났다
-        pass
     until = time.monotonic() + LIST_SECONDS
     try:
         while True:
@@ -390,6 +379,8 @@ class Chooser:
         self.settling = False
         self.lacking = ""                    # 정한 그래픽카드를 마지막으로 띄울 때 쓸 수 없던 까닭 (NotNow.why)
         self.carriers: list[Carrier] = []    # 열려 있는 엔진들
+        self.changed: Callable[[], None] = lambda: None      # 정했거나 쓰는 것이 바뀌었다 (App이 넣는다). 어느 스레드에서나 불린다
+        self.looked = False                  # 켠 뒤로 정해 보았다. 정하지 못했어도 참이다
         self._lock = threading.Lock()        # 정하는 동안
         self._again_at = 0.0                 # 그때만의 일일 수 있는 것은 이때 다시 정한다
         self._unsure = False                 # CPU와 견주지 못했다: 이번에만 쓴다
@@ -452,8 +443,9 @@ class Chooser:
         except Exception:  # noqa: BLE001      (엔진이나 모델 파일이 없는 것도 여기로 온다: 띄울 때 사용자에게 알린다)
             log.warning("no device was chosen", exc_info=True)
         finally:
-            self.settling = False
+            self.settling, self.looked = False, True
             self._lock.release()
+            self.changed()
 
     def _remember(self, found: Choice) -> None:
         try:
@@ -608,6 +600,7 @@ class Chooser:
         log.warning("%s gives wrong answers and is not used any more", title or "the graphics card")
         self._remember(self.choice)
         self.turn += 1
+        self.changed()
 
     def trouble(self, target: str, at_once: bool = False, doubt: bool = False) -> None:
         """그래픽카드에서 안 된 것이 CPU로는 됐다. 처음 한 번은 바로 다시 쓰고(드라이버 업데이트 등) 되풀이되면 쉬게 한다. 켜지지 않거나 답이
@@ -621,6 +614,7 @@ class Chooser:
         rest.until = time.monotonic() + (min(REST * 2 ** min(times - 1, 9), LONGEST_REST) if times else 0.0)
         if doubt and target == "cuda":
             self._confirmed = ""
+        self.changed()
 
     def worked(self, target: str, seconds: float) -> None:
         if target in self._rests:
@@ -632,6 +626,23 @@ class Chooser:
     def text_seconds(self) -> float:
         """정한 그래픽카드가 글(TEXT) 하나를 읽는 시간(초). CPU로 정했거나 아직 모르면 0."""
         return self.choice.seen.text_seconds if self.choice.seen else 0.0
+
+    @property
+    def undecided(self) -> bool:
+        """무엇으로 읽을지 곧 정해진다."""
+        return not self._only_cpu and (self.settling or not self.choice.way and not self.looked)
+
+    def pace(self, searching: float | None) -> float | None:
+        """파일을 읽을 장치의 빠르기(pace.probe와 같은 글). `searching`은 글로 찾는 엔진으로 잰 값이다(아직 재지 않았으면 None). 둘이 같은
+        장치를 쓰면 그것이고, 읽는 것만 그래픽카드거나 아직 재지 않았으면 정할 때 잰 값이다. 아직 정하지 않았으면 None: 숫자를 지어내지 않는다."""
+        if self._only_cpu:
+            return searching
+        if self.settling or not self.choice.way:
+            return None
+        reading = self.target(True)
+        if reading and (self.lacking or self.resting(reading)):          # 지금은 CPU로 읽는다
+            return searching if not self.target(False) else None         # 찾는 엔진은 그래픽카드로 쟀을 수 있다
+        return (searching if reading == self.target(False) else None) or self.text_seconds or None
 
     def said(self) -> str:
         """설정의 상태에 보일 한 줄: 파일을 지금 무엇으로 읽는가. 열린 엔진이 있으면 정한 것이 아니라 그 엔진이 실제로 쓰는 것을 적는다."""

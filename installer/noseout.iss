@@ -2218,7 +2218,7 @@ const
     'index.sqlite|index.sqlite-wal|index.sqlite-shm|index.sqlite-journal|index.sqlite.reading|index.sqlite.reading.new|' +
     'code.sqlite|code.sqlite-wal|code.sqlite-shm|code.sqlite-journal|code.sqlite.reading|code.sqlite.reading.new|' +
     'names.sqlite|names.sqlite-wal|names.sqlite-shm|names.sqlite-journal|' +
-    'erase-all.json|erase-all.json.<r8>.tmp|etilqs_<a15>|' +
+    'erase-all.json|erase-all.json.<r8>.tmp|device.json|device.json.<r8>.tmp|etilqs_<a15>|' +
     'app.log|app.log.1|app.log.2|app.lock|startup-error.log|migrated-from-DigUpWin.json';
 
 function RemoveSettings: Boolean;

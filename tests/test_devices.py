@@ -71,6 +71,9 @@ class Engine:
 
     process = property(lambda self: self)
 
+    def poll(self):
+        return 1 if self.dead or self.closed else None
+
     def _answer(self, kind, content, vector):
         if self.closed or self.cancelled():
             raise requests.ConnectionError("the engine was closed")
@@ -682,7 +685,7 @@ def test_stop_button_does_not_cut_the_file_being_read(pc, radeon):
 
 def indexed(tmp_path, root):
     service = services.IndexService(tmp_path / "index.sqlite")
-    service.tidy()
+    service.settle_device()
     service.run([str(root)])
     service.release_engine()
     with IndexStore(tmp_path / "index.sqlite") as store:
@@ -787,7 +790,7 @@ def test_index_is_kept_when_the_device_changes(pc, tmp_path, library, monkeypatc
 
 def test_service_given_an_engine_does_not_decide(pc, tmp_path, monkeypatch):
     monkeypatch.setattr(engine, "chooser", Chooser(tmp_path))
-    services.IndexService(tmp_path / "index.sqlite", embedder_factory=lambda: None).tidy()
+    services.IndexService(tmp_path / "index.sqlite", embedder_factory=lambda: None).settle_device()
     assert not pc.lists
 
 
@@ -829,22 +832,32 @@ def test_settings_keep_the_choice(tmp_path):
 
 
 def test_settings_window(application):
-    from noseout import app
+    """'일반'의 '고급' 안에 있고, 바꾸면 바로 저장된다. 처음 값으로 돌리거나 저장하지 못했을 때도 다른 설정과 같다."""
+    from noseout import app, prefs
 
-    window = application.preferences
-    assert window.device_box.currentData() == "auto" and not window.pending()
+    def saved_device():
+        return app.Settings.read(application.settings_path).device
+
+    application.start()
+    window, chooser = application.preferences, application.chooser
+    fold = window.general_fold
+    assert window.device_box.currentData() == "auto" and fold.inside.indexOf(window.device_row) == 0
     window.device_box.setCurrentIndex(window.device_box.findData("cpu"))
-    assert window.pending() and window.apply_now() and application.settings.device == "cpu" and not window.pending()
-    window.device_box.setCurrentIndex(0)
-    window.reject()                                         # 취소
-    assert window.device_box.currentData() == "cpu"
-    told = []
-    window.confirm = lambda title, text: told.append(text) or True
-    assert window.restore_defaults() and window.device_box.currentData() == "auto"
-    assert f"파일을 읽는 장치: {devices.MODES['cpu']} → {devices.MODES['auto']}" in told[0]
-    assert window.device_box.focusPolicy() & app.Qt.FocusPolicy.TabFocus
-    assert "그래픽카드를 쓰지 않는다" in window.device_box.note.text() and window.device_box.note.wordWrap()
-    assert window.device_box.note.parent() is window.device_box.parent()
+    assert application.settings.device == saved_device() == "cpu" and chooser.only_cpu
+    assert window.restore_defaults() and window.device_box.currentData() == saved_device() == "auto" and not chooser.only_cpu
+    assert window.general_undo.text.text() == "처음 값으로 바꿨습니다: 파일을 읽는 장치."
+    window.general_undo.button.click()
+    assert window.device_box.currentData() == saved_device() == "cpu" and chooser.only_cpu
+
+    def full(path, text):
+        raise OSError(28, "디스크 공간이 부족합니다")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(prefs, "atomic_write", full)
+        window.device_box.setCurrentIndex(0)
+    assert window.device_box.currentData() == application.settings.device == saved_device() == "cpu" and chooser.only_cpu
+    assert "저장하지 못했습니다" in window.device_row.problem.text() and not window.hotkey_row.problem.text()
+    assert window.device_box.focusPolicy() & app.Qt.FocusPolicy.TabFocus and window.device_box.accessibleName() == "파일을 읽는 장치"
 
 
 def test_app_tells_what_it_runs_on(pc, application):

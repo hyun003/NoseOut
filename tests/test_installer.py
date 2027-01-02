@@ -19,7 +19,7 @@ import time
 
 import pytest
 
-from noseout import parts, runtime_setup, workdir
+from noseout import devices, parts, runtime_setup, workdir
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = (ROOT / "installer" / "noseout.iss").read_text(encoding="utf-8")
@@ -73,12 +73,14 @@ def test_removing_settings_covers_every_file_the_app_creates():
     names = set(re.findall(r'(?:base|home|home\(\)) / "([\w-]+\.[\w.-]+)"', source))
     assert {"index.sqlite", "code.sqlite", "names.sqlite", "settings.json", "app.log", "app.lock",
             "startup-error.log", "erase-all.json"} <= names
+    names.add(devices.FILE)
     names |= {f"{name}{end}" for name in names if name.endswith(".sqlite") for end in ("-wal", "-shm")}
     names |= {"index.sqlite.reading", "code.sqlite.reading", "app.log.1", "app.log.2", "settings.json.bad",
-              "settings.json.bad-2", "settings.json.ab12cd_9.tmp", "erase-all.json.ab12cd_9.tmp", "etilqs_aB3dE6gH9jK2mN5"}
+              "settings.json.bad-2", "settings.json.ab12cd_9.tmp", "erase-all.json.ab12cd_9.tmp", "device.json.ab12cd_9.tmp",
+              "etilqs_aB3dE6gH9jK2mN5"}
     shapes = constant("DataFiles")
     assert {n for n in names if not fits(n, shapes)} == set()
-    for mine in ("settings.json.backup.tmp", "settings.json.bad-mine", "index.sqlite-backup", "app.log.bak", "my.sqlite", "etilqs_mine"):
+    for mine in ("settings.json.backup.tmp", "device.json.backup.tmp", "settings.json.bad-mine", "index.sqlite-backup", "app.log.bak", "my.sqlite", "etilqs_mine"):
         assert not fits(mine, shapes), mine
 
 

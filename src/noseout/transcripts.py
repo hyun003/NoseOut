@@ -91,6 +91,11 @@ def waiting(store, allowed: Callable[[str], bool] = lambda path: True) -> list[t
     return [(row[0], row[1]) for row in rows]
 
 
+def odd(store: IndexStore, allowed: Callable[[str], bool] = lambda path: True) -> list[tuple[int, str]]:
+    """벡터를 다시 만들 문장 (번호, 글). 범위에서 뺀 파일의 것은 엔진에 보내지 않는다."""
+    return [(line, text) for line, text, path in store.odd_lines() if allowed(path)]
+
+
 def counts(store, allowed: Callable[[str], bool] = lambda path: True) -> dict:
     """설정의 색인 현황: 받아쓴 파일, 남은 파일, 받아쓰지 못한 파일."""
     out = {"done": 0, "waiting": len(waiting(store, allowed)), "failed": 0}
@@ -154,7 +159,7 @@ class Transcriber:
     def _mend(self) -> None:
         """벡터가 잘못된 문장은 받아쓴 글을 그대로 두고 벡터만 다시 만든다."""
         self._forget_doubted()
-        lines = self.store.odd_lines()
+        lines = odd(self.store, self._allowed)
         for start in range(0, len(lines), 16):
             if self._stop() or self._yield():
                 raise Stopped
@@ -392,11 +397,6 @@ class Transcriber:
         except (requests.RequestException, InputRejected):
             self._drop("text")
             return False
-
-    def _doubt(self, text_engine) -> None:
-        """엔진이 다른 문장에도 똑같은 벡터를 냈다(engine.doubts): 그 벡터로 이미 적은 문장도 다시 만든다."""
-        for vector in doubts(text_engine):
-            self._doubted = self.store.doubt_lines(vector) or self._doubted
 
     def _background(self, text_engine) -> None:
         """평범한 문장들의 평균 벡터를 한 번 만들어 색인에 적어 둔다. 검색은 이 벡터 하나만 읽는다."""
