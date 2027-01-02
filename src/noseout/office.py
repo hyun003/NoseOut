@@ -366,6 +366,11 @@ def listed(places: str | None) -> list:
     return found if isinstance(found, list) else []
 
 
+def place(hit) -> str | None:
+    """찾은 것의 자리. 이름으로만 찾았거나 다른 종류의 문서면 없다."""
+    return place_of((getattr(hit, "info", None) or {}).get("places"), hit.loc)
+
+
 def place_of(places: object, chunk: float | None) -> str | None:
     """`chunk`번째 조각의 자리. places는 색인에 적어 둔 Reading.places."""
     found = None

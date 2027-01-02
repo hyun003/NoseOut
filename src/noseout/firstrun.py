@@ -233,7 +233,7 @@ class SetupDialog(QDialog):
         title.setWordWrap(True)
         layout.addWidget(title)
         layout.addSpacing(6)
-        layout.addWidget(words("고른 폴더의 문서, 사진, PDF를 읽어 내용으로도 찾습니다.\n모두 이 PC 안에서 하고, 파일은 바꾸지 않습니다."))
+        layout.addWidget(words("고른 폴더의 문서, 엑셀, 파워포인트, 사진, PDF를 읽어 내용으로도 찾습니다.\n모두 이 PC 안에서 하고, 파일은 바꾸지 않습니다."))
         layout.addSpacing(look.GAP)
         layout.addWidget(line())
         self._list = QVBoxLayout()

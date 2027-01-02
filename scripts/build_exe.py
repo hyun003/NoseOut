@@ -178,6 +178,7 @@ GitHub(https://github.com/hyun003/NoseOut/releases)에서 받은 파일이면 [�
    NVIDIA: GeForce RTX 20, GTX 16 시리즈 이상과 드라이버 R580 이상(권장 R615 이상).
    AMD, Intel, 그보다 오래된 NVIDIA: Vulkan 1.2 이상을 지원하는 드라이버. AMD와 Intel에서 직접 확인하지는 못했습니다.
 HEIC/HEIF 사진은 내용을 읽지 못하고 이름으로만 찾습니다.
+옛 형식의 엑셀과 파워포인트(xls, ppt, xlsb)도 이름으로만 찾습니다. 새 형식(xlsx, pptx)은 내용으로도 찾습니다.
 배포 조건과 고지는 배포조건.md, THIRD_PARTY_NOTICES.md, licenses 폴더에 있습니다. 대응 소스는 같은 릴리스에 따로 있습니다.
 """ if public else "이 패키지는 현재 PC 개인용이며, 공개 배포 라이선스 검토를 완료한 설치 파일이 아닙니다.\n")
 

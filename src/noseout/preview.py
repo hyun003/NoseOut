@@ -271,7 +271,7 @@ def found_in(part: Part) -> str:
     if hit.segment in ("page", "page_image") and hit.loc is not None:
         return f"{int(hit.loc)}쪽"
     if hit.segment == "chunk":
-        return office.place_of(hit.info.get("places"), hit.loc) or (f"{int(hit.loc)}번째 부분" if hit.loc and hit.loc > 1 else "첫 부분")
+        return office.place(hit) or (f"{int(hit.loc)}번째 부분" if hit.loc and hit.loc > 1 else "첫 부분")
     return {"image": "그림에서 찾음", "ocr": "글자에서 찾음"}.get(hit.segment, "이름에서 찾음")
 
 
@@ -1276,7 +1276,7 @@ class Preview(QWidget):
         elif hit.kind == "pdf" and pages:
             where = f"{pages}쪽 중 1쪽"
         elif hit.segment == "chunk" and hit.loc:
-            where = office.place_of((getattr(hit, "info", None) or {}).get("places"), hit.loc) or (f"{int(hit.loc)}번째 부분" if hit.loc > 1 else "")
+            where = office.place(hit) or (f"{int(hit.loc)}번째 부분" if hit.loc > 1 else "")
         elif hit.segment == "cells" and hit.loc:
             where = f"{int(hit.loc)}번째 셀"
         note = (getattr(hit, "info", None) or {}).get("note") if getattr(hit, "body", None) else None

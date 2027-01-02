@@ -296,7 +296,7 @@ def code_line(hit) -> int | None:
 
 
 def location(hit) -> str:
-    """결과가 가리키는 자리: PDF 쪽, 음성·영상 시점, 문서의 몇 번째 부분, 코드의 줄·노트북의 셀."""
+    """결과가 가리키는 자리: PDF 쪽, 음성·영상 시점, 시트와 슬라이드, 문서의 몇 번째 부분, 코드의 줄·노트북의 셀."""
     if hit.loc is None:
         return ""
     if hit.segment == "lines":
@@ -308,7 +308,7 @@ def location(hit) -> str:
     if hit.segment in ("audio", "frame", "speech", "capture"):
         return clock(open_target(hit)[1])              # 여는 곳과 같은 시각
     if hit.segment == "chunk":
-        return office.place_of(hit.info.get("places"), hit.loc) or (f"{int(hit.loc)}번째 부분" if hit.loc > 1 else "")
+        return office.place(hit) or (f"{int(hit.loc)}번째 부분" if hit.loc > 1 else "")
     return ""
 
 
@@ -2629,7 +2629,7 @@ class FoldersDialog(QWidget):
         self.exclude_button, self.unexclude_button = button("폴더 추가", "찾지 않을 폴더 추가"), button("빼기", "찾지 않는 폴더에서 빼기")
         self.add_code_button, self.remove_code_button = button("코드 폴더 추가"), button("빼기", "코드 폴더에서 빼기")
         self.remove_extra_button = button("빼기", "하나씩 고른 파일에서 빼기")
-        self.included = PathSection("내용으로 찾는 폴더", "이 폴더의 문서, 사진, PDF, 영상을 읽어 내용으로도 찾습니다.",
+        self.included = PathSection("내용으로 찾는 폴더", "이 폴더의 문서, 엑셀, 파워포인트, 사진, PDF, 영상을 읽어 내용으로도 찾습니다.",
                                     "고른 폴더가 없습니다", self.add_button, self.remove_button, folders)
         self.naming = PathSection("이름으로만 찾는 곳", "파일 이름만 모으고 내용은 열지 않습니다. 드라이브 전체도 고를 수 있습니다.",
                                   "고른 곳이 없습니다", self.add_name_button, self.remove_name_button, name_folders or [])
