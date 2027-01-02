@@ -399,5 +399,26 @@
    "마 100개부터": {"top1": "129/150", "wrong_none": 0.102, "wrong_held": 0.036, "wrong_none_few": 0.049},
    "아 100개부터": {"top1": "133/150", "wrong_none": 0.102, "wrong_held": 0.036, "wrong_none_few": 0.049}
   }
+ },
+ "edge: keywords.json": {
+  "30": {"100에서": {"asked": 72, "top1": 67, "not_found": 1, "hits": 145, "hits_after": 146, "top_changed": 0, "answer_lost": 0}, "서서히": {"asked": 72, "top1": 67, "not_found": 1, "hits": 145, "hits_after": 145, "top_changed": 1, "answer_lost": 0}},
+  "60": {"100에서": {"asked": 78, "top1": 68, "not_found": 3, "hits": 225, "hits_after": 227, "top_changed": 1, "answer_lost": 0}, "서서히": {"asked": 78, "top1": 71, "not_found": 3, "hits": 181, "hits_after": 172, "top_changed": 0, "answer_lost": 1}},
+  "80": {"100에서": {"asked": 78, "top1": 59, "not_found": 1, "hits": 282, "hits_after": 292, "top_changed": 2, "answer_lost": 0}, "서서히": {"asked": 78, "top1": 70, "not_found": 3, "hits": 203, "hits_after": 205, "top_changed": 2, "answer_lost": 0}},
+  "99": {"100에서": {"asked": 78, "top1": 58, "not_found": 2, "hits": 335, "hits_after": 161, "top_changed": 21, "answer_lost": 7}, "서서히": {"asked": 78, "top1": 64, "not_found": 5, "hits": 220, "hits_after": 213, "top_changed": 1, "answer_lost": 0}},
+  "130": {"100에서": {"asked": 78, "top1": 68, "not_found": 6, "hits": 179, "hits_after": 173, "top_changed": 4, "answer_lost": 2}, "서서히": {"asked": 78, "top1": 69, "not_found": 3, "hits": 195, "hits_after": 192, "top_changed": 3, "answer_lost": 1}}
+ },
+ "edge: keywords-order.json": {
+  "30": {"100에서": {"asked": 66, "top1": 64, "not_found": 0, "hits": 117, "hits_after": 124, "top_changed": 3, "answer_lost": 0}, "서서히": {"asked": 66, "top1": 64, "not_found": 0, "hits": 117, "hits_after": 124, "top_changed": 2, "answer_lost": 0}},
+  "60": {"100에서": {"asked": 82, "top1": 75, "not_found": 0, "hits": 220, "hits_after": 218, "top_changed": 0, "answer_lost": 0}, "서서히": {"asked": 82, "top1": 78, "not_found": 0, "hits": 179, "hits_after": 176, "top_changed": 1, "answer_lost": 0}},
+  "80": {"100에서": {"asked": 88, "top1": 79, "not_found": 0, "hits": 277, "hits_after": 279, "top_changed": 2, "answer_lost": 0}, "서서히": {"asked": 88, "top1": 83, "not_found": 0, "hits": 192, "hits_after": 190, "top_changed": 1, "answer_lost": 0}},
+  "99": {"100에서": {"asked": 92, "top1": 77, "not_found": 0, "hits": 346, "hits_after": 154, "top_changed": 17, "answer_lost": 4}, "서서히": {"asked": 92, "top1": 85, "not_found": 2, "hits": 209, "hits_after": 201, "top_changed": 1, "answer_lost": 0}},
+  "130": {"100에서": {"asked": 92, "top1": 82, "not_found": 2, "hits": 192, "hits_after": 187, "top_changed": 1, "answer_lost": 0}, "서서히": {"asked": 92, "top1": 83, "not_found": 2, "hits": 213, "hits_after": 199, "top_changed": 2, "answer_lost": 0}}
+ },
+ "edge: keywords-ways.json": {
+  "30": {"100에서": {"asked": 76, "top1": 74, "not_found": 1, "hits": 129, "hits_after": 131, "top_changed": 1, "answer_lost": 0}, "서서히": {"asked": 76, "top1": 74, "not_found": 1, "hits": 129, "hits_after": 128, "top_changed": 2, "answer_lost": 0}},
+  "60": {"100에서": {"asked": 88, "top1": 75, "not_found": 0, "hits": 220, "hits_after": 211, "top_changed": 3, "answer_lost": 1}, "서서히": {"asked": 88, "top1": 82, "not_found": 0, "hits": 179, "hits_after": 173, "top_changed": 4, "answer_lost": 1}},
+  "80": {"100에서": {"asked": 94, "top1": 71, "not_found": 1, "hits": 283, "hits_after": 283, "top_changed": 2, "answer_lost": 0}, "서서히": {"asked": 94, "top1": 81, "not_found": 3, "hits": 198, "hits_after": 187, "top_changed": 1, "answer_lost": 1}},
+  "99": {"100에서": {"asked": 100, "top1": 74, "not_found": 1, "hits": 363, "hits_after": 160, "top_changed": 21, "answer_lost": 4}, "서서히": {"asked": 100, "top1": 88, "not_found": 4, "hits": 212, "hits_after": 203, "top_changed": 1, "answer_lost": 0}},
+  "130": {"100에서": {"asked": 100, "top1": 94, "not_found": 4, "hits": 185, "hits_after": 180, "top_changed": 0, "answer_lost": 0}, "서서히": {"asked": 100, "top1": 92, "not_found": 4, "hits": 204, "hits_after": 197, "top_changed": 1, "answer_lost": 0}}
  }
 }
