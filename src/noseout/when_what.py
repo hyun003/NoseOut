@@ -131,7 +131,11 @@ _VERBS = {
 _VERB = "|".join(rf"(?P<{by}>{words})" for by, words in _VERBS.items())
 _NEVER_KNOWN = r"열어\s*본|본|연|읽은|들은|보낸|지운|삭제한|공유한|인쇄한|출력한|복사한|옮긴|올린"      # 파일에 남지 않는 날짜
 _ANY_KIND = "|".join(kind.words for kind in KINDS)
-# 날짜 바로 뒤는 띄어 쓴 곳이거나, 붙여 쓴 동사와 종류다("3월사진", "어제받은파일")
+# 붙여 쓴 종류는 낱말이 거기서 끝나야 한다: "3월사진"은 사진이지만 "봄사진관", "겨울영상제", "어제파일럿"은 다른 말이다
+_ENDS = r"(?:\s*파일|문서)?들?(?:을|를|은|는|이|가|만|도|의|중에서|중에|중의|중|가운데에서|가운데)?(?=\s|$)"
+_GLUED = rf"(?:{_ANY_KIND}|파일){_ENDS}"
+# 날짜 바로 뒤는 띄어 쓴 곳이거나, 붙여 쓴 동사와 종류다("3월사진", "어제받은파일"). "쓴"은 "쓴맛"과 가르려고 뒤까지 본다
+_GLUED_VERB = "|".join(words.replace("|쓴|", "|") for words in _VERBS.values()) + rf"|쓴(?=\s|$|글|것|거|\S*서{_ENDS}|{_GLUED})"
 _DATE = re.compile(rf"""(?<!\S)(?P<date>
       {_amount_words("ago")}\s*전
     | (?:최근|지난)\s*{_amount_words("last")}(?:\s*(?:간|동안))?
@@ -142,7 +146,7 @@ _DATE = re.compile(rf"""(?<!\S)(?P<date>
     | (?P<past>지난\s*)?(?P<bare>\d{{1,2}})\s*월(?:\s*(?P<bareday>\d{{1,2}})\s*일)?
     | (?P<day>오늘|어제|어저께|그제|그저께)
     | (?P<recent>최근)
-    )(?:에는|에)?(?=\s|$|{"|".join(_VERBS.values())}|{_ANY_KIND}|파일)""", re.VERBOSE | re.IGNORECASE)
+    )(?:에는|에)?(?=\s|$|{_GLUED_VERB}|{_GLUED})""", re.VERBOSE | re.IGNORECASE)
 _AFTER = re.compile(rf"\s*(?:{_VERB}|(?P<unknown>{_NEVER_KNOWN}))(?=\s|$|(?:{_ANY_KIND}|파일|것|거))", re.IGNORECASE)
 _BEFORE = re.compile(rf"(?<!\S)(?:{_VERB}|(?P<unknown>{_NEVER_KNOWN}))\s*$", re.IGNORECASE)
 

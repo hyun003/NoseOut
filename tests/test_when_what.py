@@ -84,6 +84,27 @@ def test_seasons_that_are_not_dates(text):
     assert read(text) is None
 
 
+@pytest.mark.parametrize("when", ["지난 봄", "이번 겨울", "올여름", "3월", "지난달", "지난주 금요일", "어제", "최근", "2025년 3월", "작년"])
+@pytest.mark.parametrize("word, end", [("사진관", "사진"), ("영상제", "영상"), ("사진전", "문서"), ("그림자", "사진"), ("녹음기", "문서"), ("문서고", "사진"),
+                                       ("코드네임", "문서"), ("파일럿", "영상"), ("wordpress", "문서"), ("쓴맛", "문서"), ("캡처보드", "사진")])
+def test_a_kind_that_begins_another_word_is_not_a_kind(when, word, end):
+    """날짜에 붙여 쓴 "사진"은 낱말이 거기서 끝날 때만 사진이다. "봄사진관", "3월영상제"는 이름이므로 통째로 찾는다."""
+    reading = read(f"{when}{word} {end}")
+    whole = {"지난주 금요일": "금요일"}.get(when)           # 띄어 쓴 앞부분은 그것만으로도 날짜다
+    assert reading.rest == whole + word if whole else reading is None
+    assert read(f"{when} {word} {end}").rest == word                     # 띄어 쓴 것은 전처럼 날짜다
+
+
+@pytest.mark.parametrize("text, rest, by", [
+    ("지난 봄사진", "", MODIFIED), ("3월사진들", "", MODIFIED), ("지난달사진만", "", MODIFIED), ("어제사진파일", "", MODIFIED), ("작년사진 중 바다", "바다", MODIFIED),
+    ("3월PDF", "", MODIFIED), ("어제받은파일", "", CREATED), ("어제찍은사진", "", TAKEN), ("어제 찍은사진들", "", TAKEN), ("어제쓴글 문서", "쓴글", MODIFIED),
+    ("어제만든것", "", CREATED), ("3월에받은계약서", "받은계약서", MODIFIED),
+])
+def test_what_is_written_together_with_a_date_is_still_read(text, rest, by):
+    reading = read(text)
+    assert reading.dated and (reading.rest, reading.by) == (rest, by)
+
+
 @pytest.mark.parametrize("text, rest, kind", [
     ("지난달 PDF", "", "PDF"), ("지난달 계약서 PDF", "계약서", "PDF"), ("작년에 찍은 바다 사진", "바다", "사진"), ("어제 작업한 엑셀", "", "엑셀"),
     ("지난주 발표 파워포인트 찾아줘", "발표", "파워포인트"), ("이번 달 피피티", "", "파워포인트"), ("지난달 회의 녹음", "회의", "녹음"),
