@@ -499,14 +499,10 @@ class Uses(QObject):
         return True
 
     def moment(self, hit) -> float | None:
-        """'이 순간': 미리보기에서 재생하거나 자리를 옮겼으면 시간 막대가 가리키는 시각, 아니면 미리보기가 처음 보이는(Enter로 열리는) 시각.
-        그 시각부터 열 수 없으면 None."""
+        """'이 순간': Enter로 열리는 시각과 같다 (SearchWindow.target). 그 시각부터 열 수 없으면 None."""
         _, seconds = self.window.target(hit)
         if seconds is None or self.window.only_shown(hit):
             return None
-        media = self.preview.media
-        if self.preview.hit is hit and media.used:
-            seconds = media.bar.position
         return seconds if self._starts_at(hit.path, seconds) else None
 
     def _starts_at(self, path: str, seconds: float) -> bool:
@@ -549,9 +545,7 @@ class Uses(QObject):
             action.triggered.connect(lambda *_: work())
 
         if seconds is not None:
-            page, enter = window.target(hit)
-            add(f"이 순간부터 열기 ({clock(seconds)})" + ("\tEnter" if int(seconds) == int(enter) else ""),
-                partial(window.open_hit, hit, (page, seconds)))
+            add(f"이 순간부터 열기 ({clock(seconds)})\tEnter", partial(window.open_hit, hit, (None, seconds)))
             add("처음부터 열기", partial(window.open_hit, hit, (None, None)))
         elif not window.only_shown(hit):         # 프로그램과 바로 가기는 열지 않고 위치만 보인다: '폴더에서 보기'와 같다
             add("열기\tEnter", partial(window.open_hit, hit), reachable)

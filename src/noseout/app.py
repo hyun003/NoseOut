@@ -323,7 +323,7 @@ def open_target(hit) -> tuple[int | None, float | None]:
     같은 순간을 가리킨다."""
     if hit.loc is not None and hit.segment in ("page", "page_image"):
         return int(hit.loc), None
-    if getattr(hit, "spots", None):                  # 여러 키워드가 함께 나오는 곳
+    if getattr(hit, "parts", None) and hit.moments:        # 여러 키워드를 따로 찾았다: 가장 잘 맞은 것이 이름이어도 순간은 있을 수 있다
         return None, look_at(hit, duration_of(hit))
     if hit.loc is not None and hit.segment in ("audio", "frame", "speech", "capture"):
         return None, look_at(hit, duration_of(hit)) if getattr(hit, "moments", None) else float(hit.loc)
@@ -491,14 +491,15 @@ def left_note(left: list, engine_trouble: bool = False) -> str:
 
 
 def thumb_key(hit, grid: bool = True) -> tuple[str, float] | None:
-    """작은 그림의 열쇠 (경로, 초). 그림과 영상만 있다. 영상은 처음 나온 순간의 장면(여러 키워드가 함께 나오는 곳이 있으면 그 장면). 이름으로만 찾은 그림은 내용을 분석하지
-    않은 파일일 수 있어, 사용자가 격자 보기를 골랐을 때만 연다."""
+    """작은 그림의 열쇠 (경로, 초). 그림과 영상만 있다. 영상은 처음 나온 순간의 장면(여러 키워드를 따로 찾았으면
+    미리보기가 처음 보이는 장면). 이름으로만 찾은 그림은 내용을 분석하지 않은 파일일 수 있어, 사용자가 격자 보기를 골랐을 때만 연다."""
     if getattr(hit, "source", "") == "name" and not grid:
         return None
     if hit.kind in ("image", "screenshot"):
         return hit.path, 0.0
     if hit.kind == "video" and getattr(hit, "moments", None):
-        return hit.path, look_at(hit, duration_of(hit)) if hit.segment == "capture" or getattr(hit, "spots", None) else shown_at(hit.moments[0], duration_of(hit))
+        together = hit.segment == "capture" or getattr(hit, "parts", None)
+        return hit.path, look_at(hit, duration_of(hit)) if together else shown_at(hit.moments[0], duration_of(hit))
     return None
 
 
@@ -2030,7 +2031,14 @@ class SearchWindow(QWidget):
         if row is not None:
             self.open_hit(self.hits[row])
 
-    target = staticmethod(open_target)
+    def target(self, hit) -> tuple[int | None, float | None]:
+        """이 결과를 열 자리 (쪽, 초): 미리보기가 지금 보이는 곳이다. 재생하거나 옮겼으면 시간 막대가 가리키는 시각, 키워드의 줄을 눌러 다른 쪽을
+        보고 있으면 그 쪽. 미리보기에 없으면 처음 보일 곳이다. Enter와 메뉴가 함께 쓴다."""
+        if self.preview.hit is not hit:
+            return open_target(hit)
+        page, seconds = open_target(self.preview.spot or hit)
+        media = self.preview.media
+        return page, media.bar.position if seconds is not None and media.used else seconds
 
     @staticmethod
     def only_shown(hit) -> bool:
@@ -2040,8 +2048,8 @@ class SearchWindow(QWidget):
             and (hit.kind != "code" or getattr(hit, "source", "") == "name")
 
     def open_hit(self, hit, at: tuple[int | None, float | None] | None = None) -> None:
-        """결과 하나를 연다. `at`: (쪽, 초). 없으면 찾은 자리."""
-        page, seconds = open_target(hit) if at is None else at
+        """결과 하나를 연다. `at`: (쪽, 초). 없으면 미리보기가 보이는 자리 (target)."""
+        page, seconds = self.target(hit) if at is None else at
         try:
             if getattr(hit, "status", None) == "unavailable":
                 self.status.setText("이 파일이 있는 폴더를 지금 열 수 없습니다(드라이브 분리·이름 변경 등). "

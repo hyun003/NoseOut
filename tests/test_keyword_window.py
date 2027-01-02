@@ -11,7 +11,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 
 from noseout import app, keywords, look, preview  # noqa: E402
 from noseout.keywords import Find  # noqa: E402
-from noseout.searcher import Hit, Moment, joined  # noqa: E402
+from noseout.searcher import Hit, Moment, joined, look_at  # noqa: E402
 from test_names_app import name_hit, rows  # noqa: E402
 from test_preview import picture, position, tone  # noqa: E402
 from test_ui import press, qt, wait_for  # noqa: E402, F401
@@ -172,6 +172,64 @@ def test_enter_opens_where_most_keywords_are(window, monkeypatch):
     assert app.open_target(alone) == app.open_target(media_hit(alone.path, 10)) and app.thumb_key(alone) == (alone.path, 11.5)
 
 
+def named(path: str) -> Hit:
+    return hit(path, "video", "name", None, 9.0, info={"duration": "120"})
+
+
+@pytest.mark.parametrize("found", [
+    film(), film(places=((10, 90), (14, 92), (95,))), film(places=((60,), (10,), ())),
+    joined(WORDS, [named(r"C:\d\바다.mp4"), media_hit(r"C:\d\바다.mp4", 40), None]),                     # 가장 잘 맞은 것은 이름이다
+    joined(WORDS, [named(r"C:\d\바다.mp4"), None, None])], ids=["together", "later", "apart", "name first", "name only"])
+def test_the_list_the_preview_enter_and_the_menu_show_the_same_moment(window, monkeypatch, found):
+    monkeypatch.setattr(app.uses.opener, "starts_at", lambda *_: True)
+    monkeypatch.setattr(app.uses, "condition", lambda path: "")
+    type_in(window, THREE)
+    answer(window, found)
+    first = look_at(found, 120) if found.moments else None             # 미리보기가 처음 보일 시각 (Preview._play)
+    assert window.target(window.hits[0]) == (None, first) and window.uses.moment(window.hits[0]) == first
+    assert app.thumb_key(found) == ((found.path, first) if found.moments else None)
+
+
+def test_enter_opens_the_page_being_looked_at(window, monkeypatch):
+    opened = []
+    monkeypatch.setattr(app.opener, "open_result", lambda path, page=None, seconds=None: opened.append((page, seconds)))
+    path = r"C:\d\글.pdf"
+    note = joined(WORDS, [hit(path, "pdf", "page", 3, 2.0), hit(path, "pdf", "page", 8), None])
+    type_in(window, THREE)
+    answer(window, note)
+    window.move_selection(1)
+    window.open_selected()
+    QTest.mouseClick(window.preview.places.rows[1], Qt.MouseButton.LeftButton)
+    window.open_selected()
+    window.escape()
+    window.open_selected()
+    assert opened == [(3, None), (8, None), (3, None)]
+
+
+def test_copying_and_the_menu_wait_for_the_answer_to_the_way_being_searched(window, monkeypatch, no_real_clipboard):
+    """말이 같아도 한 문장으로 바꾸면 다른 검색이다. 답이 오기 전에는 앞의 결과를 복사하거나 메뉴를 열지 않고, 되돌리면 다시 기다린다."""
+    monkeypatch.setattr(app.uses, "condition", lambda path: "")
+    type_in(window, THREE)
+    parts, sentence = film(r"C:\d\나눈 것.mp4"), media_hit(r"C:\d\한 문장.mp4", 5)
+
+    def usable() -> bool:
+        return window.means(window._found_for.get(0))
+
+    answer(window, parts)
+    window.move_selection(1)
+    window.uses.copy_chosen()
+    assert usable() and len(no_real_clipboard) == 1
+    for found in (sentence, parts):
+        window.when.switch_join()
+        window.uses.copy_chosen()
+        assert not usable() and len(no_real_clipboard) == 1
+        answer(window, found)
+        assert usable()
+    window.box.setText("바다, 강아지")                                  # 더 치는 동안
+    window.uses.copy_chosen()
+    assert not usable() and len(no_real_clipboard) == 1
+
+
 def test_what_was_chosen_stays_while_the_same_list_is_searched_again(window):
     type_in(window, THREE)
     found = [film(rf"C:\d\{i}.mp4") for i in range(4)]
@@ -301,6 +359,7 @@ def test_a_recording_starts_where_most_keywords_are_and_moves_between(window, tm
     assert view.player.playbackState() == QMediaPlayer.PlaybackState.PausedState
     view.bar.seek.emit(44.0)
     assert wait_for(lambda: abs(position(window) - 44) < .2, 5)
+    assert window.target(window.current_hit()) == (None, pytest.approx(44, abs=.2))         # Enter와 메뉴도 옮긴 시각에서
     QTest.keyClick(window, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
     assert wait_for(lambda: abs(position(window) - 30) < .2, 5) and not view.play_button.playing
     # 한 문장으로 찾으면 막대가 하나인 지금의 미리보기로, 되돌리면 다시 키워드마다

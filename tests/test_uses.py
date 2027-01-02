@@ -329,19 +329,26 @@ def test_open_from_this_moment_only_when_the_program_can(film, used, monkeypatch
     assert used == [("open", path, None, 129.5), ("open", path, None, 129.5), ("open", path, None, None)]
 
 
-def test_this_moment_is_the_one_being_looked_at(film, monkeypatch):
+def test_this_moment_is_the_one_being_looked_at(film, used, monkeypatch):
+    """Enter도 메뉴와 같은 시각에서 연다."""
     monkeypatch.setattr(uses.opener, "starts_at", lambda path, seconds: True)
     hit, media = film.hits[0], film.preview.media
     film.preview.hit = hit
     media.bar.show_moments(hit.moments, 600.0)
     media.bar.set_position(305.0)
     assert film.uses.moment(hit) == 129.5                          # 사용자가 옮긴 것이 아니다
+    film.open_selected()
     media.used = True
     media.bar.set_position(media.bar.next_from(-1))                # 301.5: 막대가 둘째 순간에서 가리키는 시각
     assert film.uses.moment(hit) == media.bar.position == 301.5
-    assert words_in(film.uses.menu_for(hit))[0] == "이 순간부터 열기 (5:01)"      # Enter와 달라 적지 않는다
+    assert words_in(film.uses.menu_for(hit))[0] == "이 순간부터 열기 (5:01)\tEnter"
+    film.open_selected()
     media.bar.set_position(200.0)                                  # 찾은 순간이 아닌 곳으로 옮겼어도 막대가 가리키는 곳이다
     assert film.uses.moment(hit) == 200.0
+    film.open_selected()
+    film.preview.clear()                                           # 미리보기를 닫았다: 다시 열면 처음 보일 시각이다
+    film.open_selected()
+    assert [seconds for *_, seconds in used] == [129.5, 301.5, 200.0, 129.5]
 
 
 def test_starts_at_asks_what_opening_really_does(tmp_path, monkeypatch):
