@@ -277,6 +277,7 @@ class MediaView(QWidget):
         self.used = False             # 연 뒤에 사용자가 재생하거나 자리를 옮겼다
         self._number = 0              # 연 영상의 번호: 닫은 영상의 늦은 장면은 버린다
         self._pictures = 0
+        self._tired = False           # 그림을 기다리다 나오지 않는다고 알렸다: 나오면 거둔다
         self._frame = None            # 마지막 장면: 창 크기가 바뀌면 다시 그린다
         self.duration = 0.0
         self.play_button = PlayButton()
@@ -390,7 +391,7 @@ class MediaView(QWidget):
     def close_file(self) -> None:
         """재생을 멈추고 원본을 놓는다."""
         self.waiting.stop()
-        self.path, self._ready, self.used, self._pictures, self._frame = "", False, False, 0, None
+        self.path, self._ready, self.used, self._pictures, self._tired, self._frame = "", False, False, 0, False, None
         self._number += 1
         if self.reader is not None:
             self.reader.latest = self._number
@@ -422,15 +423,19 @@ class MediaView(QWidget):
             self.trouble.emit(BROKEN)
 
     def _picture(self, frame) -> None:
-        if self.path and frame.isValid():
-            self._pictures += 1
-            self._frame = frame
-            self._draw()
-            if self._pictures == 1:
-                self._fit()
-                if not self.waiting.isActive():      # 늦게 풀렸다: 안내를 거둔다
-                    self.trouble.emit("")
-                self.waiting.stop()
+        """그림은 재생기의 스레드에서 줄을 서서 온다. 화면 처리가 늦으면 앞 영상의 마지막 그림이 새 영상을 연 뒤에 도착하므로, 새 영상을 읽어 들이기
+        전에 온 것은 버린다. 몇 번째 그림인지로 안내를 정하지 않는다: 그림이 오면 기다리기를 멈추고, 이미 알렸으면 거둔다."""
+        if not self._ready or not frame.isValid():
+            return
+        self._pictures += 1
+        self._frame = frame
+        self._draw()
+        if self._pictures == 1:
+            self._fit()
+        self.waiting.stop()
+        if self._tired:
+            self._tired = False
+            self.trouble.emit("")
 
     def _draw(self) -> None:
         if self._frame is not None:
@@ -458,6 +463,7 @@ class MediaView(QWidget):
 
         codec = self.player.metaData().value(QMediaMetaData.Key.VideoCodec)
         log.warning("no picture from the video decoder (%s)", codec)
+        self._tired = True
         self.player.pause()
         self.trouble.emit(NO_PICTURE_AV1 if codec == QMediaFormat.VideoCodec.AV1 else NO_PICTURE)
 
