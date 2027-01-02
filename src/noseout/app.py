@@ -10,6 +10,7 @@ Ctrl+P 재생·멈춤, Alt+←→ 이전·다음 순간.
 
 from __future__ import annotations
 
+import ctypes
 import errno
 import json
 import logging
@@ -22,7 +23,7 @@ from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import Callable
-from urllib.parse import unquote_to_bytes
+from urllib.parse import quote, unquote_to_bytes
 
 from PySide6.QtCore import QEvent, QLockFile, QObject, QRect, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (QAction, QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QImage, QKeySequence, QPainter,
@@ -4250,13 +4251,37 @@ def _end_process() -> None:
     os._exit(0)
 
 
+class HomelessFormatter(logging.Formatter):
+    """오류에 섞여 나오는 사용자 폴더의 경로(계정 이름이 들어 있다)를 %LOCALAPPDATA% 같은 꼴로 바꿔 적는다."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.swaps = []
+        for name in ("LOCALAPPDATA", "APPDATA", "USERPROFILE"):       # 안쪽 폴더부터
+            folder = os.environ.get(name, "").rstrip("\\/")
+            if len(folder) <= 3:           # 드라이브 자체면 바꾸지 않는다
+                continue
+            short = ctypes.create_unicode_buffer(32768)
+            ctypes.windll.kernel32.GetShortPathNameW(folder, short, len(short))
+            # 오류 글에는 \가 두 번 적힌 것, /로 적은 것, 짧은 이름(USERNA~1), 주소(file:///C:/Users/%EA%B0%80)도 있다
+            spelled = {r"[\\/]{1,4}".join(re.escape(part) for part in re.split(r"[\\/]+", way))
+                       for way in (folder, short.value, quote(folder, safe=":\\/")) if way}
+            self.swaps.append((re.compile(rf"(?:[\\/]{{2,4}}\?[\\/]{{1,2}})?(?:{'|'.join(sorted(spelled))})(?![\w~-])", re.I), f"%{name}%"))
+
+    def format(self, record: logging.LogRecord) -> str:
+        text = super().format(record)
+        for folder, name in self.swaps:
+            text = folder.sub(name, text)
+        return text
+
+
 def setup_logging(base: Path) -> None:
     base.mkdir(parents=True, exist_ok=True)
     # 개인용으로 오래 켜 두어도 로그가 끝없이 커지지 않게: app.log 1 MB, 이전 것 2개(app.log.1, app.log.2)만 둔다
     from logging.handlers import RotatingFileHandler
 
     handler = RotatingFileHandler(base / "app.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    handler.setFormatter(HomelessFormatter("%(asctime)s %(levelname)s %(message)s"))
     log.addHandler(handler)
     log.setLevel(logging.INFO)
 
