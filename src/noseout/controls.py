@@ -9,7 +9,7 @@ from typing import Callable, Iterable
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAccessible, QAccessibleAnnouncementEvent, QAccessibleEvent, QColor, QFontMetrics, QKeySequence, QPainter, QPen, QTextLayout, QTextOption
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QKeySequenceEdit, QLabel, QLayout, QLayoutItem, QListWidget, QPushButton, QScrollArea, QSizePolicy,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QKeySequenceEdit, QLabel, QLayout, QLayoutItem, QLineEdit, QListWidget, QPushButton, QScrollArea, QSizePolicy,
                                QStyle, QStyleOptionButton, QStylePainter, QTextEdit, QVBoxLayout, QWidget)
 
 from . import look
@@ -554,6 +554,8 @@ class Keys(QKeySequenceEdit):
         super().__init__()
         self.setMaximumSequenceLength(1)
         self.setAccessibleName(name)
+        for inside in self.findChildren(QLineEdit):          # 화면 읽기 프로그램은 안쪽 칸을 읽는다
+            inside.setAccessibleName(name)
         self.keySequenceChanged.connect(lambda _: self.updateGeometry())
 
     def sizeHint(self) -> QSize:  # noqa: N802

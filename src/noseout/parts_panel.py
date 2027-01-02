@@ -194,6 +194,7 @@ class Card(QWidget):
     def paint_with(self, ink: str) -> None:
         self.sources.setText("<br>".join(f"{p.name} · {p.source.replace('/', f'/{FOLD}')} · {p.license} (<a href='{p.key}' style='color: {ink}'>라이선스 보기</a>)"
                                          for p in (parts.PARTS[name] for name in self.bundle.parts)))
+        self.sources.setAccessibleName(f"{self.bundle.title}: 받는 곳과 라이선스")
 
     def show_state(self, state: str, note: str = "", get: str = "", cancel: bool = False, percent: int | None = None, go: str = "",
                    folder: bool = False) -> None:

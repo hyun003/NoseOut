@@ -640,10 +640,12 @@ class Preview(QWidget):
         self.says = says
         self.area = PictureArea()
         self.text = QTextEdit()
+        self.text.setAccessibleName("미리보기 글")
         self.text.setReadOnly(True)
         self.text.setTabChangesFocus(True)
         self.text.document().setDocumentMargin(24)
         self.code = QPlainTextEdit()
+        self.code.setAccessibleName("미리보기 코드")
         self.code.setReadOnly(True)
         self.code.setTabChangesFocus(True)
         self.code.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
