@@ -114,7 +114,7 @@ def test_start_gives_up_after_the_limit(lab, service):
     lab.launch = [EXITED] * 20
     service.start()
     assert lab.launches == LIMIT and not service.out["ready"]
-    assert "시작하지 못했습니다" in service.out["failed"][-1][1] and service.embedder is None
+    assert "켜지 못했습니다" in service.out["failed"][-1][1] and service.embedder is None
 
 
 def test_missing_engine_file_is_not_retried(lab, service):

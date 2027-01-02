@@ -142,7 +142,7 @@ def guide(public: bool) -> str:
 """ if not public else """NoseOut 사용법
 
 [설치 파일로 설치했으면]
-시작 메뉴에서 NoseOut을 여세요. 켜지지 않으면 설치 파일을 다시 실행해 덮어 설치하세요. 설정과 색인은 그대로 남습니다.
+시작 메뉴에서 NoseOut을 여세요. 켜지지 않으면 설치 파일을 다시 실행해 덮어 설치하세요. 설정과 읽은 내용은 그대로 남습니다.
 
 [ZIP을 받았으면]
 1. ZIP을 마우스 오른쪽 단추로 누르고 [압축 풀기]로 모두 푸세요. ZIP 안에서 바로 켜면 실행되지 않습니다.
@@ -166,7 +166,7 @@ GitHub(https://github.com/hyun003/NoseOut/releases)에서 받은 파일이면 [�
     use = """EXE만 옮기지 말고 _internal, models, vendor를 포함한 폴더 전체를 유지하세요.
 검색 창 열기: Ctrl+Shift+Space / 숨기기: Esc
 끄기: 화면 오른쪽 아래, 시계 옆의 NoseOut 아이콘을 마우스 오른쪽 단추로 누르고 [종료]. 안 보이면 ^를 먼저 누르세요.
-설정과 색인(빨리 찾으려고 미리 읽어 둔 검색 자료)은 %LOCALAPPDATA%\\NoseOut에 저장됩니다.
+설정과 읽은 내용(빨리 찾으려고 내 파일에서 미리 읽어 둔 것)은 %LOCALAPPDATA%\\NoseOut에 저장됩니다.
    그 폴더가 없고 예전 이름의 DigUpWin 폴더가 있으면, 처음 켤 때 거기서 복사하고 원본은 남깁니다.
 한글 문서(HWP, HWPX): 본 제품은 한글과컴퓨터의 ᄒᆞᆫ글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.
 """

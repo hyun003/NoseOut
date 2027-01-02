@@ -2305,7 +2305,7 @@ def test_cancel_is_the_default_while_something_would_be_deleted(kit, place):
     form = removal.question
     stop = form.part("취소", button=True)
     assert form.part("남기기") is None and not stop.default and "다시 설치했을 때 예전 설정과 읽은 내용이 돌아옵니다" in form.words()
-    form.press(f"예전 이름({OLD.name})으로 쓰던 설정과 색인 지우기")
+    form.press(f"예전 이름({OLD.name})으로 쓰던 설정과 읽은 내용 지우기")
     assert until(lambda: stop.default)
     form.press("취소")
     removal.closed()
@@ -2330,7 +2330,7 @@ def test_old_settings_are_said_to_come_back_only_when_they_do(kit, place, tmp_pa
         comes_back = "다시 설치했을 때 예전 설정과 읽은 내용이 돌아옵니다" in form.words()
         assert comes_back == (current == "비워짐") and ("읽지 않습니다" in form.words()) != comes_back
         if current == "연결":
-            old = form.part(f"예전 이름({OLD.name})으로 쓰던 설정과 색인 지우기")
+            old = form.part(f"예전 이름({OLD.name})으로 쓰던 설정과 읽은 내용 지우기")
             assert old.enabled and not old.checked and "지우기(&D)" not in form.words()
             form.press("취소")
             removal.closed()
