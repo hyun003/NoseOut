@@ -76,8 +76,8 @@ def test_pdf_page_commands(tmp_path, handler, expect):
 
 @pytest.mark.parametrize("handler, argv", [
     (POT, lambda h, p: [h.exe, p, "/seek=00:01:25"]),
-    (opener.Handler(r"C:\x\vlc.exe", "VLC", ""), lambda h, p: [h.exe, "--start-time=85", p]),
-    (opener.Handler(r"C:\x\mpv.exe", "mpv", ""), lambda h, p: [h.exe, "--start=85", p]),
+    (opener.Handler(r"C:\x\vlc.exe", "VLC", ""), lambda h, p: [h.exe, "--start-time=85.4", p]),
+    (opener.Handler(r"C:\x\mpv.exe", "mpv", ""), lambda h, p: [h.exe, "--start=85.4", p]),
 ])
 def test_media_time_commands(handler, argv):
     chosen = opener.plan(r"C:\m\talk.m4a", seconds=85.4, handler=handler)

@@ -30,6 +30,7 @@ KNOWN_SKIPS = {
     "ffmpeg가 없다",
     "이 볼륨은 일반 권한 USN을 쓸 수 없음",
     "시스템의 긴 경로가 켜져 있어 그대로 열린다",
+    "진짜 클립보드와 마우스를 쓰는 시험은 러너에서만 돈다",       # 러너에서 변수가 빠지면 건너뛰지 않고 실패한다 (test_real_clipboard.py)
 }
 USES_OCR = re.compile(r"(?<![a-z])ocr(?![a-z])", re.IGNORECASE)      # ocr.text_of_image, requires_ocr, "OCR이"
 
