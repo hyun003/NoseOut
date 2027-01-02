@@ -45,18 +45,22 @@ def prepare(source: str | BinaryIO | Prepared, budget: int) -> Prepared:
     """이미지(경로 또는 연 파일)를 RGB로 읽어 EXIF 방향을 적용하고 `budget`에 맞게 줄인 뒤 무손실 PNG 바이트로 돌려준다."""
     if isinstance(source, Prepared):
         return source
+    with Image.open(source) as image:
+        return shrink(ImageOps.exif_transpose(image).convert("RGB"), budget, str(getattr(source, "name", source)))
+
+
+def shrink(image: Image.Image, budget: int, name: str) -> Prepared:
+    """이미 풀어 바로 세운 RGB 그림을 `budget`에 맞게 줄인다. 벡터가 그대로이려면 여기서 나오는 바이트가 그대로여야 한다
+    (tests/test_ahead.py): 더 빠른 길(JPEG의 draft, reducing_gap)은 픽셀이 달라져 쓰지 않는다."""
     if budget not in BUDGETS:
         raise ValueError(f"budget must be one of {BUDGETS}")
-    name = str(getattr(source, "name", source))
-    with Image.open(source) as image:
-        image = ImageOps.exif_transpose(image).convert("RGB")
-        size = target_size(image.height, image.width, budget)
-        if size is None:
-            raise ValueError(f"image too thin to embed: {name}")
-        if size != (image.height, image.width):
-            image = image.resize((size[1], size[0]), Image.Resampling.BICUBIC)
-        out = io.BytesIO()
-        image.save(out, format="PNG", compress_level=1)
+    size = target_size(image.height, image.width, budget)
+    if size is None:
+        raise ValueError(f"image too thin to embed: {name}")
+    if size != (image.height, image.width):
+        image = image.resize((size[1], size[0]), Image.Resampling.BICUBIC)
+    out = io.BytesIO()
+    image.save(out, format="PNG", compress_level=1)
     picture = Prepared(out.getvalue())
     picture.name = name
     return picture

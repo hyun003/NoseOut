@@ -1,0 +1,366 @@
+{
+ "how": "직접 만든 사진을 앱의 색인기와 실제 엔진으로 읽었다. 이 기능이 없던 코드(old, 0c7fb40)와 지금 코드(new, 603c41b)를 번갈아 쟀다. first는 처음 만든 판(db3e940)으로, 메모리를 세는 법과 바뀐 파일을 가리는 법이 지금과 다르다. seconds는 걸린 시간, app_cpu와 engine_cpu는 쓴 CPU 시간(초), others_cores는 그동안 다른 프로그램이 쓴 논리 코어 수(16개 가운데), private_growth_mb는 앱 메모리가 가장 많이 늘었을 때.",
+ "pc": "Ryzen 7 7800X3D, RTX 4070 SUPER, 64GB, Windows 11. 다른 작업이 함께 돌고 있었다.",
+ "stages_ms_per_photo_100": {
+  "read": 0.5,
+  "decode": 43.3,
+  "rotate_and_rgb": 24.9,
+  "shrink": 103.8,
+  "png": 10.3
+ },
+ "gpu_200": {
+  "old": [
+   {
+    "n": 200,
+    "seconds": 51.5,
+    "app_cpu": 36.7,
+    "engine_cpu": 14.5,
+    "others_cores": 3.7,
+    "private_growth_mb": 281
+   },
+   {
+    "n": 200,
+    "seconds": 55.8,
+    "app_cpu": 37.5,
+    "engine_cpu": 17.8,
+    "others_cores": 4.8,
+    "private_growth_mb": 281
+   },
+   {
+    "n": 200,
+    "seconds": 54.8,
+    "app_cpu": 37.0,
+    "engine_cpu": 17.3,
+    "others_cores": 4.4,
+    "private_growth_mb": 200
+   }
+  ],
+  "first": [
+   {
+    "n": 200,
+    "seconds": 43.7,
+    "app_cpu": 25.9,
+    "engine_cpu": 41.5,
+    "others_cores": 6.2,
+    "private_growth_mb": 295,
+    "note": "엔진이 CPU를 많이 썼다. 다른 작업 때문에 그래픽 메모리가 모자랐던 회차로 보인다"
+   },
+   {
+    "n": 200,
+    "seconds": 17.9,
+    "app_cpu": 26.0,
+    "engine_cpu": 13.8,
+    "others_cores": 5.0,
+    "private_growth_mb": 378
+   },
+   {
+    "n": 200,
+    "seconds": 19.0,
+    "app_cpu": 26.0,
+    "engine_cpu": 16.1,
+    "others_cores": 4.7,
+    "private_growth_mb": 296
+   }
+  ],
+  "new": [
+   {
+    "n": 200,
+    "seconds": 19.3,
+    "app_cpu": 27.0,
+    "engine_cpu": 12.6,
+    "others_cores": 4.7,
+    "private_growth_mb": 193
+   },
+   {
+    "n": 200,
+    "seconds": 21.4,
+    "app_cpu": 27.2,
+    "engine_cpu": 15.1,
+    "others_cores": 5.3,
+    "private_growth_mb": 195
+   },
+   {
+    "n": 200,
+    "seconds": 20.7,
+    "app_cpu": 26.7,
+    "engine_cpu": 14.8,
+    "others_cores": 4.2,
+    "private_growth_mb": 194
+   }
+  ]
+ },
+ "gpu_399": {
+  "new": [
+   {
+    "n": 399,
+    "seconds": 126.3,
+    "app_cpu": 53.0,
+    "engine_cpu": 114.1,
+    "others_cores": 8.1,
+    "private_growth_mb": 220,
+    "note": "엔진이 CPU를 많이 썼다. 다른 작업 때문에 그래픽 메모리가 모자랐던 회차로 보인다. 벡터를 견주려고 한 번만 돌렸다"
+   }
+  ]
+ },
+ "gpu_30_photos_48mp": {
+  "old": [
+   {
+    "n": 30,
+    "seconds": 20.6,
+    "app_cpu": 17.4,
+    "engine_cpu": 3.0,
+    "others_cores": 3.8,
+    "private_growth_mb": 552
+   }
+  ],
+  "new": [
+   {
+    "n": 30,
+    "seconds": 11.7,
+    "app_cpu": 11.6,
+    "engine_cpu": 3.0,
+    "others_cores": 4.7,
+    "private_growth_mb": 205
+   }
+  ]
+ },
+ "cpu_only_10": {
+  "old": [
+   {
+    "n": 10,
+    "seconds": 11.7,
+    "app_cpu": 0.5,
+    "engine_cpu": 89.5,
+    "others_cores": 5.1,
+    "private_growth_mb": 48
+   },
+   {
+    "n": 10,
+    "seconds": 12.6,
+    "app_cpu": 0.4,
+    "engine_cpu": 92.3,
+    "others_cores": 6.7,
+    "private_growth_mb": 101
+   },
+   {
+    "n": 10,
+    "seconds": 11.5,
+    "app_cpu": 0.4,
+    "engine_cpu": 89.0,
+    "others_cores": 4.4,
+    "private_growth_mb": 94
+   },
+   {
+    "n": 10,
+    "seconds": 11.7,
+    "app_cpu": 0.4,
+    "engine_cpu": 88.9,
+    "others_cores": 5.3,
+    "private_growth_mb": 101
+   }
+  ],
+  "new": [
+   {
+    "n": 10,
+    "seconds": 11.4,
+    "app_cpu": 0.4,
+    "engine_cpu": 87.7,
+    "others_cores": 5.3,
+    "private_growth_mb": 61
+   },
+   {
+    "n": 10,
+    "seconds": 12.2,
+    "app_cpu": 0.4,
+    "engine_cpu": 90.0,
+    "others_cores": 6.2,
+    "private_growth_mb": 50
+   },
+   {
+    "n": 10,
+    "seconds": 11.0,
+    "app_cpu": 0.4,
+    "engine_cpu": 86.3,
+    "others_cores": 2.9,
+    "private_growth_mb": 54
+   },
+   {
+    "n": 10,
+    "seconds": 11.3,
+    "app_cpu": 0.4,
+    "engine_cpu": 86.7,
+    "others_cores": 4.1,
+    "private_growth_mb": 61
+   }
+  ]
+ },
+ "same_vectors": {
+  "gpu": {
+   "compared": 398,
+   "identical": 398
+  },
+  "cpu_only": {
+   "compared": 10,
+   "identical": 10
+  },
+  "korean_index_segments": {
+   "compared": 714,
+   "identical": 714
+  },
+  "note": "old와 new의 벡터 바이트, 크기와 찍은 날까지 견주었다. korean_index_segments는 한국어 평가 색인의 모든 구간(글, 위치, 벡터)"
+ },
+ "decode_memory_mb": {
+  "note": "1,200만 화소 한 장을 준비하는 동안 [센 것, 실제로 늘어난 것]",
+  "heic": [
+   91,
+   89
+  ],
+  "png_rgba": [
+   101,
+   101
+  ],
+  "heic_444": [
+   115,
+   112
+  ],
+  "heic_screenshot": [
+   101,
+   102
+  ],
+  "jpeg_turned": [
+   96,
+   96
+  ],
+  "jpeg_progressive": [
+   120,
+   84
+  ]
+ },
+ "first_version": {
+  "note": "처음 만든 판(db3e940)으로 사진 1,000장(JPEG 800, HEIC 100, PNG 50, WebP 50, 48만~2,400만 화소, 721MB)을 잰 값. 지금 코드로는 다시 재지 않았다",
+  "gpu_1000": {
+   "old": [
+    {
+     "n": 1000,
+     "seconds": 437.0,
+     "app_cpu": 227.8,
+     "engine_cpu": 136.3,
+     "others_cores": 14.7,
+     "private_growth_mb": 289
+    },
+    {
+     "n": 1000,
+     "seconds": 288.6,
+     "app_cpu": 208.6,
+     "engine_cpu": 54.2,
+     "others_cores": 12.3,
+     "private_growth_mb": 289
+    }
+   ],
+   "new": [
+    {
+     "n": 1000,
+     "seconds": 109.1,
+     "app_cpu": 150.3,
+     "engine_cpu": 68.4,
+     "others_cores": 14.0,
+     "private_growth_mb": 301
+    },
+    {
+     "n": 1000,
+     "seconds": 133.9,
+     "app_cpu": 146.8,
+     "engine_cpu": 68.8,
+     "others_cores": 14.4,
+     "private_growth_mb": 382
+    }
+   ]
+  },
+  "cpu_only_4_logical_cores_10": {
+   "old": [
+    {
+     "n": 10,
+     "seconds": 38.9,
+     "app_cpu": 2.1,
+     "engine_cpu": 94.5,
+     "others_cores": 11.4,
+     "private_growth_mb": 140
+    },
+    {
+     "n": 10,
+     "seconds": 35.3,
+     "app_cpu": 2.2,
+     "engine_cpu": 99.8,
+     "others_cores": 10.1,
+     "private_growth_mb": 102
+    },
+    {
+     "n": 10,
+     "seconds": 51.5,
+     "app_cpu": 2.2,
+     "engine_cpu": 93.7,
+     "others_cores": 13.1,
+     "private_growth_mb": 140
+    },
+    {
+     "n": 10,
+     "seconds": 40.3,
+     "app_cpu": 2.2,
+     "engine_cpu": 96.0,
+     "others_cores": 12.5,
+     "private_growth_mb": 140
+    },
+    {
+     "n": 10,
+     "seconds": 68.5,
+     "app_cpu": 2.3,
+     "engine_cpu": 89.1,
+     "others_cores": 14.6,
+     "private_growth_mb": 141
+    }
+   ],
+   "new": [
+    {
+     "n": 10,
+     "seconds": 48.6,
+     "app_cpu": 1.6,
+     "engine_cpu": 88.5,
+     "others_cores": 13.3,
+     "private_growth_mb": 163
+    },
+    {
+     "n": 10,
+     "seconds": 33.9,
+     "app_cpu": 1.7,
+     "engine_cpu": 92.9,
+     "others_cores": 11.4,
+     "private_growth_mb": 162
+    },
+    {
+     "n": 10,
+     "seconds": 45.5,
+     "app_cpu": 1.4,
+     "engine_cpu": 94.7,
+     "others_cores": 13.3,
+     "private_growth_mb": 163
+    },
+    {
+     "n": 10,
+     "seconds": 45.6,
+     "app_cpu": 1.5,
+     "engine_cpu": 90.9,
+     "others_cores": 13.3,
+     "private_growth_mb": 163
+    },
+    {
+     "n": 10,
+     "seconds": 54.9,
+     "app_cpu": 1.7,
+     "engine_cpu": 90.5,
+     "others_cores": 13.9,
+     "private_growth_mb": 163
+    }
+   ]
+  }
+ }
+}

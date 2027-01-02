@@ -74,7 +74,10 @@ def _free_port() -> int:
 
 
 class _ServerJob:
-    """Windows가 부모의 비정상 종료에도 이 엔진만 정리하게 한다. 이름·PID로 다른 서버를 찾아 끄지 않는다."""
+    """Windows가 부모의 비정상 종료에도 이 엔진만 정리하게 한다. 이름·PID로 다른 서버를 찾아 끄지 않는다.
+    프로그램은 PAUSED로 띄워 묶은 다음에야 돌게 한다: 그 사이에 앱이 죽으면 묶이지 않은 것이 남지만, 한 줄도 돌지 않아 모델도 그래픽 메모리도
+    포트도 잡지 않는다."""
+    PAUSED = 0x4                   # CREATE_SUSPENDED
 
     def __init__(self):
         from ctypes import wintypes
@@ -110,9 +113,15 @@ class _ServerJob:
             self.close()
             raise error
 
-    def assign(self, process) -> None:
-        if not self.api.AssignProcessToJobObject(self.handle, int(process._handle)):
+    def assign(self, process, must: bool = True) -> bool:
+        """PAUSED로 띄운 것을 묶고 돌게 한다. 묶지 못했을 때 `must`이면 돌리지 않고 오류를 낸다(부른 쪽이 끝낸다). 묶었는지를 준다."""
+        tied = bool(self.api.AssignProcessToJobObject(self.handle, int(process._handle)))
+        if must and not tied:
             raise ctypes.WinError(ctypes.get_last_error())
+        status = ctypes.WinDLL("ntdll").NtResumeProcess(ctypes.c_void_p(int(process._handle)))
+        if status < 0:
+            raise OSError(f"could not let a program run (0x{status & 0xFFFFFFFF:08X})")
+        return tied
 
     def close(self) -> None:
         if self.handle:
@@ -208,7 +217,8 @@ class Embedder:
                 self._job = _ServerJob()
             self.process = subprocess.Popen(
                 args, stdout=self._log or subprocess.DEVNULL, stderr=self._log or subprocess.DEVNULL,
-                cwd=self.config.exe.parent, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                cwd=self.config.exe.parent, env=env,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | (_ServerJob.PAUSED if self._job else 0),
             )
             if self._job:
                 self._job.assign(self.process)
@@ -368,6 +378,12 @@ class Embedder:
             return {"prompt_string": MEDIA_MARKER, "multimodal_data": [base64.b64encode(media).decode("ascii")]}
 
         return self._embed_or_reject(lambda: self._embed(payload(data)), lambda: payload(probe()))[0]
+
+
+def launch(pictures: bool = True, should_stop: Callable[[], bool] | None = None, config: ServerConfig | None = None) -> Embedder:
+    """앱이 엔진을 띄우는 한 길. 글로 찾기와 받아쓴 문장은 글만(메모리를 덜 쓴다), 색인과 캡처로 찾기는 그림과 소리까지 쓴다(`pictures`).
+    어느 장치로, 어떤 설정으로 띄울지를 고르는 일은 여기에만 둔다."""
+    return Embedder(config or ServerConfig(media_model=MEDIA_MODEL if pictures else None), should_stop=should_stop)
 
 
 def _parts(texts: list[list[int]]) -> Iterator[list[list[int]]]:

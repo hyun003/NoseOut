@@ -171,6 +171,17 @@ def unread_media(index: Path) -> list[str]:
         return []
 
 
+def holds(index: Path, path: str) -> bool:
+    """이 파일이 아직 색인에 있는가."""
+    if not _wal_ready(index):
+        return False
+    try:
+        with closing(_connect(index)) as db:
+            return pathkey.find(db, "SELECT 1 FROM files", path, pathkey.filled(db, "files"), more="AND state NOT IN ('failed', 'skipped')") is not None
+    except sqlite3.Error:
+        return False
+
+
 def _missed(index: Path, paths: list[str]) -> dict:
     """FFmpeg가 없어 빠졌던 영상·녹음이 어떻게 됐는가. 그 사이 색인에서 없어진 파일은 세지 않는다."""
     out = {"done": 0, "failed": 0, "left": 0}

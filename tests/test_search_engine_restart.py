@@ -44,6 +44,7 @@ class LabEngine:
         lab.on_launch()
         error = lab.launch.pop(0) if lab.launch else None
         if error:
+            self.closed = True           # 진짜 엔진도 켜지 못하면 스스로 정리하고 오류를 낸다
             raise error
 
     def embed_texts(self, texts):
@@ -144,8 +145,8 @@ def test_a_working_search_resets_the_limit(lab, service):
     service.start()
     for request in range(1, 11):
         lab.embed = [LOST]
-        service.search(request, "lighthouse")
-    assert [r for r, _ in service.out["results"]] == list(range(1, 11)) and not service.out["failed"]
+        service.search(request, f"lighthouse {request}")        # 같은 말이면 엔진에 다시 묻지 않는다
+    assert [r for r, _ in service.out["results"]] == list(range(1, 11)) and not service.out["failed"] and lab.launches == 11
 
 
 def test_refused_query_does_not_restart_the_engine(lab, service):

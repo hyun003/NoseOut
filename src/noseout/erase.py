@@ -202,7 +202,7 @@ MARK = "erase-all.json"      # 있으면 모두 지우는 중이다. 가장 먼�
 # 때 남은 것만 지운다: 그 사이 새로 저장한 것은 건드리지 않는다)
 DATABASES = ("index.sqlite", "code.sqlite", "names.sqlite")
 _BASES = "|".join(re.escape(name) for name in DATABASES)
-_STORED = re.compile(rf"(?:{_BASES})(?:-wal|-shm|-journal)?|(?:index|code)\.sqlite\.reading|app\.log(?:\.\d+)?|startup-error\.log"
+_STORED = re.compile(rf"(?:{_BASES})(?:-wal|-shm|-journal)?|(?:index|code)\.sqlite\.reading(?:\.new)?|app\.log(?:\.\d+)?|startup-error\.log"
                      r"|settings\.json\.bad(?:-\d+)?|settings\.json\.[a-z0-9_]{8}\.tmp|etilqs_[A-Za-z0-9]{15}")
 _LITTER = re.compile(r"(?:settings|erase-all)\.json\.[a-z0-9_]{8}\.tmp|etilqs_[A-Za-z0-9]{15}")
 SCOPE = ("folders", "exclusions", "code_folders", "name_folders", "extra_files")       # 설정 가운데 사용자의 폴더와 파일이 적힌 것

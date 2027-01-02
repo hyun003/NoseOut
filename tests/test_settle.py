@@ -916,3 +916,29 @@ def test_any_order_of_changes_leaves_exactly_the_last_list(home, tmp_path, seed)
 def test_any_order_of_changes_with_names_that_differ_only_in_case(home, tmp_path, case, seed):  # noqa: F811
     """위의 것에 대소문자만 바꾼 이름과, 대소문자를 구별하는 폴더에 나란히 있는 다른 파일을 섞는다. 살아 있는 파일의 것은 남고 뺀 것은 남지 않는다."""
     mix(home.qt, Model(tmp_path, seed, case), 25, watch=bool(seed % 2))
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_closing_the_window_as_the_reading_ends_erases_without_waiting(home, monkeypatch, fails):  # noqa: F811
+    """읽을 파일을 모두 지난 뒤, 작업이 끝났다고 알리기 전에 창을 닫았다. 그 작업은 더 지우지 않는다: 쉬었다가 하는 정리(TIDY_MS)까지 미루지 않는다."""
+    made = home.start(("keep", "go"))
+    home.index(made)
+    monkeypatch.setattr(app, "TIDY_MS", 60_000)
+    made._erase_timer.stop()
+    made.show_settings("scope")
+    take(made.folders.included, home.root / "go")
+    last, closed = threading.Event(), threading.Event()
+
+    def ending(*_args, **_options):
+        last.set()
+        closed.wait(10)
+        if fails:
+            raise RuntimeError("the job failed at its end")
+
+    monkeypatch.setattr(services, "read_last", ending)
+    made.start_indexing(list(made.settings.folders))
+    assert wait_for(last.is_set, 10)
+    made.preferences.close()
+    closed.set()
+    assert wait_for(lambda: idle(made) and not inside(rows(home.base), home.root / "go"), 10)
+    assert inside(rows(home.base), home.root / "keep") and wait_for(lambda: home.gone(home.rare["go"]), 15)

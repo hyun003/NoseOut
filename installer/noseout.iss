@@ -2215,8 +2215,8 @@ end;
 // 앱이 설정 폴더에 만드는 이름만 지운다. 이 틀이 src와 맞는지는 tests/test_installer.py가 확인한다.
 const
   DataFiles = 'settings.json|settings.json.<r8>.tmp|settings.json.bad|settings.json.bad-<d1>|' +
-    'index.sqlite|index.sqlite-wal|index.sqlite-shm|index.sqlite-journal|index.sqlite.reading|' +
-    'code.sqlite|code.sqlite-wal|code.sqlite-shm|code.sqlite-journal|code.sqlite.reading|' +
+    'index.sqlite|index.sqlite-wal|index.sqlite-shm|index.sqlite-journal|index.sqlite.reading|index.sqlite.reading.new|' +
+    'code.sqlite|code.sqlite-wal|code.sqlite-shm|code.sqlite-journal|code.sqlite.reading|code.sqlite.reading.new|' +
     'names.sqlite|names.sqlite-wal|names.sqlite-shm|names.sqlite-journal|' +
     'erase-all.json|erase-all.json.<r8>.tmp|etilqs_<a15>|' +
     'app.log|app.log.1|app.log.2|app.lock|startup-error.log|migrated-from-DigUpWin.json';
