@@ -304,6 +304,9 @@ def named(kind: str, name: str, hidden: bool, notes: bool = False) -> str:
     return f"{kind} {name}" + (f" ({marks})" if marks else "")
 
 
+ASIDE = re.compile(r" \((?:숨김|메모|숨김, 메모)\)$")          # named()가 이름 뒤에 붙인 것. 칸이 좁아도 줄이지 않는다
+
+
 def label(text: str) -> str:
     text = " ".join(text.split())
     return text if len(text) <= MAX_LABEL else text[:MAX_LABEL - 1] + "…"

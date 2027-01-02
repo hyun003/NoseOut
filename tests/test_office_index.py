@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
-from PySide6.QtGui import QImage, QMouseEvent, QTextCursor, QWheelEvent  # noqa: E402
+from PySide6.QtGui import QFontMetrics, QImage, QMouseEvent, QTextCursor, QWheelEvent  # noqa: E402
 from PySide6.QtWidgets import QAbstractSlider, QApplication  # noqa: E402
 
 from hangul_files import write_hwp, write_hwpx  # noqa: E402
@@ -22,6 +22,7 @@ from noseout.app import location  # noqa: E402
 from noseout.indexer import DOC_STEP, Indexer  # noqa: E402
 from noseout.names import NameIndex  # noqa: E402
 from noseout.preview import PictureArea  # noqa: E402
+from noseout.results import short_place  # noqa: E402
 from noseout.searcher import Searcher  # noqa: E402
 from noseout.store import DIM, IndexStore  # noqa: E402
 from office_files import Box, Grid, Inline, Sheet, Slide, write_pptx, write_xlsx  # noqa: E402
@@ -498,6 +499,19 @@ def test_preview_says_where_the_notes_are(window, tmp_path, root):  # noqa: F811
     pick(window, "발표.pptx")
     assert window.preview.place.text() == "슬라이드 2 (메모)"
     assert [line for line in drawn(window.preview).split("\n") if line.startswith("슬라이드")] == ["슬라이드 1", "슬라이드 2", "슬라이드 2 (메모)", "슬라이드 3 (숨김)"]
+
+
+def test_a_narrow_row_keeps_what_is_beside_the_name(qt):  # noqa: F811
+    """좁은 목록에서도 숨긴 시트와 발표자 메모임은 보인다. 긴 이름의 가운데를 줄인다."""
+    metrics = QFontMetrics(look.font())
+    for place, end in (("시트 지점별 급여와 상여금 지급 내역 (숨김)", " (숨김)"), ("슬라이드 104 (숨김, 메모)", " (숨김, 메모)"), ("슬라이드 4 (메모)", " (메모)")):
+        whole = metrics.horizontalAdvance(place)
+        assert short_place(metrics, place, whole) == place
+        for width in range(metrics.horizontalAdvance("시트…" + end) + 2, whole, 3):
+            shown = short_place(metrics, place, width)
+            assert shown.endswith(end) and "…" in shown and metrics.horizontalAdvance(shown) <= width, (shown, width)
+        assert end.strip()[:2] in short_place(metrics, place, metrics.horizontalAdvance(end))      # 이름이 들어갈 곳이 없으면 이것만
+    assert short_place(metrics, "시트 (메모) 모음", metrics.horizontalAdvance("시트 (메")).endswith("…")
 
 
 def test_changing_the_look_redraws_the_table_where_it_was(window, tmp_path, root):  # noqa: F811

@@ -850,7 +850,8 @@ class Searcher:
         if query_vector is not None and len(self.row_file):
             scores, z, centre = self._meaning(np.asarray(query_vector, np.float32), scores)
             around = z[self.short_in]
-            z[self.row_around] = -np.inf                     # 묶음은 찾은 곳이 아니다
+            if self.row_around.any():
+                z[self.row_around] = -np.inf                 # 묶음은 찾은 곳이 아니다
             order = np.argsort(-z)
             files, first = np.unique(self.row_file[order], return_index=True)
             rows = order[first]
