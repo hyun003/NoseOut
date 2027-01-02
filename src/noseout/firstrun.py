@@ -17,10 +17,10 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from . import crawler, look, media, pace, pathkey, scope, start
-from .controls import Button, Check, Flow, Page, fit_to_screen, heading, line, scrolling, tab_order, words
+from .controls import Beside, Button, Check, Flow, Page, fit_to_screen, heading, line, scrolling, tab_order, words
 from .when_line import OneLine
 
 log = logging.getLogger("noseout")
@@ -168,7 +168,7 @@ class FolderRow(QWidget):
         self.where.setObjectName("sub")
         self.where.setText(path)
         self.where.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.told = QLabel()
+        self.told = Beside()
         self.told.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         named = QWidget()
         left = QVBoxLayout(named)
@@ -261,12 +261,9 @@ class SetupDialog(QDialog):
         self.later_button, self.ok_button = Button("나중에"), QPushButton("시작")
         self.ok_button.setObjectName("main")
         self.ok_button.setDefault(True)
-        foot = QHBoxLayout()
+        foot = QVBoxLayout()
         foot.setContentsMargins(look.PAD + 4, look.GAP, look.PAD + 4, look.PAD)
-        foot.setSpacing(8)
-        foot.addWidget(self.total, 1)
-        foot.addWidget(self.later_button)
-        foot.addWidget(self.ok_button)
+        foot.addLayout(Flow(self.total, self.later_button, self.ok_button, lead=170))      # 좁으면 단추를 글 아래에 둔다
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -388,7 +385,7 @@ class SetupDialog(QDialog):
     def restyle(self, *_args) -> None:
         self.setStyleSheet(look.form_sheet(look.current()))
         for row in self.rows:
-            row.told.setMinimumWidth(min(QFontMetrics(look.font()).horizontalAdvance("파일 00,000개 · 약 00분"), look.px(200)))
+            row.told.setMinimumWidth(min(QFontMetrics(look.font()).horizontalAdvance("파일 00,000개 · 약 00분"), look.px(200), 320))
         if self.isVisible():
             fit_to_screen(self, (420, 360))          # 글자가 커지면 가장 작은 크기도 커진다
 

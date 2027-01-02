@@ -30,12 +30,12 @@ from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QFontMetric
                            QPixmap, QShortcut)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QStackedWidget,
+                               QLineEdit, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
                                QStyledItemDelegate, QSystemTrayIcon, QVBoxLayout, QWidget, QToolButton)
 
 from . import captures, code as code_files, controls, devices, engine
 from . import (erase, firstrun, hangul, hotkey, logs, look, narrowing, opener, pace, parts, paths, places, prefs, recent, rules, runtime_setup, scope,
-               speech, start, stats, updates, uses, when_line, when_what)
+               speech, start, stats, tight, updates, uses, when_line, when_what)
 from .controls import (Button, Copyable, Facts, Flow, Fold, Keys, Link, Page, PathList, Pick, Row as SettingRow, Switch, UndoLine, Words, button, buttons,
                        fit_to_screen, heading, into_view, line, on_press, scrolling, tab_order, words)
 from .examples import Examples
@@ -544,7 +544,8 @@ class FootButton(Button):
     def __init__(self, key: str, text: str):
         super().__init__(f"{key}  {text}" if key else text)
         self.key, self.word, self.colors = key, text, look.LIGHT
-        self.tight = False               # 자리가 좁아 단축키를 적지 않는다 (SearchWindow._make_room)
+        self.tight = False               # 자리가 좁아 단축키를 적지 않는다 (SearchWindow.make_room)
+        self.low = False                 # 자리가 낮아 위아래의 빈 곳을 줄인다 (tight.Folding)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(text)
 
@@ -559,7 +560,7 @@ class FootButton(Button):
         return [(part, look.font(look.SMALL, bold)) for part, bold in ((key, True), (self.word, False)) if part]
 
     def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(self._width(self._parts()), look.px(look.BUTTON))
+        return QSize(self._width(self._parts()), look.button(self.low))
 
     def _width(self, parts: list[tuple[str, QFont]]) -> int:
         return sum(QFontMetrics(font).horizontalAdvance(text) for text, font in parts) + 5 * (len(parts) - 1) + 9 + (10 if self.menu() else 0)
@@ -567,6 +568,10 @@ class FootButton(Button):
     def full_width(self) -> int:
         """단축키까지 적을 때의 폭."""
         return self._width(self._parts(False))
+
+    def short_width(self) -> int:
+        """단축키를 적지 않을 때의 폭."""
+        return self._width(self._parts(True))
 
     minimumSizeHint = sizeHint
 
@@ -874,7 +879,10 @@ class Notice(QWidget):
 
     def unsay(self, kind: str) -> None:
         self.rows[kind][0].hide()
-        self.setVisible(any(not row.isHidden() for row, _, _ in self.rows.values()))
+        self.setVisible(bool(self.count()))
+
+    def count(self) -> int:
+        return sum(not row.isHidden() for row, _, _ in self.rows.values())
 
     def text(self) -> str:
         return "\n".join(text.text() for row, text, _ in self.rows.values() if not row.isHidden())
@@ -948,6 +956,8 @@ class SearchWindow(QWidget):
         self.examples: list[str] = []    # 검색 칸이 비었을 때 보일 예시 (App이 정한다)
         self.page = QWidget()            # 창에 보이는 모든 것. 아래에서 다 만든 뒤에 늘어놓는다
         self._hid: QSize | None = None   # 작은 창을 숨길 때의 크기 (showEvent)
+        self._helping = False            # 목록 대신 안내와 단추를 보인다 (_place_status)
+        self._left = 0                   # 화면에서 가운데(목록이나 미리보기)가 쓸 수 있는 높이
         self._least = 0                  # 아래에 줄이 있는 동안 보고 있던 결과를 지킬 목록의 높이 (_keep_chosen)
         self._using = False              # 빈 칸에서 시작한 이번 검색을 세었다
         self.index_info: dict = {}       # 색인·작업 상태 (결과 없음 안내, App._update_jobs)
@@ -968,14 +978,18 @@ class SearchWindow(QWidget):
             clear.setAccessibleName("검색어 지우기")
         self.count = QLabel()
         self.count.setObjectName("sub")
+        self.note_button = LineButton("", "")    # "안내 2개": 자리가 모자라 안내를 접었을 때 파일 수 대신 보인다 (tight.Folding)
+        self.note_button.low = True              # 검색 칸보다 높지 않아, 나오고 없어져도 아래가 밀리지 않는다
+        self.note_button.hide()
         top = QWidget()
         top.setObjectName("top")
-        top_layout = QHBoxLayout(top)
-        top_layout.setContentsMargins(look.PAD, 13, look.PAD, 13)
+        top_layout = self.top = QHBoxLayout(top)
+        top_layout.setContentsMargins(look.PAD, tight.TOP[tight.ALL], look.PAD, tight.TOP[tight.ALL])
         top_layout.setSpacing(look.GAP)
         top_layout.addWidget(self.chip)
         top_layout.addWidget(self.box, 1)
         top_layout.addWidget(self.count)
+        top_layout.addWidget(self.note_button)
         self.when = when_line.WhenLine(FootButton("Ctrl+D", "끄기"))      # 날짜와 종류로 알아들은 것
         self.notice = Notice()
         self.notice.pressed.connect(self.go)
@@ -1002,6 +1016,9 @@ class SearchWindow(QWidget):
         tools_layout.addStretch(0)
         tools_layout.addWidget(self.kind_filter, 0, Qt.AlignmentFlag.AlignTop)
         tools_layout.addWidget(self.view_mode, 0, Qt.AlignmentFlag.AlignTop)
+        self.more_button = FootButton("", "메뉴")        # 자리가 아주 모자라 아래의 단추 줄까지 접었을 때만 보인다
+        self.more_button.hide()
+        tools_layout.addWidget(self.more_button, 0, Qt.AlignmentFlag.AlignTop)
 
         # 가운데: 결과(목록이나 격자)와 미리보기
         self.list = ResultList()
@@ -1012,14 +1029,25 @@ class SearchWindow(QWidget):
         self.views.addWidget(self.list)
         self.views.addWidget(self.grid)
         self.preview = Preview()
+        self.preview_area = QScrollArea()        # 화면이 낮으면 미리보기를 스크롤해 본다
+        self.preview_area.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.preview_area.setWidgetResizable(True)
+        self.preview_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.preview_area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.preview_area.setWidget(self.preview)        # 여기서 보이라고 한다
         self.preview.hide()
+        self.preview_area.hide()
         body = self.body = QHBoxLayout()
         body.setSpacing(0)
         self.empty = start.EmptyView(Link)       # 결과가 없을 때의 안내와 단추, 예시
         self.empty.pressed.connect(self.go)
         self.empty.chosen.connect(self.fill)
         body.addWidget(self.views, 2)
-        body.addWidget(self.empty, 2)
+        self.empty_area = scrolling(self.empty)
+        self.empty_area.hide()
+        body.addWidget(self.empty_area, 2)
+        self.notes = tight.Notes()               # 자리가 모자랄 때 접어 둔 안내
+        body.addWidget(self.notes.area, 2)
         self.recent = recent.Recent()            # 최근 검색어: 메모리에만 있다
         self.recents = recent.RecentView()
         self.recents.chosen.connect(self.fill)
@@ -1035,7 +1063,10 @@ class SearchWindow(QWidget):
         self._tell.timeout.connect(self._tell_results)
         self._told: tuple | None = None
         self._dwelling = self._rendered = ""     # 두고 보는 말과, 지금 목록을 그린 말
-        body.addWidget(self.preview, 3)
+        self._dwell_left = 0                     # 창을 숨겨 멈춘 동안: 더 볼 시간(ms)
+        self._ripe: tuple[str, bool] | None = None       # 찾은 말이 될 만한데 아직 조합 중인 말. 글자가 확정되면 담는다 (recent.Recent.add)
+        self._named = -1                         # 이름의 답이 온 마지막 요청
+        body.addWidget(self.preview_area, 3)
 
         # 안내 문구: 목록이 비었으면 그 자리에, 아니면 목록 아래에 (_place_status)
         self.status = StatusLine()
@@ -1087,6 +1118,7 @@ class SearchWindow(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.page)
         self._set_buttons(None)
+        self.folding = tight.Folding(self)       # 화면이 작으면 덜 중요한 것을 접는다
         self.status.said.connect(self._place_status)              # 모두 제자리에 붙은 뒤에: 그 전에 보이라고 하면 저 혼자 창이 된다
         self.status.quiet("내용으로 찾을 준비를 하는 중…")
 
@@ -1163,8 +1195,10 @@ class SearchWindow(QWidget):
             widget.update()
         self.when.paint_with(self.colors)
         self.preview.paint_with(self.colors)
+        self.uses.close_menu()                   # 열린 메뉴는 앞의 색과 크기 그대로다
+        self.folding.dress()
         self._repaint_rows()
-        self._make_room()
+        self.make_room()
 
     def _repaint_rows(self) -> None:
         for view in (self.list, self.grid):
@@ -1186,12 +1220,32 @@ class SearchWindow(QWidget):
             view.say(text if empty and not helping else "")
         if self.recents.rows and not self.idle():
             self.recents.empty()
-        recalling = bool(self.recents.rows)
-        self.views.setVisible(not helping and not recalling)
-        self.empty.setVisible(helping and not recalling)
-        self.recents.area.setVisible(recalling)
+        self._helping = helping
         self.status.setVisible(self.status.loud and not empty)
-        self._make_room()
+        self.show_body()
+        self.make_room()
+
+    def show_body(self) -> None:
+        """가운데에 보일 것 하나: 접어 둔 안내, 최근 검색어, 결과가 없을 때의 안내, 목록. 미리보기는 그 옆에 두고, 자리가 좁으면 목록 대신 보인다."""
+        notes, recalling = self.folding.reading, bool(self.recents.rows)
+        plain = not notes and not recalling
+        preview = self.expanded and not notes
+        self.notes.area.setVisible(notes)
+        self.recents.area.setVisible(recalling and not notes)
+        self.empty_area.setVisible(plain and self._helping)
+        self.views.setVisible(plain and not self._helping and not (preview and self._alone()))
+        self.preview_area.setVisible(preview)
+
+    def _alone(self) -> bool:
+        """화면이 목록과 미리보기를 나란히 둘 만큼 넓지 않다."""
+        return self.screen_area()[2] < look.PREVIEW_LEAST + look.px(look.LIST_LEAST)
+
+    def grid_fits(self) -> bool:
+        """격자의 첫 줄이 온전히 보일 높이가 된다."""
+        return self.folding.level != tight.LEAST or self._left >= look.tile()[1]
+
+    def choose_view(self) -> None:
+        self.views.setCurrentWidget(self.grid if self.view_mode.currentData() == "grid" and self.grid_fits() else self.list)
 
     def idle(self) -> bool:
         """찾을 것이 아직 없다: 예시를 보이는 자리다."""
@@ -1203,6 +1257,7 @@ class SearchWindow(QWidget):
         """빈 검색 칸에서 ↓. 찾은 말이 아직 없으면 아무 일도 없다."""
         if not self.idle() or not len(self.recent):
             return False
+        self.folding.read(False)
         self.recents.open(self.recent.texts())
         self._place_status()
         return True
@@ -1625,6 +1680,7 @@ class SearchWindow(QWidget):
             view.keep_at(view.currentItem(), top)           # 위에 줄이 늘거나 줄어도 보던 줄은 화면의 그 자리에 있다
         elif found >= 0 and in_sight and not self._in_sight(view):
             view.scrollToItem(view.currentItem())
+        self.show_row()
         self._tell.start()
         if self.expanded:
             if self.picked is None:
@@ -1723,6 +1779,7 @@ class SearchWindow(QWidget):
         """↑↓. 아직 고르지 않았으면 Enter로 열릴 줄(첫 결과)부터 고른다."""
         if not self.nav:
             return
+        self.folding.read(False)
         if self.views.currentWidget() is self.grid:
             row = self.grid.currentRow() + (step if self.touched else 0)
             self._select(max(0, min(len(self.hits) - 1, row)))
@@ -1734,6 +1791,7 @@ class SearchWindow(QWidget):
             self.list.setCurrentItem(self.nav[at])
             if at == 0:
                 self.list.scrollToTop()          # 첫 줄 위의 묶음 제목까지 보이게
+                self.show_row()
         self.pick()
 
     def _select(self, row: int) -> None:
@@ -1759,7 +1817,7 @@ class SearchWindow(QWidget):
         for _ in range(2):                   # 줄이 자기 폭을 알아야 높이를 정한다
             for line in self.lines:
                 line.layout().activate()
-            self._make_room()
+            self.make_room()
             self.layout().activate()
             self.page.layout().activate()
         place, shown = self._chosen_place()
@@ -1768,7 +1826,7 @@ class SearchWindow(QWidget):
             view.scrollTo(view.currentIndex())
 
     def _line_shown(self) -> bool:
-        return any(not line.isHidden() for line in self.lines)
+        return not self.folding.level and any(not line.isHidden() for line in self.lines)
 
     def _first_height(self) -> int:
         """첫 결과가 이름까지 온전히 보일 높이. 목록은 묶음의 제목 줄까지 더한다(제목이 있고 없고에 따라 창이 커지지 않게 늘 같은 높이다)."""
@@ -1777,12 +1835,26 @@ class SearchWindow(QWidget):
         said = bool(self.hits) and bool(self.items[0].data(ROW).at)
         return look.row_height(look.HEAD) + look.row_height(look.ROW_SAID if said else look.ROW)
 
-    def _make_room(self) -> None:
+    def show_row(self) -> None:
+        """목록이 묶음의 제목과 한 줄을 함께 보일 만큼 높지 않으면 제목보다 고른 줄을 보인다."""
+        view, item = self.list, self.list.currentItem()
+        room = view.viewport().height()
+        if item is None or room >= look.row_height(look.HEAD) + look.row_height(look.ROW):
+            return
+        place = view.visualItemRect(item)
+        if place.top() < 0 or place.bottom() >= room:
+            view.scrollToItem(item, view.ScrollHint.EnsureVisible if place.height() <= room else view.ScrollHint.PositionAtTop)
+
+    def foot_height(self, width: int) -> int:
+        """아래 단추 줄의 높이."""
+        return self.foot.heightForWidth(width - 2 * (look.PAD - 4)) + 2 * look.BESIDE
+
+    def make_room(self) -> None:
         """첫 결과 하나가 온전히 보이고 아래의 단추와 글이 잘리지 않을 만큼의 크기를 지킨다. 창이 그보다 작으면 모자란 만큼 커진다. 화면보다 커지지는 않는다:
-        아주 작은 화면이면 아래 단추의 단축키를 적지 않고, 그래도 모자라면 다음 줄로 넘기고, 목록을 줄인다."""
+        아주 작은 화면이면 아래 단추의 단축키를 적지 않고, 그래도 모자라면 다음 줄로 넘기고, 덜 중요한 것부터 접는다(tight.Folding)."""
         if not self.isVisible():             # 보일 때 한 번 한다 (showEvent)
             return
-        _, _, wide, tall = self._screen()
+        wide, tall = tight.room(self.screen_area())
         shown = [button for button in self.foot_buttons if not button.isHidden()]
         full = sum(button.full_width() + 8 for button in shown) - 8 + 2 * (look.PAD - 4)
         if self.page.minimumWidth() != min(full, wide):
@@ -1793,31 +1865,47 @@ class SearchWindow(QWidget):
                 button.updateGeometry()
                 button.update()
         width, body = self.page.width(), self.body
-        self.open_button.parentWidget().setMinimumHeight(
-            self.foot.heightForWidth(max(width, self.page.minimumWidth()) - 2 * (look.PAD - 4)) + 2 * look.BESIDE)
-        low = lambda layout: layout.totalMinimumHeightForWidth(width) if layout.hasHeightForWidth() else layout.totalMinimumSize().height()  # noqa: E731
-        others = low(self.page.layout()) - low(body)
-        self.views.setMinimumHeight(max(1, min(max(self._least, self._first_height()), tall - prefs.TITLE_BAR - others)))
-        need = max(self.page.layout().totalMinimumHeightForWidth(width), 0)
+        width_then = max(width, self.page.minimumWidth())
+        self.open_button.parentWidget().setMinimumHeight(self.foot_height(width_then))
+        self.folding.settle(width_then, tall)
+        low = partial(tight.least_of, width=width)
+        self._left = max(1, tall - low(self.page.layout()) + low(body))
+        if self.folding.level == tight.LEAST and self.views.currentWidget() is self.grid and not self.grid_fits():
+            self.choose_view()
+        inside = tight.tall_of(self.preview, self.preview_area.width() if self.expanded else look.PREVIEW_LEAST)
+        for area, least in ((self.views, max(self._least, self._first_height())), (self.preview_area, inside),
+                            (self.empty_area, tight.tall_of(self.empty, width)), (self.notes.area, tight.tall_of(self.notes, width)),
+                            (self.recents.area, self.recents.least())):
+            least = min(max(least, self._first_height()), self._left)       # 무엇을 보이든 같은 높이라, 바꿔 보여도 창이 밀리지 않는다
+            if area.minimumHeight() != least:
+                area.setMinimumHeight(least)
+                body.invalidate()            # 쪽의 배치 안에 든 배치는 Qt가 다음 차례에야 다시 잰다
+        need = min(low(self.page.layout()), tall)
         if self.page.minimumHeight() != need:
             self.page.setMinimumHeight(need)
 
-    def _screen(self) -> tuple[int, int, int, int]:
+    def screen_area(self) -> tuple[int, int, int, int]:
         """창이 가장 많이 걸친 화면의 작업 영역."""
         mine = self.geometry()
         return max(screen_rects(), key=lambda area: (lambda both: both.width() * both.height())(QRect(*area).intersected(mine)))
 
     def _stay_on_screen(self, before: QSize) -> None:
         """아래 줄이 나오거나 글자가 커져 창이 `before`에서 더 커졌다. 그래서 화면 밖으로 나가게 됐으면 그만큼 옮긴다. 이미 화면 밖에 걸쳐 둔 창은 사용자가
-        그렇게 둔 것이라 옮기지 않는다."""
+        그렇게 둔 것이라 옮기지 않는다. 가로와 세로를 따로 본다: 옆으로 조금 걸쳐 두었어도 아래로 커진 만큼은 올린다."""
         was, now = ([*self.x_y(), size.width(), size.height()] for size in (before, self.size()))
-        if list(prefs.fit_rect(was, screen_rects(), SMALL_SIZE)) == was and (to := list(prefs.fit_rect(now, screen_rects(), SMALL_SIZE))) != now:
-            self._place(to)
+        had, to = (prefs.fit_rect(rect, screen_rects(), SMALL_SIZE) for rect in (was, now))
+        rect = list(now)
+        for side in (0, 1):
+            if (had[side], had[side + 2]) == (was[side], was[side + 2]):
+                rect[side], rect[side + 2] = to[side], to[side + 2]
+        if rect != now:
+            self._place(rect)
 
     def open_preview(self) -> None:
         if self.expanded:
             return
         self._remember_geometry()
+        self.folding.read(False)
         self.expanded = True
         if self.windowState() == Qt.WindowState.WindowNoState:
             home = self.geometry()
@@ -1829,6 +1917,8 @@ class SearchWindow(QWidget):
             self._wide_from = (small, rect[:2])
         self.preview.show()
         self.close_button.show()
+        self.show_body()
+        self.make_room()
 
     def close_preview(self) -> None:
         """미리보기를 닫고 다시 작게. 검색어, 고른 줄, 목록 위치는 그대로다."""
@@ -1839,13 +1929,18 @@ class SearchWindow(QWidget):
         self._remember_geometry()
         self.preview.clear()
         self.preview.hide()
+        self.preview_area.hide()
         self.close_button.hide()
+        if not self.isVisible():
+            self.page.setMinimumSize(0, 0)     # 숨기는 중이라 아래에서 다시 재지 않는다. 다음에 보일 때 잰다 (showEvent)
+        self.body.invalidate()
         for widget in (self.close_button.parentWidget(), self.page, self):
             widget.layout().invalidate()       # 미리보기가 있을 때의 최소 크기를 버려야 원래 크기까지 작아진다
             widget.layout().activate()
             if widget is self.page:
-                self._make_room()
+                self.make_room()
         self.expanded = False
+        self.show_body()
         if self.windowState() == Qt.WindowState.WindowNoState and self._wide_from is not None:
             small, placed = self._wide_from
             if (self.x_y()) != tuple(placed):       # 넓은 동안 옮겼으면 옮긴 자리에서 작아진다
@@ -1859,7 +1954,7 @@ class SearchWindow(QWidget):
         self._wide_from = None
 
     def escape(self) -> None:
-        if not self.close_recent():
+        if not self.close_recent() and not self.folding.read(False):
             self.close_preview() if self.expanded else self.hide()
 
     # 창 크기·위치: 작을 때와 넓을 때를 따로 저장한다. 모니터 구성이 바뀌어 저장한 자리가 화면 밖이면 보이는 곳으로 옮긴다.
@@ -1933,18 +2028,18 @@ class SearchWindow(QWidget):
         pushed = self.isVisible() and not self._placing and self.windowState() == Qt.WindowState.WindowNoState \
             and (old.height() < self.height() <= self.minimumHeight() or old.width() < self.width() <= self.minimumWidth())
         self._remember_geometry(changed=not pushed)
-        self._make_room()
+        self.make_room()
         if pushed:
             self._stay_on_screen(old)
         self._thumb_timer.start()
 
     def showEvent(self, event):  # noqa: N802
         self._settled_at = time.monotonic() + SETTLE_SECONDS
-        self._make_room()
+        self.make_room()
         super().showEvent(event)
         if self.isVisible() and self.windowState() == Qt.WindowState.WindowNoState:
             self.layout().activate()
-            _, _, wide, tall = self._screen()
+            _, _, wide, tall = self.screen_area()
             if self.width() > wide or self.height() > tall:        # 숨어 있는 동안 화면이 작아졌다
                 self._place(prefs.fit_rect([*self.x_y(), self.width(), self.height()], screen_rects(), SMALL_SIZE))
             elif self._hid is not None:
@@ -1967,13 +2062,13 @@ class SearchWindow(QWidget):
 
     def _view_changed(self, *_args) -> None:
         row = self._current_row()
-        self.views.setCurrentWidget(self.grid if self.view_mode.currentData() == "grid" else self.list)
+        self.choose_view()
         self._least = 0
         if 0 <= row < len(self.hits):
             self._select(row)
         if self.when.reading is not None and not self._hold.isActive():
             self._render()               # 격자에서는 날짜가 맞는 것을 접지 않는다
-        self._make_room()
+        self.make_room()
         self._thumb_timer.start()
 
     def set_dating(self, dating: bool) -> None:
@@ -2234,7 +2329,7 @@ class SearchWindow(QWidget):
             self.move_selection(1 if event.key() == Qt.Key.Key_Down else -1)
             return True
         if watched is self.page and event.type() == QEvent.Type.LayoutRequest:
-            self._make_room()
+            self.make_room()
         return super().eventFilter(watched, event)
 
     def _recent_key(self, event) -> bool:
@@ -2512,6 +2607,7 @@ class FoldersDialog(QWidget):
         self.state = words("할 일이 없습니다.")
         self.state.setMinimumHeight(QFontMetrics(look.font()).height())
         self.progress = QProgressBar()
+        self.progress.setMinimumWidth(1)          # 좁으면 창을 넓히지 않고 막대가 짧아진다
         self.progress.setTextVisible(False)
         self.progress.setAccessibleName("읽은 만큼")
         self.progress.setRange(0, 1)
@@ -2958,10 +3054,7 @@ class UpdateRow(SettingRow):
         self.result = words()
         self.go = Link("받으러 가기")
         self.checked = words(sub=True)
-        below = QHBoxLayout()
-        below.addWidget(self.result, 1)
-        below.addWidget(self.go)
-        self.layout().addLayout(below)
+        self.layout().addLayout(Flow(self.result, self.go, lead=130))
         self.layout().addWidget(self.checked)
         self.button.clicked.connect(self._check)
         on_press(self.go, lambda: self.updates.found, self._go)
@@ -3033,6 +3126,8 @@ class LicenseDialog(QDialog):
         self.folder_button.clicked.connect(lambda: opener.open_folder(str(root / "licenses")))
         self.folder_button.setVisible((root / "licenses").is_dir())
         self.close_button.clicked.connect(self.close)
+        # 아주 좁으면 글의 뒤를 줄인다. 처음 정책(Minimum)은 글이 다 보이는 폭보다 좁아지지 않아 창이 화면보다 넓어진다
+        self.folder_button.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         row = QHBoxLayout()
         row.addWidget(self.folder_button)
         row.addStretch(1)
@@ -3059,6 +3154,7 @@ class SettingsDialog(QDialog):
     TABS = {"folders": "폴더", "media": "영상·녹음", "general": "일반", "status": "상태"}
     PLACES = {"scope": "folders", "code": "folders", "parts": "media", "hotkey": "general", "display": "general"}       # 다른 곳에서 부르는 이름
     LEAST = 480, 380             # 가장 작은 크기 (글자 크기를 적용하기 전의 px)
+    ROOMY = 300                  # 이보다 좁으면(아주 작은 화면에 큰 글자) 묶음 이름의 옆을 줄인다
     closed = Signal()
 
     def __init__(self, folders: FoldersDialog, current, apply, startup: prefs.Startup, parent=None):
@@ -3286,14 +3382,27 @@ class SettingsDialog(QDialog):
         if not self._dressed:
             return
         self.setStyleSheet(look.form_sheet(look.current()))
-        metrics = QFontMetrics(look.font())
-        self.nav.setFixedWidth(max(metrics.horizontalAdvance(name) for name in self.TABS.values()) + 2 * look.PAD + 16)
+        self._fit_nav()
         for box in self.findChildren(PathList):
             box.fit()
         for one in self.findChildren(QWidget):
             one.updateGeometry()
         if self.isVisible():
             fit_to_screen(self, self.LEAST)          # 글자가 커지면 가장 작은 크기도 커진다
+
+    def _fit_nav(self) -> None:
+        """묶음의 이름들. 창이 좁고 글자가 크면 이름 옆의 빈 곳을 줄여 오른쪽에 준다."""
+        side = look.PAD if self.width() >= look.px(self.ROOMY) else look.PAD // 4
+        self.nav.setProperty("low", side != look.PAD)
+        self.nav.style().unpolish(self.nav)
+        self.nav.style().polish(self.nav)
+        metrics = QFontMetrics(look.font())
+        self.nav.setFixedWidth(max(metrics.horizontalAdvance(name) for name in self.TABS.values()) + 2 * side + (16 if side == look.PAD else 8))
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self._dressed and self.nav.property("low") != (self.width() < look.px(self.ROOMY)):
+            self._fit_nav()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
@@ -3956,6 +4065,7 @@ class App(QObject):
         self.tray.setContextMenu(menu)
         # Windows 11의 숨김 트레이에 접근하기 어려울 때도 같은 메뉴로 종료할 수 있다.
         self.window.menu_button.setMenu(menu)
+        self.window.folding.app_menu = menu
         self.tray.activated.connect(self._tray_activated)
 
         # 전역 단축키 (창의 핸들로 등록)

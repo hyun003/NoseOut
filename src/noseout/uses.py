@@ -373,14 +373,15 @@ class Uses(QObject):
 
     def _place(self) -> None:
         window, page = self.window, self.window.page
-        bottom = window.settings_button.parentWidget().geometry().top()
+        foot = window.settings_button.parentWidget()
+        bottom = page.height() if foot.isHidden() else foot.geometry().top()
         self.told.fit(page.width())
         height = self.told.heightForWidth(page.width())
-        _, top, _, tall = window._screen()
+        _, top, _, tall = window.screen_area()
         seen = page.mapFromGlobal(QPoint(0, top + tall)).y()          # 창의 아래가 화면 밖이면 보이는 데까지만 쓴다
         if height <= seen < bottom:
             bottom = seen
-        under = [line.geometry().top() for line in (window.status, *window.lines) if not line.isHidden()]
+        under = [line.geometry().top() for line in (window.status, *window.lines) if not line.isHidden() and not window.folding.level]
         top = min([bottom - height, *under])
         self.told.setGeometry(0, top, page.width(), bottom - top)
 

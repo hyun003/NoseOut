@@ -66,6 +66,7 @@ class RecentView(Page):
         self._layout.addStretch(1)
         self.area = scrolling(self)
         self.area.setAccessibleName("최근 검색어")
+        self.area.verticalScrollBar().rangeChanged.connect(self._keep)          # 자리가 정해지거나 줄어도 고른 줄은 보인다
         self.area.hide()
 
     def _row(self, text: str, press) -> Button:
@@ -86,8 +87,11 @@ class RecentView(Page):
         self._layout.insertWidget(self._layout.count() - 1, rule)
         self.rows.append(self._row("최근 검색어 지우기", lambda *_: self.erase.emit()))
         self._rule = rule
-        self.area.setMinimumHeight(self.rows[0].sizeHint().height())         # 아주 작은 창에서도 고른 줄 하나는 온전히 보인다
         self.move(0)
+
+    def least(self) -> int:
+        """아주 작은 창에서도 고른 줄 하나는 온전히 보인다."""
+        return self.rows[0].sizeHint().height() if self.rows else 0
 
     def empty(self) -> None:
         """닫거나 지웠다: 화면에 없는 동안 찾은 말을 들고 있지 않는다."""
@@ -103,8 +107,12 @@ class RecentView(Page):
         self.at = max(0, min(len(self.rows) - 1, at))
         for number, row in enumerate(self.rows):
             row.setChecked(number == self.at)
-        self.area.ensureWidgetVisible(self.rows[self.at], 0, 0)
+        self._keep()
         controls.announce(self.rows[self.at], self.rows[self.at].accessibleName())
+
+    def _keep(self, *_range) -> None:
+        if self.rows:
+            self.area.ensureWidgetVisible(self.rows[self.at], 0, 0)
 
     def press(self) -> None:
         self.chosen.emit(self._texts[self.at]) if self.at < len(self._texts) else self.erase.emit()

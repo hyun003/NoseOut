@@ -17,6 +17,7 @@ from PIL import Image  # noqa: E402
 from PySide6.QtCore import QPoint, QSize, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFontMetrics, QImage, QPalette, QTextCursor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from noseout import app, extractors, loading, look, media, preview, results, rules, start  # noqa: E402
 from noseout.results import INDEX, MORE, ROW  # noqa: E402
@@ -347,6 +348,7 @@ def test_progress_line_is_shown_only_when_something_is_left(window):
 def test_hiding_lets_go_and_next_time_is_small(window):
     show(window, texts(2))
     window.move_selection(1)
+    QApplication.processEvents()
     window.hide()
     assert not window.expanded and window.preview.hit is None
     window.show()

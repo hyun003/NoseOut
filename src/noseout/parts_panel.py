@@ -14,10 +14,10 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, QSize, Qt, QThread, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QGuiApplication
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QProgressBar, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QMessageBox, QProgressBar, QVBoxLayout, QWidget
 
 from . import look, media, opener, parts
-from .controls import Button, Copyable, Flow, Words, heading, line, on_press, words
+from .controls import Beside, Button, Copyable, Flow, Words, heading, line, on_press, words
 from .fetch import fetch
 from .preview import end_thread
 
@@ -143,7 +143,7 @@ class Sources(QLabel):
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         hint = super().minimumSizeHint()
-        return QSize(min(hint.width(), look.px(Words.LEAST)), hint.height())
+        return QSize(min(hint.width(), look.least()), hint.height())
 
 
 class Card(QWidget):
@@ -154,11 +154,8 @@ class Card(QWidget):
         self.bundle = bundle
         chosen = [parts.PARTS[name] for name in bundle.parts]
         title = heading(bundle.title)
-        self.state = QLabel()
-        self.state.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        head = QHBoxLayout()
-        head.addWidget(title, 1)
-        head.addWidget(self.state)
+        self.state = Beside()
+        head = Flow(title, self.state, lead=130)       # 좁으면 상태를 이름 아래에 둔다
         use = Words(bundle.use)
         sizes = QLabel(f"받는 크기 {megabytes(sum(p.size for p in chosen))} · 설치 뒤 {megabytes(sum(p.unpacked for p in chosen))}")
         sizes.setObjectName("sub")
@@ -172,6 +169,7 @@ class Card(QWidget):
         sources.linkActivated.connect(open_license)
         self.sources = sources
         self.bar = QProgressBar()
+        self.bar.setMinimumWidth(1)          # 좁으면 창을 넓히지 않고 막대가 짧아진다
         self.bar.setTextVisible(False)
         self.bar.setAccessibleName(f"{bundle.title} 진행")
         self.note = Copyable(f"{bundle.title} 안내")

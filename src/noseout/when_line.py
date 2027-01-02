@@ -29,21 +29,24 @@ class OneLine(QLabel):
 
     def __init__(self):
         super().__init__()
-        self._whole = ""
+        self._whole = self._full = ""
 
     def text(self) -> str:
         return self._whole
 
-    def setText(self, text: str) -> None:  # noqa: N802
-        self._whole = text
-        self.setAccessibleName(text)
+    def setText(self, text: str, full: str = "") -> None:  # noqa: N802
+        """`full`: 줄이기 전의 글. 도구 설명과 화면 읽기 프로그램에는 이것을 준다."""
+        if (text, full or text) == (self._whole, self._full):
+            return
+        self._whole, self._full = text, full or text
+        self.setAccessibleName(self._full)
         self._fit()
         self.updateGeometry()
 
     def _fit(self) -> None:
         shown = QFontMetrics(self.font()).elidedText(self._whole, Qt.TextElideMode.ElideRight, self.width())
         super().setText(shown)
-        self.setToolTip(self._whole if shown != self._whole else "")
+        self.setToolTip(self._full if shown != self._full else "")
 
     def sizeHint(self) -> QSize:  # noqa: N802
         metrics = QFontMetrics(self.font())
@@ -64,13 +67,14 @@ class Part(Button):
 
     def __init__(self, what: str):
         super().__init__()
-        self.what, self.word, self.dropped, self.colors = what, "", False, look.LIGHT
+        self.what, self.word, self.short, self.dropped, self.colors = what, "", "", False, look.LIGHT
+        self.brief = self.low = False       # 자리가 좁아 짧은 말로 적는다, 낮아서 위아래의 빈 곳을 줄인다
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.hide()
 
-    def say(self, word: str, dropped: bool) -> None:
-        self.word, self.dropped = word, dropped
+    def say(self, word: str, short: str, dropped: bool) -> None:
+        self.word, self.short, self.dropped = word, short, dropped
         self.setText(word)
         self.setAccessibleName(f"{self.what} 조건 {word} {'다시 넣기' if dropped else '빼기'}")
         self.setToolTip(f"{word}: {self.what}로 좁히기" if dropped else f"{word}: {self.what}로 좁히지 않고 보통 검색어로 찾기")
@@ -83,11 +87,18 @@ class Part(Button):
         return font
 
     def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(QFontMetrics(self._font()).horizontalAdvance(self.word) + look.px(self.SIGN) + 14, look.px(look.BUTTON))
+        return QSize(self.width_of(self.short if self.brief else self.word), look.button(self.low))
+
+    def width_of(self, word: str) -> int:
+        return QFontMetrics(self._font()).horizontalAdvance(word) + look.px(self.SIGN) + 15
+
+    def shown(self) -> str:
+        """화면에 보이는 글. 짧은 말도 다 들어가지 않으면 뒤를 줄인다."""
+        return QFontMetrics(self._font()).elidedText(self.short if self.brief else self.word, Qt.TextElideMode.ElideRight, self.width() - look.px(self.SIGN) - 14)
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        """좁으면 글의 뒤를 줄인다. 누를 표는 늘 보인다."""
-        return QSize(min(self.sizeHint().width(), look.px(44)), look.px(look.BUTTON))
+        """좁으면 글의 뒤를 줄인다. 앞의 두 글자와 누를 표는 늘 보인다: "…"만 남으면 무엇을 빼는 단추인지 알 수 없다."""
+        return QSize(min(self.width_of(self.short), self.width_of(self.short[:2] + "…")), look.button(self.low))
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         painter, font, side = QPainter(self), self._font(), look.px(self.SIGN)
@@ -98,8 +109,7 @@ class Part(Button):
         painter.setFont(font)
         painter.setPen(ink if self.underMouse() or self.hasFocus() else QColor(self.colors.sub))
         room = QRect(4, 0, self.width() - side - 14, self.height())
-        shown = QFontMetrics(font).elidedText(self.word, Qt.TextElideMode.ElideRight, room.width())
-        painter.drawText(room, Qt.AlignmentFlag.AlignVCenter, shown)
+        painter.drawText(room, Qt.AlignmentFlag.AlignVCenter, self.shown())
         x, y = self.width() - side - 5, (self.height() - side) // 2
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, not self.dropped)
         if self.dropped:
@@ -123,6 +133,7 @@ class WhenLine(QWidget):
         self.dropped: frozenset[str] = frozenset()      # 하나씩 뺀 것: "date", "kind". 검색어를 새로 치면 처음으로 돌아간다
         self._text = ""                                 # 그 검색어
         self.dating = False                             # 이름 목록이 파일 날짜를 아직 채우는 중이다 (services.NameService)
+        self._words = "", ""                            # 줄의 글과, 좁을 때의 짧은 글
         self.label = OneLine()
         self.label.setObjectName("sub")
         self.parts = {"date": Part("날짜"), "kind": Part("종류")}
@@ -138,12 +149,22 @@ class WhenLine(QWidget):
         button.clicked.connect(self.switch)
         self.hide()
 
-    LEAST = 120                 # 알아들은 것의 글에 남길 자리. 이보다 좁아지면 단추의 단축키를 적지 않는다 (글자 크기를 적용하기 전의 px)
-
     def _fit(self) -> None:
-        """자리가 모자라면 단추에 단축키를 적지 않는다. 단축키는 그대로 된다. 그래도 모자라면 알아들은 것의 글을 줄인다."""
-        said = [self.label] if self.label.isVisibleTo(self) else [part for part in self.parts.values() if part.isVisibleTo(self)]
-        tight = self.width() < min(sum(one.sizeHint().width() + 4 for one in said), look.px(self.LEAST)) + self.button.full_width()
+        """자리가 모자라면 차례로: 단추에 단축키를 적지 않고(그대로 된다), 날짜의 설명을 빼고("작년(2026년)"은 "작년"), 그래도 모자라면 글의 뒤를
+        줄인다. 뺀 설명은 도구 설명에 있다."""
+        if self.heard is None:
+            return
+        parts = [part for part in self.parts.values() if not part.isHidden()]
+        long, short = self._words
+        said = sum(part.width_of(part.word) + 4 for part in parts) if parts else self.label.fontMetrics().horizontalAdvance(long) + 10
+        tight = self.width() < said + self.button.full_width()
+        brief = self.width() < said + self.button.short_width()
+        for part in parts:
+            if part.brief != brief:
+                part.brief = brief
+                part.updateGeometry()
+                part.update()
+        self.label.setText(short if brief and not parts else long, long)
         if tight != self.button.tight:
             self.button.tight = tight
             self.button.updateGeometry()
@@ -212,14 +233,14 @@ class WhenLine(QWidget):
         on, apart = self.reading is not None, self.heard.undated is not None and self.heard.key != self.off
         self.label.setVisible(not apart)
         if apart:
-            self.parts["date"].say(self.heard.unkinded.label, "date" in self.dropped)
-            self.parts["kind"].say(self.heard.kind.label, "kind" in self.dropped)
+            self.parts["date"].say(self.heard.unkinded.label, self.heard.unkinded.short, "date" in self.dropped)
+            self.parts["kind"].say(self.heard.kind.label, self.heard.kind.label, "kind" in self.dropped)
         elif any(part.hasFocus() for part in self.parts.values()):
             self.button.setFocus()
         for part in self.parts.values():
             part.setVisible(apart)
         self.layout().setContentsMargins(0 if apart else 4, 0, 0, 0)         # 단추 안의 빈 곳까지 더하면 글은 같은 자리에서 시작한다
-        self.label.setText(self.heard.label if on else f"좁히지 않고 찾음: {self.heard.label}")
+        self._words = (self.heard.label, self.heard.short) if on else (f"좁히지 않고 찾음: {self.heard.label}", f"끔: {self.heard.short}")
         self.button.word = "끄기" if on else "켜기"
         self.button.setAccessibleName(f"{self.heard.label}로 좁히기 {self.button.word}")
         self.button.updateGeometry()

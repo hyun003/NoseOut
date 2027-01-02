@@ -139,7 +139,7 @@ def test_long_names_in_the_search_window_stay_inside(narrow, scale):
     window.jobs.show_doing(start.Doing(f"{LONG}을 읽는 중입니다", "pause"))
     window.ask.show_ask(start.Ask("media", LONG))
     settle()
-    assert window.minimumSizeHint().width() <= max(least, look.px(controls.Words.LEAST) + 200)
+    assert window.minimumSizeHint().width() <= max(least, look.px(look.WORDS_LEAST[0]) + 200)
     for line in (window.notice, window.jobs):
         assert line.width() <= window.width() and line.height() >= 3 * QFontMetrics(look.font(look.SMALL)).height()
 
@@ -171,7 +171,7 @@ def test_words_break_inside_a_long_word_only_when_they_must(qt):  # noqa: F811
         assert short.heightForWidth(width) == plain.heightForWidth(width)
     long = controls.words(LONG)
     metrics = QFontMetrics(long.font())
-    assert long.minimumSizeHint().width() <= look.px(controls.Words.LEAST)
+    assert long.minimumSizeHint().width() <= look.px(look.WORDS_LEAST[0])
     assert long.heightForWidth(200) >= metrics.height() * (metrics.horizontalAdvance(LONG) // 200)
     # 마지막 글자까지 그려진다
     long.resize(200, long.heightForWidth(200))

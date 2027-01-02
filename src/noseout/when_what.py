@@ -89,6 +89,11 @@ class Reading:
     unkinded: Reading | None = field(default=None, compare=False, repr=False)
 
     @property
+    def short(self) -> str:
+        """자리가 좁을 때의 글: "지난달 · PDF". 그 날짜가 며칠인지와 어느 날짜로 보는지는 뺀다."""
+        return " · ".join(re.sub(r"\s*\(.*?\)", "", part) for part in self.label.split(" · ") if not part.endswith("기준"))
+
+    @property
     def dated(self) -> bool:
         return self.start is not None
 

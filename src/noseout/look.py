@@ -13,7 +13,7 @@ import sys
 from dataclasses import dataclass
 
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPalette
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPalette
 
 # 간격과 크기 (화면 배율과 텍스트 크기를 적용하기 전의 px)
 PAD = 16                  # 창 가장자리와 내용 사이
@@ -24,6 +24,8 @@ HEAD = 28                 # 묶음 제목 줄, '더 보기' 줄
 THUMB = (60, 40)          # 목록의 작은 그림
 TILE = (184, 168)         # 격자 한 칸
 TILE_PICTURE = (160, 107)
+LIST_LEAST = 220          # 미리보기 옆의 목록이 적어도 이만큼 넓다. 화면이 그보다 좁으면 미리보기만 보인다
+WORDS_LEAST = 96, 168      # 좁은 창에서 글과 단추를 이 폭까지는 줄이지 않는다. 뒤의 것은 글자가 아무리 커도 넘지 않을 폭: 폭 400의 화면에서 설정에 남는 자리다
 PREVIEW_LEAST = 380       # 미리보기를 열 때 창이 적어도 이만큼 넓어진다
 BUTTON = 28               # 글자 단추와 고르기 칸의 높이
 BESIDE = 2                # 단추가 든 줄의 위아래 빈 곳
@@ -152,6 +154,16 @@ def row_height(size: int) -> int:
     return max(px(size - 18) + 18, THUMB[1] + 12) if size >= ROW else px(size)
 
 
+def least() -> int:
+    """글과 단추의 가장 좁은 폭."""
+    return min(px(WORDS_LEAST[0]), WORDS_LEAST[1])
+
+
+def button(low: bool = False) -> int:
+    """글자 단추의 높이. `low`: 작은 화면이라 위아래의 빈 곳을 줄인다. 그래도 처음의 높이보다 낮아지지는 않는다."""
+    return max(BUTTON, QFontMetrics(font(SMALL)).height() + 6) if low else px(BUTTON)
+
+
 def tile() -> tuple[int, int]:
     """격자 한 칸: 그림은 그대로이고 아래의 글자 두 줄만 커진다."""
     return TILE[0], TILE_PICTURE[1] + 24 + 2 * tile_line()
@@ -191,6 +203,7 @@ def sheet(look: Look) -> str:
 #page QLabel {{ background: transparent; }}
 #page QLineEdit#query {{ border: 0; padding: 0; font-size: {px(QUERY)}px; placeholder-text-color: {look.sub}; selection-background-color: {look.chosen};
     selection-color: {look.chosen_ink}; }}
+#page QLineEdit#query[low="true"] {{ font-size: {px(TEXT)}px; }}
 #page #sub, #page #status {{ color: {look.sub}; }}
 #page #sub, #page #status, #page #jobs QLabel, #page #ask QLabel, #page #update QLabel, #page #notice QLabel {{ font-size: {px(SMALL)}px; }}
 #page #top, #page #notice {{ border-bottom: 1px solid {look.edge}; }}
@@ -211,7 +224,7 @@ def sheet(look: Look) -> str:
 #page QPlainTextEdit, #page QTextEdit {{ border: 0; selection-background-color: {look.chosen};
     selection-color: {look.chosen_ink}; }}
 #page QPlainTextEdit#path {{ border-top: 1px solid {look.line}; color: {look.sub}; padding: 9px {PAD}px; }}
-#page QPushButton#plain, #page QPushButton#link {{ font-size: {px(TEXT)}px; }}
+#page QLabel#plain, #page QPushButton#plain, #page QPushButton#link {{ font-size: {px(TEXT)}px; }}
 #page QPushButton#plain {{ border: 1px solid {look.edge}; background: {look.ground}; min-height: {px(BUTTON) - 14}px; padding: 6px 12px; }}
 #page QPushButton#plain:hover, #page QPushButton#plain:focus {{ background: {look.chosen}; color: {look.chosen_ink}; }}
 #page QPushButton#link {{ border: 1px solid transparent; background: transparent; min-height: {px(BUTTON) - 8}px; padding: 3px 4px; text-align: left; text-decoration: underline; }}
@@ -258,6 +271,7 @@ def form_sheet(look: Look) -> str:
 #form QListWidget::item:selected {{ background: {look.chosen}; color: {look.chosen_ink}; }}
 #form QListWidget#nav {{ border: 2px solid {look.ground}; }}
 #form QListWidget#nav::item {{ padding: 8px {PAD}px; }}
+#form QListWidget#nav[low="true"]::item {{ padding: 8px {PAD // 4}px; }}
 #form QPlainTextEdit {{ border: 1px solid {look.edge}; placeholder-text-color: {look.sub}; selection-background-color: {look.chosen};
     selection-color: {look.chosen_ink}; font-size: {px(SMALL)}px; }}
 #form QListWidget:focus, #form QListWidget#nav:focus, #form QPlainTextEdit:focus {{ border: 2px solid {look.ink}; }}

@@ -1,6 +1,7 @@
 """화면 배율이 높아 작업 영역이 낮을 때도 창이 화면 안에 들어가고 아래 단추가 늘 보인다."""
 
 import os
+import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -9,7 +10,7 @@ from PySide6.QtCore import QPoint, QPointF, QRect, Qt  # noqa: E402
 from PySide6.QtGui import QWheelEvent  # noqa: E402
 from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QScrollArea  # noqa: E402
 
-from noseout import app, controls, firstrun, look, prefs  # noqa: E402
+from noseout import app, controls, firstrun, look, parts_panel, prefs  # noqa: E402
 from test_ui import qt  # noqa: E402,F401
 
 pytestmark = pytest.mark.usefixtures("swept")
@@ -103,6 +104,13 @@ def test_first_setup_fits_with_many_folders(qt, area, tmp_path, scale, monkeypat
             (tmp_path / name).mkdir()
             assert dialog.add_folder(str(tmp_path / name))
         assert dialog.add_folder(str(long))
+        # 세는 스레드의 답이 재는 도중에 오면 글이 바뀐 채 아직 배치되지 않은 것을 재게 된다
+        picked = [row for row in dialog.rows if row.box.isChecked()]
+        until = time.monotonic() + 10
+        while not all(row.count is not None and row.count.done for row in picked) and time.monotonic() < until:
+            qt.processEvents()
+            time.sleep(0.005)
+        assert all(row.count is not None and row.count.done for row in picked)
         settle(qt)
         check(dialog, area, (dialog.ok_button, dialog.later_button))
         uncut(dialog)
@@ -134,10 +142,14 @@ def test_scrolling_over_a_choice_does_not_change_it(qt):  # noqa: F811
         close(dialog)
 
 
-@pytest.mark.parametrize("size", [(640, 312), (512, 336)], ids=lambda size: f"{size[0]}x{size[1]}")
-def test_nothing_needs_sideways_scrolling_on_a_tiny_screen_with_large_text(qt, monkeypatch, size):  # noqa: F811
-    """아주 작은 화면에서 배율 200%에 글자 225%: 설정의 모든 묶음과 첫 실행 창이 가로로 밀리지 않고, 글과 단추가 겹치거나 잘리지 않는다."""
-    monkeypatch.setattr(look, "_scale", 2.25)
+@pytest.mark.parametrize("have", [False, True], ids=["no parts", "parts"])
+@pytest.mark.parametrize("scale", [1.0, 2.0, 2.25])
+@pytest.mark.parametrize("size", [(640, 312), (512, 336), (800, 600), (533, 400), (400, 300)], ids=lambda size: f"{size[0]}x{size[1]}")
+def test_nothing_needs_sideways_scrolling_on_a_tiny_screen_with_large_text(qt, monkeypatch, size, scale, have):  # noqa: F811
+    """작은 화면(800x600의 배율 100, 150, 200%)에 큰 글자: 설정의 모든 묶음과 첫 실행 창이 가로로 밀리지 않고, 글과 단추가 겹치거나 잘리지 않는다.
+    `have`: 영상·녹음을 읽는 부품이 이 PC에 있다(상태와 안내의 글이 길어진다)."""
+    monkeypatch.setattr(look, "_scale", scale)
+    monkeypatch.setattr(parts_panel, "usable_ffmpeg", lambda: have)
 
     class Screen:
         def availableGeometry(self):
@@ -163,12 +175,35 @@ def test_nothing_needs_sideways_scrolling_on_a_tiny_screen_with_large_text(qt, m
     close(dialog)
     setup = firstrun.SetupDialog([("문서", r"C:\사용자\이름\OneDrive\문서")], "C:\\", lambda *_: "", lambda path: None)
     setup.show()
-    settle(qt)
-    for area in setup.findChildren(QScrollArea):
-        assert area.horizontalScrollBar().maximum() == 0
-    uncut(setup)
     setup.counting.close()
+    for found in (None, firstrun.Count(files=123456, online=7890, waiting={"video": 24, "audio": 3}, closed=12, done=True)):
+        if found is not None:
+            setup.rows[0].count = found
+            setup.rows[0].show_count(0.01)
+        settle(qt)
+        for area in setup.findChildren(QScrollArea):
+            assert area.horizontalScrollBar().maximum() == 0
+        uncut(setup)
     setup.close()
+
+
+@pytest.mark.parametrize("scale", [1.0, 2.0, 2.25])
+@pytest.mark.parametrize("size", [(800, 600), (533, 400), (400, 300)], ids=lambda size: f"{size[0]}x{size[1]}")
+def test_the_licenses_are_not_wider_than_the_screen(qt, monkeypatch, tmp_path, size, scale):  # noqa: F811
+    monkeypatch.setattr(look, "_scale", scale)
+
+    class Screen:
+        def availableGeometry(self):
+            return QRect(0, 0, *size)
+
+    monkeypatch.setattr(app.LicenseDialog, "screen", lambda self: Screen(), raising=False)
+    (tmp_path / "licenses").mkdir()                              # 단추 둘이 모두 나온다
+    dialog = app.LicenseDialog(root=tmp_path)
+    dialog.show()
+    settle(qt)
+    check(dialog, QRect(0, 0, *size), (dialog.folder_button, dialog.close_button))
+    assert dialog.text.horizontalScrollBar().maximum() == 0
+    close(dialog)
 
 
 def test_a_button_that_does_not_fit_says_so_with_dots(qt):  # noqa: F811

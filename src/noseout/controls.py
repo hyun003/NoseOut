@@ -109,7 +109,7 @@ class Check(QCheckBox):
         return QSize(self._mark_width() + self._gap() + metrics.horizontalAdvance(self.text()) + 8, max(look.px(look.BUTTON), metrics.height() + 8))
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(min(self.sizeHint().width(), look.px(Words.LEAST)), self.sizeHint().height())
+        return QSize(min(self.sizeHint().width(), look.least()), self.sizeHint().height())
 
     def hitButton(self, pos: QPoint) -> bool:  # noqa: N802
         return self.rect().contains(pos)
@@ -207,7 +207,7 @@ class Button(QPushButton):
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         """아주 좁은 창에서는 글의 뒤를 줄인다: 긴 단추 하나 때문에 창에 가로 스크롤이 생기지 않게."""
         hint = self.sizeHint()
-        return QSize(min(hint.width(), look.px(Words.LEAST)), hint.height())
+        return QSize(min(hint.width(), look.least()), hint.height())
 
     def shown(self) -> str:
         """지금 폭에 보이는 글."""
@@ -277,8 +277,6 @@ class Words(QLabel):
     """여러 줄로 접히는 글. 낱말 사이에서 접고, 한 줄보다 긴 낱말(공백 없는 폴더 이름, 경로)은 가운데에서 접는다. QLabel은 그런 낱말에 맞춰 스스로
     넓어져 창에 가로 스크롤을 만든다."""
 
-    LEAST = 96
-
     def __init__(self, text: str = ""):
         self._measured: tuple[tuple[str, str] | None, int] = (None, 0)
         super().__init__(text)
@@ -324,7 +322,7 @@ class Words(QLabel):
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         hint = super().minimumSizeHint()
-        return QSize(min(hint.width(), look.px(self.LEAST)), hint.height()) if self.wordWrap() else hint
+        return QSize(min(hint.width(), look.least()), hint.height()) if self.wordWrap() else hint
 
     def sizeHint(self) -> QSize:  # noqa: N802
         hint = super().sizeHint()
@@ -379,7 +377,7 @@ class Copyable(QTextEdit):
         self.setFixedHeight(max(math.ceil(self.document().size().height()), QFontMetrics(self.font()).height()))
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(look.px(Words.LEAST), self.minimumHeight())
+        return QSize(look.least(), self.minimumHeight())
 
     def sizeHint(self) -> QSize:  # noqa: N802
         return QSize(look.px(240), self.minimumHeight())
@@ -568,7 +566,7 @@ class Keys(QKeySequenceEdit):
         return QSize(max(look.px(170), QFontMetrics(look.font()).horizontalAdvance(text) + 32), super().sizeHint().height())
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(look.px(Words.LEAST), super().minimumSizeHint().height())
+        return QSize(look.least(), super().minimumSizeHint().height())
 
 
 class Pick(QComboBox):
@@ -586,7 +584,7 @@ class Pick(QComboBox):
         return QSize(widest + look.px(8) + 34, max(look.px(look.BUTTON), metrics.height() + 12))
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(min(self.sizeHint().width(), look.px(Words.LEAST)), self.sizeHint().height())
+        return QSize(min(self.sizeHint().width(), look.least()), self.sizeHint().height())
 
     def paintEvent(self, _event):  # noqa: N802
         painter, colors = QPainter(self), look.current()
@@ -662,10 +660,18 @@ class PathList(QListWidget):
             painter.drawText(self.viewport().rect().adjusted(6, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter, self.nothing)
 
 
+class Beside(Words):
+    """이름의 오른쪽에 붙는 짧은 글(상태, 센 수). 자리가 있으면 한 줄로 두고, 모자랄 때만 접는다."""
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        metrics, lines = QFontMetrics(self.font()), self.text().split("\n")
+        return QSize(max(metrics.horizontalAdvance(one) for one in lines) + 2, max(metrics.height(), super().heightForWidth(100_000)))
+
+
 class Flow(QLayout):
     """단추들을 왼쪽부터 놓고, 자리가 모자라면 다음 줄로 넘긴다(큰 글자, 좁은 창). `lead`가 있으면 첫째 것이 남는 폭을 모두 쓰고 나머지는 오른쪽에
     붙는다. 그렇게 했을 때 첫째 것이 `lead`보다 좁아지면 첫째 것만 한 줄에 두고 나머지를 그 아래에 놓는다. `right`는 오른쪽 끝에 붙일 것들이고, 모두 한
-    줄에 들어갈 때만 그렇게 한다. 그때의 높이는 쓰는 쪽이 정한다(SearchWindow._make_room): 늘 있는 줄이 폭에 따라 높이가 바뀐다고 하면 Qt가 창의 가장 작은
+    줄에 들어갈 때만 그렇게 한다. 그때의 높이는 쓰는 쪽이 정한다(SearchWindow.make_room): 늘 있는 줄이 폭에 따라 높이가 바뀐다고 하면 Qt가 창의 가장 작은
     높이를 한 박자 늦게 고친다."""
 
     def __init__(self, *items: QWidget, lead: int = 0, right: tuple[QWidget, ...] = ()):
@@ -748,9 +754,10 @@ class Flow(QLayout):
             width = min(hint.width(), room.width())
             if x > room.x() and x + width > room.x() + room.width():
                 x, y, row = room.x(), y + row + 6, 0
+            tall = item.heightForWidth(width) if width < hint.width() and item.hasHeightForWidth() else hint.height()
             if move:
-                item.setGeometry(QRect(x, y, width, hint.height()))
-            x, row = x + width + 8, max(row, hint.height())
+                item.setGeometry(QRect(x, y, width, tall))
+            x, row = x + width + 8, max(row, tall)
         return y + row - room.y()
 
 
