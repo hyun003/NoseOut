@@ -324,7 +324,9 @@ def test_a_hundred_thousand_files_do_not_block_the_window(home, monkeypatch):
                 time.sleep(0.002)
         return found
     monkeypatch.setattr(crawler, "crawl", crawl)
-    setup = home().setup
+    launched = home()
+    assert wait_for(lambda: launched._pace_known)            # 켤 때 잰 답(엔진이 없어 모름)이 늦게 와서 아래에서 준 빠르기를 지우지 않게
+    setup = launched.setup
     setup.set_probe(pace.FAST)
     one, longest, before = row(setup, "문서"), 0.0, (began := time.monotonic())
     one.box.setChecked(True)

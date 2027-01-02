@@ -105,7 +105,7 @@ def no_real_folders_or_text_size(monkeypatch):
 
 @pytest.fixture(scope="session", autouse=True)
 def no_collecting_by_chance():
-    """시험이 버린 창과 타이머를 뒤쪽 스레드가 치우다 프로세스가 가끔 죽었다(access violation, 2027-01-02, docs/architecture.md 2.4.21). 앱처럼 저절로
+    """시험이 버린 창과 타이머를 뒤쪽 스레드가 치우다 프로세스가 가끔 죽었다(access violation, 2027-01-02, docs/architecture.md 2.4.22). 앱처럼 저절로
     치우지 않게 하고, 시험 하나가 끝날 때마다 쌓였으면 여기서 치운다."""
     gc.disable()
     yield

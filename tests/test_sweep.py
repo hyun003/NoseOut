@@ -1,4 +1,4 @@
-"""버려진 Qt 객체를 제 스레드에서만 지우는가 (sweep.py, fetch.py, docs/architecture.md 2.4.21)."""
+"""버려진 Qt 객체를 제 스레드에서만 지우는가 (sweep.py, fetch.py, docs/architecture.md 2.4.22)."""
 
 import gc
 import json

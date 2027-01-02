@@ -1,4 +1,4 @@
-"""파이썬의 순환 정리(gc)를 화면 스레드에서만 한다 (docs/architecture.md 2.4.21).
+"""파이썬의 순환 정리(gc)를 화면 스레드에서만 한다 (docs/architecture.md 2.4.22).
 
 파이썬은 서로 가리키다 버려진 객체들을 저절로 치우는데, 그 일은 우연히 차례가 된 스레드가 한다. 이름을 모으거나 파일을 읽는 스레드가 거기 섞인 Qt 객체를
 지우면 프로세스가 죽는다(access violation): 타이머나 그것을 품은 객체는 제 스레드에서만 지울 수 있다. 어느 스레드가 걸릴지는 때마다 달라 아주 드물게
@@ -43,9 +43,9 @@ class Sweeper(QObject):
     def __init__(self, parent: QObject):
         super().__init__(parent)
         gc.disable()
-        timer = QTimer(self)
-        timer.timeout.connect(sweep)
-        timer.start(EVERY_MS)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(sweep)
+        self.timer.start(EVERY_MS)
 
 
 def delete_here(*made: QObject) -> None:
