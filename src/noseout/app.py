@@ -463,6 +463,13 @@ def content_note(info: dict) -> str:
     return ""
 
 
+def unfinished(left: list | None) -> str:
+    """도중에 멈췄을 때 남은 파일을 알리는 말. 아직 세지 않았으면(None) 수를 말하지 않고, 남은 것이 없으면 빈 글."""
+    if left is None:
+        return "남은 파일은 이어서 읽을 수 있습니다."
+    return f"남은 파일 {len(left):,}개는 이어서 읽을 수 있습니다." if left else ""
+
+
 def left_note(left: list, engine_trouble: bool = False) -> str:
     """다 읽지 못하고 남은 파일(retries.Left)과 언제 다시 읽는지. 없으면 빈 글."""
     resting = [file for file in left if file.until]
@@ -2662,7 +2669,7 @@ class FoldersDialog(QWidget):
     def _finished_text(summary: dict, left: list | None) -> str:
         note = left_note(left or [], summary.get("engine_trouble", False))
         if summary.get("stopped"):
-            head = "읽기를 그만두었습니다." + (" 남은 파일은 이어서 읽을 수 있습니다." if left or left is None else "")
+            head = " ".join(t for t in ("읽기를 그만두었습니다.", unfinished(left)) if t)
         else:
             head = f"읽기를 마쳤지만 {note}" if note else "다 읽었습니다."
         return (f"{head}\n새 파일 {summary['added']:,}, 바뀐 파일 {summary['changed']:,}, 지운 파일 {summary['removed']:,} · 읽음 {summary['done']:,}, "
@@ -2696,7 +2703,7 @@ class FoldersDialog(QWidget):
     def _auto_text(summary: dict, left: list | None) -> str:
         note = left_note(left or [], summary.get("engine_trouble", False))
         if summary.get("stopped"):
-            return "저절로 읽기를 멈췄습니다. '읽기 시작'을 누르면 그동안 바뀐 것까지 읽습니다."
+            return "저절로 읽기를 멈췄습니다. '읽기 시작'을 누르면 그동안 바뀐 것까지 읽습니다." + (f" {unfinished(left)}" if left else "")
         if summary["added"] or summary["changed"] or summary["removed"] or summary["failed"]:
             text = (f"바뀐 파일을 읽었습니다. 새 파일 {summary['added']:,}, 바뀐 파일 {summary['changed']:,}, 지운 파일 {summary['removed']:,}"
                     + (f", 읽지 못함 {summary['failed']:,}" if summary["failed"] else ""))
@@ -2713,7 +2720,7 @@ class FoldersDialog(QWidget):
         self._idle()
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
-        self._tell(lambda left: message, None)
+        self._tell(lambda left: f"{message}\n{unfinished(left)}" if left else message, None)     # 남은 수는 다시 센 뒤에 안다 (show_left)
         self.log.appendPlainText(f"오류: {message}")
 
     def _idle(self) -> None:
@@ -3503,6 +3510,7 @@ class App(QObject):
         self.auto_job = False                  # 저절로 반영하는 작업이다
         self._left = pace.Left()               # 보이는 남은 시간
         self.last_stats: dict = {}
+        self._to_tell: tuple | None = None       # 남은 파일을 다시 센 뒤에 낼 트레이 알림 (_tell_tray)
         self.left_files: list | None = None      # 다 읽지 못하고 남은 파일(retries.Left). 안내에 나오는 수는 모두 이것이다. 아직 모르면 None
         # 받아쓰기: idle(할 일 없음) | running | paused | stopped(다음 색인 시작·앱 시작까지) | failed(위와 같음)
         self.speech_job = {"state": "idle", "progress": None, "error": ""}
@@ -4392,7 +4400,7 @@ class App(QObject):
         self.name_job = {"state": "idle", "added": 0}
         self.ai_job = {"state": "idle", "done": 0, "total": 0, "planned": False, "standing": None}
         self.speech_job = {"state": "idle", "progress": None, "error": ""}
-        self.last_stats, self.left_files = {}, None
+        self.last_stats, self.left_files, self._to_tell = {}, None, None
         self.folders.show_scope(self.settings)
         self.folders.forget()
         self.folders.lock(True)
@@ -4796,6 +4804,8 @@ class App(QObject):
         if not self._stats_again and data.get("left") is not None:       # 세는 사이에 작업이 끝났으면 옛 수다: 곧 다시 센다
             self.left_files = data["left"]
             self.folders.show_left(self.left_files)
+        if not self._stats_again:
+            self._tell_tray(data.get("left"))
         self._update_jobs()
         if self._stats_again:
             self._stats_again = False
@@ -5042,10 +5052,19 @@ class App(QObject):
             return   # 바뀐 것이 없는 확인: 검색 벡터를 다시 읽지 않는다
         self.search_reload.emit()
         if not self.quitting and not self.preferences.isVisible() and not summary.get("auto"):
-            title = "읽기를 그만두었습니다" if summary.get("stopped") else \
-                "읽기를 마쳤지만 다 읽지 못한 파일이 있습니다" if summary.get("left") else "다 읽었습니다"
-            self.tray.showMessage(title, f"읽음 {summary['done']:,}, 읽지 못함 {summary['failed']:,}"
-                                  + (f", 다 읽지 못함 {len(summary['left'])}" if summary.get("left") else ""), app_icon(), 4000)
+            read = f"읽음 {summary['done']:,}, 읽지 못함 {summary['failed']:,}"
+            if summary.get("stopped"):
+                self._to_tell = "읽기를 그만두었습니다", read, app_icon(), 4000
+            else:
+                self.tray.showMessage("읽기를 마쳤지만 다 읽지 못한 파일이 있습니다" if summary.get("left") else "다 읽었습니다",
+                                      read + (f", 다 읽지 못함 {len(summary['left']):,}" if summary.get("left") else ""), app_icon(), 4000)
+
+    def _tell_tray(self, left: list | None) -> None:
+        """도중에 멈춘 작업의 알림. 남은 수를 말하려고 다시 셀 때까지 미뤄 둔 것이다."""
+        (told, self._to_tell) = self._to_tell, None
+        if told is not None and not self.quitting:
+            title, text, icon, wait = told
+            self.tray.showMessage(title, "\n".join(t for t in (text, unfinished(left)) if t), icon, wait)
 
     def _index_paused(self, paused: bool) -> None:
         self.folders.indexing_paused(paused)
@@ -5073,7 +5092,7 @@ class App(QObject):
             # '색인 시작'을 누르면 다시 시도하고 감시도 다시 켠다.
             self.watch.hold()
         if not self.quitting:
-            self.tray.showMessage("파일을 읽지 못했습니다", message, app_icon(), 6000)
+            self._to_tell = "파일을 읽지 못했습니다", message, app_icon(), 6000
         self._run_queued_files()
         self._erase_missed()
         self._start_speech()

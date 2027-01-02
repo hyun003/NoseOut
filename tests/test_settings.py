@@ -510,6 +510,7 @@ def test_job_states_and_empty_results(make_app, tmp_path, monkeypatch):
     monkeypatch.setattr(application.tray, "showMessage", lambda title, *rest: told.append((title, rest[0])))
     for left, stopped in (([], False), ([retries.Left("x", 0.0)], False), ([], True)):
         application._show_finished({**services.IndexService._summary(), "left": left, "stopped": stopped})
+    assert wait_for(lambda: len(told) == 3)          # 도중에 그만둔 것은 남은 파일을 센 뒤에 알린다
     assert [title for title, _ in told] == ["다 읽었습니다", "읽기를 마쳤지만 다 읽지 못한 파일이 있습니다", "읽기를 그만두었습니다"]
     assert told[1][1].endswith("다 읽지 못함 1")
     application._show_finished({**services.IndexService._summary(), "left": [retries.Left("x", 0.0)]})
