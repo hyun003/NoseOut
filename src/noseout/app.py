@@ -1068,6 +1068,7 @@ class SearchWindow(QWidget):
         self.preview_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.preview_area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.preview_area.setWidget(self.preview)        # 여기서 보이라고 한다
+        self.preview.media.each.row_chosen.connect(self._see_word)
         self.preview.hide()
         self.preview_area.hide()
         body = self.body = QHBoxLayout()
@@ -1914,6 +1915,18 @@ class SearchWindow(QWidget):
         """아래 단추 줄의 높이."""
         return self.foot.heightForWidth(width - 2 * (look.PAD - 4)) + 2 * look.BESIDE
 
+    def line_least(self) -> int:
+        """쉼표로 나눠 찾았을 때 검색 칸 아래의 줄이 잘리지 않을 창의 폭. 작은 화면에서 접었는지와 상관없이 같다 (tight.Folding.settle)."""
+        line = self.when.least()
+        beside = [one.sizeHint().width() + 4 for one in (self.parts_button, self.kind_filter, self.view_mode) if one is not self.parts_button or not one.isHidden()]
+        return line and line + sum(beside) + 2 * (look.PAD - 4)
+
+    def _see_word(self, line: QRect) -> None:
+        """↑↓로 고른 키워드의 줄. 낮은 화면에서는 줄들의 자리가 미리보기를 스크롤해야 나온다."""
+        bar = self.preview.media.each
+        middle = bar.mapTo(self.preview, line.center())
+        self.preview_area.ensureVisible(middle.x(), middle.y(), 0, line.height())
+
     def make_room(self) -> None:
         """첫 결과 하나가 온전히 보이고 아래의 단추와 글이 잘리지 않을 만큼의 크기를 지킨다. 창이 그보다 작으면 모자란 만큼 커진다. 화면보다 커지지는 않는다:
         아주 작은 화면이면 아래 단추의 단축키를 적지 않고, 그래도 모자라면 다음 줄로 넘기고, 덜 중요한 것부터 접는다(tight.Folding)."""
@@ -1922,8 +1935,9 @@ class SearchWindow(QWidget):
         wide, tall = tight.room(self.screen_area())
         shown = [button for button in self.foot_buttons if not button.isHidden()]
         full = sum(button.full_width() + 8 for button in shown) - 8 + 2 * (look.PAD - 4)
-        if self.page.minimumWidth() != min(full, wide):
-            self.page.setMinimumWidth(min(full, wide))
+        least = min(max(full, self.line_least()), wide)
+        if self.page.minimumWidth() != least:
+            self.page.setMinimumWidth(least)
         for button in self.foot_buttons:
             if button.tight != (full > max(self.page.width(), self.page.minimumWidth())):
                 button.tight = not button.tight
