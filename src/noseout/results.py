@@ -11,7 +11,7 @@ from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QStyledItemDelegate
 
-from . import look
+from . import look, search_text
 from .searcher import Moment
 
 INDEX = Qt.ItemDataRole.UserRole           # 결과 번호(0부터), '더 보기' -1과 -3, 묶음 제목 -2
@@ -127,6 +127,28 @@ def whole_letters(text: str, marks: list[tuple[int, int]]) -> list[tuple[int, in
             size += 1
         out.append((start, size))
     return joined_marks(out)
+
+
+def find_written(text: str, words: list[str]) -> list[tuple[int, int]]:
+    """원문에서 find_words와 같은 규칙으로 찾은 자리. 색인은 글을 정규화해 담으므로(search_text.normalized) 조합형으로 쓴 "강아지"도 찾는다: 정규화한
+    글에서 찾고, 그 글자가 나온 원문의 자리로 되돌린다."""
+    found = find_words(text, words)
+    if search_text.is_normalized(text):
+        return found
+    letters, begins, ends, seen = [], [], [], {}
+    at = 0
+    while at < len(text):
+        end = at + 1
+        while _clings(text, end) and text[end - 1] != "\u200d":
+            end += 1
+        letter = text[at:end]
+        if letter not in seen:
+            seen[letter] = search_text.normalized(letter)
+        letters.append(seen[letter])
+        begins += [at] * len(seen[letter])
+        ends += [end] * len(seen[letter])
+        at = end
+    return joined_marks([*found, *((begins[start], ends[start + size - 1] - begins[start]) for start, size in find_words("".join(letters), words))])
 
 
 def paint_strip(painter: QPainter, rect: QRect, moments: list[Moment], duration: float, colors: look.Look,

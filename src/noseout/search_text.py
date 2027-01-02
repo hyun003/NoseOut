@@ -9,6 +9,8 @@ _DROP = {0x00AD, 0x061C, 0xFEFF, 0x0640, 0x0670} | set(range(0x200C, 0x2010)) | 
     | set(range(0x2060, 0x2065)) | set(range(0x2066, 0x206A)) | set(range(0x064B, 0x0660))
 _ALEF = {0x0622, 0x0623, 0x0625, 0x0671}
 
+_CHANGED = re.compile("[" + "".join(map(chr, sorted(_DROP | _ALEF | {0x200B}))) + "]")
+
 _INDIC = (0x0900, 0x0DFF)
 _ARABIC = (0x0600, 0x06FF)
 _HANGUL = [(0xAC00, 0xD7A3), (0x1100, 0x11FF), (0x3130, 0x318F)]
@@ -28,6 +30,11 @@ def normalized(text: str) -> str:
         else:
             out.append(ch)
     return "".join(out)
+
+
+def is_normalized(text: str) -> bool:
+    """normalized(text) == text. 글자마다 보지 않아 긴 본문에서도 빠르다."""
+    return unicodedata.is_normalized("NFKC", text) and not _CHANGED.search(text)
 
 
 def inflects(word: str) -> bool:

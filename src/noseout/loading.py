@@ -13,6 +13,7 @@ from PySide6.QtCore import QByteArray, QIODevice, QObject, QRect, QRectF, QSize,
 from PySide6.QtGui import QColor, QGradient, QImage, QImageIOHandler, QImageReader, QPainter
 
 from . import extractors, look, media, rules, scope, stats, transcripts
+from .results import find_written
 
 log = logging.getLogger("noseout")
 
@@ -77,6 +78,15 @@ def _qimage(source) -> QImage:
     return QImage(data, source.width, source.height, source.width * 4, QImage.Format.Format_RGBA8888).copy()
 
 
+def _letters(page) -> str:
+    """그 쪽의 글. PDFium이 칠할 자리를 셀 때 쓰는 번호와 글자가 하나씩 맞는다: 한 번에 꺼낸 글은 줄 끝의 붙임표 같은 글자가 빠져 어긋난다.
+    PDFium에 찾게 하면 낱말의 가운데("start"의 "art")도 나와 목록, 본문과 달라지므로 글만 받아 같은 규칙으로 찾는다."""
+    import pypdfium2.raw as raw
+
+    codes = (raw.FPDFText_GetUnicode(page, number) for number in range(page.count_chars()))
+    return "".join(chr(code) if code not in (0, 2, 0xFFFE) else "\u00ad" for code in codes)          # 줄 끝의 붙임표와 모르는 글자는 없는 것으로 본다
+
+
 def pdf_page(path: str, number: int, width: int, words: list[str], found: str, lined: bool = False) -> tuple[QImage, int, float | None]:
     """(그 쪽의 그림, 전체 쪽 수, 첫 일치의 세로 위치 0~1). 일치한 단어에 노란색을 겹친다. `lined`: 아래에 검은 선도 긋는다(고대비)."""
     import pypdfium2 as pdfium
@@ -97,20 +107,19 @@ def pdf_page(path: str, number: int, width: int, words: list[str], found: str, l
             bitmap.close()
             text = page.get_textpage()
             boxes = []
-            for word in words:
-                search = text.search(word)
-                while len(boxes) < 200 and (hit := search.get_next()) is not None:
-                    for n in range(text.count_rects(*hit)):
-                        left, bottom, right, top = text.get_rect(n)
-                        corners = []
-                        for x, y in ((left, top), (right, bottom)):       # 돌아간 쪽도 맞게 PDFium이 바꿔 준다
-                            to_x, to_y = ctypes.c_int(), ctypes.c_int()
-                            raw.FPDF_PageToDevice(page, 0, 0, image.width(), image.height(), 0, x, y,
-                                                  ctypes.byref(to_x), ctypes.byref(to_y))
-                            corners += [to_x.value, to_y.value]
-                        x0, y0, x1, y1 = corners
-                        boxes.append(QRectF(min(x0, x1) - 1, min(y0, y1) - 1, abs(x1 - x0) + 2, abs(y1 - y0) + 2))
-                search.close()
+            for hit in find_written(_letters(text), words) if words else ():
+                if len(boxes) >= 200:
+                    break
+                for n in range(text.count_rects(*hit)):
+                    left, bottom, right, top = text.get_rect(n)
+                    corners = []
+                    for x, y in ((left, top), (right, bottom)):       # 돌아간 쪽도 맞게 PDFium이 바꿔 준다
+                        to_x, to_y = ctypes.c_int(), ctypes.c_int()
+                        raw.FPDF_PageToDevice(page, 0, 0, image.width(), image.height(), 0, x, y,
+                                              ctypes.byref(to_x), ctypes.byref(to_y))
+                        corners += [to_x.value, to_y.value]
+                    x0, y0, x1, y1 = corners
+                    boxes.append(QRectF(min(x0, x1) - 1, min(y0, y1) - 1, abs(x1 - x0) + 2, abs(y1 - y0) + 2))
             text.close()
             page.close()
         except pdfium.PdfiumError as error:

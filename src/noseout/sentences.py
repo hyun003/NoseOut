@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QTextCharFormat
 from PySide6.QtWidgets import QAbstractScrollArea, QFrame, QSizePolicy
 
 from . import look
-from .results import clock, find_words, whole_letters
+from .results import clock, find_written, whole_letters
 
 ABOVE, BELOW = 7, 8       # 줄의 위아래 여백 (아래는 선 1px 포함)
 SLICE = 150               # 한 번에 재는 줄 수 (약 10 ms)
@@ -116,7 +116,7 @@ class SentenceList(QAbstractScrollArea):
         option = QTextOption()
         option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         layout.setTextOption(option)
-        if found := whole_letters(text, find_words(text, self.words)):
+        if found := whole_letters(text, find_written(text, self.words)):
             ground, ink = self.colors.found, self.colors.found_ink
             if chosen and ground == self.colors.chosen:        # 고대비: 고른 줄의 배경과 같은 색이라 뒤집는다
                 ground, ink = self.colors.chosen_ink, self.colors.chosen

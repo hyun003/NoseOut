@@ -1,18 +1,23 @@
 """찾은 말을 노랑과 함께 굵게: 굵은 글은 폭이 다르므로 줄이기와 칠하기와 줄바꿈이 그린 글과 맞아야 한다. 쉼표로 나눠 찾은 키워드는 목록에서도 모두 칠한다."""
 
 import os
+import unicodedata
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 from PySide6.QtCore import QRect  # noqa: E402
 from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics, QImage, QPainter, QTextCursor  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from noseout import app, look, results  # noqa: E402
+from noseout import app, look, results, search_text  # noqa: E402
 from noseout.preview import Preview  # noqa: E402
 from noseout.searcher import Moment, joined  # noqa: E402
+from noseout.loading import pdf_page  # noqa: E402
+from noseout.searcher import Searcher  # noqa: E402
 from noseout.sentences import SentenceList  # noqa: E402
+from noseout.store import DIM, IndexStore  # noqa: E402
 from test_keyword_window import answer, hit, window  # noqa: E402,F401
 from test_ui import qt  # noqa: E402,F401
 from test_when_line import type_in  # noqa: E402
@@ -220,3 +225,98 @@ def test_the_text_after_a_bold_word_moves_over(shown_preview, fonts, kind):
     cursor = view.textCursor()
     cursor.select(QTextCursor.SelectionType.Document)
     assert "font-weight" not in cursor.selection().toHtml().split("<body", 1)[1]            # 골라서 복사한 글은 굵지 않다
+
+
+# 목록과 미리보기가 같은 것을 칠한다
+
+
+SPLIT = unicodedata.normalize("NFD", "강아지")
+
+
+@pytest.mark.parametrize("text, words, wanted", [
+    (f"옆집 {SPLIT} 산책", ["강아지"], [SPLIT]),
+    (f"😀{SPLIT}😀와 강아지, 👨‍👩‍👧{SPLIT}를", ["강아지"], [SPLIT, "강아지", SPLIT]),               # 조합형과 완성형이 섞였고 이모지가 붙었다
+    (f"{unicodedata.normalize('NFD', '나무')} 바다 {unicodedata.normalize('NFD', '바다에서')}", ["바다"], ["바다", unicodedata.normalize("NFD", "바다")]),
+    (unicodedata.normalize("NFD", "café start"), ["café", "art"], [unicodedata.normalize("NFD", "café")]),
+    ("강\u00ad아지와 ２０２６년", ["강아지", "2026"], ["강\u00ad아지", "２０２６"]),
+    ("강아지 산책", ["강아지"], ["강아지"]),
+])
+def test_words_are_found_where_they_are_in_the_original_letters(text, words, wanted):
+    found = results.find_written(text, words)
+    assert [text[start:start + size] for start, size in found] == wanted
+    assert len(found) == len(results.find_words(search_text.normalized(text), words))
+    assert search_text.is_normalized(text) == (search_text.normalized(text) == text)
+
+
+@pytest.mark.parametrize("kind, segment", [("doc", "chunk"), ("code", "lines")])
+def test_a_document_written_in_split_letters_is_marked_in_the_preview_as_in_the_list(shown_preview, tmp_path, kind, segment):
+    body = f"첫 줄 😀\n😀 옆집 {SPLIT}와 강아지"
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        file = store.upsert_file(r"C:\d\a.txt", kind, 1, 1.0, 1, 1)
+        store.add_segment(file, kind=segment, modality="text", loc=1, text=body, vector=np.ones(DIM, np.float32) / DIM ** 0.5)
+        store.finish(file, "done")
+        store.commit()
+        [one] = Searcher(store).search("강아지", None)
+    assert one.body == body                                     # 미리보기의 글은 원문 그대로다
+    row = app.result_row(one, False, ["강아지"])
+    listed = [row.detail[start:start + size] for start, size in row.marks]
+    assert listed == ["강아지와", "강아지"]
+    shown_preview.show_hit(one, ["강아지", *listed])            # SearchWindow._preview_words
+    view = shown_preview.text if kind == "doc" else shown_preview.code
+    assert [part.cursor.selectedText() for part in view.extraSelections()] == [SPLIT + "와", "강아지"]
+    block = view.document().findBlockByNumber(1)
+    raw = block.text().encode("utf-16-le")                      # Qt의 자리는 UTF-16이다
+    assert [raw[2 * part.start:2 * (part.start + part.length)].decode("utf-16-le") for part in block.layout().formats()] == [SPLIT + "와", "강아지"]
+
+
+def test_a_sentence_in_split_letters_is_marked(pane):
+    pane.show_lines([(0.0, 1.0, f"👍🏽{SPLIT} 이야기")], ["강아지"], 0.0)
+    assert [(part.start, part.length) for part in pane._layout(0).formats()] == [(4, len(SPLIT))]
+
+
+def korean_pdf(path, lines: list[str]) -> str:
+    """글꼴이 없는 PC에서도 글과 자리가 나오는 한 쪽: 글자마다 폭이 20px인 네모를 스스로 그린다(Type 3)."""
+    letters = sorted({letter for line in lines for letter in line})
+    code = {letter: f"{number:02X}" for number, letter in enumerate(letters, 1)}
+    table = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n1 begincodespacerange <00> <FF> endcodespacerange\n" \
+            f"{len(letters)} beginbfchar\n" + "\n".join(f"<{code[letter]}> <{ord(letter):04X}>" for letter in letters) + "\nendbfchar\nendcmap end end"
+    drawn = "BT /F 20 Tf 40 TL 20 160 Td " + " ".join(f"<{''.join(code[letter] for letter in line)}> Tj T*" for line in lines) + " ET"
+    glyph = "1000 0 0 0 1000 800 d1 0 760 1000 40 re f 0 0 1000 20 re f"
+    names = [f"/g{number}" for number in range(1, len(letters) + 1)]
+    parts = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+             "<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 200]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>", f"<</Length {len(drawn)}>>stream\n{drawn}\nendstream",
+             f"<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 800]/FontMatrix[.001 0 0 .001 0 0]/FirstChar 1/LastChar {len(letters)}/Widths[{'1000 ' * len(letters)}]"
+             f"/Encoding<</Type/Encoding/Differences[1 {''.join(names)}]>>/CharProcs<<{''.join(f'{name} 6 0 R' for name in names)}>>/ToUnicode 7 0 R>>",
+             f"<</Length {len(glyph)}>>stream\n{glyph}\nendstream", f"<</Length {len(table)}>>stream\n{table}\nendstream"]
+    out, at = "%PDF-1.5\n", []
+    for number, part in enumerate(parts, 1):
+        at.append(len(out))
+        out += f"{number} 0 obj{part}endobj\n"
+    begin = len(out)
+    out += f"xref\n0 {len(at) + 1}\n0000000000 65535 f \n" + "".join(f"{one:010} 00000 n \n" for one in at) + f"trailer<</Size {len(at) + 1}/Root 1 0 R>>\nstartxref\n{begin}\n%%EOF"
+    path.write_bytes(out.encode("ascii"))
+    return str(path)
+
+
+def painted(path: str, words: list[str]) -> list[list[tuple[int, int]]]:
+    """줄마다 칠한 글자 (몇 번째부터, 몇 글자). 글자 하나가 20px이다."""
+    image, _, _ = pdf_page(path, 1, 400, words, "#ffce45")
+    out = []
+    for line in range(4):
+        y = 200 - 160 + 40 * line - 2                           # 글자의 아래쪽
+        on = [any(image.pixelColor(20 + 20 * n + dx, y + dy).name() == "#ffce45" for dx in range(3, 17) for dy in (-6, -3, 0)) for n in range(18)]
+        begins = [n for n in range(18) if on[n] and not (n and on[n - 1])]
+        out.append([(n, next((m for m in range(n, 18) if not on[m]), 18) - n) for n in begins])
+    return out
+
+
+def test_a_pdf_page_is_marked_by_the_same_rule_as_the_list(tmp_path):
+    lines = ["start art arts", "2.101 2.10 2.100", "바다를 바다에서 푸른바다", SPLIT + " 강아지의"]
+    path = korean_pdf(tmp_path / "a.pdf", lines)
+    for query in ("art", "2.10", "바다", "바다를", "강아지가", "없는말"):
+        words = app.search_words(query)
+        wanted = [results.find_written(line, words) for line in lines]
+        assert painted(path, words) == wanted, query
+    assert painted(path, app.search_words("art"))[0] == [(6, 3), (10, 3)]          # "start"의 가운데는 아니다
+    assert painted(path, app.search_words("바다에서"))[2] == [(0, 2), (4, 2), (11, 2)]       # 조사가 붙었거나 앞에 다른 말이 붙어도 칠한다
+    assert painted(path, ["바다", "바다를"])[2] == [(0, 3), (4, 2), (11, 2)]                # 발췌에서 알게 된 꼴까지

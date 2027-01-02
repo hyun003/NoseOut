@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPl
 from . import keywords, look, pathkey, rules, stats
 from .controls import Button, Words, say_changed
 from .loading import Answer, FrameReader, Job, Loader
-from .results import clock, find_words, held_enter, paint_strip, pressed, spans, whole_letters
+from .results import clock, find_written, held_enter, paint_strip, pressed, spans, whole_letters
 from .searcher import TIMED, Moment, Part, Spot, look_at, shown_at, terms
 from .sentences import SentenceList, utf16
 from .when_line import OneLine
@@ -1350,7 +1350,7 @@ class Preview(QWidget):
         cursor.setBlockFormat(block)
         self._mark(self.text)
         self.stack.setCurrentWidget(self.text)
-        self._reveal(self.text, find_words(body, list(first)) or find_words(body, self.words))
+        self._reveal(self.text, find_written(body, list(first)) or find_written(body, self.words))
 
     def _show_code(self, hit, body: str) -> None:
         numbered = hit.segment == "lines" and hit.loc is not None
@@ -1367,14 +1367,14 @@ class Preview(QWidget):
             self.code.setTextCursor(QTextCursor(block))
             self.code.centerCursor()
         else:
-            self._reveal(self.code, find_words(body, self.words))
+            self._reveal(self.code, find_written(body, self.words))
 
     def _mark(self, view) -> None:
         """일치한 단어를 노란색으로 굵게. 줄 번호는 빼고 찾는다."""
         text = view.toPlainText()
         out = []
         prefix = 8 if view is self.code and self.hit.segment == "lines" else 0
-        found = [f for f in find_words(text, self.words)[:500]
+        found = [f for f in find_written(text, self.words)[:500]
                  if not prefix or f[0] - (text.rfind("\n", 0, f[0]) + 1) >= prefix]
         bold = QTextCharFormat()
         bold.setFontWeight(QFont.Weight.Bold)
