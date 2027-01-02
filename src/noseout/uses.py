@@ -535,9 +535,7 @@ class Uses(QObject):
         seconds = self.moment(hit) if reachable else None
         menu = self.menu = QMenu(window)
         menu.installEventFilter(self)
-        menu.setStyle(_flat())                   # Windows의 모양은 투명한 바탕과 그림자를 더한다
-        menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
-        menu.setStyleSheet(look.menu_sheet(look.current()))
+        flat_menu(menu)
         menu.setAccessibleName(f"{Path(hit.path).name} 메뉴")
         if state:
             note = QWidgetAction(menu)           # 쓸 수 없는 항목의 옅은 색이 아니라 읽을 수 있는 색으로
@@ -654,6 +652,13 @@ def fit_menu(menu: QMenu, room: QSize) -> None:
 
 
 _style = None
+
+
+def flat_menu(menu: QMenu) -> None:
+    """앱의 모양으로: 지금의 색, 각진 테두리. Windows의 모양은 투명한 바탕과 그림자를 더한다."""
+    menu.setStyle(_flat())
+    menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+    menu.setStyleSheet(look.menu_sheet(look.current()))
 
 
 def _flat():

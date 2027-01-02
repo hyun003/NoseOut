@@ -1,5 +1,6 @@
 """글자와 바탕의 대비(4.5:1, 큰 글자 3:1)와 고대비의 색."""
 
+import re
 from collections import Counter
 
 import numpy as np
@@ -12,14 +13,15 @@ from noseout import controls, loading, look, parts_panel, sentences, start
 from test_look import opened  # noqa: F401
 from test_preview import pdf
 from test_settings import make_app, qt  # noqa: F401
+from test_ui import FakeHit
 
 
-def high(ground="#202020", ink="#ffffff", chosen="#8ee3f0", chosen_ink="#263b50") -> QPalette:
+def high(ground="#202020", ink="#ffffff", chosen="#8ee3f0", chosen_ink="#263b50", off="#a6a6a6") -> QPalette:
     palette = QPalette()
     for role, color in ((QPalette.ColorRole.Window, ground), (QPalette.ColorRole.WindowText, ink),
                         (QPalette.ColorRole.Highlight, chosen), (QPalette.ColorRole.HighlightedText, chosen_ink)):
         palette.setColor(role, QColor(color))
-    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor("#a6a6a6"))
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor(off))
     return palette
 
 
@@ -143,3 +145,34 @@ def test_found_words_in_a_pdf_get_a_line_in_high_contrast(tmp_path):
     plain = loading.pdf_page(path, 1, 400, ["zebra"], look.LIGHT.found)[0]
     lined = loading.pdf_page(path, 1, 400, ["zebra"], look.LIGHT.found, True)[0]
     assert colors_in(lined)["#000000"] > colors_in(plain)["#000000"] + 20
+
+
+@pytest.mark.parametrize("colors", [look.LIGHT, look.DARK, look.system(high()), look.system(high("#fffaef", "#3d3d3d", "#903909", "#fff5e3", "#676767"))],
+                         ids=["light", "dark", "aquatic", "desert"])
+def test_every_row_of_a_menu_can_be_read(qt, colors):  # noqa: F811
+    """쓸 수 없는 항목도, 화살표로 그 위에 갔을 때도."""
+    sheet = look.menu_sheet(colors)
+    base = re.search(r"QMenu {[^}]*background: (#\w+)", sheet)[1]
+    ink = re.search(r"QMenu {[^}]*[; ]color: (#\w+)", sheet)[1]
+    for state in ("item", "item:selected", "item:disabled", "item:disabled:selected"):
+        rule = re.search(rf"QMenu::{state} {{([^}}]*)}}", sheet)[1]
+        ground, text = re.search(r"background: (#\w+)", rule), re.search(r"(?<!-)color: (#\w+)", rule)
+        assert look.contrast(text[1] if text else ink, ground[1] if ground else base) >= 4.5, state
+
+
+def test_open_menus_do_not_keep_the_colors_before(opened, monkeypatch):  # noqa: F811
+    window = opened.window
+    window.show()
+    menu = window.uses.menu_for(FakeHit(r"C:\d\a.txt", "doc", "name", 1.0, ""))
+    menu.popup(QPoint(0, 0))
+    opened.tray_menu.popup(QPoint(0, 0))
+    settle()
+    colors = look.system(high())
+    monkeypatch.setattr(look, "current", lambda: colors)
+    opened.restyle()
+    assert window.uses.menu is None                                      # 결과의 메뉴는 닫고
+    assert colors.ground in opened.tray_menu.styleSheet()                # 작업 표시줄 아이콘의 메뉴는 바로 바뀐다
+    settle()
+    seen = colors_in(opened.tray_menu.grab().toImage())
+    assert seen.most_common(1)[0][0] == colors.ground.lower()
+    opened.tray_menu.close()

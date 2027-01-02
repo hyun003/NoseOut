@@ -253,7 +253,7 @@ def form_sheet(look: Look) -> str:
 #form QPushButton:hover {{ background: {look.hover}; }}
 #form QPushButton:pressed {{ background: {look.press}; }}
 #form QPushButton:focus {{ border: 2px solid {look.ink}; padding: 4px 11px; }}
-#form QPushButton:disabled {{ color: {look.off}; border-color: {look.off}; }}
+#form QPushButton:disabled {{ background: {look.ground}; color: {look.off}; border-color: {look.off}; }}
 #form QPushButton#main {{ background: {look.chosen}; color: {look.chosen_ink}; border-color: {look.edge}; }}
 #form QPushButton#main:hover, #form QPushButton#main:pressed {{ background: {look.chosen_hover}; }}
 #form QPushButton#main:focus {{ border-color: {look.ink}; background: {look.chosen_hover}; }}
@@ -294,7 +294,7 @@ QMenu QLabel {{ background: transparent; color: {look.sub}; padding: 6px 24px 6p
 QMenu::item {{ background: transparent; padding: 6px 24px 6px 12px; }}
 QMenu::item:selected {{ background: {look.chosen}; color: {look.chosen_ink}; }}
 QMenu::item:disabled {{ color: {look.off}; }}
-QMenu::item:disabled:selected {{ background: {look.hover}; color: {look.off}; }}
+QMenu::item:disabled:selected {{ background: {look.hover}; color: {look.sub}; }}
 QMenu::separator {{ height: 1px; background: {look.line}; margin: 4px 0; }}
 """
 

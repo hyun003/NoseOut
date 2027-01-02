@@ -4113,6 +4113,7 @@ class App(QObject):
         menu.addAction(self.action_settings)
         menu.addSeparator()
         menu.addAction(self.action_quit)
+        uses.flat_menu(menu)
         self.tray_menu = menu
         self.tray.setContextMenu(menu)
         # Windows 11의 숨김 트레이에 접근하기 어려울 때도 같은 메뉴로 종료할 수 있다.
@@ -4146,6 +4147,7 @@ class App(QObject):
         for window in (self.window, self.setup, self.preferences, self.preferences.parts, self.preferences.licenses):
             if window is not None:
                 window.restyle()
+        self.tray_menu.setStyleSheet(look.menu_sheet(look.current()))        # 열려 있어도 바로 바뀐다
 
     def _system_colors_changed(self, *_args) -> None:
         """고대비를 켠 채 다른 고대비 테마로 바꾸면 고대비인지도 밝고 어두움도 그대로라 색만 바뀐다."""
