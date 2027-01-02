@@ -351,7 +351,7 @@ class _Reader:
             elif kind in ("str", "inlineStr"):
                 rank = min(rank, book.rank(value))
         room = book.room(rank)
-        if room <= 0 and rank != NEW:
+        if room <= MAX_CHARS // 2000 and rank != NEW:          # 몇십 글자가 남았다고 나머지 수십만 줄을 모두 모양대로 바꿔 보지 않는다
             book.left_out(rank)
             return
         row = self._row(rank, room)

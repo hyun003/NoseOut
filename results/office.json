@@ -1,6 +1,6 @@
 {
  "office": {
-  "index_seconds": 20.3,
+  "index_seconds": 29.0,
   "counts": {
    "files": {
     "audio": {
@@ -24,13 +24,13 @@
      "done": 1
     }
    },
-   "segments": 726,
-   "vectors": 638
+   "segments": 1081,
+   "vectors": 639
   },
   "summary": {
    "n": 40,
-   "top1": 38,
-   "top3": 39,
+   "top1": 39,
+   "top3": 40,
    "top5": 40,
    "place_ok": "26/26",
    "has_ok": "20/21"
@@ -38,7 +38,7 @@
   "by_tag": {
    "chart": {
     "n": 1,
-    "top1": 0,
+    "top1": 1,
     "top3": 1,
     "top5": 1,
     "place_ok": "1/1"
@@ -46,7 +46,7 @@
    "deep": {
     "n": 11,
     "top1": 10,
-    "top3": 10,
+    "top3": 11,
     "top5": 11,
     "place_ok": "6/6",
     "has_ok": "10/11"
@@ -61,8 +61,8 @@
    },
    "meaning": {
     "n": 22,
-    "top1": 20,
-    "top3": 21,
+    "top1": 21,
+    "top3": 22,
     "top5": 22,
     "place_ok": "14/14",
     "has_ok": "10/11"
@@ -84,7 +84,7 @@
    },
    "pptx": {
     "n": 17,
-    "top1": 16,
+    "top1": 17,
     "top3": 17,
     "top5": 17,
     "place_ok": "15/15"
@@ -107,7 +107,7 @@
    "xlsx": {
     "n": 23,
     "top1": 22,
-    "top3": 22,
+    "top3": 23,
     "top5": 23,
     "place_ok": "11/11",
     "has_ok": "20/21"
@@ -126,12 +126,12 @@
     "place": "시트 집행내역",
     "place_ok": true,
     "has_ok": true,
-    "score": 4.81,
-    "z": 2.81,
+    "score": 4.66,
+    "z": 2.66,
     "top": [
      [
       "최종_수정2.xlsx",
-      4.81
+      4.66
      ]
     ]
    },
@@ -147,20 +147,20 @@
     "place": "시트 집행내역",
     "place_ok": true,
     "has_ok": true,
-    "score": 4.17,
-    "z": 2.79,
+    "score": 4.07,
+    "z": 2.69,
     "top": [
      [
       "최종_수정2.xlsx",
-      4.17
+      4.07
      ],
      [
       "IT_안내서.txt",
-      4.13
+      4.04
      ],
      [
       "2026.xlsx",
-      3.23
+      3.15
      ]
     ]
    },
@@ -175,16 +175,16 @@
     "place": "시트 예산",
     "place_ok": true,
     "has_ok": null,
-    "score": 2.63,
-    "z": 2.63,
+    "score": 2.48,
+    "z": 2.48,
     "top": [
      [
       "최종_수정2.xlsx",
-      2.63
+      2.48
      ],
      [
       "2026.xlsx",
-      2.41
+      2.27
      ]
     ]
    },
@@ -200,12 +200,12 @@
     "place": "시트 검토 (숨김)",
     "place_ok": true,
     "has_ok": true,
-    "score": 4.95,
-    "z": 3.86,
+    "score": 4.75,
+    "z": 3.66,
     "top": [
      [
       "최종_수정2.xlsx",
-      4.95
+      4.75
      ]
     ]
    },
@@ -221,16 +221,16 @@
     "place": "시트 Sheet1",
     "place_ok": null,
     "has_ok": true,
-    "score": 5.38,
-    "z": 3.38,
+    "score": 5.27,
+    "z": 3.27,
     "top": [
      [
       "Book1.xlsx",
-      5.38
+      5.27
      ],
      [
       "1학기_상담.pptx",
-      2.84
+      2.26
      ]
     ]
    },
@@ -246,16 +246,12 @@
     "place": "시트 Sheet1",
     "place_ok": null,
     "has_ok": false,
-    "score": 2.64,
-    "z": 2.39,
+    "score": 2.52,
+    "z": 2.27,
     "top": [
      [
       "Book1.xlsx",
-      2.64
-     ],
-     [
-      "안내_2.pptx",
-      2.17
+      2.52
      ]
     ]
    },
@@ -271,12 +267,12 @@
     "place": "시트 현황",
     "place_ok": true,
     "has_ok": true,
-    "score": 3.83,
-    "z": 2.75,
+    "score": 3.73,
+    "z": 2.64,
     "top": [
      [
       "0312.xlsx",
-      3.83
+      3.73
      ]
     ]
    },
@@ -292,16 +288,12 @@
     "place": "시트 현황",
     "place_ok": true,
     "has_ok": true,
-    "score": 2.52,
-    "z": 2.52,
+    "score": 2.43,
+    "z": 2.43,
     "top": [
      [
       "0312.xlsx",
-      2.52
-     ],
-     [
-      "memo_3.txt",
-      2.01
+      2.43
      ]
     ]
    },
@@ -317,12 +309,12 @@
     "place": "시트 Sheet1",
     "place_ok": null,
     "has_ok": true,
-    "score": 3.07,
-    "z": 2.69,
+    "score": 2.96,
+    "z": 2.58,
     "top": [
      [
       "list_v2.xlsx",
-      3.07
+      2.96
      ]
     ]
    },
@@ -337,16 +329,16 @@
     "place": "시트 매장별",
     "place_ok": null,
     "has_ok": true,
-    "score": 3.02,
-    "z": 3.02,
+    "score": 2.94,
+    "z": 2.94,
     "top": [
      [
       "2분기.xlsx",
-      3.02
+      2.94
      ],
      [
       "Screenshot 2026-10-01 093000.png",
-      2.51
+      2.5
      ]
     ]
    },
@@ -361,16 +353,12 @@
     "place": "시트 공정표",
     "place_ok": null,
     "has_ok": true,
-    "score": 3.46,
-    "z": 2.53,
+    "score": 3.4,
+    "z": 2.47,
     "top": [
      [
       "plan_b.xlsx",
-      3.46
-     ],
-     [
-      "Screenshot 2026-09-02 101500.png",
-      2.0
+      3.4
      ]
     ]
    },
@@ -385,20 +373,16 @@
     "place": "시트 Sheet1",
     "place_ok": null,
     "has_ok": true,
-    "score": 4.88,
-    "z": 4.23,
+    "score": 4.66,
+    "z": 4.0,
     "top": [
      [
       "Q-2291.xlsx",
-      4.88
+      4.66
      ],
      [
       "최종_수정2.xlsx",
-      2.12
-     ],
-     [
-      "응답(1).xlsx",
-      2.02
+      2.01
      ]
     ]
    },
@@ -413,24 +397,20 @@
     "place": "시트 소방 훈련",
     "place_ok": true,
     "has_ok": true,
-    "score": 2.75,
-    "z": 2.75,
+    "score": 2.84,
+    "z": 2.84,
     "top": [
      [
       "참석.xlsx",
-      2.75
+      2.84
      ],
      [
       "안내_2.pptx",
-      2.6
+      2.7
      ],
      [
       "응답(1).xlsx",
-      2.34
-     ],
-     [
-      "3주차.pptx",
-      2.31
+      2.43
      ]
     ]
    },
@@ -446,16 +426,12 @@
     "place": "시트 Sheet1",
     "place_ok": null,
     "has_ok": true,
-    "score": 6.18,
-    "z": 4.18,
+    "score": 6.05,
+    "z": 4.05,
     "top": [
      [
       "log_08.xlsx",
-      6.18
-     ],
-     [
-      "facilities_manual.pdf",
-      2.04
+      6.05
      ]
     ]
    },
@@ -471,24 +447,24 @@
     "place": "시트 2학년 3반 (메모)",
     "place_ok": true,
     "has_ok": true,
-    "score": 5.91,
-    "z": 4.48,
+    "score": 5.43,
+    "z": 4.0,
     "top": [
      [
       "sheet_a.xlsx",
-      5.91
+      5.43
      ],
      [
       "3주차.pptx",
-      3.17
-     ],
-     [
-      "행사_순서.pptx",
-      2.85
+      2.59
      ],
      [
       "Screenshot 2026-09-02 101500.png",
-      2.06
+      2.09
+     ],
+     [
+      "응답(1).xlsx",
+      2.08
      ]
     ]
    },
@@ -503,24 +479,24 @@
     "place": "시트 정리",
     "place_ok": null,
     "has_ok": null,
-    "score": 4.56,
-    "z": 4.56,
+    "score": 4.52,
+    "z": 4.52,
     "top": [
      [
       "실험2.xlsx",
-      4.56
+      4.52
      ],
      [
       "3주차.pptx",
-      2.73
-     ],
-     [
-      "IR_short.pptx",
-      2.63
+      2.75
      ],
      [
       "the_patient_gardener.txt",
-      2.57
+      2.59
+     ],
+     [
+      "IR_short.pptx",
+      2.5
      ]
     ]
    },
@@ -536,20 +512,20 @@
     "place": "시트 설문지 응답 시트1",
     "place_ok": null,
     "has_ok": true,
-    "score": 3.8,
-    "z": 3.65,
+    "score": 3.73,
+    "z": 3.58,
     "top": [
      [
       "응답(1).xlsx",
-      3.8
+      3.73
      ],
      [
       "3주차.pptx",
-      3.5
+      2.74
      ],
      [
       "1학기_상담.pptx",
-      2.35
+      2.31
      ]
     ]
    },
@@ -565,20 +541,16 @@
     "place": "시트 5월",
     "place_ok": true,
     "has_ok": true,
-    "score": 3.26,
-    "z": 2.88,
+    "score": 3.29,
+    "z": 2.91,
     "top": [
      [
       "2026.xlsx",
-      3.26
-     ],
-     [
-      "3주차.pptx",
-      2.04
+      3.29
      ],
      [
       "실험2.xlsx",
-      2.02
+      2.07
      ]
     ]
    },
@@ -590,28 +562,28 @@
      "xlsx",
      "deep"
     ],
-    "rank": 4,
+    "rank": 3,
     "place": "시트 9월",
     "place_ok": true,
     "has_ok": true,
-    "score": 2.13,
-    "z": 2.13,
+    "score": 2.04,
+    "z": 2.04,
     "top": [
      [
       "memo_3.txt",
-      3.74
-     ],
-     [
-      "0920.pptx",
-      2.8
+      3.63
      ],
      [
       "K3.xlsx",
-      2.57
+      2.48
      ],
      [
       "2026.xlsx",
-      2.13
+      2.04
+     ],
+     [
+      "0312.xlsx",
+      2.02
      ]
     ]
    },
@@ -626,24 +598,20 @@
     "place": "시트 하루하루",
     "place_ok": true,
     "has_ok": true,
-    "score": 3.63,
-    "z": 3.45,
+    "score": 3.56,
+    "z": 3.38,
     "top": [
      [
       "11월.xlsx",
-      3.63
+      3.56
      ],
      [
       "2026.xlsx",
-      2.72
+      2.67
      ],
      [
       "응답(1).xlsx",
-      2.11
-     ],
-     [
-      "체크.xlsx",
-      2.02
+      2.09
      ]
     ]
    },
@@ -658,24 +626,20 @@
     "place": "시트 Sheet1",
     "place_ok": null,
     "has_ok": true,
-    "score": 3.69,
-    "z": 2.39,
+    "score": 3.58,
+    "z": 2.28,
     "top": [
      [
       "체크.xlsx",
-      3.69
+      3.58
      ],
      [
       "이사_체크리스트.txt",
-      3.07
+      2.97
      ],
      [
       "IT_안내서.txt",
-      2.44
-     ],
-     [
-      "최종_수정2.xlsx",
-      2.07
+      2.33
      ]
     ]
    },
@@ -690,24 +654,20 @@
     "place": "시트 기록",
     "place_ok": null,
     "has_ok": true,
-    "score": 3.66,
-    "z": 3.41,
+    "score": 3.62,
+    "z": 3.37,
     "top": [
      [
       "K3.xlsx",
-      3.66
+      3.62
      ],
      [
       "체크.xlsx",
-      2.36
+      2.32
      ],
      [
       "0312.xlsx",
-      2.19
-     ],
-     [
-      "모임.pptx",
-      2.18
+      2.16
      ]
     ]
    },
@@ -722,20 +682,16 @@
     "place": "시트 Sheet1",
     "place_ok": null,
     "has_ok": true,
-    "score": 4.07,
-    "z": 3.36,
+    "score": 3.98,
+    "z": 3.28,
     "top": [
      [
       "읽은것.xlsx",
-      4.07
-     ],
-     [
-      "0920.pptx",
-      2.71
+      3.98
      ],
      [
       "IR_short.pptx",
-      2.63
+      2.33
      ]
     ]
    },
@@ -750,24 +706,20 @@
     "place": "슬라이드 3",
     "place_ok": true,
     "has_ok": null,
-    "score": 5.29,
-    "z": 3.29,
+    "score": 5.17,
+    "z": 3.17,
     "top": [
      [
       "0920.pptx",
-      5.29
+      5.17
      ],
      [
       "log_08.xlsx",
-      2.76
-     ],
-     [
-      "3주차.pptx",
-      2.24
+      2.66
      ],
      [
       "facilities_manual.pdf",
-      2.22
+      2.14
      ]
     ]
    },
@@ -783,24 +735,24 @@
     "place": "슬라이드 5 (숨김)",
     "place_ok": true,
     "has_ok": null,
-    "score": 6.44,
-    "z": 4.44,
+    "score": 5.36,
+    "z": 3.36,
     "top": [
      [
       "0920.pptx",
-      6.44
+      5.36
      ],
      [
       "K3.xlsx",
-      2.36
+      2.31
      ],
      [
       "최종_수정2.xlsx",
-      2.35
+      2.3
      ],
      [
       "0312.xlsx",
-      2.35
+      2.3
      ]
     ]
    },
@@ -812,24 +764,24 @@
      "pptx",
      "chart"
     ],
-    "rank": 2,
+    "rank": 1,
     "place": "슬라이드 3",
     "place_ok": true,
     "has_ok": null,
-    "score": 2.37,
-    "z": 2.37,
+    "score": 2.18,
+    "z": 2.18,
     "top": [
      [
-      "welcome.pptx",
-      2.46
-     ],
-     [
       "deck_final.pptx",
-      2.37
+      2.18
      ],
      [
       "quarterly_chart.png",
-      2.18
+      2.13
+     ],
+     [
+      "welcome.pptx",
+      2.11
      ]
     ]
    },
@@ -845,16 +797,16 @@
     "place": "슬라이드 4 (메모)",
     "place_ok": true,
     "has_ok": null,
-    "score": 6.59,
-    "z": 5.29,
+    "score": 4.83,
+    "z": 3.53,
     "top": [
      [
       "deck_final.pptx",
-      6.59
+      4.83
      ],
      [
       "2026.xlsx",
-      2.35
+      2.33
      ]
     ]
    },
@@ -870,24 +822,24 @@
     "place": "슬라이드 3",
     "place_ok": true,
     "has_ok": null,
-    "score": 2.85,
-    "z": 1.76,
+    "score": 2.78,
+    "z": 1.69,
     "top": [
      [
       "kickoff.pptx",
-      2.85
+      2.78
      ],
      [
       "최종_수정2.xlsx",
-      2.51
+      2.42
      ],
      [
       "list_v2.xlsx",
-      2.32
+      2.23
      ],
      [
       "2026.xlsx",
-      2.09
+      2.0
      ]
     ]
    },
@@ -903,20 +855,20 @@
     "place": "슬라이드 4 (메모)",
     "place_ok": true,
     "has_ok": null,
-    "score": 3.36,
-    "z": 3.18,
+    "score": 2.69,
+    "z": 2.51,
     "top": [
      [
       "kickoff.pptx",
-      3.36
+      2.69
      ],
      [
       "최종_수정2.xlsx",
-      2.38
+      2.4
      ],
      [
       "2026.xlsx",
-      2.33
+      2.35
      ]
     ]
    },
@@ -931,12 +883,12 @@
     "place": "슬라이드 4",
     "place_ok": true,
     "has_ok": null,
-    "score": 6.73,
-    "z": 6.17,
+    "score": 5.32,
+    "z": 4.76,
     "top": [
      [
       "안내_2.pptx",
-      6.73
+      5.32
      ]
     ]
    },
@@ -951,24 +903,24 @@
     "place": "슬라이드 3",
     "place_ok": null,
     "has_ok": null,
-    "score": 3.5,
-    "z": 2.94,
+    "score": 3.44,
+    "z": 2.88,
     "top": [
      [
       "IR_short.pptx",
-      3.5
+      3.44
      ],
      [
       "the_patient_gardener.txt",
-      2.64
+      2.59
      ],
      [
       "실험2.xlsx",
-      2.63
+      2.58
      ],
      [
       "2026.xlsx",
-      2.36
+      2.32
      ]
     ]
    },
@@ -984,16 +936,16 @@
     "place": "슬라이드 5 (메모)",
     "place_ok": true,
     "has_ok": null,
-    "score": 5.1,
-    "z": 4.85,
+    "score": 4.16,
+    "z": 3.91,
     "top": [
      [
       "IR_short.pptx",
-      5.1
+      4.16
      ],
      [
       "list_v2.xlsx",
-      2.29
+      2.32
      ]
     ]
    },
@@ -1008,16 +960,16 @@
     "place": "슬라이드 3",
     "place_ok": true,
     "has_ok": null,
-    "score": 4.12,
-    "z": 3.61,
+    "score": 3.67,
+    "z": 3.17,
     "top": [
      [
       "welcome.pptx",
-      4.12
+      3.67
      ],
      [
       "IT_안내서.txt",
-      2.72
+      2.67
      ]
     ]
    },
@@ -1032,20 +984,20 @@
     "place": "슬라이드 4",
     "place_ok": null,
     "has_ok": null,
-    "score": 4.7,
-    "z": 2.8,
+    "score": 4.52,
+    "z": 2.62,
     "top": [
      [
       "report_1014.pptx",
-      4.7
+      4.52
      ],
      [
       "IT_안내서.txt",
-      2.7
+      2.59
      ],
      [
       "Screenshot 2026-09-02 101500.png",
-      2.32
+      2.24
      ]
     ]
    },
@@ -1060,12 +1012,12 @@
     "place": "슬라이드 2",
     "place_ok": true,
     "has_ok": null,
-    "score": 6.91,
-    "z": 4.91,
+    "score": 5.91,
+    "z": 3.91,
     "top": [
      [
       "3주차.pptx",
-      6.91
+      5.91
      ]
     ]
    },
@@ -1080,16 +1032,16 @@
     "place": "슬라이드 3",
     "place_ok": true,
     "has_ok": null,
-    "score": 6.04,
-    "z": 5.33,
+    "score": 5.76,
+    "z": 5.05,
     "top": [
      [
       "조3.pptx",
-      6.04
+      5.76
      ],
      [
       "list_v2.xlsx",
-      2.3
+      2.27
      ]
     ]
    },
@@ -1104,20 +1056,20 @@
     "place": "슬라이드 3",
     "place_ok": true,
     "has_ok": null,
-    "score": 5.22,
-    "z": 4.51,
+    "score": 5.39,
+    "z": 4.69,
     "top": [
      [
       "week10.pptx",
-      5.22
+      5.39
      ],
      [
       "IR_short.pptx",
-      3.45
+      2.49
      ],
      [
-      "0920.pptx",
-      2.4
+      "log_08.xlsx",
+      2.36
      ]
     ]
    },
@@ -1132,20 +1084,20 @@
     "place": "슬라이드 2",
     "place_ok": true,
     "has_ok": null,
-    "score": 5.49,
-    "z": 5.49,
+    "score": 4.8,
+    "z": 4.8,
     "top": [
      [
       "1학기_상담.pptx",
-      5.49
+      4.8
      ],
      [
       "응답(1).xlsx",
-      2.17
+      2.2
      ],
      [
       "sheet_a.xlsx",
-      2.05
+      2.09
      ]
     ]
    },
@@ -1161,12 +1113,16 @@
     "place": "슬라이드 3",
     "place_ok": true,
     "has_ok": null,
-    "score": 4.24,
-    "z": 3.53,
+    "score": 4.3,
+    "z": 3.59,
     "top": [
      [
       "행사_순서.pptx",
-      4.24
+      4.3
+     ],
+     [
+      "참석.xlsx",
+      2.05
      ]
     ]
    },
@@ -1181,24 +1137,20 @@
     "place": "슬라이드 2",
     "place_ok": true,
     "has_ok": null,
-    "score": 5.0,
-    "z": 4.3,
+    "score": 4.16,
+    "z": 3.45,
     "top": [
      [
       "모임.pptx",
-      5.0
-     ],
-     [
-      "3주차.pptx",
-      2.61
-     ],
-     [
-      "welcome.pptx",
-      2.34
+      4.16
      ],
      [
       "행사_순서.pptx",
-      2.23
+      2.19
+     ],
+     [
+      "11월.xlsx",
+      2.15
      ]
     ]
    }
@@ -1210,11 +1162,11 @@
     "top": [
      [
       "welcome.pptx",
-      2.46
+      2.27
      ],
      [
       "2026.xlsx",
-      2.14
+      2.03
      ]
     ]
    },
@@ -1225,13 +1177,8 @@
    },
    {
     "q": "기타 코드 악보",
-    "hits": 1,
-    "top": [
-     [
-      "IT_안내서.txt",
-      2.0
-     ]
-    ]
+    "hits": 0,
+    "top": []
    },
    {
     "q": "주식 배당 소득 신고",
@@ -1250,9 +1197,9 @@
  "korean_with_office": {
   "summary": {
    "n": 30,
-   "top1": 22,
-   "top3": 26,
-   "top5": 26,
+   "top1": 25,
+   "top3": 27,
+   "top5": 27,
    "page_ok": "5/6"
   },
   "by_tag": {
@@ -1264,15 +1211,15 @@
    },
    "doc": {
     "n": 13,
-    "top1": 9,
-    "top3": 12,
-    "top5": 12
+    "top1": 12,
+    "top3": 13,
+    "top5": 13
    },
    "meaning": {
     "n": 20,
-    "top1": 12,
-    "top3": 16,
-    "top5": 16,
+    "top1": 15,
+    "top3": 17,
+    "top5": 17,
     "page_ok": "3/4"
    },
    "open-head": {
@@ -1342,36 +1289,36 @@
      "meaning",
      "doc"
     ],
-    "rank": null,
-    "hits": 5,
+    "rank": 1,
+    "hits": 7,
     "page_ok": null,
-    "score": null,
-    "z": null,
-    "found_by": null,
+    "score": 2.47,
+    "z": 2.08,
+    "found_by": "chunk",
     "top": [
      [
-      "test_data_office/회사/0920.pptx",
-      3.11,
-      "chunk"
-     ],
-     [
-      "test_data_office/집/행사_순서.pptx",
-      2.46,
+      "학교/2학기/조모임_0928.md",
+      2.47,
       "chunk"
      ],
      [
       "학교/2학기/조모임_1005.md",
-      2.29,
+      2.42,
       "chunk"
      ],
      [
-      "test_data_office/회사/kickoff.pptx",
-      2.17,
+      "test_data_office/집/행사_순서.pptx",
+      2.28,
+      "chunk"
+     ],
+     [
+      "test_data_office/학교/조3.pptx",
+      2.19,
       "chunk"
      ],
      [
       "영상/lec_1104.mp4",
-      2.12,
+      2.14,
       "frame"
      ]
     ]
@@ -1384,36 +1331,36 @@
      "doc"
     ],
     "rank": 1,
-    "hits": 7,
+    "hits": 6,
     "page_ok": null,
-    "score": 6.86,
-    "z": 6.29,
+    "score": 6.76,
+    "z": 6.2,
     "found_by": "chunk",
     "top": [
      [
       "학교/2학기/final_v3.docx",
-      6.86,
+      6.76,
       "chunk"
      ],
      [
       "영상/lec_1104.mp4",
-      2.93,
-      "frame"
-     ],
-     [
-      "test_data_office/회사/0920.pptx",
       2.9,
-      "chunk"
-     ],
-     [
-      "test_data_office/집/2026.xlsx",
-      2.25,
-      "chunk"
+      "frame"
      ],
      [
       "영상/lec_1111.mp4",
-      2.25,
+      2.22,
       "frame"
+     ],
+     [
+      "test_data_office/집/2026.xlsx",
+      2.21,
+      "chunk"
+     ],
+     [
+      "학교/2학기/ch4.pdf",
+      2.21,
+      "page_image"
      ]
     ]
    },
@@ -1425,36 +1372,36 @@
      "pdf"
     ],
     "rank": 1,
-    "hits": 8,
+    "hits": 7,
     "page_ok": true,
-    "score": 10.39,
-    "z": 8.39,
+    "score": 10.24,
+    "z": 8.24,
     "found_by": "page",
     "top": [
      [
       "학교/2학기/week06.pdf",
-      10.39,
+      10.24,
       "page"
      ],
      [
       "학교/2학기/stat_hw2.docx",
-      2.49,
+      2.46,
       "chunk"
      ],
      [
       "영상/lec_1104.mp4",
-      2.48,
+      2.43,
       "frame"
      ],
      [
-      "test_data_office/학교/week10.pptx",
-      2.34,
+      "학교/2학기/조모임_1005.md",
+      2.28,
       "chunk"
      ],
      [
-      "학교/2학기/조모임_1005.md",
-      2.32,
-      "chunk"
+      "집/메모/약관요약.pdf",
+      2.06,
+      "page"
      ]
     ]
    },
@@ -1469,18 +1416,18 @@
     "rank": 1,
     "hits": 4,
     "page_ok": false,
-    "score": 3.7,
-    "z": 3.59,
+    "score": 3.65,
+    "z": 3.55,
     "found_by": "page_image",
     "top": [
      [
       "학교/2학기/ch4.pdf",
-      3.7,
+      3.65,
       "page_image"
      ],
      [
       "test_data_office/회사/IR_short.pptx",
-      2.68,
+      2.49,
       "chunk"
      ],
      [
@@ -1490,7 +1437,7 @@
      ],
      [
       "영상/lec_1104.mp4",
-      2.13,
+      2.1,
       "frame"
      ]
     ]
@@ -1506,34 +1453,34 @@
     "rank": 1,
     "hits": 5,
     "page_ok": null,
-    "score": 3.85,
-    "z": 3.64,
+    "score": 3.74,
+    "z": 3.53,
     "found_by": "chunk",
     "top": [
      [
       "학교/2학기/notice_1107.html",
-      3.85,
+      3.74,
       "chunk"
      ],
      [
       "test_data_holdout/documents/long/IT_안내서.txt",
-      2.62,
+      2.53,
       "chunk"
      ],
      [
       "회사/2026/guide.docx",
-      2.57,
+      2.47,
       "chunk"
      ],
      [
       "test_data_office/집/2026.xlsx",
-      2.15,
+      2.07,
       "chunk"
      ],
      [
       "집/메모/약관요약.pdf",
-      2.08,
-      "page"
+      2.0,
+      "page_image"
      ]
     ]
    },
@@ -1547,28 +1494,28 @@
     "rank": 1,
     "hits": 4,
     "page_ok": null,
-    "score": 4.82,
-    "z": 2.82,
+    "score": 4.79,
+    "z": 2.79,
     "found_by": "chunk",
     "top": [
      [
       "학교/2학기/exp3.txt",
-      4.82,
+      4.79,
       "chunk"
      ],
      [
       "영상/lec_1104.mp4",
-      2.67,
+      2.62,
       "frame"
      ],
      [
       "test_data_office/집/2026.xlsx",
-      2.56,
+      2.54,
       "chunk"
      ],
      [
       "test_data_office/회사/0312.xlsx",
-      2.27,
+      2.25,
       "chunk"
      ]
     ]
@@ -1583,33 +1530,33 @@
     "rank": 2,
     "hits": 7,
     "page_ok": true,
-    "score": 3.04,
-    "z": 3.0,
+    "score": 2.98,
+    "z": 2.93,
     "found_by": "page",
     "top": [
      [
       "영상/lec_1111.mp4",
-      3.11,
+      3.04,
       "frame"
      ],
      [
       "회사/2026/용역_최종.pdf",
-      3.04,
+      2.98,
       "page"
      ],
      [
       "영상/lec_1104.mp4",
-      2.56,
+      2.51,
       "frame"
      ],
      [
       "회사/2026/주간_39.md",
-      2.47,
+      2.42,
       "chunk"
      ],
      [
       "회사/2026/guide.docx",
-      2.34,
+      2.29,
       "chunk"
      ]
     ]
@@ -1631,17 +1578,17 @@
     "top": [
      [
       "test_data/documents/long/사내_규정.txt",
-      2.63,
+      2.53,
       "chunk"
      ],
      [
       "녹음/새로운 녹음 12.m4a",
-      2.19,
+      2.13,
       "audio"
      ],
      [
       "영상/lec_1104.mp4",
-      2.15,
+      2.11,
       "frame"
      ]
     ]
@@ -1656,33 +1603,33 @@
     "rank": 1,
     "hits": 7,
     "page_ok": null,
-    "score": 5.88,
-    "z": 3.88,
+    "score": 5.78,
+    "z": 3.78,
     "found_by": "chunk",
     "top": [
      [
       "회사/2026/0917.docx",
-      5.88,
+      5.78,
       "chunk"
      ],
      [
       "test_data_office/회사/0312.xlsx",
-      3.92,
+      3.82,
       "chunk"
      ],
      [
       "test_data_office/회사/0920.pptx",
-      3.38,
+      3.3,
       "chunk"
      ],
      [
       "영상/lec_1111.mp4",
-      3.15,
+      3.1,
       "frame"
      ],
      [
       "test_data/misc/memo_3.txt",
-      3.13,
+      3.04,
       "chunk"
      ]
     ]
@@ -1696,25 +1643,20 @@
      "scan"
     ],
     "rank": 1,
-    "hits": 3,
+    "hits": 2,
     "page_ok": true,
-    "score": 2.59,
-    "z": 2.59,
+    "score": 2.5,
+    "z": 2.5,
     "found_by": "page_image",
     "top": [
      [
       "회사/2026/scan_0031.pdf",
-      2.59,
+      2.5,
       "page_image"
      ],
      [
       "test_data_office/회사/최종_수정2.xlsx",
-      2.56,
-      "chunk"
-     ],
-     [
-      "회사/2026/guide.docx",
-      2.45,
+      2.48,
       "chunk"
      ]
     ]
@@ -1726,37 +1668,37 @@
      "meaning",
      "doc"
     ],
-    "rank": 3,
+    "rank": 2,
     "hits": 6,
     "page_ok": null,
-    "score": 2.41,
-    "z": 2.41,
+    "score": 2.37,
+    "z": 2.37,
     "found_by": "chunk",
     "top": [
      [
-      "test_data_office/회사/welcome.pptx",
-      2.75,
-      "chunk"
-     ],
-     [
       "test_data_office/집/2026.xlsx",
-      2.57,
+      2.53,
       "chunk"
      ],
      [
       "회사/2026/guide.docx",
-      2.41,
+      2.37,
       "chunk"
      ],
      [
       "test_data_office/집/체크.xlsx",
-      2.28,
+      2.24,
       "chunk"
      ],
      [
       "사진/캡처/스크린샷 2026-11-03 221640.png",
-      2.26,
+      2.19,
       "image"
+     ],
+     [
+      "test_data_office/회사/welcome.pptx",
+      2.11,
+      "chunk"
      ]
     ]
    },
@@ -1770,18 +1712,18 @@
     "rank": 1,
     "hits": 2,
     "page_ok": null,
-    "score": 5.3,
-    "z": 4.37,
+    "score": 5.12,
+    "z": 4.19,
     "found_by": "chunk",
     "top": [
      [
       "회사/2026/답장_초안.txt",
-      5.3,
+      5.12,
       "chunk"
      ],
      [
       "test_data_office/회사/list_v2.xlsx",
-      2.97,
+      2.88,
       "chunk"
      ]
     ]
@@ -1794,35 +1736,30 @@
      "doc"
     ],
     "rank": 1,
-    "hits": 5,
+    "hits": 4,
     "page_ok": null,
-    "score": 2.71,
-    "z": 2.53,
+    "score": 2.69,
+    "z": 2.51,
     "found_by": "chunk",
     "top": [
      [
       "회사/2026/secure.html",
-      2.71,
-      "chunk"
-     ],
-     [
-      "test_data_office/학교/1학기_상담.pptx",
-      2.61,
+      2.69,
       "chunk"
      ],
      [
       "test_data_holdout/documents/long/IT_안내서.txt",
-      2.57,
+      2.55,
       "chunk"
      ],
      [
-      "test_data_office/회사/안내_2.pptx",
+      "test_data_office/학교/1학기_상담.pptx",
       2.05,
       "chunk"
      ],
      [
       "사진/캡처/스크린샷 2026-09-08 140210.png",
-      2.05,
+      2.01,
       "image"
      ]
     ]
@@ -1838,23 +1775,23 @@
     "rank": 1,
     "hits": 3,
     "page_ok": true,
-    "score": 4.41,
-    "z": 4.41,
+    "score": 4.29,
+    "z": 4.29,
     "found_by": "page",
     "top": [
      [
       "집/메모/약관요약.pdf",
-      4.41,
+      4.29,
       "page"
      ],
      [
       "test_data_office/집/2026.xlsx",
-      2.69,
+      2.62,
       "chunk"
      ],
      [
       "회사/2026/guide.docx",
-      2.12,
+      2.07,
       "chunk"
      ]
     ]
@@ -1876,27 +1813,27 @@
     "top": [
      [
       "영상/lec_1111.mp4",
-      2.98,
+      2.94,
       "frame"
      ],
      [
       "test_data_office/집/2026.xlsx",
-      2.59,
+      2.57,
       "chunk"
      ],
      [
       "사진/캡처/스크린샷 2026-10-19 184522.png",
-      2.48,
+      2.45,
       "image"
      ],
      [
       "test_data_office/회사/0312.xlsx",
-      2.41,
+      2.39,
       "chunk"
      ],
      [
       "test_data_office/집/11월.xlsx",
-      2.25,
+      2.23,
       "chunk"
      ]
     ]
@@ -1908,36 +1845,36 @@
      "meaning",
      "doc"
     ],
-    "rank": 2,
-    "hits": 6,
+    "rank": 1,
+    "hits": 5,
     "page_ok": null,
-    "score": 2.45,
-    "z": 2.45,
+    "score": 2.37,
+    "z": 2.37,
     "found_by": "chunk",
     "top": [
      [
-      "test_data_office/집/모임.pptx",
-      2.88,
-      "chunk"
-     ],
-     [
       "집/메모/제주.md",
-      2.45,
+      2.37,
       "chunk"
      ],
      [
       "test_data_office/집/11월.xlsx",
-      2.45,
+      2.37,
       "chunk"
      ],
      [
       "test_data_office/집/2026.xlsx",
-      2.42,
+      2.34,
       "chunk"
      ],
      [
       "영상/lec_1104.mp4",
-      2.17,
+      2.14,
+      "frame"
+     ],
+     [
+      "영상/lec_1111.mp4",
+      2.12,
       "frame"
      ]
     ]
@@ -1952,23 +1889,23 @@
     "rank": 1,
     "hits": 3,
     "page_ok": null,
-    "score": 7.73,
-    "z": 5.73,
+    "score": 7.5,
+    "z": 5.5,
     "found_by": "chunk",
     "top": [
      [
       "집/메모/엄마가_알려준_것.txt",
-      7.73,
+      7.5,
       "chunk"
      ],
      [
       "test_data/documents/김치찌개_레시피.txt",
-      2.72,
+      2.63,
       "chunk"
      ],
      [
       "녹음/새로운 녹음 12.m4a",
-      2.7,
+      2.6,
       "audio"
      ]
     ]
@@ -1980,18 +1917,13 @@
      "meaning",
      "doc"
     ],
-    "rank": 2,
-    "hits": 13,
+    "rank": 1,
+    "hits": 12,
     "page_ok": null,
     "score": 2.95,
     "z": 2.95,
     "found_by": "chunk",
     "top": [
-     [
-      "test_data_office/회사/안내_2.pptx",
-      3.21,
-      "chunk"
-     ],
      [
       "집/메모/초코.txt",
       2.95,
@@ -1999,7 +1931,12 @@
      ],
      [
       "집/메모/운동.md",
-      2.6,
+      2.61,
+      "chunk"
+     ],
+     [
+      "test_data_office/회사/안내_2.pptx",
+      2.53,
       "chunk"
      ],
      [
@@ -2009,7 +1946,7 @@
      ],
      [
       "영상/lec_1104.mp4",
-      2.34,
+      2.32,
       "frame"
      ]
     ]
@@ -2022,36 +1959,31 @@
      "pdf"
     ],
     "rank": 1,
-    "hits": 5,
+    "hits": 4,
     "page_ok": true,
-    "score": 4.25,
-    "z": 3.55,
+    "score": 4.14,
+    "z": 3.43,
     "found_by": "page",
     "top": [
      [
       "집/메모/result_2026.pdf",
-      4.25,
+      4.14,
       "page"
      ],
      [
       "영상/lec_1104.mp4",
-      2.89,
+      2.82,
       "frame"
      ],
      [
       "test_data_office/학교/sheet_a.xlsx",
-      2.16,
+      2.08,
       "chunk"
      ],
      [
       "test_data_office/집/2026.xlsx",
-      2.13,
+      2.05,
       "chunk"
-     ],
-     [
-      "학교/2학기/week06.pdf",
-      2.03,
-      "page"
      ]
     ]
    },
@@ -2064,35 +1996,35 @@
      "project"
     ],
     "rank": 1,
-    "hits": 8,
+    "hits": 7,
     "page_ok": null,
-    "score": 5.18,
-    "z": 4.62,
+    "score": 5.19,
+    "z": 4.63,
     "found_by": "chunk",
     "top": [
      [
       "작업/졸업작품/보고서/최종.docx",
-      5.18,
+      5.19,
       "chunk"
      ],
      [
       "집/메모/화분.txt",
-      2.98,
+      2.97,
       "chunk"
      ],
      [
       "test_data_holdout/documents/long/the_patient_gardener.txt",
-      2.93,
+      2.92,
       "chunk"
      ],
      [
       "영상/lec_1104.mp4",
-      2.79,
+      2.84,
       "frame"
      ],
      [
       "영상/lec_1111.mp4",
-      2.76,
+      2.81,
       "frame"
      ]
     ]
@@ -2106,31 +2038,21 @@
      "project"
     ],
     "rank": 1,
-    "hits": 4,
+    "hits": 2,
     "page_ok": null,
-    "score": 5.21,
-    "z": 3.21,
+    "score": 5.16,
+    "z": 3.16,
     "found_by": "chunk",
     "top": [
      [
       "작업/분류과제/기록.md",
-      5.21,
+      5.16,
       "chunk"
      ],
      [
       "영상/lec_1104.mp4",
-      2.37,
+      2.32,
       "frame"
-     ],
-     [
-      "test_data_office/회사/deck_final.pptx",
-      2.16,
-      "chunk"
-     ],
-     [
-      "test_data_office/학교/week10.pptx",
-      2.05,
-      "chunk"
      ]
     ]
    },
@@ -2142,25 +2064,20 @@
      "photo"
     ],
     "rank": 1,
-    "hits": 3,
+    "hits": 2,
     "page_ok": null,
-    "score": 4.48,
-    "z": 4.48,
+    "score": 4.35,
+    "z": 4.35,
     "found_by": "image",
     "top": [
      [
       "사진/2026/IMG_2011.jpg",
-      4.48,
+      4.35,
       "image"
      ],
      [
       "test_data_holdout/documents/long/IT_안내서.txt",
-      2.55,
-      "chunk"
-     ],
-     [
-      "test_data_office/회사/welcome.pptx",
-      2.11,
+      2.51,
       "chunk"
      ]
     ]
@@ -2173,36 +2090,31 @@
      "photo"
     ],
     "rank": 1,
-    "hits": 5,
+    "hits": 4,
     "page_ok": null,
-    "score": 4.41,
-    "z": 4.41,
+    "score": 4.33,
+    "z": 4.33,
     "found_by": "image",
     "top": [
      [
       "사진/2026/IMG_2321.jpg",
-      4.41,
+      4.33,
       "image"
      ],
      [
       "사진/2026/IMG_2330.jpg",
-      3.01,
+      2.96,
       "image"
      ],
      [
       "영상/lec_1104.mp4",
-      2.51,
+      2.46,
       "frame"
      ],
      [
       "녹음/새로운 녹음 12.m4a",
-      2.21,
+      2.22,
       "audio"
-     ],
-     [
-      "test_data_office/회사/0920.pptx",
-      2.15,
-      "chunk"
      ]
     ]
    },
@@ -2216,28 +2128,28 @@
     "rank": 1,
     "hits": 4,
     "page_ok": null,
-    "score": 3.43,
-    "z": 3.43,
+    "score": 3.35,
+    "z": 3.35,
     "found_by": "image",
     "top": [
      [
       "사진/2026/IMG_2102.jpg",
-      3.43,
+      3.35,
       "image"
      ],
      [
       "사진/캡처/스크린샷 2026-10-19 184522.png",
-      2.79,
+      2.73,
       "image"
      ],
      [
       "test_data_office/집/2026.xlsx",
-      2.33,
+      2.34,
       "chunk"
      ],
      [
       "test_data_holdout/documents/birthday_party.txt",
-      2.32,
+      2.33,
       "chunk"
      ]
     ]
@@ -2250,31 +2162,26 @@
      "screenshot"
     ],
     "rank": 1,
-    "hits": 4,
+    "hits": 3,
     "page_ok": null,
-    "score": 5.65,
-    "z": 3.65,
+    "score": 5.5,
+    "z": 3.5,
     "found_by": "image",
     "top": [
      [
       "사진/캡처/스크린샷 2026-10-19 184522.png",
-      5.65,
+      5.5,
       "image"
      ],
      [
       "test_data_office/집/2026.xlsx",
-      2.79,
+      2.64,
       "chunk"
      ],
      [
       "녹음/새로운 녹음 12.m4a",
-      2.4,
+      2.28,
       "audio"
-     ],
-     [
-      "사진/캡처/스크린샷 2026-10-27 091103.png",
-      2.06,
-      "image"
      ]
     ]
    },
@@ -2288,23 +2195,23 @@
     "rank": 1,
     "hits": 3,
     "page_ok": null,
-    "score": 4.45,
-    "z": 3.95,
+    "score": 4.27,
+    "z": 3.76,
     "found_by": "image",
     "top": [
      [
       "사진/캡처/스크린샷 2026-10-27 091103.png",
-      4.45,
+      4.27,
       "image"
      ],
      [
       "회사/2026/출장_부산.md",
-      3.37,
+      3.24,
       "chunk"
      ],
      [
       "사진/2026/IMG_2140.jpg",
-      2.1,
+      2.0,
       "image"
      ]
     ]
@@ -2319,23 +2226,23 @@
     "rank": 1,
     "hits": 3,
     "page_ok": null,
-    "score": 7.85,
-    "z": 6.62,
+    "score": 7.72,
+    "z": 6.51,
     "found_by": "speech",
     "top": [
      [
       "영상/lec_1104.mp4",
-      7.85,
+      7.72,
       "speech"
      ],
      [
       "영상/lec_1111.mp4",
-      2.63,
+      2.58,
       "frame"
      ],
      [
       "test_data_office/학교/3주차.pptx",
-      2.57,
+      2.27,
       "chunk"
      ]
     ]
@@ -2350,34 +2257,34 @@
     "rank": 1,
     "hits": 7,
     "page_ok": null,
-    "score": 3.71,
-    "z": 3.71,
+    "score": 3.7,
+    "z": 3.7,
     "found_by": "frame",
     "top": [
      [
       "영상/VID_0312.webm",
-      3.71,
-      "frame"
-     ],
-     [
-      "영상/VID_0340.webm",
-      2.83,
+      3.7,
       "frame"
      ],
      [
       "녹음/새로운 녹음 12.m4a",
-      2.8,
+      2.83,
+      "audio"
+     ],
+     [
+      "영상/VID_0340.webm",
+      2.82,
+      "frame"
+     ],
+     [
+      "녹음/새로운 녹음 9.m4a",
+      2.31,
       "audio"
      ],
      [
       "test_data_office/회사/안내_2.pptx",
-      2.49,
+      2.14,
       "chunk"
-     ],
-     [
-      "녹음/새로운 녹음 9.m4a",
-      2.28,
-      "audio"
      ]
     ]
    },
@@ -2389,7 +2296,7 @@
      "audio"
     ],
     "rank": null,
-    "hits": 4,
+    "hits": 3,
     "page_ok": null,
     "score": null,
     "z": null,
@@ -2397,22 +2304,17 @@
     "top": [
      [
       "학교/2학기/ch4.pdf",
-      2.49,
+      2.45,
       "page_image"
      ],
      [
       "회사/2026/답장_초안.txt",
-      2.33,
-      "chunk"
-     ],
-     [
-      "test_data_office/회사/IR_short.pptx",
-      2.13,
+      2.32,
       "chunk"
      ],
      [
       "test_data_office/집/2026.xlsx",
-      2.1,
+      2.09,
       "chunk"
      ]
     ]
@@ -2425,35 +2327,35 @@
      "audio"
     ],
     "rank": 1,
-    "hits": 10,
+    "hits": 8,
     "page_ok": null,
-    "score": 3.26,
-    "z": 3.26,
+    "score": 3.41,
+    "z": 3.41,
     "found_by": "speech",
     "top": [
      [
       "녹음/새로운 녹음 9.m4a",
-      3.26,
+      3.41,
       "speech"
      ],
      [
       "영상/lec_1104.mp4",
-      2.86,
+      2.93,
       "frame"
      ],
      [
-      "test_data_office/회사/0920.pptx",
-      2.85,
-      "chunk"
-     ],
-     [
       "학교/2학기/시험범위.txt",
-      2.66,
+      2.8,
       "chunk"
      ],
      [
       "test_data_office/학교/week10.pptx",
-      2.66,
+      2.6,
+      "chunk"
+     ],
+     [
+      "학교/2학기/수강계획.md",
+      2.3,
       "chunk"
      ]
     ]
@@ -2466,5 +2368,35 @@
   "top3": 27,
   "top5": 27,
   "page_ok": "5/6"
+ },
+ "questions_made_after_the_method_was_chosen": {
+  "evals": "evals/office_mixed.json",
+  "measured": "once",
+  "korean_17": {
+   "alone": {
+    "top1": 15,
+    "top3": 16
+   },
+   "with_office_before": {
+    "top1": 15,
+    "top3": 16
+   },
+   "with_office": {
+    "top1": 15,
+    "top3": 16
+   }
+  },
+  "office_13": {
+   "with_office_before": {
+    "top1": 11,
+    "top3": 13,
+    "place_ok": "6/7"
+   },
+   "with_office": {
+    "top1": 11,
+    "top3": 13,
+    "place_ok": "6/7"
+   }
+  }
  }
 }

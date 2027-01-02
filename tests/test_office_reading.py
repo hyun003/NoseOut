@@ -163,7 +163,18 @@ def test_numbers_written_as_text_are_all_found(tmp_path):
 
 def test_rows_of_numbers_are_read_while_there_is_room(tmp_path):
     reading = office.read(str(write_xlsx(tmp_path / "a.xlsx", Sheet("가", [[20260000 + i, i] for i in range(6000)]))))
-    assert "20265999\t5999" in reading.pieces[-1].text and reading.note is None and sum(piece.spoken is not None for piece in reading.pieces) == office.AGAIN
+    assert "20265999\t5999" in reading.pieces[-1].text and reading.note is None
+    assert all(piece.spoken is None for piece in reading.pieces)           # 번호뿐인 줄에는 뜻이 없다: 낱말로만 찾는다
+
+
+def test_rows_that_will_be_dropped_cost_nothing(tmp_path, monkeypatch):
+    """한도에 거의 닿으면 남은 숫자 줄은 모양대로 바꾸지 않고 버린다: 몇 글자가 남았다고 수십만 줄을 하나씩 맞춰 보지 않는다."""
+    monkeypatch.setattr(sheets, "MAX_CHARS", 20_000)
+    shown, calls = sheets._Book.shown, []
+    monkeypatch.setattr(sheets._Book, "shown", lambda self, *args: (calls.append(1), shown(self, *args))[1])
+    rows = [[i * 1.25, i * 7 + 1000, 12345.678 * i] for i in range(20_000)]
+    reading = office.read(str(write_xlsx(tmp_path / "a.xlsx", Sheet("가", rows))))
+    assert len(calls) < 5_000 and 14_000 < reading.chars < 20_000 and reading.note == sheets.MANY_NUMBERS
 
 
 def test_numbers_do_not_bury_the_one_line_of_words(tmp_path):
