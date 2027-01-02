@@ -19,12 +19,12 @@ from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import QDir, QEvent, QMimeData, QObject, QPoint, QPointF, QRect, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import (QAccessible, QAccessibleAnnouncementEvent, QColor, QContextMenuEvent, QDrag, QFontMetrics, QGuiApplication, QKeySequence,
+from PySide6.QtGui import (QColor, QContextMenuEvent, QDrag, QFontMetrics, QGuiApplication, QKeySequence,
                            QPainter, QPixmap, QShortcut)
 from PySide6.QtWidgets import QMenu, QStyleFactory, QWidgetAction
 
 from . import look, opener, pathkey, rules, scope
-from .controls import Words
+from .controls import Words, announce
 from .results import INDEX, clock
 
 # 클립보드에 넣을 것 [(형식, 내용)]. 형식은 Windows의 번호이거나 등록된 이름이다
@@ -135,8 +135,10 @@ def give(user, kernel, write, last_error, contents: Contents, owner: int = 0) ->
             number = user.RegisterClipboardFormatW(kind) if isinstance(kind, str) else kind
             if handle:
                 ready.append((number, handle))
-            if not place or not number:
+            if not place:
                 raise NotCopied("Windows에 남은 메모리가 모자라 복사하지 못했습니다.")
+            if not number:
+                raise NotCopied("Windows가 클립보드를 준비해 주지 않아 복사하지 못했습니다.")
             write(place, data, len(data))
             kernel.GlobalUnlock(handle)
         for attempt in range(10):
@@ -367,15 +369,19 @@ class Uses(QObject):
         told.show()
         told.raise_()
         told.clock.start(round(seconds * 1000))
-        if QAccessible.isActive():
-            QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(told, said))
+        announce(told, said)
 
     def _place(self) -> None:
         window, page = self.window, self.window.page
-        bottom = window.settings_button.parentWidget().geometry().top()
+        foot = window.settings_button.parentWidget()
+        bottom = page.height() if foot.isHidden() else foot.geometry().top()
         self.told.fit(page.width())
         height = self.told.heightForWidth(page.width())
-        under = [line.geometry().top() for line in (window.status, *window.lines) if not line.isHidden()]
+        _, top, _, tall = window.screen_area()
+        seen = page.mapFromGlobal(QPoint(0, top + tall)).y()          # 창의 아래가 화면 밖이면 보이는 데까지만 쓴다
+        if height <= seen < bottom:
+            bottom = seen
+        under = [line.geometry().top() for line in (window.status, *window.lines) if not line.isHidden() and not window.folding.level]
         top = min([bottom - height, *under])
         self.told.setGeometry(0, top, page.width(), bottom - top)
 
@@ -525,9 +531,7 @@ class Uses(QObject):
         seconds = self.moment(hit) if reachable else None
         menu = self.menu = QMenu(window)
         menu.installEventFilter(self)
-        menu.setStyle(_flat())                   # Windows의 모양은 투명한 바탕과 그림자를 더한다
-        menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
-        menu.setStyleSheet(look.menu_sheet(look.current()))
+        flat_menu(menu)
         menu.setAccessibleName(f"{Path(hit.path).name} 메뉴")
         if state:
             note = QWidgetAction(menu)           # 쓸 수 없는 항목의 옅은 색이 아니라 읽을 수 있는 색으로
@@ -641,11 +645,14 @@ def fit_menu(menu: QMenu, room: QSize) -> None:
             break
 
 
-_style = None
+def flat_menu(menu: QMenu) -> None:
+    """앱의 모양으로: 지금의 색, 각진 테두리. Windows의 모양은 투명한 바탕과 그림자를 더한다.
 
-
-def _flat():
-    global _style
-    if _style is None:
-        _style = QStyleFactory.create("Fusion")
-    return _style
+    모양(QStyle)은 메뉴마다 따로 둔다. PySide는 메뉴를 버릴 때 그 모양도 지우므로, 함께 쓰면 남은 메뉴가 지워진 모양을 가리킨다."""
+    if not menu.property("flat"):
+        style = QStyleFactory.create("Fusion")
+        style.setParent(menu)
+        menu.setStyle(style)
+        menu.setProperty("flat", True)
+    menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+    menu.setStyleSheet(look.menu_sheet(look.current()))

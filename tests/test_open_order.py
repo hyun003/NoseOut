@@ -49,7 +49,7 @@ def test_the_previous_file_does_not_open_after_new_words(window, used, way, sent
     show(window, texts(15))
     answer(window, "이름", [])
     choose(window, os.path.join("d", "1.txt"))
-    window.engine_is_ready("검색할 수 있는 파일 15개")
+    window.engine_is_ready("찾을 수 있는 파일 15개")
     answer(window, "이름", [])
     WAYS[way](window)
     assert used == ["1.txt"]                  # 같은 말로 다시 찾는 동안에는 들고 있는 결과가 열린다

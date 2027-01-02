@@ -34,10 +34,10 @@ DRAG_MS = 80              # 막대를 끄는 동안 재생 위치를 옮기는 �
 SETTLE_MS = 90            # 화살표를 누르고 있는 동안에는 파일을 열지 않는다
 PICTURE_MS, PICTURE_MS_AV1 = 6000, 2500      # 영상을 열고 이 안에 그림이 하나도 나오지 않으면 풀지 못하는 것으로 본다 (나중에 나오면 다시 보여 준다)
 AUTOMATIC = "자동으로 받아쓴 글이라 틀린 곳이 있을 수 있습니다."
-NO_PLAYER = "재생에 필요한 구성 요소를 불러오지 못해 여기서 재생할 수 없습니다."
+NO_PLAYER = "재생에 필요한 파일을 불러오지 못해 여기서 재생할 수 없습니다."
 BROKEN = "이 파일을 재생할 수 없습니다. 손상됐거나 지원하지 않는 형식일 수 있습니다."
-NO_PICTURE = "이 PC에서는 이 영상의 그림을 풀 수 없습니다."
-NO_PICTURE_AV1 = "AV1 형식의 영상입니다. 여기서는 그래픽 카드가 AV1을 지원해야 볼 수 있습니다."
+NO_PICTURE = "이 PC에서는 이 영상의 화면을 보여 줄 수 없습니다."
+NO_PICTURE_AV1 = "AV1 형식의 영상입니다. 여기서는 그래픽카드가 AV1을 지원해야 볼 수 있습니다."
 
 
 def moment_label(moment: Moment, duration: float) -> str:
@@ -596,9 +596,12 @@ class PlayButton(QAbstractButton):
         super().__init__()
         self.colors = look.LIGHT
         self.playing = False
-        self.setFixedSize(22, 22)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.show_playing(False)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(look.px(look.BUTTON), look.px(look.BUTTON))
 
     def show_playing(self, playing: bool) -> None:
         self.playing = playing
@@ -612,14 +615,17 @@ class PlayButton(QAbstractButton):
         if self.hasFocus():
             painter.setPen(ink)
             look.frame(painter, self.rect())
+        # 그림은 단추 가운데에 글자 크기만큼
+        painter.translate(self.rect().center() + QPoint(1, 1))
+        painter.scale(look.text_scale(), look.text_scale())
         if self.playing:
-            painter.fillRect(QRect(6, 5, 4, 12), ink)
-            painter.fillRect(QRect(12, 5, 4, 12), ink)
+            painter.fillRect(QRect(-5, -6, 4, 12), ink)
+            painter.fillRect(QRect(1, -6, 4, 12), ink)
             return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(ink)
-        painter.drawPolygon(QPolygon([QPoint(6, 5), QPoint(17, 11), QPoint(6, 17)]))
+        painter.drawPolygon(QPolygon([QPoint(-5, -6), QPoint(6, 0), QPoint(-5, 6)]))
 
 
 class Screen(QWidget):
@@ -659,6 +665,7 @@ class MediaView(QWidget):
     """재생 화면(영상), 재생·멈춤, 시각, 시간 막대, 받아쓴 문장. 재생기는 처음 쓸 때 만든다."""
 
     trouble = Signal(str)     # 재생할 수 없는 이유, ""이면 풀렸다
+    _emptied = Signal(int)    # 앞 영상을 닫았다 (_clear_way)
 
     def __init__(self):
         super().__init__()
@@ -673,7 +680,11 @@ class MediaView(QWidget):
         self.used = False             # 연 뒤에 사용자가 재생하거나 자리를 옮겼다
         self._number = 0              # 연 영상의 번호: 닫은 영상의 늦은 장면은 버린다
         self._pictures = 0
+        self._tired = False           # 그림을 기다리다 나오지 않는다고 알렸다: 나오면 거둔다
         self._frame = None            # 마지막 장면: 창 크기가 바뀌면 다시 그린다
+        self._mine = False            # 지금 오는 그림은 연 영상의 것이다
+        self._broken = False          # 재생할 수 없다고 이미 말했다
+        self._emptied.connect(self._clear_way, Qt.ConnectionType.QueuedConnection)
         self.duration = 0.0
         self.play_button = PlayButton()
         self.time = QLabel()
@@ -690,8 +701,8 @@ class MediaView(QWidget):
         self.layout_.setSpacing(0)
         below = QWidget()
         inside = QVBoxLayout(below)
-        inside.setContentsMargins(look.PAD, look.GAP, look.PAD, look.GAP)
-        inside.setSpacing(6)
+        inside.setContentsMargins(look.PAD, look.GAP - 3, look.PAD, look.GAP)
+        inside.setSpacing(3)               # 재생 단추의 빈 곳까지 더하면 시간 막대는 전과 같은 자리다
         row = QHBoxLayout()
         row.setSpacing(6)
         row.addWidget(self.play_button)
@@ -781,7 +792,13 @@ class MediaView(QWidget):
         self.screen.setVisible(video)
         self._fit()
         self._spare(video)
+        self._emptied.emit(self._number)
         self.player.setSource(QUrl.fromLocalFile(path))
+
+    def _clear_way(self, number: int) -> None:
+        """앞 영상의 그림은 모두 지나갔다. 그림은 재생기의 스레드에서 줄을 서서 오고 앞 영상은 이 신호를 보내기 전에 닫았으므로, 그 줄에 남아 있던 앞 영상의
+        그림은 모두 이 신호보다 먼저 온다."""
+        self._mine = number == self._number
 
     def _show_moments(self, moments: list[Moment], duration: float, parts: list[Part] = (), spots: list[Spot] = ()) -> None:
         bar = self.each if parts else self.single
@@ -811,7 +828,8 @@ class MediaView(QWidget):
         self.waiting.stop()
         self.following.stop()
         self._dragged, self._resume = None, False
-        self.path, self._ready, self.used, self._pictures, self._frame = "", False, False, 0, None
+        self.path, self._ready, self.used, self._pictures, self._tired, self._frame = "", False, False, 0, False, None
+        self._mine = self._broken = False
         self._number += 1
         if self.reader is not None:
             self.reader.latest = self._number
@@ -840,18 +858,22 @@ class MediaView(QWidget):
             self.go(self.start)
             self.used = False
         elif status == QMediaPlayer.MediaStatus.InvalidMedia:
-            self.trouble.emit(BROKEN)
+            self._cannot()
 
     def _picture(self, frame) -> None:
-        if self.path and frame.isValid():
-            self._pictures += 1
-            self._frame = frame
-            self._draw()
-            if self._pictures == 1:
-                self._fit()
-                if not self.waiting.isActive():      # 늦게 풀렸다: 안내를 거둔다
-                    self.trouble.emit("")
-                self.waiting.stop()
+        """화면 처리가 늦으면 앞 영상의 마지막 그림이 새 영상을 연 뒤에 도착한다. 그것은 버린다(_clear_way): 새 영상에서 그림이 나온 것으로 치면 나오지 않는
+        영상이 아무 말 없이 빈칸으로 남는다. 그림이 오면 기다리기를 멈추고, 이미 알렸으면 거둔다."""
+        if not self._mine or not self._ready or not frame.isValid():
+            return
+        self._pictures += 1
+        self._frame = frame
+        self._draw()
+        if self._pictures == 1:
+            self._fit()
+        self.waiting.stop()
+        if self._tired:
+            self._tired = False
+            self.trouble.emit("")
 
     def _draw(self) -> None:
         if self._frame is not None:
@@ -879,13 +901,20 @@ class MediaView(QWidget):
 
         codec = self.player.metaData().value(QMediaMetaData.Key.VideoCodec)
         log.warning("no picture from the video decoder (%s)", codec)
+        self._tired = True
         self.player.pause()
         self.trouble.emit(NO_PICTURE_AV1 if codec == QMediaFormat.VideoCodec.AV1 else NO_PICTURE)
 
     def _error(self, error, text: str) -> None:
         if self.path:
             log.warning("media player: %s", error)       # text에는 파일 경로가 들 수 있다
-            self.waiting.stop()
+            self._cannot()
+
+    def _cannot(self) -> None:
+        """깨진 파일은 재생기가 상태와 오류로 두 번 알린다. 사용자에게는 한 번만 말한다."""
+        self.waiting.stop()
+        if not self._broken:
+            self._broken = True
             self.trouble.emit(BROKEN)
 
     def _length(self, milliseconds: int) -> None:
@@ -956,6 +985,7 @@ class MediaView(QWidget):
 
     def paint_with(self, colors: look.Look) -> None:
         self.play_button.colors = colors
+        self.play_button.updateGeometry()
         self.single.paint_with(colors)
         self.each.paint_with(colors)
         self.sentences.paint_with(colors)
@@ -1077,10 +1107,12 @@ class Preview(QWidget):
         self.says = says
         self.area = PictureArea()
         self.text = QTextEdit()
+        self.text.setAccessibleName("미리보기 글")
         self.text.setReadOnly(True)
         self.text.setTabChangesFocus(True)
         self.text.document().setDocumentMargin(24)
         self.code = QPlainTextEdit()
+        self.code.setAccessibleName("미리보기 코드")
         self.code.setReadOnly(True)
         self.code.setTabChangesFocus(True)
         self.code.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
@@ -1172,7 +1204,7 @@ class Preview(QWidget):
             self.places.mark(hit)
         body = getattr(hit, "body", None)
         if getattr(hit, "status", None) == "unavailable":
-            self._say("이 파일이 있는 폴더를 지금 열 수 없습니다. 드라이브가 분리됐거나 이름이 바뀌었을 수 있습니다.")
+            self._say("이 파일이 있는 폴더를 지금 열 수 없습니다. 드라이브를 뺐거나 이름이 바뀌었을 수 있습니다.")
         elif hit.kind == "code" and body:
             self._show_code(hit, body)
         elif hit.kind == "doc" and body:
@@ -1268,8 +1300,8 @@ class Preview(QWidget):
             size.setWidth(min(2400, round(size.width() * 1.25)))
         at = self.spot
         page = int(at.loc) if at.loc is not None and at.segment in ("page", "page_image") else 1
-        self._jobs.emit(Job(self.number, what, hit.path, size, page, words=self.words, found=self.colors.found,
-                            index=self.index))
+        self._jobs.emit(Job(self.number, what, hit.path, size, page, words=self.words, found=look.on_paper(self.colors),
+                            lined=bool(self.colors.found_line), index=self.index))
 
     def _loaded(self, answer: Answer) -> None:
         if answer.job.number != self.number or self.hit is None:
@@ -1343,6 +1375,7 @@ class Preview(QWidget):
             selection.cursor.setPosition(start + size, QTextCursor.MoveMode.KeepAnchor)
             selection.format.setBackground(QColor(self.colors.found))
             selection.format.setForeground(QColor(self.colors.found_ink))
+            selection.format.setFontUnderline(bool(self.colors.found_line))
             out.append(selection)
         view.setExtraSelections(out)
 

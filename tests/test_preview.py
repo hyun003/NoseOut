@@ -17,6 +17,7 @@ from PIL import Image  # noqa: E402
 from PySide6.QtCore import QPoint, QSize, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFontMetrics, QImage, QPalette, QTextCursor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from noseout import app, extractors, loading, look, media, preview, results, rules, start  # noqa: E402
 from noseout.results import INDEX, MORE, ROW  # noqa: E402
@@ -234,7 +235,7 @@ def test_the_same_search_again_keeps_the_chosen_row_in_any_order(found_both, cho
     choose(window, path)
     at = view.verticalScrollBar().value()
     assert chosen == "이름" or at > 0
-    window.engine_is_ready("검색할 수 있는 파일 36개")
+    window.engine_is_ready("찾을 수 있는 파일 36개")
     for which in order:
         answer(window, which, [found_name(hit.path) for hit in names] if which == "이름" else texts(30))
         assert window.touched and window.current_hit().path == path and window.preview.hit.path == path
@@ -246,7 +247,7 @@ def test_a_row_is_let_go_only_when_both_answers_lack_it(found_both, order):
     window, names, contents, _view = found_both
     answers = {"이름": names[:3], "내용": contents[:5]}
     choose(window, names[4].path)
-    window.engine_is_ready("검색할 수 있는 파일 36개")
+    window.engine_is_ready("찾을 수 있는 파일 36개")
     answer(window, order[0], answers[order[0]])
     assert window.current_hit() is names[4] and window.preview.hit is names[4]      # 나머지 답에 있을 수 있다
     answer(window, order[1], answers[order[1]])
@@ -259,7 +260,7 @@ def test_a_file_found_by_name_stays_chosen_when_its_content_is_found(found_both,
     window, names, contents, _view = found_both
     choose(window, names[5].path)
     read = Found(names[5].path, "doc", "chunk", 1.0, "«얼룩말»이", body="이제 읽은 얼룩말")
-    window.engine_is_ready("검색할 수 있는 파일 37개")
+    window.engine_is_ready("찾을 수 있는 파일 37개")
     for which in order:
         answer(window, which, names if which == "이름" else [*contents, read])
         assert window.current_hit().path == read.path
@@ -276,7 +277,7 @@ def test_a_chosen_name_is_not_folded_away_by_content(window):
     choose(window, names[10].path)
     answer(window, "내용", texts(3))
     assert window.current_hit() is names[10] and window.preview.hit is names[10] and len(window.hits) == 15
-    window.engine_is_ready("검색할 수 있는 파일 15개")       # 펼친 것도 다시 접지 않는다
+    window.engine_is_ready("찾을 수 있는 파일 15개")       # 펼친 것도 다시 접지 않는다
     answer(window, "내용", texts(3))
     answer(window, "이름", names)
     assert window.current_hit() is names[10] and len(window.hits) == 15
@@ -288,7 +289,7 @@ def test_more_row_stays_current_when_the_same_search_comes_again(window):
     answer(window, "이름", names)
     window.list.setCurrentItem(window.nav[app.NAME_PREVIEW])
     window.pick()
-    window.engine_is_ready("검색할 수 있는 파일 15개")
+    window.engine_is_ready("찾을 수 있는 파일 15개")
     for which in ("내용", "이름"):
         answer(window, which, names if which == "이름" else texts(3))
         assert window.list.currentItem().data(INDEX) == MORE
@@ -302,7 +303,7 @@ def test_scroll_stays_without_choosing_but_a_new_search_starts_at_the_top(found_
     bar = view.verticalScrollBar()
     bar.setValue(bar.maximum() // 2)
     at = bar.value()
-    window.engine_is_ready("검색할 수 있는 파일 36개")
+    window.engine_is_ready("찾을 수 있는 파일 36개")
     answer(window, "내용", contents)
     answer(window, "이름", names)
     assert at > 0 and bar.value() == at and not window.touched
@@ -317,7 +318,7 @@ def test_a_failed_search_again_keeps_what_was_chosen(found_both):
     """다시 찾다가 실패한 것은 결과에서 빠진 것이 아니다."""
     window, names, contents, _view = found_both
     choose(window, contents[2].path)
-    window.engine_is_ready("검색할 수 있는 파일 36개")
+    window.engine_is_ready("찾을 수 있는 파일 36개")
     window.show_error(window.request, "검색 엔진과 연결이 끊겼습니다.")
     answer(window, "이름", names)
     assert window.current_hit() is contents[2] and window.preview.hit is contents[2]
@@ -347,6 +348,7 @@ def test_progress_line_is_shown_only_when_something_is_left(window):
 def test_hiding_lets_go_and_next_time_is_small(window):
     show(window, texts(2))
     window.move_selection(1)
+    QApplication.processEvents()
     window.hide()
     assert not window.expanded and window.preview.hit is None
     window.show()
@@ -770,7 +772,7 @@ def test_playing_goes_on_when_the_file_is_found_by_content_too(window, tmp_path,
     monkeypatch.setattr(view, "open", lambda *a: opened.append(a))
     monkeypatch.setattr(view, "go", moved.append)  # 재생 위치를 옮기는 길은 이것뿐이다
     heard = Found(path, "audio", "speech", 12.0, "«얼룩말»이 온다", moments=[Moment(12, 14, "speech")], info={"duration": "20"})
-    window.engine_is_ready("검색할 수 있는 파일 4개")
+    window.engine_is_ready("찾을 수 있는 파일 4개")
     for which in order:
         before = position(window)
         answer(window, which, names if which == "이름" else [*texts(3), heard])

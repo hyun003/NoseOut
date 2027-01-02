@@ -2689,13 +2689,13 @@ begin
         Warning := NewLabel(WizardForm.ReadyPage, 0);
         Warning.Font.Style := [fsBold];
         Warning.Caption := '지금 설치된 ' + OldVersion + '이 더 새 버전입니다. 일부러 낮추려는 것이 아니면 [취소]를 누르세요.'#13#10 +
-          '낮은 버전은 새 버전에서 바꾼 설정이나 색인을 읽지 못할 수 있습니다.';
+          '낮은 버전은 새 버전에서 바꾼 설정과 읽은 내용을 열지 못할 수 있습니다.';
         Warning.AdjustHeight;
         UpdateText.Top := Warning.Height + ScaleY(14);
       end;
     end;
     UpdateText.Caption := WizardForm.DirEdit.Text + #13#10#13#10 +
-      '설정과 색인(미리 읽어 둔 검색 자료), 따로 받은 영상·녹음 부품과 받아쓰기 부품은 그대로 둡니다.';
+      '설정과 읽은 내용, 따로 받은 부품(영상·녹음 읽기, 말한 내용 찾기)은 그대로 둡니다.';
     UpdateText.AdjustHeight;
     UpdateNote.Top := UpdateText.Top + UpdateText.Height + ScaleY(14);
   end;
@@ -2787,7 +2787,7 @@ begin
     end;
     WizardForm.DirEdit.Text := Other;
     Tell('다른 파일이 있는 폴더입니다', '파일이 섞이지 않게 그 안의 새 폴더로 바꿔 적었습니다. 맞으면 [설치]를 다시 누르고, 아니면 다른 폴더를 고르세요. ' +
-      '압축을 풀어 쓰던 {#AppName} 폴더에는 덮어 설치하지 않습니다. 설정과 색인(미리 읽어 둔 검색 자료)은 다른 곳에 있어 그대로 이어집니다.'#13#10#13#10 +
+      '압축을 풀어 쓰던 {#AppName} 폴더에는 덮어 설치하지 않습니다. 설정과 읽은 내용은 다른 곳에 있어 그대로 이어집니다.'#13#10#13#10 +
       '고른 폴더: ' + AppDir + #13#10'설치할 폴더: ' + WizardForm.DirEdit.Text);
     Exit;
   end;
@@ -2814,7 +2814,7 @@ begin
 end;
 
 const
-  CloseReason = '설치하려면 {#AppName}을 닫아야 합니다. 설정과 색인(미리 읽어 둔 검색 자료)은 그대로 남습니다.';
+  CloseReason = '설치하려면 {#AppName}을 닫아야 합니다. 설정과 읽은 내용은 그대로 남습니다.';
 
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
@@ -2922,7 +2922,7 @@ begin
   // 여기부터는 그만둘 수 없다. 기다리는 동안 창은 움직이지만 [취소]는 눌리지 않는다.
   WizardForm.CancelButton.Enabled := False;
   // 푸는 동안 앱을 켰을 수 있다.
-  if not CloseAndHold('설치를 마치려면 {#AppName}을 닫아야 합니다. 설정과 색인(미리 읽어 둔 검색 자료)은 그대로 남습니다.',
+  if not CloseAndHold('설치를 마치려면 {#AppName}을 닫아야 합니다. 설정과 읽은 내용은 그대로 남습니다.',
       '[취소]를 누르면 설치를 그만두고 전에 쓰던 것을 그대로 둡니다.', WizardSilent) then
     Abort;
 #ifdef Testing
@@ -4026,7 +4026,7 @@ end;
 // 물을 때 이미 알렸으면(AskAboutData) 여기에 오지 않는다. 묻지 않고 지우라고 했을 때(/REMOVEDATA)만 온다.
 procedure TellLinkedSettings;
 begin
-  Tell('설정과 색인은 지우지 않았습니다', '설정 폴더가 다른 곳으로 연결되어 있어 그곳의 파일은 하나도 지우지 않았습니다. ' +
+  Tell('설정과 읽은 내용은 지우지 않았습니다', '설정 폴더가 다른 곳으로 연결되어 있어 그곳의 파일은 하나도 지우지 않았습니다. ' +
     '필요 없으면 실제 폴더를 열어 확인한 뒤 직접 지우세요.'#13#10#13#10 + LinkText(DataDir));
 end;
 
@@ -4132,48 +4132,48 @@ begin
     Form.Caption := SetupMessage(msgUninstallAppTitle);
     Left := ScaleX(20);
     if Own then
-      Title := '설정과 색인을 남길까요?'
+      Title := '설정과 읽은 내용을 남길까요?'
     else if Linked then
-      Title := '설정과 색인은 지우지 않습니다'
+      Title := '설정과 읽은 내용은 지우지 않습니다'
     else if Old then
-      Title := '예전 이름({#OldName})으로 쓰던 설정과 색인이 남아 있습니다'
+      Title := '예전 이름({#OldName})으로 쓰던 설정과 읽은 내용이 남아 있습니다'
     else
       Title := '받은 부품도 함께 지워집니다';
     Y := AddText(Form, Title, Left, ScaleY(18));
     TNewStaticText(Form.Controls[0]).Font.Style := [fsBold];
     Y := Y + ScaleY(6);
     if Own then begin
-      Y := AddText(Form, '색인은 {#AppName}이 빨리 찾으려고 미리 읽어 둔 검색 자료입니다. 어느 쪽을 골라도 내 파일은 그대로입니다.', Left, Y);
+      Y := AddText(Form, '읽은 내용은 {#AppName}이 빨리 찾으려고 내 파일에서 미리 읽어 둔 것입니다. 어느 쪽을 골라도 내 파일은 그대로입니다.', Left, Y);
       KeepChoice := AddChoice(Form, '남기기(&K)', Y + ScaleY(14));
       KeepChoice.Checked := True;
       Y := AddText(Form, '다시 설치하면 이어서 씁니다.', ScaleX(38), KeepChoice.Top + KeepChoice.Height);
       EraseChoice := AddChoice(Form, '지우기(&D)', Y + ScaleY(10));
       EraseChoice.TabOrder := KeepChoice.TabOrder + 1;      // 화살표를 누르면 사이의 글이 아니라 다음 항목으로 간다
-      Text := '다시 설치하면 검색할 폴더를 다시 고르고, 색인도 처음부터 만들어야 합니다.';
+      Text := '다시 설치하면 검색할 폴더를 다시 고르고, 파일도 처음부터 읽어야 합니다.';
       if (Old or OldLinked) and Returns then
-        Text := '지금 쓰는 설정과 색인, 작업 기록(로그)을 지웁니다.';
+        Text := '지금 쓰는 설정과 읽은 내용, 기록 파일을 지웁니다.';
       Y := AddText(Form, Text, ScaleX(38), EraseChoice.Top + EraseChoice.Height);
       Left := ScaleX(38);
     end else if Linked then begin
-      Log('설정과 색인은 지우지 않습니다: ' + LinkText(DataDir));
-      Y := AddText(Form, '설정과 색인(미리 읽어 둔 검색 자료)이 든 폴더가 다른 곳으로 연결되어 있어, {#AppName}을 제거해도 그곳의 파일은 그대로 남습니다. ' +
+      Log('설정과 읽은 내용은 지우지 않습니다: ' + LinkText(DataDir));
+      Y := AddText(Form, '설정과 읽은 내용이 든 폴더가 다른 곳으로 연결되어 있어, {#AppName}을 제거해도 그곳의 파일은 그대로 남습니다. ' +
         '필요 없으면 제거한 뒤 실제 폴더를 열어 확인하고 직접 지우세요.'#13#10#13#10 + LinkText(DataDir), Left, Y);
     end;
     if Old or OldLinked then begin
       if Returns then
-        Text := '남겨 두면 다시 설치했을 때 예전 설정과 색인이 돌아옵니다.'
+        Text := '남겨 두면 다시 설치했을 때 예전 설정과 읽은 내용이 돌아옵니다.'
       else
         Text := '남겨 두어도 다시 설치한 {#AppName}은 읽지 않습니다. 지금 설정 폴더가 남아 있으면 예전 것을 가져오지 않기 때문입니다.';
       if OldLinked then begin
         if Own or Linked or (Parts <> '') then
-          Y := AddText(Form, '예전 이름({#OldName})으로 쓰던 설정과 색인은 폴더가 다른 곳으로 연결되어 있어 지우지 않습니다. ' + Text +
+          Y := AddText(Form, '예전 이름({#OldName})으로 쓰던 설정과 읽은 내용은 폴더가 다른 곳으로 연결되어 있어 지우지 않습니다. ' + Text +
             ' 필요 없으면 직접 지우세요.'#13#10 + LinkText(OldDataDir), Left, Y + ScaleY(8));
       end else begin
         OldCheck := TNewCheckBox.Create(Form);
         OldCheck.Parent := Form;
-        OldCheck.Caption := '예전 이름({#OldName})으로 쓰던 설정과 색인도 지우기(&O)';
+        OldCheck.Caption := '예전 이름({#OldName})으로 쓰던 설정과 읽은 내용도 지우기(&O)';
         if not Own then
-          OldCheck.Caption := '예전 이름({#OldName})으로 쓰던 설정과 색인 지우기(&O)';
+          OldCheck.Caption := '예전 이름({#OldName})으로 쓰던 설정과 읽은 내용 지우기(&O)';
         OldCheck.Left := Left;
         OldCheck.Top := Y + ScaleY(10);
         OldCheck.Width := Form.ClientWidth - Left - ScaleX(20);
@@ -4392,7 +4392,7 @@ begin
       Left := Left + #13#10 + OldDataDir;
     ToldLeft := Left;
     if Left <> '' then
-      Tell('지우지 못한 파일이 있습니다', '다른 프로그램이 쓰고 있거나 무엇인지 알 수 없는 파일이 남았습니다. 색인은 딸린 파일 하나라도 쓰고 있으면 함께 남깁니다. ' +
+      Tell('지우지 못한 파일이 있습니다', '다른 프로그램이 쓰고 있거나 무엇인지 알 수 없는 파일이 남았습니다. 읽은 내용은 딸린 파일 하나라도 쓰고 있으면 함께 남깁니다. ' +
         'Windows를 다시 시작한 뒤 아래 폴더를 열어 필요 없는 것을 직접 지우세요.'#13#10 + Left);
   end else if CurUninstallStep = usPostUninstall then begin
     WaitedFile := nil;        // 진행 화면은 이미 닫혔다. 여기서부터는 기다리는 것을 보이지 않는다

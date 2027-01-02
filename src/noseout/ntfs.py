@@ -187,7 +187,7 @@ def volume_of(path: str) -> tuple[str | None, str]:
     if not k.GetVolumeInformationW(mount, None, 0, None, None, None, fs, 64):
         return None, "드라이브 정보를 읽지 못함"
     if fs.value.upper() != "NTFS":
-        return None, f"{fs.value or '알 수 없는'} 파일 시스템"
+        return None, f"{fs.value or '알 수 없는'} 형식의 드라이브"
     return mount.upper(), ""
 
 
@@ -224,7 +224,7 @@ class Volume:
         ok, err, out = self._ioctl(FSCTL_QUERY_USN_JOURNAL, None, 80)
         if not ok:
             raise Unsupported("이 드라이브의 변경 기록이 꺼져 있음" if err == ERROR_JOURNAL_NOT_ACTIVE
-                              else f"변경 기록을 조회하지 못함 (오류 {err})")
+                              else f"변경 기록을 읽지 못함 (오류 {err})")
         journal_id, first, nxt = struct.unpack_from("<QqQ", out, 0)
         return JournalInfo(journal_id, first, nxt)
 
@@ -325,9 +325,9 @@ class Helper:
             try:
                 first = conn.recv_bytes()
             except (EOFError, OSError):
-                raise HelperFailed("관리자 도우미가 연결하지 못했습니다.") from None
+                raise HelperFailed("관리자 권한으로 모으는 프로그램과 연결하지 못했습니다.") from None
             if first.startswith(b"ERR"):
-                raise HelperFailed(f"관리자 도우미 오류: {first[3:].decode(errors='replace')}")
+                raise HelperFailed(f"관리자 권한으로 모으다 난 오류: {first[3:].decode(errors='replace')}")
             while True:
                 if should_stop():
                     return
@@ -335,10 +335,10 @@ class Helper:
                 if not chunk:
                     return
                 if chunk.startswith(b"ERR"):
-                    raise HelperFailed(f"MFT를 읽지 못했습니다: {chunk[3:].decode(errors='replace')}")
+                    raise HelperFailed(f"드라이브의 파일 목록을 읽지 못했습니다: {chunk[3:].decode(errors='replace')}")
                 yield parse_records(chunk)
         except EOFError:
-            raise HelperFailed("관리자 도우미가 도중에 끝났습니다.") from None
+            raise HelperFailed("관리자 권한으로 모으는 프로그램이 도중에 끝났습니다.") from None
         finally:
             conn.close()
             _close(process)
@@ -381,7 +381,7 @@ def _shell_execute_admin(exe: str, args: list[str]) -> int:
         err = ctypes.get_last_error()
         if err == ERROR_CANCELLED:
             raise HelperDenied("관리자 권한 요청이 거부되었습니다.")
-        raise HelperFailed(f"관리자 도우미를 시작하지 못했습니다 (오류 {err}).")
+        raise HelperFailed(f"관리자 권한으로 모으는 프로그램을 켜지 못했습니다 (오류 {err}).")
     return info.hProcess
 
 
@@ -431,7 +431,7 @@ class NtfsNames:
         groups: dict[str, list[str]] = {}
         walk: list[str] = []
         for root in self.index.outer:
-            volume, reason = (None, "폴더를 하나씩 걸어 모으기로 고름") if method == "walk" else self.volume_of(root)
+            volume, reason = (None, "폴더를 하나씩 훑기로 고름") if method == "walk" else self.volume_of(root)
             if volume is None:
                 walk.append(root)
                 self.statuses[root] = VolumeStatus("walk", reason)
@@ -467,7 +467,7 @@ class NtfsNames:
                 if (state["guid"], state["serial"]) != (guid, serial):
                     detail = "드라이브가 바뀜(교체, 드라이브 문자 변경): 다시 모음"
                 elif state["journal_id"] != info.journal_id:
-                    detail = "변경 기록이 초기화됨: 다시 모음"
+                    detail = "변경 기록이 새로 시작됨: 다시 모음"
                 elif state["usn"] < info.first_usn:
                     detail = "앱이 꺼진 동안의 변경 기록이 지워짐: 다시 모음"
                 elif not state["complete"]:

@@ -778,7 +778,7 @@ def test_missing_parts_are_said_and_words_still_find_pages(shelf, serve):
     service, heard = serve(missing)
     service.find(1, as_qimage(slide(2)), None)
     number, hits, note, end = heard.found[-1]
-    assert end and names(hits) == ["week3.pdf"] and hits[0].loc == 2.0 and "그림을 읽는 모델이 없어" in note and not heard.failed
+    assert end and names(hits) == ["week3.pdf"] and hits[0].loc == 2.0 and "그림을 읽는 데 쓰는 파일이 없어" in note and not heard.failed
 
 
 def test_a_newer_request_ends_the_running_one(shelf, serve):
@@ -897,7 +897,7 @@ def test_results_arrive_in_steps_and_say_where(window):
     window.show_capture(window.request, small())
     window.show_capture_results(window.request, [page()], "영상에서 시각을 찾는 중", False)
     assert window.status.text() == "영상에서 시각을 찾는 중… 지금까지 1개"
-    window.engine_is_ready("검색할 수 있는 파일 9개")          # 글 검색 엔진의 소식이 덮지 않는다
+    window.engine_is_ready("찾을 수 있는 파일 9개")          # 글 검색 엔진의 소식이 덮지 않는다
     window.show_error(-1, "검색 엔진을 시작하지 못했습니다.")
     assert window.status.text() == "영상에서 시각을 찾는 중… 지금까지 1개"
     window.show_capture_results(window.request, [film(count=2), page()], "", True)
@@ -917,8 +917,8 @@ def test_alike_and_missing_results_are_said(window):
     read = [window.list.item(i).data(Qt.ItemDataRole.AccessibleTextRole) for i in range(2)]       # 화면 읽기 프로그램에도
     assert all(row.right in text for row, text in zip(rows, read))
     assert window.status.text().startswith("비슷한 것 2개를 찾았습니다.")
-    window.show_capture_results(window.request, [], "FFmpeg가 없어 영상은 찾지 못했습니다.", True)
-    assert window.status.text() == "이 캡처와 같은 장면이나 쪽을 찾지 못했습니다. FFmpeg가 없어 영상은 찾지 못했습니다."
+    window.show_capture_results(window.request, [], "영상·녹음 읽기 부품이 없어 영상은 찾지 못했습니다.", True)
+    assert window.status.text() == "이 캡처와 같은 장면이나 쪽을 찾지 못했습니다. 영상·녹음 읽기 부품이 없어 영상은 찾지 못했습니다."
     asked = []
     window.open_parts.connect(lambda: asked.append(True))
     assert window.parts_button.isVisibleTo(window)            # 안내 옆에서 바로 받으러 간다

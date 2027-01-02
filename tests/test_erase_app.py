@@ -407,7 +407,7 @@ def test_question_is_answered_with_the_keyboard_and_enter_is_safe(home):
 
     def tick_and_erase(box):
         box.checkBox().setFocus()
-        assert not box.checkBox().isChecked() and box.checkBox().text() == "예전 이름(DigUpWin)으로 쓰던 색인도 지우기"
+        assert not box.checkBox().isChecked() and box.checkBox().text() == "예전 이름(DigUpWin)으로 저장한 내용도 지우기"
         QTest.keyClick(box.checkBox(), Qt.Key.Key_Space)
         button = next(b for b in box.buttons() if b.text() == "모두 지우기")
         button.setFocus()

@@ -101,7 +101,7 @@ def test_a_failure_says_why_and_the_button_goes_on(panel, shop):
     panel.start("media")
     assert wait_for(lambda: not panel.busy)
     state, note, buttons = words(panel, "media")
-    assert state.startswith("받다가 멈춤") and "서버에 문제" in note and buttons == ["이어서 받기", "취소"]
+    assert state.startswith("받다가 멈춤") and "받는 곳에 문제" in note and buttons == ["이어서 받기", "취소"]
     assert panel.begun("media") and panel.size_text("media") == parts_panel.megabytes(parts.PARTS["ffmpeg"].size - 200_000)
     panel.cards["media"].get_button.click()
     assert wait_for(lambda: panel.arrived == ["media"]) and words(panel, "media") == ("사용 중", "", [])
@@ -179,7 +179,7 @@ def test_ffmpeg_from_elsewhere_counts_as_in_use(panel, shop, monkeypatch):
     monkeypatch.setattr(media.programs, "find", lambda tool: f"C:/tools/{tool}.exe")
     panel.refresh()
     state, note, buttons = words(panel, "media")
-    assert state == "사용 중" and "따로 있는 FFmpeg" in note and buttons == ["받기"]
+    assert state == "사용 중" and "따로 있는 것을" in note and buttons == ["받기"]
     panel.start("speech")                                         # 묻지 않는다
     assert wait_for(lambda: panel.arrived == ["speech"])
 
@@ -191,11 +191,11 @@ def test_ffmpeg_chosen_by_the_user_stays_in_use(panel, shop, tmp_path, monkeypat
         (tmp_path / f"{tool}.exe").write_bytes(b"x")
     monkeypatch.setenv(name, str(tmp_path))
     panel.refresh()
-    assert words(panel, "media") == ("사용 중", f"환경 변수 {name}으로 정한 FFmpeg를 쓰고 있습니다. 받아도 그것을 먼저 씁니다.", ["받기"])
+    assert words(panel, "media") == ("사용 중", f"환경 변수 {name}으로 정한 것을 쓰고 있습니다. 받아도 그것을 먼저 씁니다.", ["받기"])
     panel.start("media")
     assert wait_for(lambda: panel.arrived == ["media"])
     assert media.find("ffmpeg") == media.ready("ffmpeg") == str(tmp_path / "ffmpeg.exe")
-    assert words(panel, "media") == ("받음", f"환경 변수 {name}으로 정한 FFmpeg를 먼저 쓰고 있습니다. 받은 것을 쓰려면 그 환경 변수를 "
+    assert words(panel, "media") == ("받음", f"환경 변수 {name}으로 정한 것을 먼저 쓰고 있습니다. 받은 것을 쓰려면 그 환경 변수를 "
                                      "지우고 NoseOut을 다시 켜세요.", [])
 
 
@@ -570,7 +570,7 @@ def test_ffmpeg_that_is_too_old_is_called_old_and_replaced_by_the_received_one(h
     assert parts.OLD_TOOL_SAID in log and parts.NO_TOOL_SAID not in log and "older than" not in log
     assert application.folders.parts_button.isVisibleTo(application.folders.working) and not application.missed
     application.show_settings("parts")
-    assert words(panel, "media")[0] == "오래됨" and "6.0보다 오래되어" in words(panel, "media")[1] and words(panel, "media")[2] == ["받기"]
+    assert words(panel, "media")[0] == "오래됨" and "따로 있는 것이 오래되어" in words(panel, "media")[1] and words(panel, "media")[2] == ["받기"]
     panel.start("media")
     assert wait_for(lambda: {r[0] for r in rows(home).values()} == {"done"}), rows(home)
     assert wait_for(lambda: words(panel, "media") == ("사용 중", "읽지 못했던 영상·녹음 2개를 읽었습니다.", []))

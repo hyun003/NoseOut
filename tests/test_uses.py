@@ -1093,7 +1093,7 @@ def given(fake) -> str:
 
 def troubles() -> list[str]:
     """복사하지 못한 까닭 모두."""
-    said = [given(FakeWindows(fails)) for fails in ("GlobalAlloc", "OpenClipboard", "EmptyClipboard", "SetClipboardData")]
+    said = [given(FakeWindows(fails)) for fails in ("GlobalAlloc", "RegisterClipboardFormatW", "OpenClipboard", "EmptyClipboard", "SetClipboardData")]
     return [*said, given(FakeWindows("OpenClipboard", error=1400))]
 
 
@@ -1113,6 +1113,11 @@ def test_a_failure_before_emptying_keeps_what_was_there(monkeypatch, fails):
     assert ("다른 프로그램" in why) is (fails == "OpenClipboard")
     assert len(fake.freed) == fake.calls.count("GlobalAlloc") - fails.startswith("GlobalAlloc")      # 잡은 메모리는 모두 놓는다
     assert ("CloseClipboard" in fake.calls) is (fails == "EmptyClipboard")
+
+
+def test_memory_is_blamed_only_when_it_ran_out():
+    assert all("메모리" in given(FakeWindows(fails)) for fails in ("GlobalAlloc", "GlobalLock"))
+    assert "메모리" not in given(FakeWindows("RegisterClipboardFormatW"))
 
 
 def test_another_program_is_blamed_only_when_it_has_the_clipboard(monkeypatch):

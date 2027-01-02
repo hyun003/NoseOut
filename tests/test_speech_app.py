@@ -125,11 +125,11 @@ def test_the_search_window_does_not_call_it_indexing(home):
     home.voices.hold = threading.Event()
     application = home.start()
     assert wait_for(lambda: application.speech_active and not application.index_active)
-    application._search_refreshed("검색할 수 있는 파일 1개")
-    assert application.window.status.text() == "검색할 수 있는 파일 1개"
+    application._search_refreshed("찾을 수 있는 파일 1개")
+    assert application.window.status.text() == "찾을 수 있는 파일 1개"
     application.index_active = True
-    application._search_refreshed("검색할 수 있는 파일 1개")
-    assert application.window.status.text() == "검색할 수 있는 파일 1개"
+    application._search_refreshed("찾을 수 있는 파일 1개")
+    assert application.window.status.text() == "찾을 수 있는 파일 1개"
     application.index_active = False
 
 
@@ -283,7 +283,7 @@ def test_turned_off_or_without_parts_nothing_happens(home, monkeypatch):
     assert application.apply_preferences({"transcribe": True}) is None
     assert not wait_for(lambda: home.voices.launched, 0.5) and "말한 내용" not in application.window.jobs.text.text()
     application.preferences.load(application.settings)
-    assert "받아쓰기 엔진" in application.preferences.speech_note.text() and "부품이 없어" in _stats(application)
+    assert "말한 내용 찾기" in application.preferences.speech_note.text() and "부품이 없어" in _stats(application)
     assert not home.ask("SELECT name FROM sqlite_master WHERE name = 'transcripts'")            # 색인도 그대로
     monkeypatch.setattr(app.App, "speech_missing", staticmethod(lambda: []))
     application.preferences.speech_box.setChecked(False)
@@ -312,7 +312,7 @@ def test_a_broken_engine_is_reported_once(home):
     assert wait_for(lambda: application.speech_job["state"] == "failed")
     launched = len(home.voices.launched)
     assert wait_for(lambda: application.window.jobs.text.text() == "말한 내용을 받아쓰지 못했습니다") and application.window.jobs.button.text() == "까닭 보기"
-    assert wait_for(lambda: "받아쓰기 엔진이 멈췄습니다" in _stats(application))
+    assert wait_for(lambda: "받아쓰기가 멈췄습니다" in _stats(application))
     assert not wait_for(lambda: len(home.voices.launched) > launched, 0.5)
     home.voices.dead = False
     application.start_indexing([str(home.lab.folder)])

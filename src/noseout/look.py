@@ -13,7 +13,7 @@ import sys
 from dataclasses import dataclass
 
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QFont, QGuiApplication, QPainter, QPalette
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPalette
 
 # 간격과 크기 (화면 배율과 텍스트 크기를 적용하기 전의 px)
 PAD = 16                  # 창 가장자리와 내용 사이
@@ -24,7 +24,11 @@ HEAD = 28                 # 묶음 제목 줄, '더 보기' 줄
 THUMB = (60, 40)          # 목록의 작은 그림
 TILE = (184, 168)         # 격자 한 칸
 TILE_PICTURE = (160, 107)
+LIST_LEAST = 220          # 미리보기 옆의 목록이 적어도 이만큼 넓다. 화면이 그보다 좁으면 미리보기만 보인다
+WORDS_LEAST = 96, 168      # 좁은 창에서 글과 단추를 이 폭까지는 줄이지 않는다. 뒤의 것은 글자가 아무리 커도 넘지 않을 폭: 폭 400의 화면에서 설정에 남는 자리다
 PREVIEW_LEAST = 380       # 미리보기를 열 때 창이 적어도 이만큼 넓어진다
+BUTTON = 28               # 글자 단추와 고르기 칸의 높이
+BESIDE = 2                # 단추가 든 줄의 위아래 빈 곳
 CHIP = (46, 24)           # 검색 칸 앞의 캡처: 검색 칸보다 높지 않아 넣고 지워도 아래가 밀리지 않는다
 STRIP, STRIP_WIDE = 10, 18    # 시간 막대 높이: 목록, 미리보기
 MARK = 4                  # 찾은 곳 표시의 가장 좁은 폭
@@ -52,25 +56,43 @@ class Look:
     chosen_hover: str     # 마우스를 올린 주된 단추의 바탕
     grip: str             # 스크롤 손잡이
     strip_edge: str = ""  # 시간 막대의 테두리: 막대와 바탕이 가까운 화면에서만
+    found_line: str = ""  # 찾은 말 아래의 선: 색만으로 구별하지 않게 고대비에서만
 
 
 LIGHT = Look(ground="#F8F9FA", ink="#222831", sub="#5A626D", line="#D6DADE", edge="#5A626D", strip="#393E46",
              found="#FFCE45", found_ink="#222831",
              chosen="#393E46", chosen_ink="#F8F9FA", chosen_strip="#222831", chosen_line="#8C95A1",
-             hover="#ECEEF1", press="#D6DADE", off="#838C98", chosen_hover="#222831", grip="#838C98")
+             hover="#ECEEF1", press="#D6DADE", off="#6A727D", chosen_hover="#222831", grip="#838C98")
 DARK = Look(ground="#222831", ink="#E6E8EA", sub="#AEB5BF", line="#3A414B", edge="#AEB5BF", strip="#4A515C",
             found="#FFD369", found_ink="#222831",
             chosen="#4A515C", chosen_ink="#FFFFFF", chosen_strip="#222831", chosen_line="#AEB5BF",
-            hover="#2C333D", press="#3A414B", off="#7E8793", chosen_hover="#5A626D", grip="#7E8793", strip_edge="#7E8793")
+            hover="#2C333D", press="#3A414B", off="#8A929E", chosen_hover="#5A626D", grip="#7E8793", strip_edge="#7E8793")
+
+
+def contrast(one: str, other: str) -> float:
+    """두 색의 밝기 대비 (WCAG 2: 1~21). 글은 4.5, 큰 글자와 그림은 3보다 커야 한다."""
+    def light(name: str) -> float:
+        red, green, blue = (part / 12.92 if part <= 0.04045 else ((part + 0.055) / 1.055) ** 2.4
+                            for part in (QColor(name).redF(), QColor(name).greenF(), QColor(name).blueF()))
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+    low, high = sorted((light(one), light(other)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def on_paper(colors: Look) -> str:
+    """PDF의 흰 종이와 검은 글자에 겹칠 찾은 곳의 색. 고대비의 강조색이 짙으면 글자가 묻혀 밝은 화면의 노랑을 쓴다."""
+    return colors.found if contrast(colors.found, "#000000") >= 4.5 else LIGHT.found
 
 
 def system(palette: QPalette) -> Look:
-    """고대비: 사용자가 고른 시스템 색만 쓴다."""
+    """고대비: 사용자가 고른 시스템 색만 쓴다. 강조색이 바탕과 가까우면 찾은 곳은 글자색과 바탕색을 뒤집어 표시한다."""
     role = QPalette.ColorRole
     ground, ink, chosen, chosen_ink = (palette.color(r).name() for r in (role.Window, role.WindowText, role.Highlight,
                                                                         role.HighlightedText))
     off = palette.color(QPalette.ColorGroup.Disabled, role.WindowText).name()
-    return Look(ground=ground, ink=ink, sub=ink, line=ink, edge=ink, strip=ground, found=chosen, found_ink=chosen_ink,
+    found, found_ink = (chosen, chosen_ink) if contrast(chosen, ground) >= 3 else (ink, ground)
+    return Look(ground=ground, ink=ink, sub=ink, line=ink, edge=ink, strip=ground, found=found, found_ink=found_ink, found_line=found_ink,
                 chosen=chosen, chosen_ink=chosen_ink, chosen_strip=chosen_ink, chosen_line=chosen_ink, hover=ground, press=ground,
                 off=off, chosen_hover=chosen, grip=ink, strip_edge=ink)
 
@@ -132,6 +154,16 @@ def row_height(size: int) -> int:
     return max(px(size - 18) + 18, THUMB[1] + 12) if size >= ROW else px(size)
 
 
+def least() -> int:
+    """글과 단추의 가장 좁은 폭."""
+    return min(px(WORDS_LEAST[0]), WORDS_LEAST[1])
+
+
+def button(low: bool = False) -> int:
+    """글자 단추의 높이. `low`: 작은 화면이라 위아래의 빈 곳을 줄인다. 그래도 처음의 높이보다 낮아지지는 않는다."""
+    return max(BUTTON, QFontMetrics(font(SMALL)).height() + 6) if low else px(BUTTON)
+
+
 def tile() -> tuple[int, int]:
     """격자 한 칸: 그림은 그대로이고 아래의 글자 두 줄만 커진다."""
     return TILE[0], TILE_PICTURE[1] + 24 + 2 * tile_line()
@@ -169,8 +201,9 @@ def sheet(look: Look) -> str:
     return f"""
 #page, #page QWidget {{ background: {look.ground}; color: {look.ink}; }}
 #page QLabel {{ background: transparent; }}
-#page QLineEdit#query {{ border: 0; padding: 0; font-size: {px(QUERY)}px; selection-background-color: {look.chosen};
+#page QLineEdit#query {{ border: 0; padding: 0; font-size: {px(QUERY)}px; placeholder-text-color: {look.sub}; selection-background-color: {look.chosen};
     selection-color: {look.chosen_ink}; }}
+#page QLineEdit#query[low="true"] {{ font-size: {px(TEXT)}px; }}
 #page #sub, #page #status {{ color: {look.sub}; }}
 #page #sub, #page #status, #page #jobs QLabel, #page #ask QLabel, #page #update QLabel, #page #notice QLabel {{ font-size: {px(SMALL)}px; }}
 #page #top, #page #notice {{ border-bottom: 1px solid {look.edge}; }}
@@ -191,12 +224,16 @@ def sheet(look: Look) -> str:
 #page QPlainTextEdit, #page QTextEdit {{ border: 0; selection-background-color: {look.chosen};
     selection-color: {look.chosen_ink}; }}
 #page QPlainTextEdit#path {{ border-top: 1px solid {look.line}; color: {look.sub}; padding: 9px {PAD}px; }}
-#page QPushButton#plain, #page QPushButton#link {{ font-size: {px(TEXT)}px; }}
-#page QPushButton#plain {{ border: 1px solid {look.edge}; background: {look.ground}; padding: 6px 12px; }}
+#page QLabel#plain, #page QPushButton#plain, #page QPushButton#link {{ font-size: {px(TEXT)}px; }}
+#page QPushButton#plain {{ border: 1px solid {look.edge}; background: {look.ground}; min-height: {px(BUTTON) - 14}px; padding: 6px 12px; }}
 #page QPushButton#plain:hover, #page QPushButton#plain:focus {{ background: {look.chosen}; color: {look.chosen_ink}; }}
-#page QPushButton#link {{ border: 1px solid transparent; background: transparent; padding: 3px 4px; text-align: left; text-decoration: underline; }}
+#page QPushButton#link {{ border: 1px solid transparent; background: transparent; min-height: {px(BUTTON) - 8}px; padding: 3px 4px; text-align: left; text-decoration: underline; }}
 #page QPushButton#link:hover {{ background: {look.hover}; }}
 #page QPushButton#link:focus {{ border-color: {look.ink}; }}
+#page QPushButton#recent {{ border: 0; background: transparent; min-height: {px(BUTTON) - 4}px; padding: 2px {PAD}px; text-align: left; font-size: {px(TEXT)}px; }}
+#page QPushButton#recent:hover {{ background: {look.hover}; }}
+#page QPushButton#recent:checked {{ background: {look.chosen}; color: {look.chosen_ink}; }}
+#page #line {{ background: {look.line}; }}
 #page QPushButton#plain:disabled {{ color: {look.off}; border-color: {look.off}; background: {look.ground}; }}
 """ + _scroll_bars("#page", look)
 
@@ -212,16 +249,16 @@ def form_sheet(look: Look) -> str:
 #form QLabel#large {{ font-size: {px(QUERY)}px; }}
 #form #line {{ background: {look.line}; }}
 #form #edge {{ background: {look.edge}; }}
-#form QPushButton {{ border: 1px solid {look.edge}; background: {look.ground}; padding: 5px 12px; }}
+#form QPushButton {{ border: 1px solid {look.edge}; background: {look.ground}; min-height: {px(BUTTON) - 12}px; padding: 5px 12px; }}
 #form QPushButton:hover {{ background: {look.hover}; }}
 #form QPushButton:pressed {{ background: {look.press}; }}
 #form QPushButton:focus {{ border: 2px solid {look.ink}; padding: 4px 11px; }}
-#form QPushButton:disabled {{ color: {look.off}; border-color: {look.off}; }}
+#form QPushButton:disabled {{ background: {look.ground}; color: {look.off}; border-color: {look.off}; }}
 #form QPushButton#main {{ background: {look.chosen}; color: {look.chosen_ink}; border-color: {look.edge}; }}
 #form QPushButton#main:hover, #form QPushButton#main:pressed {{ background: {look.chosen_hover}; }}
 #form QPushButton#main:focus {{ border-color: {look.ink}; background: {look.chosen_hover}; }}
 #form QPushButton#main:disabled {{ background: {look.ground}; color: {look.off}; border-color: {look.off}; }}
-#form QPushButton#link, #form QPushButton#fold {{ border: 1px solid transparent; background: transparent; padding: 3px 4px; text-align: left; }}
+#form QPushButton#link, #form QPushButton#fold {{ border: 1px solid transparent; background: transparent; min-height: {px(BUTTON) - 8}px; padding: 3px 4px; text-align: left; }}
 #form QPushButton#link {{ text-decoration: underline; }}
 #form QPushButton#link:hover, #form QPushButton#fold:hover {{ background: {look.hover}; }}
 #form QPushButton#link:focus, #form QPushButton#fold:focus {{ border: 1px solid {look.ink}; padding: 3px 4px; }}
@@ -234,7 +271,8 @@ def form_sheet(look: Look) -> str:
 #form QListWidget::item:selected {{ background: {look.chosen}; color: {look.chosen_ink}; }}
 #form QListWidget#nav {{ border: 2px solid {look.ground}; }}
 #form QListWidget#nav::item {{ padding: 8px {PAD}px; }}
-#form QPlainTextEdit {{ border: 1px solid {look.edge}; selection-background-color: {look.chosen};
+#form QListWidget#nav[low="true"]::item {{ padding: 8px {PAD // 4}px; }}
+#form QPlainTextEdit {{ border: 1px solid {look.edge}; placeholder-text-color: {look.sub}; selection-background-color: {look.chosen};
     selection-color: {look.chosen_ink}; font-size: {px(SMALL)}px; }}
 #form QListWidget:focus, #form QListWidget#nav:focus, #form QPlainTextEdit:focus {{ border: 2px solid {look.ink}; }}
 #form QTextEdit {{ border: 0; selection-background-color: {look.chosen}; selection-color: {look.chosen_ink}; }}
@@ -256,7 +294,7 @@ QMenu QLabel {{ background: transparent; color: {look.sub}; padding: 6px 24px 6p
 QMenu::item {{ background: transparent; padding: 6px 24px 6px 12px; }}
 QMenu::item:selected {{ background: {look.chosen}; color: {look.chosen_ink}; }}
 QMenu::item:disabled {{ color: {look.off}; }}
-QMenu::item:disabled:selected {{ background: {look.hover}; color: {look.off}; }}
+QMenu::item:disabled:selected {{ background: {look.hover}; color: {look.sub}; }}
 QMenu::separator {{ height: 1px; background: {look.line}; margin: 4px 0; }}
 """
 

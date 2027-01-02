@@ -58,8 +58,11 @@ def answer(window, *hits, names=()) -> None:
 
 
 def line(window) -> list[str]:
+    """화면에 보이는 것, 왼쪽부터. 날짜와 종류를 둘 다 알아들었으면 단추가 하나씩이지만 여기서는 한 글로 잇는다."""
     when = window.when
-    return [widget.text() if widget in (when.label, when.split) else widget.word for widget in (when.label, when.button, when.split, when.join) if widget.isVisible()]
+    heard = " · ".join(part.word for part in when.parts.values() if part.isVisible()) or (when.label.text() if when.label.isVisible() else "")
+    rest = [widget.text() if widget is when.split else widget.word for widget in (when.button, when.split, when.join) if widget.isVisible()]
+    return [*([heard] if heard else []), *rest]
 
 
 # 검색 칸 아래의 줄

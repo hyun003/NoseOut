@@ -291,7 +291,7 @@ def test_server_errors(shop):
     assert len(shop.asked) == 2                                  # 잠깐이면 알아서 다시 한다
     shutil.rmtree(parts.PARTS["ffmpeg"].home(shop.root))
     shop.acts = [status(500)] * 3
-    assert "서버에 문제" in fails(shop, "server")
+    assert "받는 곳에 문제" in fails(shop, "server")
     shop.acts = [status(403)]
     fails(shop, "refused")
     for code in (404, 410):

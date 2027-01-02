@@ -120,6 +120,7 @@ class SentenceList(QAbstractScrollArea):
             style = QTextCharFormat()
             style.setBackground(QColor(ground))
             style.setForeground(QColor(ink))
+            style.setFontUnderline(bool(self.colors.found_line))
             ranges = []
             for start, size in utf16(text, found):
                 part = QTextLayout.FormatRange()
