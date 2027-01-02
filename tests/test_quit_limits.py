@@ -166,3 +166,30 @@ def test_the_process_ends_even_if_a_thread_does_not(monkeypatch, tmp_path, left)
     assert app.main() == 0
     assert ended == ([0] if left else [])
     assert not (tmp_path / "app.lock").exists()
+
+
+def test_an_engine_being_woken_does_not_hold_the_app(made, monkeypatch):
+    """쉬던 검색 엔진을 켜는 도중에 끈다. 켜는 일이 돌아오지 않아도 정해 둔 시간이 지나면 끝낸다."""
+    monkeypatch.setattr(app, "QUIT_SECONDS", 1.0)
+    started, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(services.engine, "launch", lambda *_: (started.set(), release.wait(20), 1 / 0))
+    made.search.resting = True
+    made.search_wake.emit()
+    assert wait_for(started.is_set)
+    began = time.monotonic()
+    try:
+        made.quit()
+        assert time.monotonic() - began < 8 and made.left == ["search"]
+    finally:
+        release.set()
+    assert wait_for(lambda: not made.search_thread.isRunning())
+
+
+def test_nothing_keeps_ticking_after_quitting(made):
+    def ticking():
+        return [timer for timer in made.findChildren(QTimer) if timer.isActive() and not timer.isSingleShot()]
+
+    made._rest_timer.start()
+    assert ticking()
+    made.quit()
+    assert ticking() == []
