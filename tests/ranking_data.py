@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from excerpts import seen
 from noseout.searcher import Searcher
 from noseout.store import DIM, IndexStore
 
@@ -50,5 +51,5 @@ def build(path) -> IndexStore:
 def run(store: IndexStore) -> list:
     searcher = Searcher(store)
     return [[[h.path, h.kind, round(h.score, 3), None if h.z is None else round(h.z, 3), h.keyword_rank, h.segment,
-              h.segment_id, h.loc, h.excerpt] for h in searcher.search(text, None if seed is None else vector(seed), kinds=kinds)]
+              h.segment_id, h.loc, seen(h.excerpt)] for h in searcher.search(text, None if seed is None else vector(seed), kinds=kinds)]
             for text, seed, kinds in QUERIES]

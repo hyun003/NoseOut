@@ -22,6 +22,7 @@ from conftest import requires_engine  # noqa: E402
 from noseout import app as app_module, hotkey, opener, services  # noqa: E402
 from noseout.indexer import IncompatibleIndex  # noqa: E402
 from noseout.results import ROW  # noqa: E402
+from excerpts import told  # noqa: E402
 from test_review_fixes import FakeEmbedder  # noqa: E402
 
 
@@ -201,7 +202,7 @@ def test_search_window_shows_results_and_ignores_stale_ones(qt):
     window.box.setText("해변 사진")
     assert wait_for(lambda: sent, 2)
     request = sent[-1][0]
-    hits = [FakeHit(r"C:\d\사진\beach.heic", "image", "image", None, "바다 «노을»"),
+    hits = [FakeHit(r"C:\d\사진\beach.heic", "image", "image", None, told("바다 «노을»")),
             FakeHit(r"C:\d\계약.pdf", "pdf", "page", 2.0, "반려동물 조항"),
             FakeHit(r"C:\d\talk.m4a", "audio", "audio", 25.0)]
     window.show_results(request - 1, "옛 검색", [hits[1]])         # 늦게 온 옛 결과는 무시

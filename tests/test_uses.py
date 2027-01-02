@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QApplication, QWidgetAction
 from noseout import app, look, opener, rules, uses
 from noseout.results import HEAD, INDEX, MORE
 from noseout.searcher import Moment, look_at
+from excerpts import told
 from test_preview import Found, answer, choose, found_name, show, window  # noqa: F401
 from test_ui import qt, wait_for  # noqa: F401
 
@@ -142,7 +143,7 @@ def found(window, tmp_path):  # noqa: F811
     for i in range(5):
         path = tmp_path / f"얼룩말 {i}.txt"
         path.write_text("얼룩말", encoding="utf-8")
-        hits.append(Found(str(path), "doc", "chunk", 1.0, f"«얼룩말» {i}", body=f"초원의 얼룩말 {i}"))
+        hits.append(Found(str(path), "doc", "chunk", 1.0, told(f"«얼룩말» {i}"), body=f"초원의 얼룩말 {i}"))
     show(window, hits)
     activate(window)
     return window

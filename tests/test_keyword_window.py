@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from noseout import app, keywords, look, preview  # noqa: E402
 from noseout.keywords import Find  # noqa: E402
 from noseout.searcher import Hit, Moment, joined, look_at  # noqa: E402
+from excerpts import told  # noqa: E402
 from test_names_app import name_hit, rows  # noqa: E402
 from test_preview import picture, position, tone  # noqa: E402
 from test_ui import press, qt, wait_for  # noqa: E402, F401
@@ -239,7 +240,7 @@ def test_enter_waits_for_the_answer_after_the_press(window, monkeypatch):
 
 def test_rows_say_which_keywords_were_found_and_never_which_were_not(window):
     type_in(window, THREE)
-    photo = joined(WORDS, [hit(r"C:\d\사진.jpg", "image", "image"), None, hit(r"C:\d\사진.jpg", "image", "ocr", excerpt="«생일» «케이크»")])
+    photo = joined(WORDS, [hit(r"C:\d\사진.jpg", "image", "image"), None, hit(r"C:\d\사진.jpg", "image", "ocr", excerpt=told("«생일» «케이크»"))])
     note = joined(WORDS, [None, hit(r"C:\d\글.pdf", "pdf", "page", 3), None])
     answer(window, film(), photo, note)
     assert [item.data(app.ROW).side for item in window.items] == ["세 가지 모두 나옴", "바다, 생일 케이크", "강아지"]
@@ -251,7 +252,7 @@ def test_rows_say_which_keywords_were_found_and_never_which_were_not(window):
 
 def test_only_the_words_of_found_keywords_are_marked(window):
     type_in(window, THREE)
-    note = joined(WORDS, [hit(r"C:\d\글.txt", "doc", "chunk", 1, excerpt="«바다»에 간 생일"), None, None])
+    note = joined(WORDS, [hit(r"C:\d\글.txt", "doc", "chunk", 1, excerpt=told("«바다»에 간 생일")), None, None])
     answer(window, note)
     assert window._words_for(note) == ["바다"]
 
@@ -750,10 +751,10 @@ def test_five_keywords_do_not_push_the_window_off_a_small_screen(window, qt, mon
 
 
 @pytest.mark.parametrize("found", [
-    joined(WORDS[:2], [hit(r"C:\d\말.mp4", "video", "speech", 90, 9.0, excerpt="«바다» 바다", moments=[Moment(38, 39.5, "speech", "바다가 보여"), Moment(90, 91, "speech", "바다 바다")]),
+    joined(WORDS[:2], [hit(r"C:\d\말.mp4", "video", "speech", 90, 9.0, excerpt=told("«바다» 바다"), moments=[Moment(38, 39.5, "speech", "바다가 보여"), Moment(90, 91, "speech", "바다 바다")]),
                        hit(r"C:\d\말.mp4", "video", "frame", 40, moments=[Moment(40, 43, "frame")])]),
     hit(r"C:\d\장면.mp4", "video", "frame", 70, moments=[Moment(10, 13, "frame"), Moment(70, 73, "frame")], info={"duration": "100"}),
-    hit(r"C:\d\말.mp4", "video", "speech", 70, excerpt="«바다» 바다", moments=[Moment(10, 13, "frame"), Moment(70, 73, "speech", "바다 바다")], info={"duration": "100"}),
+    hit(r"C:\d\말.mp4", "video", "speech", 70, excerpt=told("«바다» 바다"), moments=[Moment(10, 13, "frame"), Moment(70, 73, "speech", "바다 바다")], info={"duration": "100"}),
     hit(r"C:\d\바다.mp4", "video", "name", None, moments=[Moment(10, 13, "frame")], info={"duration": "100"}),
 ], ids=["keywords", "scene", "sentence", "name"])
 def test_everything_in_the_list_points_at_one_moment(window, monkeypatch, found):

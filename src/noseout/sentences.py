@@ -1,30 +1,39 @@
 """미리보기의 시간 막대 아래에 받아쓴 문장을 한 줄씩 보인다. 왼쪽 좁은 칸에 시각, 오른쪽에 문장, 사이에 얇은 선 하나.
 
 문장이 수천 개여도 멈추지 않게, 보이는 줄만 정확히 재고 나머지는 어림잡아 두었다가 조금씩 잰다(5,000문장을 한 번에 재면 빠른 PC에서도
-0.2초쯤 걸린다). 다 재는 동안에도 지금 보고 있는 줄은 제자리에 있다.
+0.2초쯤 걸린다. 찾은 말이 든 문장은 굵은 글꼴까지 재어 더 걸린다). 다 재는 동안에도 지금 보고 있는 줄은 제자리에 있다.
 """
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QPainter, QTextCharFormat, QTextLayout, QTextOption
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QTextCharFormat, QTextLayout, QTextOption
 from PySide6.QtWidgets import QAbstractScrollArea, QFrame, QSizePolicy
 
 from . import look
-from .results import clock, find_words
+from .results import clock, find_written, whole_letters
 
 ABOVE, BELOW = 7, 8       # 줄의 위아래 여백 (아래는 선 1px 포함)
-SLICE = 150               # 한 번에 재는 줄 수 (약 10 ms)
+SLICE = 0.007             # 한 번에 재는 시간 (초). 찾은 말이 든 줄은 오래 걸려 줄 수로는 나눌 수 없다
+TOGETHER = 64             # 한 번에 찾는 문장 수
+NOTHING = ([], [])
 AFTER = 1.5               # 문장이 끝나고 이만큼은 아직 그 문장으로 본다
 
 
 def utf16(text: str, found: list[tuple[int, int]]) -> list[tuple[int, int]]:
     """Qt의 글자 위치는 UTF-16 기준이다: 그림 문자가 있으면 파이썬의 위치와 어긋난다."""
-    if text.isascii() or max(text, default="") <= "\uffff":
+    if not found or len(text.encode("utf-16-le", "surrogatepass")) == 2 * len(text):
         return found
-    at = lambda i: len(text[:i].encode("utf-16-le")) // 2  # noqa: E731
-    return [(at(start), at(start + size) - at(start)) for start, size in found]
+    out, before, seen = [], 0, 0          # 차례대로이므로 앞에서 센 것에 이어 센다
+    for start, size in found:
+        before += len(text[seen:start].encode("utf-16-le", "surrogatepass")) // 2
+        long = len(text[start:start + size].encode("utf-16-le", "surrogatepass")) // 2
+        out.append((before, long))
+        before, seen = before + long, start + size
+    return out
 
 
 class SentenceList(QAbstractScrollArea):
@@ -37,6 +46,8 @@ class SentenceList(QAbstractScrollArea):
         self.words: list[str] = []
         self.current = -1         # 지금 말하는 문장
         self.cursor = -1          # 키보드로 고른 문장
+        self._found: dict[int, tuple[list[tuple[int, int]], list[str]]] = {}        # 문장마다 찾은 말의 자리(UTF-16)와 글. 폭을 바꿔도 그대로다
+        self._wider: dict[str, float] = {}                        # 찾은 말이 굵어지면 늘어나는 폭
         self._starts = np.zeros(0)
         self._heights = np.zeros(0, np.int64)
         self._known = np.zeros(0, bool)
@@ -56,11 +67,15 @@ class SentenceList(QAbstractScrollArea):
 
     def show_lines(self, lines: list[tuple[float, float, str]], words: list[str], at: float) -> None:
         if lines and list(lines) == self.lines:       # 같은 글: 읽던 자리를 그대로 둔다
-            self.words = list(words)
+            if self.words != list(words):             # 찾은 말은 굵어 폭이 다르다
+                self.words = list(words)
+                self._found.clear()
+                self._forget_sizes()
             self.set_position(at)
             self.viewport().update()
             return
         self.lines, self.words = list(lines), list(words)
+        self._found.clear()
         self._starts = np.array([line[0] for line in self.lines])
         self.current = self.cursor = -1
         self._forget_sizes()
@@ -107,34 +122,89 @@ class SentenceList(QAbstractScrollArea):
     def _text_width(self) -> int:
         return max(60, self.viewport().width() - 2 * look.PAD - self._time_width() - look.GAP)
 
-    def _layout(self, row: int, marked: bool = False, chosen: bool = False) -> QTextLayout:
-        text = self.lines[row][2]
-        layout = QTextLayout(text, look.font())
-        option = QTextOption()
-        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-        layout.setTextOption(option)
-        if marked and (found := find_words(text, self.words)):
+    def _marks(self, row: int) -> tuple[list[tuple[int, int]], list[str]]:
+        if row not in self._found:           # 이웃한 문장과 함께 찾는다: 하나씩 찾으면 여는 시간이 10%쯤 는다
+            rows = range(row - row % TOGETHER, min(len(self.lines), row - row % TOGETHER + TOGETHER))
+            texts = [self.lines[one][2] for one in rows]
+            whole = "\n".join(texts)
+            found, at, begin = whole_letters(whole, find_written(whole, self.words)), 0, 0
+            for one, text in zip(rows, texts):
+                mine = []
+                while at < len(found) and found[at][0] < begin + len(text):
+                    mine.append((found[at][0] - begin, found[at][1]))
+                    at += 1
+                self._found[one] = (utf16(text, mine), [text[start:start + size] for start, size in mine]) if mine else NOTHING
+                begin += len(text) + 1
+        return self._found[row]
+
+    def _layout(self, row: int, chosen: bool = False) -> QTextLayout:
+        """그릴 문장. 찾은 말은 굵어 줄이 바뀌기도 한다."""
+        ranges = []
+        if found := self._marks(row)[0]:
             ground, ink = self.colors.found, self.colors.found_ink
             if chosen and ground == self.colors.chosen:        # 고대비: 고른 줄의 배경과 같은 색이라 뒤집는다
                 ground, ink = self.colors.chosen_ink, self.colors.chosen
             style = QTextCharFormat()
             style.setBackground(QColor(ground))
             style.setForeground(QColor(ink))
+            style.setFontWeight(QFont.Weight.Bold)
             style.setFontUnderline(bool(self.colors.found_line))
-            ranges = []
-            for start, size in utf16(text, found):
+            for start, size in found:
                 part = QTextLayout.FormatRange()
                 part.start, part.length, part.format = start, size, style
                 ranges.append(part)
+        return self._laid(self.lines[row][2], self._text_width(), ranges)
+
+    @staticmethod
+    def _laid(text: str, width: float, ranges: list[QTextLayout.FormatRange]) -> QTextLayout:
+        layout = QTextLayout(text, look.font())
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        layout.setTextOption(option)
+        if ranges:
             layout.setFormats(ranges)
         layout.beginLayout()
-        y, width = 0.0, self._text_width()
+        y = 0.0
         while (line := layout.createLine()).isValid():
             line.setLineWidth(width)
             line.setPosition(QPointF(0, y))
             y += line.height() + 2
         layout.endLayout()
         return layout
+
+    def _height(self, row: int) -> int:
+        """그릴 때의 높이. 찾은 말이 든 문장도 보통 글꼴로 먼저 놓아 본다(굵게 놓는 것의 반이 걸린다): 줄마다 남은 자리가 굵어져 늘어나는 폭보다 넓으면
+        줄이 바뀌는 곳도 높이도 같다."""
+        layout, (found, words) = self._laid(self.lines[row][2], self._text_width(), []), self._marks(row)
+        if found and not self._same_lines(layout, found, [self._widening(word) for word in words]):
+            layout = self._layout(row)
+        return self._height_of(layout)
+
+    @staticmethod
+    def _same_lines(layout: QTextLayout, found: list[tuple[int, int]], wider: list[float]) -> bool:
+        every = sum(wider) + 2          # 2: 굵은 글과 보통 글이 만나는 곳의 자간
+        for number in range(layout.lineCount()):
+            line = layout.lineAt(number)
+            if line.naturalTextWidth() + every <= line.width():
+                continue
+            start = line.textStart()
+            end = start + line.textLength()
+            more = sum(extra for (at, size), extra in zip(found, wider) if at < end and start < at + size)
+            if more and line.naturalTextWidth() + more + 2 > line.width():
+                return False
+        return True
+
+    def _widening(self, word: str) -> float:
+        """이 말이 굵어지면 늘어나는 폭. 좁아지거나 줄의 높이가 달라지는 글꼴이면 무한대: 굵게 놓아 보아야 안다."""
+        if word not in self._wider:
+            style, part = QTextCharFormat(), QTextLayout.FormatRange()
+            style.setFontWeight(QFont.Weight.Bold)
+            part.start, part.length, part.format = 0, len(word.encode("utf-16-le", "surrogatepass")) // 2, style
+            layouts = [self._laid(word, 1e6, ranges) for ranges in ([], [part])]          # 줄은 배치가 살아 있는 동안만 읽을 수 있다
+            plain, bold = (layout.lineAt(0) for layout in layouts)
+            more = bold.naturalTextWidth() - plain.naturalTextWidth()
+            self._wider[word] = more if more >= 0 and bold.ascent() == plain.ascent() and bold.descent() == plain.descent() else float("inf")
+        return self._wider[word]
 
     @staticmethod
     def _height_of(layout: QTextLayout) -> int:
@@ -143,6 +213,7 @@ class SentenceList(QAbstractScrollArea):
 
     def _forget_sizes(self) -> None:
         """폭이나 글꼴이 바뀌었다: 글자 수로 어림잡고 다시 잰다."""
+        self._wider.clear()
         metrics = QFontMetrics(look.font())
         each = max(1, metrics.horizontalAdvance("가나다라 마바사 ") / 9)
         per_line = max(4.0, self._text_width() / each)
@@ -167,20 +238,23 @@ class SentenceList(QAbstractScrollArea):
         if top >= 0:
             bar.setValue(int(self._tops[top]) + min(inside, int(self._heights[top]) - 1))
 
-    def _measure(self, rows) -> bool:
+    def _measure(self, rows, until: float = float("inf")) -> bool:
+        """`until`(time.perf_counter)이 되면 나머지는 두고 멈춘다. 적어도 한 줄은 잰다."""
         changed = False
         for row in rows:
             if not self._known[row]:
-                height = self._height_of(self._layout(row))
+                height = self._height(row)
                 changed |= height != self._heights[row]
                 self._heights[row], self._known[row] = height, True
+                if time.perf_counter() >= until:
+                    break
         return changed
 
     def _measure_some(self) -> None:
-        rows = np.flatnonzero(~self._known)[:SLICE]
+        rows = np.flatnonzero(~self._known)
         if not len(rows):
             self._later.stop()
-        elif self.isVisible() and self._measure(rows):
+        elif self.isVisible() and self._measure(rows, time.perf_counter() + SLICE):
             self._retop()
             self.viewport().update()
 
@@ -242,7 +316,7 @@ class SentenceList(QAbstractScrollArea):
             painter.drawText(QRect(look.PAD, rect.y() + ABOVE, times, line_height),
                              Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, clock(self.lines[row][0]))
             painter.setPen(QColor(colors.chosen_ink if now else colors.ink))
-            self._layout(row, marked=True, chosen=now).draw(
+            self._layout(row, chosen=now).draw(
                 painter, QPointF(look.PAD + times + look.GAP, rect.y() + ABOVE), [], QRectF())
 
     def resizeEvent(self, event):  # noqa: N802
