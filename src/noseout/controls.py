@@ -537,13 +537,18 @@ class GoLine(QWidget):
         """글, 단추, 보이는지를 바꾸는 동안. 검색 창이 그 앞뒤를 보고 고른 결과를 가리지 않게 한다."""
         self.moving.emit()
         yield
+        self.layout().invalidate()
+        self._keep_room()              # 다음 차례의 이벤트를 기다리면 그사이 한 번 단추의 아래가 잘려 보인다
         self.moved.emit()
+
+    def _keep_room(self) -> None:
+        self.setMinimumHeight(self.layout().heightForWidth(self.width()))
 
     def event(self, event) -> bool:
         """글이 여러 줄이 되면 그만큼 자리를 지킨다: 창이 낮아도 글의 끝이 잘리지 않는다."""
         done = super().event(event)
         if event.type() in (event.Type.Resize, event.Type.LayoutRequest):
-            self.setMinimumHeight(self.layout().heightForWidth(self.width()))
+            self._keep_room()
         return done
 
 
