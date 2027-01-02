@@ -776,7 +776,10 @@ def mix(qt_app, model: Model, steps: int, watch: bool = False, say=lambda *_: No
                 if folders:
                     gone = Path(rng.choice(folders))
                     wait_for(lambda: idle(made), 20)
-                    gone.rename(gone.with_name("뽑은 것"))
+                    try:
+                        gone.rename(gone.with_name("뽑은 것"))
+                    except PermissionError:          # 안쪽 폴더를 감시하는 중이면 Windows가 이름을 바꾸지 못하게 한다: 뽑는 흉내를 낼 수 없다
+                        continue
                     made.preferences.hide()
                     wait_for(lambda: idle(made), 20)
                     gone.with_name("뽑은 것").rename(gone)
