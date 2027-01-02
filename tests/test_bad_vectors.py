@@ -215,7 +215,7 @@ def test_sentence_with_a_bad_answer_does_not_stop_the_rest(lab):
 
     voices = Picky(script)
     report = lab.run(voices)
-    assert report.done == 1 and len(lab.store.lines(file)) == 3 and [text for _, text in lab.store.odd_lines()] == ["이상한 문장입니다."]
+    assert report.done == 1 and len(lab.store.lines(file)) == 3 and [text for _, text, _ in lab.store.odd_lines()] == ["이상한 문장입니다."]
     assert Spoken(lab.store).voiced.tolist() == [True, False, True]
     voices.broken = False
     lab.run(voices)

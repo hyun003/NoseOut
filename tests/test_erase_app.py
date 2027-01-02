@@ -502,7 +502,8 @@ def test_old_folder_without_anything_to_erase_is_not_offered(home):
 
 
 def test_settings_window_matches_while_and_after_erasing(home, monkeypatch):
-    """지우는 동안: 범위 단추가 모두 꺼지고, 현황에 지난 수가 남지 않는다. 지운 뒤: 다시 켜지고, 지난 작업의 안내가 없다."""
+    """지우는 동안: 범위 단추가 모두 꺼지고, 현황에 지난 수가 남지 않는다(읽는 장치는 지우는 것이 아니라 그대로 보인다). 지운 뒤: 다시 켜지고, 지난
+    작업의 안내가 없다."""
     made = home.start(("keep", "go"))
     home.index(made)
     folders, prefs_ = made.folders, made.preferences
@@ -514,12 +515,12 @@ def test_settings_window_matches_while_and_after_erasing(home, monkeypatch):
     with open(home.base / "names.sqlite", "rb"):
         home.erase(made)
         assert not any(button.isEnabled() for button in buttons) and not prefs_.erase_button.isEnabled()
-        assert {label.text() for label in prefs_.stats_labels.values()} == {"지우는 중"}
+        assert {label.text() for key, label in prefs_.stats_labels.items() if key != "device"} == {"지우는 중"}
         made._part_ready("media")                          # 지우는 중에 부품을 받았다
         made._index_failed("멈췄습니다") if hasattr(made, "_index_failed") else folders.indexing_failed("멈췄습니다")
         assert wait_for(lambda: "names.sqlite" in prefs_.erase_note.text(), 10)
         assert not any(button.isEnabled() for button in buttons)
-        assert {label.text() for label in prefs_.stats_labels.values()} == {"지우는 중"}
+        assert {label.text() for key, label in prefs_.stats_labels.items() if key != "device"} == {"지우는 중"}
     assert wait_for(lambda: not made.erasing, 10)
     assert all(button.isEnabled() for button in buttons) and prefs_.erase_button.isEnabled()
     assert wait_for(lambda: "지우는 중" not in {label.text() for label in prefs_.stats_labels.values()}, 10)

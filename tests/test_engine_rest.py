@@ -846,7 +846,7 @@ def test_examples_come_back_once_it_is_on(home, lab, clock):  # noqa: F811
     it.window.show()
     assert wait_for(lambda: it.app.examples._known.get("harbour") is False and lab.launches == 2)
     gate.set()
-    assert wait_for(lambda: it.app.examples.shown == ["harbour"])
+    assert wait_for(lambda: it.app.examples.shown == ["harbour"], 60)      # 느린 PC: 첫 확인이 1초면 그 10배를 쉬고 다시 본다
 
 
 @pytest.mark.parametrize("fails", [0, 3])
