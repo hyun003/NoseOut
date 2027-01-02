@@ -10,14 +10,15 @@ import unicodedata
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl
-from PySide6.QtGui import QAction, QColor, QContextMenuEvent, QDragEnterEvent, QDropEvent, QKeySequence, QMouseEvent, QShortcut, QTextCursor
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QSize, Qt, QUrl
+from PySide6.QtGui import (QAction, QColor, QContextMenuEvent, QDragEnterEvent, QDropEvent, QFontMetrics, QInputMethodEvent, QKeyEvent, QKeySequence,
+                           QMouseEvent, QShortcut, QTextCursor)
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidgetAction
 
 from noseout import app, look, opener, rules, uses
 from noseout.results import HEAD, INDEX, MORE
-from noseout.searcher import Moment
+from noseout.searcher import Moment, look_at
 from test_preview import Found, answer, choose, found_name, show, window  # noqa: F401
 from test_ui import qt, wait_for  # noqa: F401
 
@@ -71,7 +72,8 @@ def test_the_clipboard_is_never_touched_without_a_real_screen(qt, monkeypatch): 
     """시험이 쓰는 사람의 클립보드를 바꾸지 않게: 화면 없는 Qt에서는 Windows를 부르지 않는다."""
     monkeypatch.undo()
     monkeypatch.setattr(uses.ctypes, "WinDLL", lambda *_: pytest.fail("Windows를 불렀다"))
-    assert uses.put(uses.clipboard_text("x")) is False
+    with pytest.raises(uses.NotCopied):
+        uses.put(uses.clipboard_text("x"))
 
 
 # 파일의 상태
@@ -90,12 +92,17 @@ def test_condition_tells_gone_away_and_cloud_without_opening(tmp_path, monkeypat
 
 
 def test_a_drive_that_does_not_answer_does_not_freeze_the_window(monkeypatch):
+    """답이 없는 것은 괜찮은 것이 아니다. 거듭 물어도 기다리는 스레드는 드라이브마다 하나뿐이고, 다른 드라이브는 그대로 답한다."""
     let_go = threading.Event()
-    monkeypatch.setattr(uses, "_condition", lambda path: let_go.wait(5) and "" or "")
-    began = time.monotonic()
-    assert uses.condition(r"\\끊긴 서버\s\a.txt") == ""
-    assert time.monotonic() - began < 1
-    let_go.set()
+    monkeypatch.setattr(uses, "_condition", lambda path: let_go.wait(20) and "" if path.startswith("\\\\") else "")
+    try:
+        began, before = time.monotonic(), threading.active_count()
+        assert [uses.condition(rf"\\끊긴 서버\s\{i}.txt", 0.02) for i in range(8)] == [uses.SILENT] * 8
+        assert time.monotonic() - began < 10 and threading.active_count() == before + 1
+        assert uses.condition(r"X:\a.txt", 10) == ""
+    finally:
+        let_go.set()
+    assert uses.condition(r"\\끊긴 서버\s\a.txt", 10) == ""            # 답하기 시작하면 다시 안다
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows")
@@ -281,7 +288,8 @@ def test_hiding_the_window_closes_the_menu(found):
 
 
 @pytest.mark.parametrize("state, can", [
-    (uses.GONE, ["경로 복사"]), (uses.AWAY, ["경로 복사"]), (uses.LONG, ["파일 복사", "경로 복사"]),
+    (uses.GONE, ["경로 복사"]), (uses.AWAY, ["경로 복사"]), (uses.SILENT, ["경로 복사"]), (uses.ODD, ["폴더에서 보기", "경로 복사"]),
+    (uses.LONG, ["파일 복사", "경로 복사"]),
     (uses.CLOUD, ["열기", "폴더에서 보기", "파일 복사", "경로 복사"])])
 def test_what_the_menu_offers_when_the_file_is_not_simply_there(found, monkeypatch, state, can):
     monkeypatch.setattr(uses, "condition", lambda path: state)
@@ -313,12 +321,12 @@ def test_open_from_this_moment_only_when_the_program_can(film, used, monkeypatch
     assert words_in(film.uses.menu_for(film.hits[0])) == PLAIN
     monkeypatch.setattr(uses.opener, "starts_at", lambda path, seconds: True)
     menu = film.uses.menu_for(film.hits[0])
-    assert words_in(menu) == ["이 순간부터 열기 (2:10)\tEnter", "처음부터 열기", *PLAIN[1:]]
-    item(menu, "이 순간부터 열기 (2:10)").trigger()
+    assert words_in(menu) == ["이 순간부터 열기 (2:09)\tEnter", "처음부터 열기", *PLAIN[1:]]
+    item(menu, "이 순간부터 열기 (2:09)").trigger()
     film.open_selected()                                           # Enter와 같은 것이라고 적었다
     item(menu, "처음부터 열기").trigger()
     path = film.hits[0].path
-    assert used == [("open", path, None, 130.0), ("open", path, None, 130.0), ("open", path, None, None)]
+    assert used == [("open", path, None, 129.5), ("open", path, None, 129.5), ("open", path, None, None)]
 
 
 def test_this_moment_is_the_one_being_looked_at(film, monkeypatch):
@@ -327,11 +335,13 @@ def test_this_moment_is_the_one_being_looked_at(film, monkeypatch):
     film.preview.hit = hit
     media.bar.show_moments(hit.moments, 600.0)
     media.bar.set_position(305.0)
-    assert film.uses.moment(hit) == 130.0                          # 사용자가 옮긴 것이 아니다
+    assert film.uses.moment(hit) == 129.5                          # 사용자가 옮긴 것이 아니다
     media.used = True
-    assert film.uses.moment(hit) == 300.0 and words_in(film.uses.menu_for(hit))[0] == "이 순간부터 열기 (5:00)"      # Enter와 달라 적지 않는다
-    media.bar.set_position(135.0)
-    assert film.uses.moment(hit) == 130.0
+    media.bar.set_position(media.bar.next_from(-1))                # 301.5: 막대가 둘째 순간에서 가리키는 시각
+    assert film.uses.moment(hit) == media.bar.position == 301.5
+    assert words_in(film.uses.menu_for(hit))[0] == "이 순간부터 열기 (5:01)"      # Enter와 달라 적지 않는다
+    media.bar.set_position(200.0)                                  # 찾은 순간이 아닌 곳으로 옮겼어도 막대가 가리키는 곳이다
+    assert film.uses.moment(hit) == 200.0
 
 
 def test_starts_at_asks_what_opening_really_does(tmp_path, monkeypatch):
@@ -433,23 +443,26 @@ def test_ctrl_c_follows_the_rule_of_enter(found, copied):
     assert copied == [] and found.uses.told.isHidden()
 
 
-@pytest.mark.parametrize("state", [uses.GONE, uses.AWAY])
+@pytest.mark.parametrize("state", list(uses.BECAUSE))
 def test_a_file_that_is_not_there_leaves_the_clipboard_alone(found, copied, monkeypatch, state):
     monkeypatch.setattr(uses, "condition", lambda path: state)
     ctrl_c(found.box)
-    assert copied == [] and uses.NOTES[state] in found.uses.told.text()
+    assert copied == [] and uses.BECAUSE[state] in found.uses.told.text()
 
 
 def test_a_cloud_file_is_copied_without_downloading(found, copied, monkeypatch):
     monkeypatch.setattr(uses, "condition", lambda path: uses.CLOUD)
     ctrl_c(found.box)
-    assert files_in(copied[0]) == [found.hits[0].path] and "붙여 넣으면 내려받습니다" in found.uses.told.text()
+    assert files_in(copied[0]) == [found.hits[0].path] and "붙여 넣으면 내려받음" in found.uses.told.text()
 
 
 def test_a_busy_clipboard_is_told(found, monkeypatch):
-    monkeypatch.setattr(uses, "put", lambda *_: False)
+    def busy(*_):
+        raise uses.NotCopied("까닭")
+
+    monkeypatch.setattr(uses, "put", busy)
     ctrl_c(found.box)
-    assert "복사하지 못했습니다" in found.uses.told.text()
+    assert found.uses.told.text() == "까닭"
 
 
 # 알림 한 줄
@@ -620,13 +633,13 @@ def test_a_row_found_with_other_words_cannot_be_dragged(found, drags):
 
 
 def test_a_missing_file_cannot_be_dragged_and_a_cloud_file_can(found, drags, monkeypatch):
-    for state, went in ((uses.GONE, 0), (uses.AWAY, 0), (uses.CLOUD, 1)):
+    for state, went in (*((state, 0) for state in uses.BECAUSE), (uses.CLOUD, 1)):
         monkeypatch.setattr(uses, "condition", lambda path, state=state: state)
         at = place_of(found, 1)
         press(found.list, at)
         move(found.list, at + QPoint(40, 0))
         release(found.list, at)
-        assert len(drags) == went and (went or uses.NOTES[state] in found.uses.told.text())
+        assert len(drags) == went and (went or uses.BECAUSE[state] in found.uses.told.text())
 
 
 def test_my_own_picture_dropped_on_this_window_is_not_a_search(found, tmp_path):
@@ -636,7 +649,7 @@ def test_my_own_picture_dropped_on_this_window_is_not_a_search(found, tmp_path):
     for dragging in (True, False):
         found.uses.dragging = dragging
         for widget in (found, found.box):
-            enter = QDragEnterEvent(QPoint(5, 5), Qt.DropAction.CopyAction, mime, LEFT, NONE)
+            enter = QDragEnterEvent(QPointF(5, 5), Qt.DropAction.CopyAction, mime, LEFT, NONE)
             QApplication.sendEvent(widget, enter)
             assert enter.isAccepted() is not dragging
         if dragging:
@@ -660,3 +673,442 @@ def test_nothing_here_can_change_a_file():
     source = open(uses.__file__, encoding="utf-8").read()
     assert not [word for word in ("os.remove", "unlink", "rename", "os.replace", "shutil", "rmtree", "MoveAction", "SHFileOperation") if word in source]
     assert rules.is_placeholder(SimpleNamespace(st_file_attributes=0x400000))
+
+
+# 누른 순간의 파일
+
+
+def again(hits) -> list:
+    """같은 파일을 다시 찾은 것: 서비스는 늘 새 결과를 만든다."""
+    return [Found(**vars(hit)) for hit in hits]
+
+
+@pytest.mark.parametrize("name", ["list", "grid"])
+@pytest.mark.parametrize("anew", [False, True], ids=["same results", "found again"])
+@pytest.mark.parametrize("kind", [QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick])
+def test_the_menu_is_of_the_file_under_the_mouse_when_it_was_pressed(found, name, anew, kind):
+    found.set_view(name)
+    path, at, view = found.hits[1].path, place_of(found, 1), view_of(found)
+    right = Qt.MouseButton.RightButton
+    QApplication.sendEvent(view.viewport(), QMouseEvent(kind, QPointF(at), QPointF(view.viewport().mapToGlobal(at)), right, right, NONE))
+    hits = list(reversed(found.hits))
+    found.show_results(found.request, "얼룩말", again(hits) if anew else hits)
+    assert found.hits[1].path != path
+    QTest.mouseRelease(view.viewport(), right, NONE, at)
+    ask_menu(view.viewport(), at)
+    assert os.path.basename(path) in found.uses.menu.accessibleName() and found.current_hit().path == path and found.touched
+
+
+def test_no_menu_when_the_pressed_row_is_gone_or_was_empty(found):
+    at, right, view = place_of(found, 1), Qt.MouseButton.RightButton, found.list.viewport()
+    QTest.mousePress(view, right, NONE, at)
+    found.show_results(found.request, "얼룩말", [hit for i, hit in enumerate(found.hits) if i != 1])
+    QTest.mouseRelease(view, right, NONE, at)
+    ask_menu(view, at)
+    assert found.uses.menu is None
+    empty = QPoint(50, view.height() - 2)
+    QTest.mousePress(view, right, NONE, empty)
+    QTest.mouseRelease(view, right, NONE, at)
+    ask_menu(view, at)
+    assert found.uses.menu is None
+    ask_menu(view, at)                                             # 누름 없이 온 것(터치)은 그 자리의 줄이다
+    assert found.uses.menu is not None
+
+
+@pytest.mark.parametrize("name", ["list", "grid"])
+def test_the_menu_key_is_about_the_row_chosen_when_it_was_pressed(found, name):
+    """Windows는 메뉴 키를 뗄 때 메뉴를 달라고 한다. 아직 고르지 않았으면 그 사이 첫 결과가 바뀔 수 있다."""
+    found.set_view(name)
+    view, path = view_of(found), found.hits[0].path
+    view.setFocus()
+    QTest.keyPress(view, Qt.Key.Key_Menu)
+    found.show_results(found.request, "얼룩말", again(reversed(found.hits)))
+    ask_menu(view, reason=QContextMenuEvent.Reason.Keyboard)
+    assert os.path.basename(path) in found.uses.menu.accessibleName() and found.current_hit().path == path
+    found.uses.close_menu()
+    QTest.keyPress(view, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
+    found.show_results(found.request, "얼룩말", [hit for hit in found.hits if hit.path != path])
+    ask_menu(view, reason=QContextMenuEvent.Reason.Keyboard)
+    assert found.uses.menu is None
+
+
+def test_a_dragged_file_found_again_becomes_the_chosen_row(found, drags):
+    path, at = found.hits[3].path, place_of(found, 3)
+    press(found.list, at)
+    found.show_results(found.request, "얼룩말", again(reversed(found.hits)))
+    move(found.list, at + QPoint(0, 30))
+    assert drags == [[path]] and found.current_hit().path == path and found.touched
+
+
+# 다른 프로그램이 다른 파일로 읽는 이름
+
+
+@pytest.fixture
+def odd_files(tmp_path):
+    """"보고서"와, 보통 방법으로는 만들 수 없는 "보고서."와 "보고서 ", 짝이 없는 "홀로.", 이름이 점으로 끝나는 폴더 안의 파일."""
+    def whole(path: str) -> str:
+        return "\\\\?\\" + str(tmp_path) + "\\" + path
+
+    (tmp_path / "보고서").write_text("다른 파일", encoding="utf-8")
+    os.mkdir(whole("폴더."))
+    names = ["보고서.", "보고서 ", "홀로.", r"폴더.\안.txt"]
+    for name in names:
+        with open(whole(name), "w", encoding="utf-8") as file:
+            file.write("이 파일")
+    yield [str(tmp_path) + "\\" + name for name in names]
+    for name in names:
+        os.remove(whole(name))
+    os.rmdir(whole("폴더."))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows")
+def test_a_name_others_read_as_another_file_is_never_handed_over(window, odd_files, copied, drags, monkeypatch):  # noqa: F811
+    started = []
+    monkeypatch.setattr(opener.subprocess, "Popen", lambda argv, **_: started.append(argv))
+    monkeypatch.setattr(opener.os, "startfile", lambda *a: started.append(a), raising=False)
+    activate(window)
+    for number, path in enumerate(odd_files):
+        assert uses.condition(path) == uses.ODD == uses.condition("\\\\?\\" + path)     # 짝이 없는 이름도 없어진 것이 아니다
+        show(window, [found_name(path)], f"찾은 말 {number}")
+        ctrl_c(window.box)
+        at = place_of(window, 0)
+        press(window.list, at)
+        move(window.list, at + QPoint(40, 0))
+        release(window.list, at)
+        assert copied == [] and drags == [] and uses.BECAUSE[uses.ODD] in window.uses.told.text()
+        window.open_selected()
+        assert started == [] and window.status.text() == uses.NOTES[uses.ODD]
+        for act in (opener.open_result, lambda path: opener.open_code(path, 1)):
+            with pytest.raises(opener.Misread):
+                act(path)
+        window.uses.copy_path(window.hits[0])
+        assert text_in(copied.pop()) == path
+    window.reveal_hit(found_name(odd_files[0]))                    # 탐색기는 "보고서"를 골라 보였을 것이다: 폴더만 연다
+    assert started.pop()[1:] == [os.path.dirname(odd_files[0])] and "폴더만" in window.status.text()
+    window.reveal_hit(found_name(odd_files[3]))                    # 그 폴더의 이름도 그렇다
+    assert started == [] and window.status.text() == uses.NOTES[uses.ODD]
+    assert uses.condition(odd_files[0] + ".") == uses.GONE         # 정말 없는 것은 없다고 한다
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows")
+def test_a_reserved_name_is_judged_by_what_windows_does_with_it(tmp_path):
+    for name in ("con.txt", "aux.c", "CON", "com1.log", " 앞 빈칸.txt", "...숨김", "a..txt"):
+        path = str(tmp_path / name)
+        with open("\\\\?\\" + path, "w") as file:
+            file.write(name)
+        try:
+            with open(path) as file:
+                same = file.read() == name
+        except OSError:
+            same = False
+        finally:
+            assert uses.condition(path) == ("" if os.path.abspath(path) == path else uses.ODD)
+            os.remove("\\\\?\\" + path)
+        assert same or os.path.abspath(path) != path               # 넘긴다고 한 이름은 정말 그 파일로 읽힌다
+
+
+# 순간의 시각
+
+
+@pytest.mark.parametrize("kind, segment, loc, moments, there", [
+    ("video", "frame", 300.0, [Moment(128.0, 140.0, "frame"), Moment(300.0, 310.0, "frame")], [129.5, 301.5]),
+    ("audio", "audio", 60.0, [Moment(60.0, 90.0, "audio"), Moment(200.0, 230.0, "audio")], [60.0, 200.0]),
+    ("video", "capture", 40.0, [Moment(40.0, 60.0, "capture"), Moment(90.0, 91.0, "capture")], [41.0, 90.5]),
+    ("video", "speech", 12.5, [Moment(12.5, 15.0, "speech", "가"), Moment(77.25, 80.0, "speech", "나")], [12.5, 77.25])])
+def test_the_menu_opens_exactly_where_the_bar_points(window, tmp_path, used, monkeypatch, kind, segment, loc, moments, there):  # noqa: F811
+    monkeypatch.setattr(uses.opener, "starts_at", lambda path, seconds: True)
+    path = tmp_path / "강의.mp4"
+    path.write_bytes(b"x")
+    hit = Found(str(path), kind, segment, loc, None, moments=moments, info={"duration": 600.0})
+    hit.sure = True
+    show(window, [hit])
+    media = window.preview.media
+    monkeypatch.setattr(media, "_make_player", lambda: False)       # 재생기 없이 막대만
+    window.preview.hit = hit
+    media.open(hit.path, False, moments, 600.0, look_at(hit, 600.0))       # 미리보기가 여는 그대로 (Preview._play)
+    assert media.bar.position == there[0] == window.uses.moment(hit) == app.open_target(hit)[1]
+    window.uses.menu_for(hit).actions()[0].trigger()
+    window.open_selected()
+    media.used = True
+    media.bar.set_position(media.bar.next_from(1))
+    window.uses.menu_for(hit).actions()[0].trigger()
+    assert media.bar.position == there[1] and [one[3] for one in used] == [there[0], there[0], there[1]]
+
+
+# 글이 먼저인가, 파일이 먼저인가
+
+
+def test_the_words_come_first_again_when_the_window_is_called_again(found, copied, copied_text):
+    """전에 고른 줄이 있어도, 창을 다시 불러 검색어 전체가 골라져 있으면 글이다."""
+    QTest.keyClick(found.box, Qt.Key.Key_Down)
+    found.escape()
+    for _ in range(2):
+        found.summon()
+        assert found.touched and found.box.selectedText() == "얼룩말"
+        ctrl_c(found.box)
+        assert copied == [] and copied_text() == "얼룩말"
+        shown = []
+        found.box.menu = lambda: shown.append(1) or SimpleNamespace(exec=lambda *_: None, deleteLater=lambda: None)
+        ask_menu(found.box, reason=QContextMenuEvent.Reason.Keyboard)
+        assert shown == [1] and found.uses.menu is None              # 메뉴 키도 같다
+        QTest.keyClick(found.box, Qt.Key.Key_Down)
+        ctrl_c(found.box)
+        assert files_in(copied.pop()) == [found.current_hit().path]
+    QTest.keyClick(found.box, Qt.Key.Key_A, CTRL)                   # 이미 모두 골라져 있어도 사용자가 고른 것이다
+    ctrl_c(found.box)
+    assert copied == [] and copied_text() == "얼룩말"
+    QTest.keyClick(found.box, Qt.Key.Key_Down)
+    found.hide()                                                    # 숨겼다가 부른 것도 같다
+    found.summon()
+    assert found.touched and found.uses._text_chosen()
+
+
+def test_ctrl_insert_is_the_same_key(found, copied, copied_text):
+    QTest.keyClick(found.box, Qt.Key.Key_Insert, CTRL)
+    assert files_in(copied[0]) == [found.hits[0].path]
+    found.box.setSelection(0, 2)
+    QTest.keyClick(found.box, Qt.Key.Key_Insert, CTRL)
+    assert len(copied) == 1 and copied_text() == "얼룩"
+
+
+@pytest.mark.parametrize("typed", ["ㄱ", "가", "ni"])
+def test_nothing_is_copied_while_the_results_are_not_of_what_is_typed(found, copied, typed):
+    """검색은 아직 글자가 되지 않은 자모와 한글이 아닌 입력기의 조합을 빼고 찾는다. 그래도 보이는 결과는 지금 친 말의 결과가 아니다."""
+    found.debounce.setInterval(10**6)
+    found.box.setFocus()
+    QApplication.sendEvent(found.box, QInputMethodEvent(typed, []))
+    found.uses.copy_chosen()
+    assert copied == []
+    done = QInputMethodEvent("", [])
+    done.setCommitString(typed)
+    QApplication.sendEvent(found.box, done)                         # 확정해도 같다
+    found.uses.copy_chosen()
+    assert copied == []
+    found.box.setText("얼룩말 ")                                     # 끝의 빈칸은 다른 말이 아니다
+    found.uses.copy_chosen()
+    assert len(copied) == 1
+
+
+# 열린 메뉴
+
+
+@pytest.mark.parametrize("key, held, done", [(Qt.Key.Key_C, CTRL, "copy"), (Qt.Key.Key_Insert, CTRL, "copy"), (Qt.Key.Key_Return, CTRL, "reveal"),
+                                             (Qt.Key.Key_Enter, CTRL | Qt.KeyboardModifier.KeypadModifier, "reveal"), (Qt.Key.Key_Return, NONE, "open")])
+def test_the_keys_written_in_the_menu_work_while_it_is_open(found, used, copied, key, held, done):
+    path = found.hits[2].path
+    menu = right_click(found, 2)
+    if done != "open":
+        menu.setActiveAction(item(menu, "경로 복사"))                 # 적어 둔 키는 고른 항목과 상관없다
+    show(found, [Found(r"d\다른 것.txt", "doc", "chunk", 1.0, "다른")], "사자")
+    QTest.keyClick(menu, key, held)
+    assert not menu.isVisible() and found.uses.menu is None and found.isVisible()
+    assert [files_in(one) for one in copied] == ([[path]] if done == "copy" else [])
+    assert [one[:2] for one in used] == ([] if done == "copy" else [(done, path)])
+
+
+def test_enter_is_for_the_chosen_item_and_a_key_that_cannot_work_does_nothing(found, used, copied, monkeypatch):
+    menu = right_click(found, 0)
+    menu.setActiveAction(item(menu, "경로 복사"))
+    QTest.keyClick(menu, Qt.Key.Key_Return)
+    assert [kind for kind, _ in copied.pop()] == [uses.CF_UNICODETEXT] and used == []
+    monkeypatch.setattr(uses, "condition", lambda path: uses.GONE)
+    menu = right_click(found, 0)
+    for key, held in ((Qt.Key.Key_C, CTRL), (Qt.Key.Key_Return, CTRL), (Qt.Key.Key_Return, NONE)):
+        QTest.keyClick(menu, key, held)
+    assert menu.isVisible() and copied == [] and used == []
+    menu.close()
+
+
+def test_calling_the_window_closes_the_menu(found):
+    menu = right_click(found, 1)
+    found.summon()
+    assert not menu.isVisible() and found.uses.menu is None and found.isVisible() and found.box.selectedText() == "얼룩말"
+
+
+@pytest.mark.parametrize("how", ["app", "window"])
+def test_going_to_another_window_closes_the_menu(found, how):
+    menu = right_click(found, 1)
+    if how == "app":
+        QApplication.instance().applicationStateChanged.emit(Qt.ApplicationState.ApplicationInactive)
+    else:
+        QApplication.sendEvent(found, QEvent(QEvent.Type.WindowDeactivate))
+    assert not menu.isVisible() and found.uses.menu is None and found.isVisible()
+
+
+@pytest.mark.parametrize("name", ["바로 가기.lnk", "설치.exe", "정리.bat"])
+def test_a_program_or_shortcut_has_no_open(found, tmp_path, used, name):
+    """열기도 위치를 보일 뿐이다. 이름이 .exe로 끝나는 폴더와, 편집기로 여는 코드 검색 결과에는 '열기'가 있다."""
+    path = tmp_path / name
+    path.write_text("x")
+    show(found, [found_name(str(path))])
+    menu = right_click(found, 0)
+    assert words_in(menu) == PLAIN[1:]
+    menu.close()
+    found.open_selected()
+    assert used == [("reveal", str(path))]
+    for hit in (found_name(str(path), "folder", is_dir=True), Found(str(path), "code", "lines", 1.0, body="x")):
+        assert words_in(found.uses.menu_for(hit))[0] == "열기\tEnter"
+
+
+def test_a_program_on_a_slow_drive_does_not_hold_the_menu(film, monkeypatch):
+    """연결된 프로그램의 실행 파일이 답이 없는 네트워크에 있다. 메뉴는 뜨고, 거듭 열어도 스레드는 하나이고, 답은 다음 메뉴가 쓴다."""
+    let_go, program = threading.Event(), r"\\느린 서버\s\vlc.exe"
+    exists = os.path.exists
+    monkeypatch.setattr(opener, "handler_for", lambda path: opener.Handler(program, "VLC", ""))
+    monkeypatch.setattr(opener.os.path, "exists", lambda path: (let_go.wait(20) or True) if path == program else exists(path))
+    film.uses.menu_for(film.hits[0]).close()
+    before = threading.active_count()
+    try:
+        began = time.monotonic()
+        for _ in range(3):
+            menu = film.uses.menu_for(film.hits[0])
+            assert words_in(menu) == PLAIN and not let_go.is_set()
+        assert threading.active_count() == before and time.monotonic() - began < 10
+    finally:
+        let_go.set()
+    assert wait_for(lambda: words_in(film.uses.menu_for(film.hits[0]))[0].startswith("이 순간부터"), 5)
+
+
+def test_a_silent_drive_is_told_and_nothing_is_replaced(found, copied, drags, monkeypatch):
+    let_go, real = threading.Event(), uses._condition
+    monkeypatch.setattr(uses, "_condition", lambda path: (let_go.wait(20), real(path))[1])
+    monkeypatch.setattr(uses.condition, "__defaults__", (0.02,))
+    try:
+        ctrl_c(found.box)
+        assert copied == [] and found.uses.told.text() == "드라이브가 아직 답하지 않아 복사하지 못했습니다."
+        menu = right_click(found, 0)
+        assert usable(menu) == ["경로 복사"]
+        menu.close()
+    finally:
+        let_go.set()
+    monkeypatch.setattr(uses.condition, "__defaults__", (10,))
+    ctrl_c(found.box)
+    assert files_in(copied[0]) == [found.hits[0].path]
+
+
+# 작은 화면과 큰 글자
+
+
+@pytest.mark.parametrize("room", [(400, 300), (533, 400), (640, 440), (1920, 1040)])      # 800×600의 200%·150%, 1280×880의 200%
+@pytest.mark.parametrize("state", ["", *uses.NOTES])
+@pytest.mark.parametrize("scale", [1.0, 2.0, 2.25])
+def test_the_whole_menu_fits_the_screen(film, monkeypatch, room, state, scale):
+    monkeypatch.setattr(look, "_scale", scale)
+    monkeypatch.setattr(uses, "condition", lambda path: state)
+    monkeypatch.setattr(uses.opener, "starts_at", lambda path, seconds: True)
+    film.hits[0].moments = [Moment(13930.0, 13990.0, "frame")]
+    menu = film.uses.menu_for(film.hits[0])
+    uses.fit_menu(menu, QSize(*room))
+    size, metrics = menu.sizeHint(), QFontMetrics(menu.font())
+    assert size.width() <= room[0] and size.height() <= room[1]
+    places = [menu.actionGeometry(action) for action in menu.actions()]
+    assert len({place.x() for place in places}) == 1                # 여러 칸으로 나뉘지 않는다
+    keys = max(metrics.horizontalAdvance(action.text().partition("\t")[2]) for action in menu.actions())
+    for action, place in zip(menu.actions(), places):
+        assert place.right() < size.width() and place.bottom() < size.height()
+        if isinstance(action, QWidgetAction):
+            label = action.defaultWidget()
+            assert label.text() == uses.NOTES[state] and label.heightForWidth(place.width()) <= place.height() + 1
+        elif not action.isSeparator():
+            assert metrics.horizontalAdvance(action.text().partition("\t")[0]) + keys + 36 <= place.width()
+    if room[0] > 1000:
+        assert menu.font().pixelSize() == look.px(look.TEXT)        # 자리가 있으면 줄이지 않는다
+    menu.close()
+
+
+@pytest.mark.parametrize("scale, width", [(1.0, 400), (1.0, 560), (2.0, 560), (2.25, 560)])
+def test_every_notice_is_one_line(window, monkeypatch, scale, width):  # noqa: F811
+    monkeypatch.setattr(look, "_scale", scale)
+    window.restyle()
+    window.resize(width, 460)
+    told, hit = window.uses.told, found_name("C:\\" + "아주 긴 이름 " * 12 + ".txt")
+    said = []
+    tell = window.uses.tell
+    monkeypatch.setattr(window.uses, "tell", lambda *a, **k: (tell(*a, **k), said.append((told.text(), told.accessibleName()))))
+
+    def one_line():
+        text, whole = said.pop()
+        assert told.height() < 2 * told.fontMetrics().height() + 14 and told.heightForWidth(told.width()) <= told.height(), text
+        return text, whole
+
+    for state in ("", *uses.NOTES):
+        monkeypatch.setattr(uses, "condition", lambda path: state)
+        window.uses.copy_file(hit)
+        text, whole = one_line()
+        assert state in uses.BECAUSE and "못했습니다" in text or "…" in text and "내용" not in text and hit.path[3:] in whole
+    window.uses.copy_path(hit)
+    one_line()
+    for trouble in troubles():
+        monkeypatch.setattr(uses, "put", lambda *_: (_ for _ in ()).throw(uses.NotCopied(trouble)))
+        window.uses.copy_path(hit)
+        assert one_line()[0] == trouble                            # 까닭은 줄이지 않는다
+    for state in uses.BECAUSE:
+        tell(f"{uses.BECAUSE[state]} 끌지 못했습니다.")
+        assert told.height() < 2 * told.fontMetrics().height() + 14
+
+
+# 클립보드에 넣다 실패할 때. 가짜 Windows를 쓴다
+
+
+class FakeWindows:
+    """user32와 kernel32의 대신. 부른 차례와 클립보드의 내용을 적는다."""
+
+    def __init__(self, fails: str = "", error: int = 5):
+        self.fails, self.error, self.calls, self.freed, self.held = fails, error, [], [], ["전에 있던 것"]
+
+    def __getattr__(self, name):
+        if not name[0].isupper():
+            raise AttributeError(name)
+
+        def call(*args):
+            self.calls.append(name)
+            if name == self.fails or f"{name}{self.calls.count(name)}" == self.fails:
+                return 0
+            if name == "EmptyClipboard":
+                self.held = []
+            elif name == "SetClipboardData":
+                self.held.append(args[0])
+            elif name == "GlobalFree":
+                self.freed.append(args[0])
+            return 100 + self.calls.count(name)
+
+        return call
+
+
+def given(fake) -> str:
+    try:
+        uses.give(fake, fake, lambda *_: None, lambda: fake.error, uses.clipboard_file(r"C:\a.txt"))
+    except uses.NotCopied as error:
+        return str(error)
+    return ""
+
+
+def troubles() -> list[str]:
+    """복사하지 못한 까닭 모두."""
+    said = [given(FakeWindows(fails)) for fails in ("GlobalAlloc", "OpenClipboard", "EmptyClipboard", "SetClipboardData")]
+    return [*said, given(FakeWindows("OpenClipboard", error=1400))]
+
+
+def test_everything_is_ready_before_the_clipboard_is_emptied():
+    fake = FakeWindows()
+    assert given(fake) == "" and fake.held == [uses.CF_HDROP, 101, uses.CF_UNICODETEXT] and fake.freed == []
+    assert fake.calls.index("OpenClipboard") > max(i for i, name in enumerate(fake.calls) if name in ("GlobalAlloc", "GlobalLock", "RegisterClipboardFormatW"))
+    assert fake.calls[-1] == "CloseClipboard"
+
+
+@pytest.mark.parametrize("fails", ["GlobalAlloc", "GlobalAlloc3", "GlobalLock2", "RegisterClipboardFormatW", "OpenClipboard", "EmptyClipboard"])
+def test_a_failure_before_emptying_keeps_what_was_there(monkeypatch, fails):
+    monkeypatch.setattr(uses.time, "sleep", lambda _: None)
+    fake = FakeWindows(fails)
+    why = given(fake)
+    assert why and fake.held == ["전에 있던 것"] and "비워졌" not in why
+    assert ("다른 프로그램" in why) is (fails == "OpenClipboard")
+    assert len(fake.freed) == fake.calls.count("GlobalAlloc") - fails.startswith("GlobalAlloc")      # 잡은 메모리는 모두 놓는다
+    assert ("CloseClipboard" in fake.calls) is (fails == "EmptyClipboard")
+
+
+def test_another_program_is_blamed_only_when_it_has_the_clipboard(monkeypatch):
+    monkeypatch.setattr(uses.time, "sleep", lambda _: None)
+    assert "다른 프로그램" not in given(FakeWindows("OpenClipboard", error=1400))
+    fake = FakeWindows("SetClipboardData3")
+    assert "비워졌" in given(fake) and fake.held == [] and len(fake.freed) == 1 and fake.calls[-2:] == ["CloseClipboard", "GlobalFree"]

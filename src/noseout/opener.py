@@ -4,7 +4,9 @@
 일반 열기로 열면서 "처음부터 열린다"고 알려 준다(원본 macOS는 Preview·QuickTime을 직접 조작했다).
 - PDF: Chromium 계열 브라우저(Chrome, Edge, Aside 등; `--single-argument`로 등록됨) → file URL + `#page=N`,
   Acrobat/Reader → `/A page=N`, SumatraPDF → `-page N`
-- 음성·영상: 팟플레이어 → `/seek=HH:MM:SS`, VLC → `--start-time=초`, mpv → `--start=초`
+- 음성·영상: 팟플레이어 → `/seek=HH:MM:SS`, VLC → `--start-time=초`, mpv → `--start=초`. VLC와 mpv에는 소수점 아래까지 준다.
+
+여는 길은 모두 `_there`를 지난다: 넘긴 경로를 받는 쪽이 다른 파일로 읽는 이름(pathkey.misread)이면 열지 않는다.
 """
 
 from __future__ import annotations
@@ -15,12 +17,25 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import programs
+from . import pathkey, programs, scope
 
 ASSOCSTR_COMMAND = 1
 ASSOCSTR_EXECUTABLE = 2
 ASSOCSTR_FRIENDLYAPPNAME = 4
 CHROMIUM = {"chrome.exe", "msedge.exe", "brave.exe", "vivaldi.exe", "opera.exe", "aside.exe", "whale.exe"}
+
+
+class Misread(OSError):
+    """있는 파일이지만, 이 경로를 받은 프로그램은 다른 파일로 읽는다."""
+
+
+def _there(path: str) -> None:
+    """있는 파일이고 다른 프로그램도 그 파일로 읽는 경로일 때만 돌아온다."""
+    odd = pathkey.misread(path)
+    if not os.path.exists(scope.verbatim(os.path.normpath(pathkey.plain(path))) if odd else path):
+        raise FileNotFoundError(path)
+    if odd:
+        raise Misread(path)
 
 
 @dataclass
@@ -62,6 +77,11 @@ def clock(seconds: float) -> str:
     return f"{seconds // 3600:02d}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
 
 
+def _exact(seconds: float) -> str:
+    """소수점 아래까지: 내리면 찾은 장면 바로 앞에서 열릴 수 있다."""
+    return f"{max(0.0, seconds):.2f}".rstrip("0").rstrip(".")
+
+
 def plan(path: str, page: int | None = None, seconds: float | None = None, handler: Handler | None = None) -> Plan:
     """어떻게 열지 정한다(실행하지 않음). 테스트는 handler를 직접 넘긴다."""
     if page is None and seconds is None:
@@ -80,9 +100,9 @@ def plan(path: str, page: int | None = None, seconds: float | None = None, handl
         if exe.startswith("potplayer"):
             return Plan([handler.exe, path, f"/seek={clock(seconds)}"], None)
         if exe == "vlc.exe":
-            return Plan([handler.exe, f"--start-time={int(seconds)}", path], None)
+            return Plan([handler.exe, f"--start-time={_exact(seconds)}", path], None)
         if exe == "mpv.exe":
-            return Plan([handler.exe, f"--start={int(seconds)}", path], None)
+            return Plan([handler.exe, f"--start={_exact(seconds)}", path], None)
     return Plan(None, f"{handler.name}은(는) {where}부터 여는 방법을 지원하지 않아 처음부터 열었습니다.")
 
 
@@ -97,8 +117,7 @@ def starts_at(path: str, seconds: float) -> bool:
 
 def open_result(path: str, page: int | None = None, seconds: float | None = None) -> str | None:
     """파일을 연다. 쪽·시점으로 열지 못했으면 안내 문구를 돌려준다. 파일은 읽기만 한다(연결 프로그램이 연다)."""
-    if not os.path.exists(path):
-        raise FileNotFoundError(path)
+    _there(path)
     chosen = plan(path, page, seconds)
     if _can_run(chosen):
         subprocess.Popen(chosen.argv, close_fds=True)
@@ -128,16 +147,21 @@ def is_executable(path: str) -> bool:
 
 def open_folder(path: str) -> None:
     """폴더 결과: 탐색기로 연다(폴더 이름이 .exe로 끝나도 실행하지 않게 explorer.exe에 넘긴다)."""
+    _there(path)
     if not os.path.isdir(path):
         raise FileNotFoundError(path)
     subprocess.Popen([programs.windows("explorer.exe"), os.path.normpath(path)])
 
 
-def reveal(path: str) -> None:
-    """탐색기에서 파일 위치를 열고 그 파일을 선택한다."""
-    if not os.path.exists(path):
-        raise FileNotFoundError(path)
+def reveal(path: str) -> str | None:
+    """탐색기에서 파일 위치를 열고 그 파일을 선택한다. 탐색기가 다른 파일로 읽는 이름이면 폴더만 열고 안내 문구를 돌려준다."""
+    try:
+        _there(path)
+    except Misread:
+        open_folder(os.path.dirname(os.path.normpath(path)))
+        return "탐색기가 다른 파일로 읽는 이름이라 골라 두지 못하고 폴더만 열었습니다."
     subprocess.Popen([programs.windows("explorer.exe"), f"/select,{os.path.normpath(path)}"])
+    return None
 
 
 # 코드 결과 열기 (6단계, 원본 Sources/DigUpApp/CodeEditors.swift를 Windows 편집기로 옮김)
@@ -262,8 +286,7 @@ def plan_code(path: str, line: int | None, choice: str = "", installed: dict[str
 
 def open_code(path: str, line: int | None, choice: str = "") -> str | None:
     """코드 파일을 편집기의 그 줄에서 연다. 파일을 실행하지 않는다(연결 프로그램으로 열지 않음)."""
-    if not os.path.exists(path):
-        raise FileNotFoundError(path)
+    _there(path)
     chosen = plan_code(path, line, choice)
     if chosen.url:
         os.startfile(chosen.url)  # noqa: S606 (등록된 편집기의 URL 프로토콜)

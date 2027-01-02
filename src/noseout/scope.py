@@ -63,6 +63,13 @@ def long_path(path: str) -> str:
     제한에 걸려 조금 일찍 붙인다. path는 정리된 절대 경로여야 한다(\\\\?\\ 뒤에서는 Windows가 . · .. · / 를 풀지 않는다)."""
     if len(path) < 240 or path[1:3] != ":\\" and path[:2] != "\\\\" or path.startswith("\\\\?\\"):
         return path
+    return verbatim(path)
+
+
+def verbatim(path: str) -> str:
+    """Windows가 이름을 고치지 않고 적힌 그대로 읽는 경로. path는 정리된 절대 경로여야 한다."""
+    if path.startswith("\\\\?\\"):
+        return path
     return "\\\\?\\UNC\\" + path[2:] if path[:2] == "\\\\" else "\\\\?\\" + path
 
 

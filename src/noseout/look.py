@@ -247,11 +247,12 @@ def form_sheet(look: Look) -> str:
 """ + _scroll_bars("#form", look)
 
 
-def menu_sheet(look: Look) -> str:
-    """결과의 메뉴. #page 밖에 따로 뜨는 창이라 메뉴에 바로 건다."""
+def menu_sheet(look: Look, size: int = 0) -> str:
+    """결과의 메뉴. #page 밖에 따로 뜨는 창이라 메뉴에 바로 건다. `size`: 글자 크기(px), 없으면 본문과 같다."""
+    size = size or px(TEXT)
     return f"""
-QMenu {{ background: {look.ground}; color: {look.ink}; border: 1px solid {look.edge}; padding: 4px 0; font-size: {px(TEXT)}px; }}
-QMenu QLabel {{ background: transparent; color: {look.sub}; padding: 6px 24px 6px 12px; font-size: {px(TEXT)}px; }}
+QMenu {{ background: {look.ground}; color: {look.ink}; border: 1px solid {look.edge}; padding: 4px 0; font-size: {size}px; }}
+QMenu QLabel {{ background: transparent; color: {look.sub}; padding: 6px 24px 6px 12px; font-size: {size}px; }}
 QMenu::item {{ background: transparent; padding: 6px 24px 6px 12px; }}
 QMenu::item:selected {{ background: {look.chosen}; color: {look.chosen_ink}; }}
 QMenu::item:disabled {{ color: {look.off}; }}

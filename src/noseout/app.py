@@ -312,11 +312,12 @@ def location(hit) -> str:
 
 
 def open_target(hit) -> tuple[int | None, float | None]:
-    """(쪽, 초): opener.open_result에 넘길 값."""
+    """(쪽, 초): opener.open_result에 넘길 값. 영상·녹음은 미리보기가 처음 보이는 바로 그 시각이다: 목록의 작은 그림, 미리보기, Enter, 메뉴가
+    같은 순간을 가리킨다."""
     if hit.loc is not None and hit.segment in ("page", "page_image"):
         return int(hit.loc), None
     if hit.loc is not None and hit.segment in ("audio", "frame", "speech", "capture"):
-        return None, float(hit.loc)
+        return None, look_at(hit, duration_of(hit)) if getattr(hit, "moments", None) else float(hit.loc)
     return None, None
 
 
@@ -916,6 +917,7 @@ class SearchWindow(QWidget):
         self.narrow_words: list[str] = []        # 날짜와 종류에 맞아 찾은 결과(listed)에서는 남은 말의 단어만
         self.expanded = False            # 미리보기가 열려 있다
         self.touched = False             # 사용자가 이 검색의 결과를 고른 적이 있다
+        self.chosen_since = False        # 창을 마지막으로 부른 뒤에 골랐다 (summon)
         self.picked: str | None = None   # 사용자가 고른 결과의 경로 (다시 그려도 유지)
         self._names_due = False          # 목록에 보이는 말을 다시 보냈는데 이름의 답이 아직 오지 않았다
         self._drawn: tuple | None = None # 지금 목록의 검색어와 거기서 알아들은 날짜·종류
@@ -1586,7 +1588,7 @@ class SearchWindow(QWidget):
         """사용자가 지금 줄을 골랐다: 미리보기를 연다. 검색 결과가 저절로 뜬 것만으로는 부르지 않는다."""
         if self.list.currentItem() is not None and self.views.currentWidget() is self.list \
                 and self.list.currentItem().data(INDEX) in (MORE, MORE_LISTED):
-            self.touched, self.picked = True, None
+            self.touched, self.picked, self.chosen_since = True, None, True
             self._repaint_rows()
             if self.expanded:
                 self.preview.clear()
@@ -1598,14 +1600,20 @@ class SearchWindow(QWidget):
 
     def choose(self, hit) -> None:
         """이 결과를 고른 줄로 둔다. 미리보기가 열려 있으면 함께 바뀌고, 닫혀 있으면 열지 않는다(메뉴를 열거나 끌 때 창이 넓어지지 않게)."""
-        row = next((i for i, one in enumerate(self.hits) if one is hit), None)
+        row = self.row_of(hit)
         if row is None:
             return
+        hit = self.hits[row]
         self._select(row)
-        self.touched, self.picked = True, _key(hit)
+        self.touched, self.picked, self.chosen_since = True, _key(hit), True
         self._repaint_rows()
         if self.expanded:
             self.preview.show_hit(hit, self._preview_words(hit))
+
+    def row_of(self, hit) -> int | None:
+        """이 결과가 지금 있는 줄. 다시 찾으면 같은 파일도 새 결과로 온다: 그때는 같은 파일의 줄이다. 없어졌으면 None."""
+        same = [i for i, one in enumerate(self.hits) if one is hit] or [i for i, one in enumerate(self.hits) if _key(one) == _key(hit)]
+        return same[0] if same else None
 
     def _preview_words(self, hit) -> list[str]:
         """검색어 단어에, 발췌에서 표시된 글자를 더한다: 어미가 달라도("running"과 "run") 실제로 맞은 단어가 표시된다."""
@@ -2009,6 +2017,13 @@ class SearchWindow(QWidget):
 
     target = staticmethod(open_target)
 
+    @staticmethod
+    def only_shown(hit) -> bool:
+        """열지 않고 탐색기에서 위치만 보이는 결과인가: 프로그램, 스크립트, 바로 가기. 코드 검색 결과(code:)는 편집기나 메모장의 그 줄에서
+        연다(실행하지 않는다)."""
+        return not getattr(hit, "is_dir", False) and opener.is_executable(hit.path) \
+            and (hit.kind != "code" or getattr(hit, "source", "") == "name")
+
     def open_hit(self, hit, at: tuple[int | None, float | None] | None = None) -> None:
         """결과 하나를 연다. `at`: (쪽, 초). 없으면 찾은 자리."""
         page, seconds = open_target(hit) if at is None else at
@@ -2021,11 +2036,9 @@ class SearchWindow(QWidget):
                 opener.open_folder(hit.path)
                 self.status.setText(f"폴더를 열었습니다: {Path(hit.path).name}")
                 return
-            if opener.is_executable(hit.path) and (hit.kind != "code" or getattr(hit, "source", "") == "name"):
-                # 프로그램·스크립트·바로 가기는 Enter로 실행하지 않는다: 탐색기에서 위치만 보여 준다.
-                # 코드 검색 결과(code:)는 원래대로 편집기·메모장의 그 줄에서 연다(실행하지 않음).
-                opener.reveal(hit.path)
-                self.status.setText(f"실행할 수 있는 파일이라 열지 않고 위치를 보여 줍니다: {Path(hit.path).name}")
+            if self.only_shown(hit):
+                note = opener.reveal(hit.path)
+                self.status.setText(note or f"실행할 수 있는 파일이라 열지 않고 위치를 보여 줍니다: {Path(hit.path).name}")
                 return
             if hit.kind == "code":
                 # 코드는 편집기의 그 줄에서. 연결 프로그램으로 열면 스크립트가 실행될 수 있어 쓰지 않는다.
@@ -2038,6 +2051,8 @@ class SearchWindow(QWidget):
         except FileNotFoundError:
             self.status.setText(TOO_LONG if scope.too_long(hit.path) else
                                 "파일이 더 이상 없습니다(옮겨졌거나 지워짐). 다시 읽으면 목록에서 빠집니다.")
+        except opener.Misread:
+            self.status.setText(uses.NOTES[uses.ODD])
         except OSError as error:
             log.exception("open failed")
             self.status.setText(f"파일을 열지 못했습니다: {error.strerror or '알 수 없는 오류'}")
@@ -2049,7 +2064,10 @@ class SearchWindow(QWidget):
 
     def reveal_hit(self, hit) -> None:
         try:
-            opener.reveal(hit.path)
+            if note := opener.reveal(hit.path):
+                self.status.setText(note)
+        except opener.Misread:
+            self.status.setText(uses.NOTES[uses.ODD])
         except FileNotFoundError:
             self.status.setText(TOO_LONG if scope.too_long(hit.path) else "파일이 더 이상 없습니다(옮겨졌거나 지워짐).")
         except OSError:
@@ -2068,6 +2086,7 @@ class SearchWindow(QWidget):
         return super().eventFilter(watched, event)
 
     def summon(self) -> None:
+        self.uses.close_menu()
         self.show()
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         self.raise_()
@@ -2076,7 +2095,7 @@ class SearchWindow(QWidget):
             hotkey.bring_to_front(int(self.winId()))
         self.box.setFocus()
         self.box.selectAll()
-        self.uses.greeted = True
+        self.uses.greeted, self.chosen_since = True, False
         if self.capture is None and self.when.stale(self.box.query()):
             self._send()
 
