@@ -160,8 +160,14 @@ class _Tool:
         if isinstance(source, Original):
             if not _takes_open_files(args[0]):
                 raise ExtractError(f"{self.name} {parts.OLD_TOOL}")
-            with source.open() as file:
-                self.process = subprocess.Popen(args, stdout=stdout, stderr=stderr, stdin=file, creationflags=flags)
+            self.process = None
+            try:
+                with source.open() as file:
+                    self.process = subprocess.Popen(args, stdout=stdout, stderr=stderr, stdin=file, creationflags=flags)
+            except BaseException:            # 띄우는 사이에 파일이 바뀌었다: 돌기 전이라 두면 멈춘 채로 영영 남는다
+                if self.process is not None:
+                    self._end()
+                raise
         else:
             self.process = subprocess.Popen(args, stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL,
                                             creationflags=flags)
@@ -202,13 +208,16 @@ class _Tool:
 
     def __exit__(self, *exc) -> None:
         self._done.set()
+        self._end()
+        self._thread.join()
+
+    def _end(self) -> None:
         if self.process.poll() is None:
             self.process.kill()
         for stream in (self.process.stdout, self.process.stderr):
             if stream:
                 stream.close()
         self.process.wait()
-        self._thread.join()
 
 
 def _never() -> bool:
