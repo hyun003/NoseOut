@@ -646,12 +646,12 @@ class Chooser:
         if self.settling:
             return "어느 쪽이 빠른지 재는 중입니다."
         if choice.way == "cpu":
-            return " ".join(["CPU로 읽습니다.", *_reasons(choice.cards.values())])
+            return " ".join(["CPU로 읽습니다.", *_reasons(choice.cards)])
         wanted = self.target(True)
         if not wanted or not choice.way:
             return "파일을 읽기 시작할 때 정합니다." if now is None else "지금은 CPU로 읽습니다. 다음에 파일을 읽기 시작할 때 다시 정합니다."
         if self.lacking:
-            return " ".join(["지금은 CPU로 읽습니다.", *_reasons([Seen(choice.title, choice.shared, self.lacking)])])
+            return " ".join(["지금은 CPU로 읽습니다.", *_reasons({"": Seen(choice.title, choice.shared, self.lacking)})])
         if self.resting(wanted) or reading and reading[0].troubled:
             return f"지금은 CPU로 읽습니다. {_name(choice.title, choice.shared, '에')} 문제가 있어 잠시 뒤 다시 써 봅니다."
         return f"지금은 CPU로 읽습니다. 다음 파일부터 {card} 읽습니다." if reading else f"{card} 읽습니다."
@@ -663,19 +663,19 @@ def _name(title: str, shared: bool, josa: str) -> str:
     return name + ({"로": "으로", "를": "을", "가": "이"}.get(josa, josa) if shared else josa)
 
 
-def _reasons(seen) -> list[str]:
-    """쓰지 못한 까닭을 그래픽카드마다 그 이름으로. CUDA와 Vulkan으로 두 번 보이는 카드는 나중 것만."""
-    if not seen:
+def _reasons(cards: dict[str, Seen]) -> list[str]:
+    """쓰지 못한 까닭을 그래픽카드마다 그 이름으로. CUDA와 Vulkan으로 두 번 보이는 카드는 나중 것만. 같은 모델이 여럿이면 저마다의 까닭을 말한다."""
+    if not cards:
         return ["쓸 수 있는 그래픽카드가 없습니다."]
     updatable = ("wrong", "failed")          # 드라이버 이야기가 그 카드 바로 뒤에 오게 맨 나중에 말한다
-    last = {(one.title, one.shared): one for one in seen}
+    last = {key.partition(":")[2]: one for key, one in cards.items()}       # _key에서 길(CUDA, Vulkan)만 뺀 것
     said = [{"slow": "{로} 읽는 것보다 낫습니다.", "room": "{의} 메모리가 모자랍니다.", "memory": "PC의 메모리가 모자라 {를} 쓰지 않습니다.",
              "wrong": "{의} 계산이 맞지 않습니다.", "failed": "{를} 쓰지 못했습니다.", "gone": "{가} 연결되어 있지 않습니다.",
-             "unsure": "{의} 계산이 맞는지 확인하지 못했습니다."}[one.result].format_map({josa: _name(*key, josa) for josa in "로의를가"})
-            for key, one in sorted(last.items(), key=lambda item: item[1].result in updatable) if one.result != "right"]
+             "unsure": "{의} 계산이 맞는지 확인하지 못했습니다."}[one.result].format_map({josa: _name(one.title, one.shared, josa) for josa in "로의를가"})
+            for one in sorted(last.values(), key=lambda one: one.result in updatable) if one.result != "right"]
     if any(one.result in updatable for one in last.values()):
         said.append("드라이버를 업데이트하면 쓸 수 있을지도 모릅니다.")
-    return said
+    return list(dict.fromkeys(said))
 
 
 class Carrier:

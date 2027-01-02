@@ -65,6 +65,17 @@ def test_fastest_of_those_better_than_the_cpu(pc, tmp_path, own, shared, cpu, ch
     assert chooser.choice.title == chosen and chooser.choice.way == ("vulkan" if chosen else "cpu")
 
 
+def test_each_of_two_same_cards_says_its_own_reason(pc, tmp_path):
+    """같은 모델 두 장 가운데 하나는 틀리고 하나는 느리다: 이름이 같아도 틀린 것이 가려지지 않는다."""
+    pc.cards, pc.wrong = [RADEON, replace(RADEON, device="Vulkan1", free=16000)], {"Vulkan1"}
+    pc.speed = {"Vulkan0": 1.0, "none": 0.1}
+    said = settled(tmp_path).said()
+    assert "읽는 것보다 낫습니다." in said and "계산이 맞지 않습니다. 드라이버를 업데이트하면" in said
+    pc.wrong, pc.mark = set(), "new driver"                 # 까닭까지 같으면 한 번만 말한다
+    pc.speed["Vulkan1"] = 1.0
+    assert settled(tmp_path).said().count("읽는 것보다 낫습니다.") == 1
+
+
 def test_old_nvidia_card_stays_with_what_was_chosen(pc, tmp_path):
     """NVIDIA 드라이버는 있지만 CUDA로 켜지지 않는 오래된 카드: CPU로 정했으면 켤 때마다 CUDA를 다시 켜 보지 않는다."""
     pc.cards, pc.broken = [NVIDIA], {"": RuntimeError("llama-server exited with 1")}
