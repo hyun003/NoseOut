@@ -222,7 +222,7 @@ class Transcriber:
         if row != (now.size, now.mtime, now.inode):
             return False
         file.source = file.source or now
-        return True
+        return now.changed == file.source.changed       # 크기와 고친 시각을 되돌린 덮어쓰기
 
     def _chunks(self, file: _File):
         """이어서 받아쓸 소리를 30초 이하 조각으로. 조용한 곳에서 자른다."""

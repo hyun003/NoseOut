@@ -3353,8 +3353,8 @@ end;
 const
   DataFiles = 'settings.json|settings.json.<r8>.tmp|settings.json.bad|settings.json.bad-<d1>|' +
     'erase-all.json|erase-all.json.<r8>.tmp|' +
-    'index.sqlite|index.sqlite-wal|index.sqlite-shm|index.sqlite-journal|index.sqlite.reading|' +
-    'code.sqlite|code.sqlite-wal|code.sqlite-shm|code.sqlite-journal|code.sqlite.reading|' +
+    'index.sqlite|index.sqlite-wal|index.sqlite-shm|index.sqlite-journal|index.sqlite.reading|index.sqlite.reading.new|' +
+    'code.sqlite|code.sqlite-wal|code.sqlite-shm|code.sqlite-journal|code.sqlite.reading|code.sqlite.reading.new|' +
     'names.sqlite|names.sqlite-wal|names.sqlite-shm|names.sqlite-journal|etilqs_<a15>|' +
     'app.log|app.log.1|app.log.2|app.lock|startup-error.log|migrated-from-DigUpWin.json';
   WorkingFolders = 'noseout-audio-<r8>|noseout-video-<r8>|noseout-pdf-<r8>|noseout-check-<r8>';

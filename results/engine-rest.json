@@ -1,0 +1,250 @@
+{
+ "how": "앱을 통째로 띄우고(글 40개를 분석, 파일 3,040개의 이름을 등록한 가짜 폴더) 10분이 지난 것으로 시각만 바꿔 껐다 켰다. 시간은 ms, 메모리는 MB. busy_percent는 앞뒤로 PC 전체가 쓰던 CPU.",
+ "pc": "Ryzen 7 7800X3D, RTX 4070 SUPER, Windows 11",
+ "gpu": {
+  "cpu_only": false,
+  "busy_percent": 36.8,
+  "engine_awake": {
+   "rss_mb": 923,
+   "private_mb": 1943,
+   "vram_mb": 1024
+  },
+  "available_gain_mb": 453,
+  "engines_while_resting": 0,
+  "warm": {
+   "name": {
+    "n": 12,
+    "median": 2.9,
+    "min": 2.5,
+    "max": 13.7
+   },
+   "full": {
+    "n": 12,
+    "median": 13.7,
+    "min": 13.0,
+    "max": 70.8
+   }
+  },
+  "cold": {
+   "name": {
+    "n": 25,
+    "median": 2.7,
+    "min": 1.1,
+    "max": 3.3
+   },
+   "early": {
+    "n": 25,
+    "median": 2.2,
+    "min": 1.7,
+    "max": 2.7
+   },
+   "full": {
+    "n": 25,
+    "median": 2208.1,
+    "min": 2132.1,
+    "max": 4149.8
+   }
+  },
+  "open_to_ready": {
+   "n": 25,
+   "median": 2071.0,
+   "min": 1802.7,
+   "max": 6207.0
+  },
+  "app_memory": [
+   {
+    "cycle": 1,
+    "rss_mb": 130,
+    "private_mb": 610,
+    "handles": 313,
+    "threads": 28
+   },
+   {
+    "cycle": 6,
+    "rss_mb": 131,
+    "private_mb": 611,
+    "handles": 314,
+    "threads": 30
+   },
+   {
+    "cycle": 11,
+    "rss_mb": 131,
+    "private_mb": 611,
+    "handles": 314,
+    "threads": 30
+   },
+   {
+    "cycle": 16,
+    "rss_mb": 131,
+    "private_mb": 611,
+    "handles": 314,
+    "threads": 27
+   },
+   {
+    "cycle": 21,
+    "rss_mb": 131,
+    "private_mb": 611,
+    "handles": 314,
+    "threads": 27
+   },
+   {
+    "cycle": 26,
+    "rss_mb": 131,
+    "private_mb": 611,
+    "handles": 314,
+    "threads": 27
+   },
+   {
+    "cycle": 31,
+    "rss_mb": 132,
+    "private_mb": 612,
+    "handles": 314,
+    "threads": 27
+   },
+   {
+    "cycle": 36,
+    "rss_mb": 132,
+    "private_mb": 612,
+    "handles": 314,
+    "threads": 27
+   },
+   {
+    "cycle": 41,
+    "rss_mb": 132,
+    "private_mb": 612,
+    "handles": 314,
+    "threads": 27
+   },
+   {
+    "cycle": 46,
+    "rss_mb": 132,
+    "private_mb": 612,
+    "handles": 312,
+    "threads": 25
+   },
+   {
+    "cycle": 50,
+    "rss_mb": 132,
+    "private_mb": 612,
+    "handles": 312,
+    "threads": 25
+   }
+  ],
+  "engines_left": 0,
+  "typed_after_opening": [
+   [
+    0.5,
+    1406
+   ],
+   [
+    1,
+    895
+   ],
+   [
+    2,
+    68
+   ],
+   [
+    3,
+    78
+   ]
+  ],
+  "engines_after_quit": 0,
+  "busy_after": 19.0
+ },
+ "cpu_only": {
+  "cpu_only": true,
+  "busy_percent": 25.6,
+  "engine_awake": {
+   "rss_mb": 474,
+   "private_mb": 955,
+   "vram_mb": 0
+  },
+  "available_gain_mb": 495,
+  "engines_while_resting": 0,
+  "warm": {
+   "name": {
+    "n": 12,
+    "median": 3.7,
+    "min": 2.9,
+    "max": 14.6
+   },
+   "full": {
+    "n": 12,
+    "median": 30.2,
+    "min": 23.4,
+    "max": 84.8
+   }
+  },
+  "cold": {
+   "name": {
+    "n": 5,
+    "median": 1.0,
+    "min": 0.7,
+    "max": 2.6
+   },
+   "early": {
+    "n": 5,
+    "median": 2.1,
+    "min": 1.5,
+    "max": 2.2
+   },
+   "full": {
+    "n": 5,
+    "median": 1570.8,
+    "min": 1554.4,
+    "max": 1589.6
+   }
+  },
+  "open_to_ready": {
+   "n": 5,
+   "median": 1552.4,
+   "min": 1289.8,
+   "max": 1594.0
+  },
+  "app_memory": [
+   {
+    "cycle": 1,
+    "rss_mb": 129,
+    "private_mb": 610,
+    "handles": 307,
+    "threads": 28
+   },
+   {
+    "cycle": 6,
+    "rss_mb": 130,
+    "private_mb": 611,
+    "handles": 307,
+    "threads": 28
+   },
+   {
+    "cycle": 10,
+    "rss_mb": 131,
+    "private_mb": 611,
+    "handles": 308,
+    "threads": 30
+   }
+  ],
+  "engines_left": 0,
+  "typed_after_opening": [
+   [
+    0.5,
+    1050
+   ],
+   [
+    1,
+    331
+   ],
+   [
+    2,
+    28
+   ],
+   [
+    3,
+    40
+   ]
+  ],
+  "engines_after_quit": 0,
+  "busy_after": 66.3
+ }
+}

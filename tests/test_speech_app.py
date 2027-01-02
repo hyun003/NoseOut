@@ -406,8 +406,7 @@ def test_a_recording_taken_out_while_it_is_transcribed_keeps_its_sentences_until
         return [row[0] for row in home.ask(f"SELECT l.text FROM lines l JOIN files f ON f.id = l.file WHERE f.path LIKE '%{name}.m4a' ORDER BY l.start")]
 
     def quiet():
-        # 읽기가 끝난 것을 화면 스레드가 알기 전에 창을 닫으면, 뺀 것은 다음 정리 때(TIDY_MS) 지워진다
-        return not application.speech_active and not application.index_active and not application.indexing.running
+        return not application.speech_active and not application.indexing.running
 
     home.voices.hold = threading.Event()
     application = home.start(folders=[go, keep])

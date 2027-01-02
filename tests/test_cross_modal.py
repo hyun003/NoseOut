@@ -81,12 +81,20 @@ def test_text_to_image(embedder, image_vectors, record, lang):
     assert result["top1_item_to_query"] >= 5 / 7
 
 
+def speech_names(folder=FIXTURES) -> list[str]:
+    """만들어 둔 녹음. 음성 합성으로 만든 것이라 저장소에는 목록(speech.json)만 있다. 둘보다 적으면 견줄 수 없어 건너뛴다."""
+    listed = folder / "speech.json"
+    names = [n for n in SPEECH_QUERIES if listed.exists() and n in json.loads(listed.read_text(encoding="utf-8"))]
+    there = [n for n in names if (folder / f"{n}.wav").exists()]
+    if len(there) < 2:
+        lacking = ", ".join(f"{n}.wav" for n in SPEECH_QUERIES if n not in there)
+        pytest.skip(f"시험용 녹음이 없다({lacking}). python scripts/make_fixtures.py로 만든다")
+    return there
+
+
 @pytest.mark.parametrize("lang", [0, 1], ids=["en", "ko"])
 def test_text_to_speech(embedder, record, lang):
-    meta = json.loads((FIXTURES / "speech.json").read_text(encoding="utf-8"))
-    names = [n for n in SPEECH_QUERIES if n in meta]
-    if len(names) < 2:
-        pytest.skip("TTS fixtures missing: run scripts/make_fixtures.py")
+    names = speech_names()
     audio = np.stack([embedder.embed_audio(str(FIXTURES / f"{n}.wav")) for n in names])
     queries = embedder.embed_texts([prompts.query(SPEECH_QUERIES[n][lang]) for n in names])
     result = evaluate(queries, audio)

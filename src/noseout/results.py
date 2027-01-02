@@ -311,6 +311,7 @@ class ResultList(QListWidget):
         self.touched = False
         self._scale = look.text_scale()
         self.note = ""            # 비었을 때 그 자리에 보일 안내
+        self._room = (0, 0)       # 고른 줄을 그 자리에 두려고 목록의 위아래에 더 둔 빈 곳(px) (keep_at)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -336,6 +337,32 @@ class ResultList(QListWidget):
             item.setFlags(Qt.ItemFlag.NoItemFlags)      # 고를 수 없는 줄
         self.addItem(item)
         return item
+
+    def keep_at(self, item: QListWidgetItem, top: int) -> None:
+        """다시 그린 목록에서 이 줄을 화면의 `top`(px)에 둔다. 목록이 짧아져 거기까지 옮길 수 없으면 모자란 만큼 빈 곳을 둔다."""
+        self.doItemsLayout()
+        bar = self.verticalScrollBar()
+        value = bar.value() + self.visualItemRect(item).top() - top
+        self._room = (max(0, -value), max(0, value - bar.maximum()))
+        self.updateGeometries()
+        bar.setValue(value)
+
+    def updateGeometries(self):  # noqa: N802
+        bar = self.verticalScrollBar()
+        value = bar.value()
+        super().updateGeometries()
+        if any(self._room):
+            bar.setRange(-self._room[0], bar.maximum() + self._room[1])
+            bar.setValue(value)
+
+    def clear(self) -> None:
+        self._room = (0, 0)
+        super().clear()
+
+    def scrollToTop(self) -> None:  # noqa: N802
+        self._room = (0, 0)
+        self.updateGeometries()
+        super().scrollToTop()
 
     def say(self, note: str) -> None:
         if note != self.note:

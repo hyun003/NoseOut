@@ -156,20 +156,27 @@ class _Tool:
         self.ended_by: str | None = None         # None | "stop" | "stall"
         self._done = threading.Event()
         job = _own_job()
+        flags = _NO_WINDOW | (job.PAUSED if job is not None else 0)
         if isinstance(source, Original):
             if not _takes_open_files(args[0]):
                 raise ExtractError(f"{self.name} {parts.OLD_TOOL}")
-            with source.open() as file:
-                self.process = subprocess.Popen(args, stdout=stdout, stderr=stderr, stdin=file, creationflags=_NO_WINDOW)
+            self.process = None
+            try:
+                with source.open() as file:
+                    self.process = subprocess.Popen(args, stdout=stdout, stderr=stderr, stdin=file, creationflags=flags)
+            except BaseException:            # 띄우는 사이에 파일이 바뀌었다: 돌기 전이라 두면 멈춘 채로 영영 남는다
+                if self.process is not None:
+                    self._end()
+                raise
         else:
             self.process = subprocess.Popen(args, stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL,
-                                            creationflags=_NO_WINDOW)
+                                            creationflags=flags)
         try:
-            if job is not None:
-                job.assign(self.process)
-        except OSError:           # 벌써 끝난 프로세스이거나 묶을 수 없는 환경: 하던 일은 그대로 한다
-            if self.process.poll() is None:
-                log.warning("could not tie a media tool to the app", exc_info=True)
+            if job is not None and not job.assign(self.process, must=False):      # 묶을 수 없는 환경: 하던 일은 그대로 한다
+                log.warning("could not tie a media tool to the app")
+        except OSError:           # 돌게 하지 못했다: 멈춘 채로 기다리지 않는다
+            log.warning("could not let a media tool run", exc_info=True)
+            self.process.kill()
         self._thread = threading.Thread(target=self._watch, daemon=True)
         self._thread.start()
 
@@ -201,13 +208,16 @@ class _Tool:
 
     def __exit__(self, *exc) -> None:
         self._done.set()
+        self._end()
+        self._thread.join()
+
+    def _end(self) -> None:
         if self.process.poll() is None:
             self.process.kill()
         for stream in (self.process.stdout, self.process.stderr):
             if stream:
                 stream.close()
         self.process.wait()
-        self._thread.join()
 
 
 def _never() -> bool:

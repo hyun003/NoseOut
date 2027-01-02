@@ -1,6 +1,7 @@
 """받아쓴 문장을 색인에 넣고 찾기 (엔진·ffmpeg 없이, 만든 소리와 가짜 엔진으로)."""
 
 import logging
+import os
 import random
 import sqlite3
 import tracemalloc
@@ -222,6 +223,22 @@ def test_file_that_changes_or_goes_away_midway(lab):
     assert lab.store.lines(file) == [] and lab.rows("lines_fts") == 0
     path.unlink()
     assert lab.run(voices).later == 1 and lab.store.transcript(file) is None
+
+
+def test_file_rewritten_in_place_midway(lab):
+    """크기와 고친 시각까지 그대로인 덮어쓰기: 앞부분의 문장에 다른 녹음의 소리를 이어 붙이지 않는다."""
+    lab.record(content="100")
+    voices, path = Voices(said((3, "첫 문장입니다."), (47, "셋째 문장입니다."))), lab.folder / "강의.m4a"
+
+    def rewrite():
+        before = path.stat()
+        with open(path, "r+b") as file:
+            file.write(b"9")
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert (path.stat().st_size, path.stat().st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+
+    assert lab.run(voices, progress=lambda p: p.read_to == 40 and rewrite()).later == 1
+    assert [s for s, _ in voices.asked] == [0, 20]
 
 
 @pytest.mark.parametrize("how", ["deleted", "changed"])
