@@ -3388,6 +3388,64 @@ begin
     FitsAny(Copy(Head, Pos(',', Head) + 5, 5), 'INFO |WARNI|ERROR|CRITI|DEBUG');
 end;
 
+// Text의 P번째부터 What인가. 맞으면 P를 그 뒤로 옮긴다. 글이 What의 중간에서 끝났으면 쓰다 만 것이라 맞는 것으로 본다.
+function Eat(const Text: AnsiString; var P: Integer; const What: String): Boolean;
+var
+  Count: Integer;
+begin
+  Count := Length(Text) - P + 1;
+  if Count > Length(What) then
+    Count := Length(What);
+  Result := String(Copy(Text, P, Count)) = Copy(What, 1, Count);
+  if Result then
+    P := P + Count;
+end;
+
+// 쪽지에 적힌 파일 하나: {"path": "…", "size": 1, "mtime": 2.0, "inode": 3}. 파일 번호는 없을 수 있다. 닫는 }는 부른 쪽이 본다.
+function EatNoted(const Text: AnsiString; var P: Integer): Boolean;
+var
+  Keys: TArrayOfString;
+  First, K: Integer;
+begin
+  Result := Eat(Text, P, '{"path": "');
+  while Result and (P <= Length(Text)) and (Text[P] <> '"') do begin
+    Result := (Ord(Text[P]) >= 32) and (Ord(Text[P]) < 127);      // json.dumps는 나머지를 \u로 적는다
+    if Text[P] = '\' then
+      P := P + 1;
+    P := P + 1;
+  end;
+  Result := Result and Eat(Text, P, '"');
+  Keys := [', "size": ', ', "mtime": ', ', "inode": '];
+  for K := 0 to 2 do begin
+    First := P;
+    if not Result or not Eat(Text, P, Keys[K]) then begin
+      P := First;
+      Result := Result and (K = 2);
+      Exit;
+    end;
+    First := P;
+    while (P <= Length(Text)) and (Pos(Copy(Text, P, 1), '0123456789+-.e') > 0) do
+      P := P + 1;
+    Result := (P > First) or (P > Length(Text));
+  end;
+end;
+
+// 지금 읽는 파일을 적은 쪽지인가(reading.py). 미리 풀던 사진이 있으면 "ahead"에 같은 모양으로 들어 있다. 쓰다가 꺼져 중간에서 끝난 것도 맞다.
+function IsNote(const Text: AnsiString): Boolean;
+var
+  P: Integer;
+begin
+  P := 1;
+  Result := EatNoted(Text, P);
+  if Result and Eat(Text, P, ', "ahead": [') then begin
+    repeat
+      Result := EatNoted(Text, P) and Eat(Text, P, '}');
+    until not Result or (P > Length(Text)) or not Eat(Text, P, ', ');
+    Result := Result and Eat(Text, P, ']');
+  end;
+  Result := Result and Eat(Text, P, '}') and (P > Length(Text));
+end;
+
 // 이름이 DataFiles와 맞는 파일을 정말 앱이 만들었는가. Certain은 이 폴더에 앱의 색인, 설정, 지우기 표시가 있다는 것이 이미 확인되었는가이다.
 // 비어 있거나 깨진 파일은 그때만 앱의 것으로 본다.
 function IsMade(const Dir, Name: String; const Certain: Boolean): Boolean;
@@ -3414,7 +3472,7 @@ begin
       '-shm': Result := Blank or StartsBytes(Head, '18E22D00');
       '-journal': Result := Blank or StartsBytes(Head, 'D9D505F9');
     else
-      Result := Blank or (Starts(Head, '{"path": ') and (Pos('"mtime": ', Head) > 0));
+      Result := IsNote(Copy(Head, 1, Pos(#0, Head + #0) - 1));      // 전원이 나가 못 쓴 자리는 0으로 읽힌다
     end;
   end else if Pos('settings.json', Name) = 1 then begin
     Result := Starts(Head, '{') and (Pos('"folders": ', Head) > 0) and (Pos('"hotkey": ', Head) > 0) and (Pos('"exclusions": ', Head) > 0);
