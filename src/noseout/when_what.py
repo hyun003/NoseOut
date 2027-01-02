@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
 from . import rules, search_text
@@ -84,6 +84,9 @@ class Reading:
     end: float | None = None
     by: str = MODIFIED
     kind: Kind | None = None
+    # 날짜와 종류를 모두 알아들었을 때: 하나만 뺀 것. 뺀 낱말은 보통 검색어로 남은 말에 든다
+    undated: Reading | None = field(default=None, compare=False, repr=False)
+    unkinded: Reading | None = field(default=None, compare=False, repr=False)
 
     @property
     def dated(self) -> bool:
@@ -185,12 +188,17 @@ def _read(text: str, now: datetime) -> Reading | None:
     before, after, span, spoken, relative, by, verb = found
     left = _unasked(_squeeze(f"{before} {after}"))
     if (among := _AMONG.match(left)) and not _THING.search(among["one"]):
-        left = f"{among['one']} {among['all']}"
-    kind, explicit, left = _head(left)
+        cut, left = left[:among.start("one")].strip(), f"{among['one']} {among['all']}"
+        kind, explicit, left = _head(left)
+    else:
+        whole_left = left
+        kind, explicit, left = _head(left)
+        cut = whole_left[len(left):].strip()
+    named = _bare(kind, cut)
     thing = _THING.search(left) if kind is None else None
     any_file = _FILE.search(left) if kind is None else None
     if kind is None and any_file:
-        left = left[:any_file.start()].strip()
+        cut, left = any_file[0], left[:any_file.start()].strip()
     elif thing and (verb or _BEFORE.search(left[:thing.start()].strip())):
         left = left[:thing.start()].strip()
     else:
@@ -210,7 +218,23 @@ def _read(text: str, now: datetime) -> Reading | None:
     label = " · ".join(t for t in (spoken, kind.label if kind else "", basis) if t)
     key = " ".join(t for t in (dates[0]["date"], verb or "", kind.label if kind else "") if t)
     start, end = (datetime.combine(day, datetime.min.time()).timestamp() for day in span)
-    return Reading(left, label, key, start, end, by, kind)
+    if kind is None:
+        return Reading(left, label, key, start, end, by)
+    return Reading(left, label, key, start, end, by, kind,
+                   undated=Reading(_without(whole, cut), kind.label, f"{key} -날짜", kind=kind),
+                   unkinded=Reading(_squeeze(f"{left} {named}"), " · ".join(t for t in (spoken, basis) if t), f"{key} -종류", start, end, by))
+
+
+def _bare(kind: Kind | None, said: str) -> str:
+    """종류를 말한 곳("사진 파일을", "PDF 중에서")에서 종류의 낱말만."""
+    found = re.match(kind.words, said, re.IGNORECASE) if kind is not None and said else None
+    return found[0] if found else ""
+
+
+def _without(text: str, said: str) -> str:
+    """`text`에서 맨 뒤의 `said`를 뺀 말."""
+    at = text.rfind(said) if said else -1
+    return _squeeze(f"{text[:at]} {text[at + len(said):]}") if at >= 0 else text
 
 
 def _squeeze(text: str) -> str:

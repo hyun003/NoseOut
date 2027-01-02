@@ -1134,6 +1134,7 @@ class SearchWindow(QWidget):
         for widget in (*self.page.findChildren(FootButton), self.kind_filter, self.view_mode, self.chip):
             widget.colors = self.colors
             widget.update()
+        self.when.paint_with(self.colors)
         self.preview.paint_with(self.colors)
         self._repaint_rows()
         self._make_room()
