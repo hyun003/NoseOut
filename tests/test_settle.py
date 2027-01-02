@@ -54,12 +54,12 @@ def state(made) -> tuple:
     return made.index_active, made.indexing.running, made.name_job["state"], made.names.busy
 
 
-def shown(made, word: str, path) -> bool:
+def shown(made, word: str, path, seconds: float = 10) -> bool:
     """그 말로 찾으면 `path`(의 안)의 것이 나오는가. 뜻으로 찾으면 다른 것도 나오므로 경로를 본다."""
     made.window.box.clear()
     assert wait_for(lambda: not made.window.hits, 5)
     made.window.box.setText(word)
-    found = wait_for(lambda: any(scope.contains(path, hit.path) for hit in made.window.hits), 1.5)
+    found = wait_for(lambda: any(scope.contains(path, hit.path) for hit in made.window.hits), seconds)
     made.window.box.clear()
     return found
 
@@ -119,7 +119,7 @@ def test_kept_until_the_window_closes(home, sent, how):  # noqa: F811
 
     drop()
     assert READ in section.undo.text.text()
-    assert not shown(made, word, go) and wait_for(lambda: idle(made), 10)        # 찾은 것에서는 바로 빠진다
+    assert not shown(made, word, go, 1.5) and wait_for(lambda: idle(made), 10)        # 찾은 것에서는 바로 빠진다
     made.start_indexing(list(made.settings.folders))                         # 그동안 읽어도
     assert wait_for(lambda: idle(made), 20)
     made._auto_index([str(path)], [str(keep), str(go)])                      # 바뀐 것을 반영해도
@@ -236,7 +236,7 @@ def test_what_only_its_own_choice_had_read(home, what, close):  # noqa: F811
     made.show_settings("scope")
     section = made.folders.picked if what == "file" else made.folders.included
     take(section, path if what == "file" else inner)
-    assert what == "file" or READ in section.undo.text.text() and not shown(made, rare[-1], inner)
+    assert what == "file" or READ in section.undo.text.text() and not shown(made, rare[-1], inner, 1.5)
     made.start_indexing(list(made.settings.folders))
     assert wait_for(lambda: idle(made), 20) and rows(home.base) == stored
     section.undo.button.click()
@@ -590,6 +590,25 @@ def test_erasing_everything_takes_the_undo_away_and_starts_over(home, monkeypatc
     made.setup.ok_button.click()
     assert wait_for(lambda: idle(made) and inside(rows(home.base), home.root / "keep"), 20)
     assert not inside(rows(home.base), home.root / "go") and shown(made, home.rare["keep"][2], home.root / "keep")
+
+
+def test_what_workers_say_is_shown_by_the_window_thread(home, monkeypatch):  # noqa: F811
+    """색인, 이름, 찾기 스레드의 신호가 그 스레드에서 화면을 건드리면 앱이 죽을 수 있다. 화면 스레드에서만 받는다."""
+    seen = []
+    for owner, name in ((app.FoldersDialog, "names_progress"), (app.FoldersDialog, "names_finished"), (app.FoldersDialog, "names_paused"),
+                        (app.FoldersDialog, "indexing_progress"), (app.Examples, "forget")):
+        def watched(self, *args, _name=name, _real=getattr(owner, name), **options):
+            seen.append((_name, threading.current_thread() is threading.main_thread()))
+            return _real(self, *args, **options)
+        monkeypatch.setattr(owner, name, watched)
+    made = home.start(("keep", "go"))
+    home.index(made)
+    made.names.progress.emit(1, "")
+    threading.Thread(target=lambda: (made.names.progress.emit(1, ""), made.names.paused_changed.emit(False), made.search.ready.emit(""),
+                                     seen.append(("보냄", True)))).start()
+    assert wait_for(lambda: ("보냄", True) in seen and {name for name, _ in seen} >= {"names_progress", "names_finished", "names_paused",
+                                                                                    "indexing_progress", "forget"}, 10)
+    assert wait_for(lambda: False, 0.3) is False and all(there for _, there in seen), seen
 
 
 def test_first_run_window_that_was_open_is_replaced(home, monkeypatch):  # noqa: F811

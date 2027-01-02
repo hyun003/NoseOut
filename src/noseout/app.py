@@ -3422,7 +3422,7 @@ class App(QObject):
         self.search.paced.connect(self._paced)
         self.search_probe.connect(self.search.probe)
         self.search.probed.connect(self.examples.answer)
-        self.search.ready.connect(lambda _status: self.examples.forget())
+        self.search.ready.connect(self._search_ready)
         self._pace_asked = False
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
@@ -3463,10 +3463,10 @@ class App(QObject):
         self.names.changed.connect(self._names_changed)
         self.names.finished.connect(self._names_finished)
         self.names.failed.connect(self._names_failed)
-        # 모두 지우는 중에 늦게 온 것은 보이지 않는다: 파일과 폴더의 이름이 있다
-        self.names.progress.connect(lambda *told: self.erasing or self.folders.names_progress(*told))
-        self.names.finished.connect(lambda summary: self.erasing or self.folders.names_finished(summary))
-        self.names.paused_changed.connect(lambda paused: self.erasing or self.folders.names_paused(paused))
+        # 다른 스레드의 신호는 lambda에 잇지 않는다: 그 스레드에서 불려 화면을 함께 건드리게 된다
+        self.names.progress.connect(self._show_name_progress)
+        self.names.finished.connect(self._show_names_finished)
+        self.names.paused_changed.connect(self._show_names_paused)
         self.names.progress.connect(self._name_progress)
         self.names.paused_changed.connect(self._name_paused)
         # 일시정지·중지는 이름 스레드가 걷는 중에도 바로 닿아야 한다(Event·Condition만 바꾸는 함수)
@@ -3501,7 +3501,7 @@ class App(QObject):
         self.folders.resume_indexing.connect(self.indexing.resume, Qt.ConnectionType.DirectConnection)
         self.indexing.paused_changed.connect(self._index_paused)
         self.indexing.planned.connect(self._index_planned)
-        self.indexing.progress.connect(lambda *told: self.erasing or self.folders.indexing_progress(*told))
+        self.indexing.progress.connect(self._show_index_progress)
         self.indexing.progress.connect(self._index_progress)
         self.indexing.standing.connect(self._standing)
         self.indexing.status.connect(self.folders.indexing_status)
@@ -4688,6 +4688,27 @@ class App(QObject):
     def _poll_names(self) -> None:
         if not self.quitting and self.settings.watch and self.settings.name_method != "walk" and not self.names.busy:
             self.name_poll.emit()
+
+    # 모두 지우는 중에 늦게 온 것은 보이지 않는다: 파일과 폴더의 이름이 있다
+
+    def _show_name_progress(self, added: int, folder: str) -> None:
+        if not self.erasing:
+            self.folders.names_progress(added, folder)
+
+    def _show_names_finished(self, summary: dict) -> None:
+        if not self.erasing:
+            self.folders.names_finished(summary)
+
+    def _show_names_paused(self, paused: bool) -> None:
+        if not self.erasing:
+            self.folders.names_paused(paused)
+
+    def _show_index_progress(self, done: int, total: int, path: str, result: str) -> None:
+        if not self.erasing:
+            self.folders.indexing_progress(done, total, path, result)
+
+    def _search_ready(self, _status: str) -> None:
+        self.examples.forget()
 
     def _name_progress(self, added: int, _folder: str) -> None:
         if self.name_job["state"] != "paused":

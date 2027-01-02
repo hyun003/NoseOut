@@ -432,10 +432,10 @@ class Meaning(FakeEmbedder):
 @pytest.fixture
 def searching(home, monkeypatch):
     """검색 엔진까지 있는 앱: 실제 검색과 같은 길로 찾는다."""
-    def begin(self):
+    def start(self):           # 이름이 같아야 찾기 스레드에서 불린다. 다르면 화면 스레드가 연 색인을 찾기 스레드가 쓰지 못할 때가 있다
         self.embedder = Meaning()
         self._open()
-    monkeypatch.setattr(services.SearchService, "start", begin)
+    monkeypatch.setattr(services.SearchService, "start", start)
     monkeypatch.setattr(examples, "REST", 0)          # 느린 PC에서는 쉬는 동안이 시험보다 길다. 쉬는 것은 test_start가 본다
     return home
 
