@@ -264,8 +264,12 @@ def test_a_slide_shown_only_at_the_very_end_is_a_scene(tmp_path, before, last):
 
 def test_a_black_end_or_a_moving_end_is_not_one_more_scene(tmp_path):
     """검게 끝나는 것과, 마지막까지 움직이는 영상."""
-    film(tmp_path, [lecture(1)] * 20 + [Image.new("RGB", (960, 540), "black")] * 4, 0.5)
-    assert len(starts(tmp_path)) == 1
+    black = [Image.new("RGB", (960, 540), "black")]
+    film(tmp_path, [lecture(1)] * 18 + black * 3, 0.5)
+    assert starts(tmp_path) == [0]
+    shutil.rmtree(tmp_path / "shots")
+    film(tmp_path, [lecture(1)] * 20 + black * 2, 0.5)       # 3초마다 보는 것에 검은 화면이 걸렸다. 그 앞의 화면이 한 번 더 들어가지 않는다
+    assert starts(tmp_path) == [0, 9]
     shutil.rmtree(tmp_path / "shots")
     film(tmp_path, [lecture(1, face) for face in range(24)], 0.5)
     assert len(starts(tmp_path)) == 1

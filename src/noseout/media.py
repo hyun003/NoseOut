@@ -438,20 +438,24 @@ def keyframes(source: str | Original, folder: Path, interval: float = FRAME_INTE
         raise ExtractError(f"ffmpeg failed ({code}) on video frames")
     frames: list[Piece] = []
     taken = [folder / name for name in sorted(p.name for p in folder.glob(f"{prefix}*.jpg"))]
-    kept = before = None
+    looks: list[tuple] = []          # 남긴 장면마다 견줄 것
+    before = None
     after = look(taken[0]) if taken else None
     for index, frame in enumerate(taken):
         if should_stop():
             raise Stopped
         current, after = after, look(taken[index + 1]) if index + 1 < len(taken) else None
-        if kept is not None and not new_scene(current, kept, [near for near in (before, after) if near is not None]):
+        if looks and not new_scene(current, looks[-1], [near for near in (before, after) if near is not None]):
             frame.unlink()
         else:
-            kept = current
+            looks.append(current)
             frames.append(Piece(str(frame), first + index * step, duration))
         before = current
     ends = sorted(folder.glob(f"{ending}*.jpg"))
-    last = _last_scene(kept, [look(path) for path in ends]) if kept is not None else None
+    # 마지막 ENDING초에 걸친 장면들과 견준다: 끝이 검게 바뀌었으면 그 앞의 화면도 이미 장면으로 있다
+    until = [piece.start for piece in frames[1:]] + [duration]
+    lately = [seen for seen, end in zip(looks, until, strict=True) if end + step / 2 > first + tail]
+    last = _last_scene(lately, [look(path) for path in ends]) if looks else None
     if last is not None:
         shown = first + (math.ceil(tail * ENDING_RATE) + last + 0.5) / ENDING_RATE        # 그 그림이 마지막으로 보인 때
         frames.append(Piece(str(ends[last]), min(max(shown, frames[-1].start + 0.1), duration - 0.1), duration))
@@ -479,15 +483,15 @@ def new_scene(current: tuple, kept: tuple, near: list[tuple]) -> bool:
     return changed >= SHARE_CHANGED and changed >= SHARE_MOVING * min((_share_changed(current[1], other[1]) for other in near), default=0.0)
 
 
-def _last_scene(kept: tuple, ends: list[tuple]) -> int | None:
-    """마지막 몇 초에만 나온 화면(끝 쪽, 연락처)이 `ends`(초당 ENDING_RATE장)에 있으면 그 번호. 3초마다 보아서는 한 번만 걸리거나 아예 걸리지
+def _last_scene(lately: list[tuple], ends: list[tuple]) -> int | None:
+    """마지막 몇 초에만 나온 화면(끝 쪽, 연락처)이 `ends`(초당 ENDING_RATE장)에 있으면 그 번호. `lately`: 그 무렵에 이미 있는 장면들. 3초마다 보아서는 한 번만 걸리거나 아예 걸리지
     않아 늘 움직이는 것과 구별할 수 없다. 1초 동안 멈춰 있을 때만 장면으로 본다. 아무것도 없는 화면(검게 끝남)은 아니다."""
     for number, current in enumerate(ends):
         after = ends[number + 1:number + 1 + ENDING_RATE]
         # 한 장뿐이면 그 뒤로 그림이 오지 않는 영상(화면이 바뀔 때만 적는 녹화)이라 멈춰 있는 것이다
         still = len(ends) == 1 or len(after) == ENDING_RATE and not any(
             new_scene(other, current, []) or _share_changed(other[1], current[1]) >= SHARE_STILL for other in after)
-        if still and int(current[1].max()) - int(current[1].min()) >= BLANK and new_scene(current, kept, []):
+        if still and int(current[1].max()) - int(current[1].min()) >= BLANK and all(new_scene(current, kept, []) for kept in lately):
             return number
     return None
 
