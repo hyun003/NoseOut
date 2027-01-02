@@ -24,7 +24,7 @@ from .original import Original
 from .retries import DOUBT_REST, ENGINE_DOUBT, ENGINE_SILENT, ENGINE_STOPPED, EngineUnstable  # noqa: F401 (시험이 여기서 가져간다)
 from .store import IndexStore, signed64
 from .workdir import working_folder
-from . import pathkey
+from . import pathkey, spelling
 
 log = logging.getLogger("noseout")
 
@@ -323,8 +323,9 @@ class Indexer:
         found = crawler.crawl(roots, exclusions=exclusions, code=self.code, chosen=self._scope().folders)
         known: dict[str, tuple[int, int, float, int, str]] = {}
         for root in roots:
-            for path, row in self.store.files_under(str(Path(root).resolve())).items():
-                known[pathkey.key(path)] = (*row, path)
+            root = pathkey.plain(Path(root).resolve())
+            for path, row in self.store.files_under(root).items():
+                known[path] = (*row, root)
         return self._apply(found, known, exclusions, started, finish_long, progress, should_stop, checkpoint, on_plan)
 
     def sync_files(self, paths: list[str | Path],
@@ -339,9 +340,9 @@ class Indexer:
         found = crawler.crawl_files(paths)
         known: dict[str, tuple[int, int, float, int, str]] = {}
         for path in paths:
-            exact = self.store.file_at(os.path.abspath(path))
-            if exact:
-                known[pathkey.key(exact[0])] = (*exact[1], exact[0])
+            path = pathkey.plain(os.path.abspath(path))
+            for at, row in self.store.files_at(path).items():
+                known[at] = (*row, path)
         return self._apply(found, known, [], started, True, progress, should_stop, checkpoint, on_plan)
 
     def sync_paths(self, roots: list[str | Path], targets: list[str | Path],
@@ -357,11 +358,9 @@ class Indexer:
         found, covered = crawler.crawl_targets(roots, targets, exclusions=exclusions, code=self.code)
         known: dict[str, tuple[int, int, float, int, str]] = {}
         for path in covered:
-            for under, row in self.store.files_under(path).items():
-                known[pathkey.key(under)] = (*row, under)
-            exact = self.store.file_at(path)
-            if exact:
-                known[pathkey.key(exact[0])] = (*exact[1], exact[0])
+            for at, row in [*self.store.files_under(path).items(), *self.store.files_at(path).items()]:
+                if at not in known or at.startswith(path):
+                    known[at] = (*row, path)
         return self._apply(found, known, exclusions, started, True, progress, should_stop, checkpoint)
 
     def _apply(self, found: crawler.CrawlResult, known: dict[str, tuple[int, int, float, int, str]],
@@ -373,16 +372,17 @@ class Indexer:
         report = SyncReport()
         report.skipped = found.skipped
         self._should_stop = should_stop or (lambda: False)
-        # Windows 경로는 대소문자를 가리지 않는다: 폴더 이름의 대소문자만 바뀐 경우도 같은 파일로 본다
-        seen = {pathkey.key(f.path) for f in found.files}
-        for f in found.files:
-            old = known.get(pathkey.key(f.path))
-            if old and old[1] == f.size and old[2] == f.mtime and old[3] == signed64(f.file_id):
+        disk = spelling.Spelling()
+        files, olds = self._match(found.files, known, disk)
+        seen = {pathkey.key(f.path) for f in files}
+        for f in files:
+            old = olds.pop(f.path, None)
+            if old and old[1:4] == (f.size, f.mtime, signed64(f.file_id)):
                 report.unchanged += 1
                 if old[4] != f.path:
                     self.store.respell(old[0], f.path)
                 continue
-            self.store.upsert_file(f.path, f.kind, f.size, f.mtime, f.file_id, f.device)
+            self.store.upsert_file(f.path, f.kind, f.size, f.mtime, f.file_id, f.device, old and old[0])
             if old:
                 report.changed += 1
             else:
@@ -390,10 +390,11 @@ class Indexer:
         # 읽지 못한 폴더(접근 거부 등) 아래의 파일은 지워진 것이 아니므로 색인에 남겨 둔다
         unreadable = {pathkey.key(p) for p in found.unreadable}
         under = tuple(p.rstrip("\\") + "\\" for p in unreadable)
-        for path, (file_id, *_rest) in known.items():
+        for path, (file_id, *_rest, place) in known.items():       # 찾은 파일과 짝이 없는 것만 남았다
             if scope.excluded(path, exclusions):
                 continue  # 제외는 삭제가 아니다. 해제 후 같은 벡터를 쓸 수 있게 보존한다
-            if path not in seen and path not in unreadable and not path.startswith(under):
+            key = pathkey.key(path)
+            if key not in unreadable and not key.startswith(under) and spelling.own(path, place, disk):
                 self.store.remove_file(file_id)
                 report.removed += 1
         self.store.commit()
@@ -419,6 +420,46 @@ class Indexer:
         self._check_photo_dates(seen, checkpoint)
         report.seconds = time.perf_counter() - started
         return report
+
+    def _match(self, found: list[crawler.Found], known: dict[str, tuple[int, int, float, int, str]], disk: spelling.Spelling) \
+            -> tuple[list[crawler.Found], dict[str, tuple[int, int, float, int, str]]]:
+        """찾은 파일과 색인의 행을 짝짓는다: (한 번씩만 남긴 파일들, 찾은 경로 → (id, 크기, 고친 때, 번호, 적힌 경로)). 짝이 된 행은 `known`에서 뺀다.
+        그대로 적힌 행이 먼저다. 표기만 다른 행은 디스크를 보고 같은 파일일 때만 짝이고(대소문자만 바꾼 이름), 그런 행이 더 있으면 하나로 합친다.
+        확실하지 않으면 둘 다 둔다: 한 파일이 두 번 나오는 것보다 다른 파일이 없어지는 것이 나쁘다."""
+        alike: dict[str, list[str]] = {}
+        for path in known:
+            alike.setdefault(pathkey.key(path), []).append(path)
+        by_key: dict[str, list[crawler.Found]] = {}
+        for f in found:
+            by_key.setdefault(pathkey.key(f.path), []).append(f)
+        files, olds = [], {}
+        for key, several in by_key.items():
+            rows = alike.get(key, [])
+            if len(several) > 1:            # 한 파일이 두 표기로 알려졌거나, 대소문자를 구별하는 폴더의 다른 파일들이다
+                several.sort(key=lambda f: f.path not in rows)
+                once = {group[0] for group in spelling.groups([f.path for f in several], disk)}
+                several = [f for at, f in enumerate(several) if f.path in once and f.path not in [other.path for other in several[:at]]]
+            files += several
+            if len(several) == 1 and rows == [several[0].path]:       # 거의 모든 파일
+                olds[rows[0]] = (*known.pop(rows[0])[:4], rows[0])
+                continue
+            own = {f.path for f in several}
+            for f in several:
+                mine = [path for path in rows if path in known and (path == f.path or path not in own and disk.apart(path, f.path) is False)]
+                if not mine:
+                    continue
+                if len(mine) > 1:
+                    file_id = self.store.join([known[path][0] for path in mine], f.path)
+                    row = self.store.db.execute("SELECT id, size, mtime, inode, path FROM files WHERE id = ?", (file_id,)).fetchone()
+                else:
+                    row = (*known[mine[0]][:4], mine[0])
+                for path in mine:
+                    del known[path]
+                olds[f.path] = row
+            for path in rows:               # 같은 파일인지 지금은 알 수 없는 행: 지워진 것으로 보지 않는다
+                if path in known and any(disk.apart(path, f.path) is None for f in several):
+                    del known[path]
+        return files, olds
 
     def _check_photo_dates(self, seen: set[str], checkpoint: Callable[[], None] | None) -> None:
         """전에는 촬영한 때를 모르면 고친 때를 "taken"에 적었다. 둘을 색인만으로는 가릴 수 없어, 그런 사진은 파일의 머리만 다시 읽고 촬영한 때를

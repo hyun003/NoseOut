@@ -265,6 +265,13 @@ class Batch:
         return bool(self.targets or self.rescans)
 
 
+def slot(path: str, taken: dict[str, str]) -> str:
+    """`taken`(키 → 경로)에서 이 경로의 자리. 표기가 다른 경로가 벌써 그 자리에 있으면 적힌 그대로를 키로 쓴다: 이름의 대소문자를 바꿨을 때의 앞뒤
+    이름이거나, 대소문자를 구별하는 폴더의 다른 파일이다. 둘 다 살펴야 빠지지 않는다."""
+    key = pathkey.key(path)
+    return key if taken.get(key, path) == path else path
+
+
 class ChangeBatcher:
     def __init__(self, clock: Callable[[], float] = time.perf_counter,
                  sig: Callable[[str], tuple | None] = signature):
@@ -280,7 +287,7 @@ class ChangeBatcher:
 
     def add(self, path: str, at: float | None = None) -> None:
         now = self.clock() if at is None else at
-        key = pathkey.key(path)
+        key = slot(path, self.paths) if pathkey.key(path) in self.entries else pathkey.key(path)
         entry = self.entries.get(key)
         if entry:
             entry.last, entry.attempt = max(entry.last, now), 0
@@ -393,7 +400,7 @@ class WatchService(QObject):
         self.usn_roots: list[str] = []
         self.extra = {pathkey.key(os.path.abspath(f)) for f in extra_files or []}
         self._name_rescanned: dict[str, float] = {}
-        self.ignore = [str(Path(p).resolve()) for p in (ignore or [])]
+        self.ignore = [pathkey.plain(Path(p).resolve()) for p in (ignore or [])]
         self.enabled = enabled
         self.closed = False              # 앱을 끄는 중: 늦게 온 결과가 감시를 다시 띄우지 않는다
         self.held = False                # 중지 뒤: 다음 '색인 시작'까지 자동 갱신을 하지 않는다
@@ -426,9 +433,9 @@ class WatchService(QObject):
 
     def _resolved(self, root: str) -> str:
         try:
-            return str(Path(root).resolve())
+            return pathkey.plain(Path(root).resolve())
         except OSError:
-            return os.path.abspath(root)
+            return pathkey.plain(os.path.abspath(root))
 
     def start(self) -> None:
         self.timer.start()
@@ -587,7 +594,7 @@ class WatchService(QObject):
                     reader = self._readers[index] = sqlite3.connect(f"{index.resolve().as_uri()}?mode=ro", uri=True,
                                                                      timeout=0.5)
                 # OR로 묶으면 SQLite가 인덱스 전체를 훑는다. 나누면 각각 찾아 들어가고, 앞에서 찾으면 뒤는 보지 않는다.
-                keyed = pathkey.has_keys(reader, "files")
+                keyed = pathkey.filled(reader, "files")
                 (this, one), (inside, ends) = pathkey.same(path, keyed=keyed), pathkey.under(path, keyed=keyed)
                 if reader.execute(f"SELECT 1 FROM files WHERE {this} UNION ALL SELECT 1 FROM files WHERE {inside} LIMIT 1",
                                   [*one, *ends]).fetchone() is not None:
@@ -636,10 +643,10 @@ class WatchService(QObject):
                     continue
                 if kind != "modified" and not self._usn_covered(path):
                     # 이름 목록: 추가·삭제·이름 변경만 (내용 수정은 이름이 그대로라 큰 폴더를 다시 읽지 않는다)
-                    self.name_paths[pathkey.key(path)] = path
+                    self.name_paths[slot(path, self.name_paths)] = path
                     self.name_last = at
                 elif kind == "modified" and not self._usn_covered(path):
-                    self.name_written[pathkey.key(path)] = path
+                    self.name_written[slot(path, self.name_written)] = path
                 if not self.ai_allows(path):
                     continue
                 target = self._relevant(kind, path)

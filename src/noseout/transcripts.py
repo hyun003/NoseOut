@@ -513,8 +513,7 @@ def read(index, path: str) -> tuple[list[tuple[float, float, str]], float | None
     except sqlite3.Error:
         return [], None
     try:
-        where, which = pathkey.same(path, "f.path", keyed=pathkey.has_keys(db, "files"))
-        row = db.execute(f"SELECT t.file, t.state, t.read_to FROM {CURRENT_TRANSCRIPTS} WHERE {where}", which).fetchone()
+        row = pathkey.find(db, f"SELECT t.file, t.state, t.read_to FROM {CURRENT_TRANSCRIPTS}", path, pathkey.filled(db, "files"), "f.path")
         if row is None:
             return [], None
         lines = db.execute("SELECT start, stop, text FROM lines WHERE file = ? ORDER BY start, id", (row[0],)).fetchall()

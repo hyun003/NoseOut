@@ -55,8 +55,7 @@ def unread_reason(index: Path | None, path: str) -> str | None:
         return None
     try:
         with closing(_connect(index)) as db:
-            where, which = pathkey.same(path, keyed=pathkey.has_keys(db, "files"))
-            row = db.execute(f"SELECT state, detail, info FROM files WHERE {where}", which).fetchone()
+            row = pathkey.find(db, "SELECT state, detail, info FROM files", path, pathkey.filled(db, "files"))
     except sqlite3.Error:
         return None
     if row is None or row[0] == "pending":
@@ -174,10 +173,9 @@ def _missed(index: Path, paths: list[str]) -> dict:
     out = {"done": 0, "failed": 0, "left": 0}
     if paths and _wal_ready(index):
         with closing(_connect(index)) as db:
-            keyed = pathkey.has_keys(db, "files")
+            keyed = pathkey.filled(db, "files")
             for path in paths:
-                where, which = pathkey.same(path, keyed=keyed)
-                if row := db.execute(f"SELECT state, detail FROM files WHERE {where}", which).fetchone():
+                if row := pathkey.find(db, "SELECT state, detail FROM files", path, keyed):
                     left = row[0] in ("pending", "partial") or (row[1] or "").endswith(parts.NEEDED)
                     out["left" if left else "failed" if row[0] == "failed" else "done"] += 1
     return out

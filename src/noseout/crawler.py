@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
-from . import pathkey, programs, rules, scope
+from . import pathkey, programs, rules, scope, spelling
 
 DATASET_MINIMUM = 300
 log = logging.getLogger("noseout")
@@ -83,7 +83,7 @@ def file_problem(path: str | Path) -> str | None:
     돌려주는 값: None | name | missing | link | folder | hidden | secret | unsupported | system | developer | cloud"""
     if not scope.storable(str(path)):
         return "name"
-    path = Path(os.path.abspath(path))
+    path = Path(pathkey.plain(os.path.abspath(path)))
     try:
         st = os.lstat(path)
     except OSError:
@@ -116,7 +116,7 @@ def crawl_files(paths: list[str | Path]) -> CrawlResult:
     """하나씩 고른 파일들(file_problem을 통과한 것만). 없어진 파일은 결과에 넣지 않아 색인에서 지워진다."""
     result = CrawlResult()
     for raw in paths:
-        path = Path(os.path.abspath(raw))
+        path = Path(spelling.real(pathkey.plain(os.path.abspath(raw))))
         problem = file_problem(path)
         if problem == "missing":
             continue
@@ -141,13 +141,13 @@ def crawl(roots: list[str | Path], exclusions: list[str | Path] | None = None, c
     exclusions = exclusions or []
     result = CrawlResult(roots=_keys([*roots, *(chosen or [])]))
     for root in roots:
-        root = Path(root)
+        root = Path(pathkey.plain(root))
         problem = root_problem(root)
         if problem:
             raise ValueError(problem)
         _walk(root.resolve(), root.resolve(), Place(), result=result, exclusions=exclusions, code=code)
     if not code:
-        _drop_datasets(result, {str(Path(r).resolve()) for r in roots})
+        _drop_datasets(result, {pathkey.plain(Path(r).resolve()) for r in roots})
     _leave_out_ignored(result, code)
     return result
 
@@ -232,7 +232,7 @@ def _visit(path: Path, st: os.stat_result, root: Path, place: Place, result: Cra
 
 def crawl_targets(roots: list[str | Path], targets: list[str | Path],
                   exclusions: list[str | Path] | None = None, code: bool = False) -> tuple[CrawlResult, set[str]]:
-    """감시가 알려 준 경로만 살핀다(6단계). 결과와 함께 '살핀 범위'(pathkey.key)를 준다: 그 경로(폴더면 그 아래)의
+    """감시가 알려 준 경로만 살핀다(6단계). 결과와 함께 '살핀 범위'(경로들)를 준다: 그 경로(폴더면 그 아래)의
     기존 색인만 찾은 결과와 맞춘다. 전체 걷기와 같은 판정을 쓰려고 고른 폴더에서 대상까지의 상위 폴더도 다시 확인한다.
     - 없어진 경로(FileNotFoundError)만 살핀 범위에 넣는다: 지워진 것으로 맞춘다.
     - 접근이 안 되는 경로·고른 폴더 자체의 문제는 unreadable로 두어 기존 색인을 지우지 않는다.
@@ -241,12 +241,12 @@ def crawl_targets(roots: list[str | Path], targets: list[str | Path],
     result = CrawlResult(roots=_keys(roots))
     covered: set[str] = set()
     whole: list[Path] = []   # 하위까지 다 걸은 폴더 (데이터셋 판정에 폴더 전체가 들어 있다)
-    resolved_roots = [Path(r).resolve() for r in roots]
-    targets = [Path(os.path.abspath(t)) for t in targets]
+    resolved_roots = [Path(pathkey.plain(r)).resolve() for r in roots]
+    targets = [Path(t) for t in dict.fromkeys(spelling.real(pathkey.plain(os.path.abspath(t))) for t in targets)]
     # 같은 묶음에 상위 폴더가 있으면 그 폴더를 걸을 때 함께 본다 (예: 복사해 넣은 폴더와 그 안의 파일 이벤트)
-    targets = [t for t in targets if not any(o != t and scope.contains(o, t) for o in targets)]
+    # 표기가 다르면 대소문자를 구별하는 폴더의 다른 폴더일 수 있으므로 따로 본다
+    targets = [t for t in targets if not any(o != t and str(t).startswith(str(o)) and scope.contains(o, t) for o in targets)]
     for target in targets:
-        target = Path(os.path.abspath(target))
         owners = [r for r in resolved_roots if scope.contains(r, target)]
         if not owners or scope.excluded(target, exclusions):
             continue
@@ -272,11 +272,11 @@ def crawl_targets(roots: list[str | Path], targets: list[str | Path],
             result.unreadable.add(str(target))
             continue
         if target == root:
-            covered.add(pathkey.key(str(target)))
+            covered.add(str(target))
             _walk(target, root, Place(), result, exclusions, code=code)
             whole.append(target)
             continue
-        covered.add(pathkey.key(str(target)))
+        covered.add(str(target))
         if gone or blocked:
             continue
         try:
@@ -284,7 +284,7 @@ def crawl_targets(roots: list[str | Path], targets: list[str | Path],
         except FileNotFoundError:
             continue
         except OSError:
-            covered.discard(pathkey.key(str(target)))
+            covered.discard(str(target))
             result.unreadable.add(str(target))
             continue
         if stat.S_ISDIR(st.st_mode) and not rules.is_link(st):

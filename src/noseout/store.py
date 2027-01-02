@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import pathkey, scope, search_text
+from . import pathkey, scope, search_text, spelling
 
 SCHEMA_VERSION = 1
 DIM = 768
@@ -67,7 +67,8 @@ class IndexStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path)
-        self._transcripts = self._keyed = self._gaps = False
+        self._transcripts = self._gaps = False
+        self._keyed = pathkey.NONE
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA journal_mode = WAL")
         if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
@@ -124,30 +125,97 @@ class IndexStore:
         try:
             self.db.execute(PATH_INDEX)
             if pathkey.ensure(self.db, "files"):
-                self._drop_doubles()
+                self._join_doubles()
             self.db.commit()
         except BaseException:
             self.db.rollback()
             raise
 
-    def _drop_doubles(self) -> None:
-        """대소문자만 다른 경로로 두 번 든 파일은 하나만 남긴다. 지금 디스크의 파일과 같은 것, 없으면 읽은 것 가운데 나중에 읽은 것."""
+    def _join_doubles(self) -> None:
+        """표기만 다른 경로로 두 번 든 파일은 하나로 합친다. 다른 파일이거나(대소문자를 구별하는 폴더) 지금 확인할 수 없으면 그대로 둔다:
+        나중에 그 파일을 찾았을 때 Indexer가 다시 본다."""
+        odd = [(id_, path) for id_, path in self.db.execute("SELECT id, path FROM files WHERE path LIKE '%/%' OR path LIKE '\\\\?\\%'")
+               if pathkey.plain(path) != path]
+        for id_, path in odd:                # 정리하지 않고 적은 경로. 정리한 경로가 따로 들어 있으면 그것과 합친다
+            there = self.db.execute("SELECT id FROM files WHERE path = ?", (pathkey.plain(path),)).fetchone()
+            if there:
+                self.join([there[0], id_], pathkey.plain(path))
+            else:
+                self.respell(id_, path)
+        disk = spelling.Spelling()
         for ids in pathkey.twice(self.db, "files"):
-            rows = self.db.execute(f"""SELECT id, path, size, mtime, inode, state IN ('done', 'partial'), COALESCE(indexed_at, 0)
-                                       FROM files WHERE id IN ({','.join('?' * len(ids))})""", ids).fetchall()
-            try:
-                now = os.stat(scope.long_path(rows[0][1]))
-                now = (now.st_size, now.st_mtime, signed64(now.st_ino))
-            except OSError:
-                now = None
-            keep = max(rows, key=lambda row: (row[2:5] == now, *row[5:], row[0]))
-            for row in rows:
-                if row is not keep:
-                    self.remove_file(row[0])
+            at = {path: id_ for id_, path in self.db.execute(f"SELECT id, path FROM files WHERE id IN ({','.join('?' * len(ids))})", ids)}
+            for paths in spelling.groups(list(at), disk):
+                if len(paths) > 1:
+                    there = next((path for path in paths if os.path.lexists(scope.long_path(path))), paths[-1])
+                    self.join([at[path] for path in paths], there)
 
-    def _has_keys(self) -> bool:
-        """접은 경로를 적는 열이 있는가. 다른 연결이 더할 수 있어 없으면 그때마다 다시 본다."""
-        self._keyed = self._keyed or pathkey.has_keys(self.db, "files")
+    # 내용 구간을 한 번에 읽는 단위. 두 번 든 파일을 합칠 때 이 단위로 온전한 쪽을 남긴다
+    _READ_TOGETHER = (("page", "page_image"), ("chunk",), ("image",), ("ocr",), ("frame",), ("audio",), ("lines", "cells"))
+
+    def join(self, ids: list[int], path: str) -> int:
+        """한 파일을 적은 여러 행을 하나로 합치고 그 번호를 준다(커밋은 부르는 쪽의 몫이다). 글, 장면, 소리, 받아쓴 글마다 더 온전한 쪽을 남긴다.
+        읽은 내용은 그것을 읽은 때의 파일(크기, 고친 때, 번호)이 같은 행끼리만 섞는다. 옮기기만 하므로 벡터와 단어 색인은 바이트까지 그대로다."""
+        rows = self.db.execute(f"""SELECT id, size, mtime, inode, state, info, COALESCE(indexed_at, 0), path,
+                                   (SELECT COUNT(*) FROM segments WHERE file = files.id AND kind != 'name') AS content
+                                   FROM files WHERE id IN ({','.join('?' * len(ids))})""", ids).fetchall()
+        try:
+            now = os.stat(scope.long_path(path), follow_symlinks=False)
+            now = now.st_size, now.st_mtime, signed64(now.st_ino)
+        except OSError:
+            now = None
+        versions = {row[1:4] for row in rows}
+        version = now if now in versions else max(versions, key=lambda v: max((row[8] > 0, row[6]) for row in rows if row[1:4] == v))
+
+        def worth(row) -> tuple:
+            """읽은 것이 많은 순서: 다 읽음, 읽는 중, 다시 읽으려고 둔 것, 실패·건너뜀, 아직."""
+            state, content = row[4], row[8]
+            order = {"done": 4, "partial": 3}.get(state, 2 if content else 0 if state == "pending" else 1)
+            return order, int(json.loads(row[5] or "{}").get("read_to", 0)), content, row[6], row[0]
+
+        same = sorted((row for row in rows if row[1:4] == version), key=worth, reverse=True)
+        keep, info = same[0][0], json.loads(same[0][5] or "{}")
+        for other in same[1:]:
+            theirs = json.loads(other[5] or "{}")
+            for kinds in self._READ_TOGETHER:
+                marks = ",".join("?" * len(kinds))
+                count = f"SELECT COUNT(*) FROM segments WHERE file = ? AND kind IN ({marks})"
+                mine, more = (self.db.execute(count, (file, *kinds)).fetchone()[0] for file in (keep, other[0]))
+                if more > mine and (not mine or same[0][4] != "done"):        # 다 읽은 것을 덜 읽은 것으로 바꾸지 않는다
+                    self.db.execute(f"DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file = ? AND kind IN ({marks}))", (keep, *kinds))
+                    self.db.execute(f"DELETE FROM segments WHERE file = ? AND kind IN ({marks})", (keep, *kinds))
+                    self.db.execute(f"UPDATE segments SET file = ? WHERE file = ? AND kind IN ({marks})", (keep, other[0], *kinds))
+                    told = {"frame": ("frames", "duration"), "audio": ("sound_windows", "duration")}.get(kinds[0], ())
+                    info.update({name: theirs[name] for name in told if name in theirs})
+            self._take_transcript(keep, other[0])
+        if info != json.loads(same[0][5] or "{}"):
+            self.db.execute("UPDATE files SET info = ? WHERE id = ?", (json.dumps(info, ensure_ascii=False), keep))
+        for row in rows:
+            if row[0] != keep:
+                self.remove_file(row[0])
+        self.respell(keep, path)
+        return keep
+
+    def _take_transcript(self, keep: int, other: int) -> None:
+        """`other`의 받아쓴 글이 더 온전하면 `keep`으로 옮긴다."""
+        if not self.has_transcripts():
+            return
+
+        def worth(file: int) -> tuple:
+            row = self.transcript(file)
+            if row is None:
+                return ()
+            return ({"done": 3, "partial": 2, "failed": 1}.get(row[0], 0), -len(self.gaps(file)) if self.has_gaps() else 0, row[1], len(self.lines(file)))
+
+        if worth(other) > worth(keep):
+            self.drop_transcript(keep)
+            for table in ("transcripts", "lines", *(["speech_gaps"] if self.has_gaps() else [])):
+                self.db.execute(f"UPDATE {table} SET file = ? WHERE file = ?", (keep, other))
+
+    def _filled(self) -> int:
+        """접은 경로를 적는 열이 채워졌는가(pathkey.filled). 다른 연결이 채울 수 있어, 다 채워졌다고 나올 때까지는 그때마다 다시 본다."""
+        if self._keyed != pathkey.ALL:
+            self._keyed = pathkey.filled(self.db, "files")
         return self._keyed
 
     def ensure_transcripts(self) -> None:
@@ -183,40 +251,50 @@ class IndexStore:
     # files
 
     def files_under(self, root: str) -> dict[str, tuple[int, int, float, int]]:
-        """root 아래 파일: path → (id, size, mtime, inode)."""
-        # Windows 경로는 대소문자를 가리지 않는다: 폴더 이름의 대소문자만 바뀌어도 기존 행을 찾는다.
-        where, which = pathkey.under(root, keyed=self._has_keys())
+        """root 아래 파일: path → (id, size, mtime, inode). 대소문자가 다르게 적힌 것도 모두 준다: 폴더 이름의 대소문자만 바뀌었을 수 있다.
+        대소문자를 구별하는 폴더에서는 다른 폴더의 것도 섞이므로, 지우기 전에 확인한다(spelling.py)."""
+        where, which = pathkey.under(root, keyed=self._filled())
         rows = self.db.execute(f"SELECT id, path, size, mtime, inode FROM files WHERE {where}", which)
         return {path: (id_, size, mtime, inode) for id_, path, size, mtime, inode in rows}
 
+    def files_at(self, path: str) -> dict[str, tuple[int, int, float, int]]:
+        """그 경로의 행들: path → (id, size, mtime, inode). 보통 하나이거나 없고, 준 그대로 적힌 것이 먼저다."""
+        where, which = pathkey.same(path, keyed=self._filled())
+        rows = self.db.execute(f"SELECT id, path, size, mtime, inode FROM files WHERE {where}", which).fetchall()
+        if len(rows) > 1:
+            rows.sort(key=lambda row: row[1] != pathkey.plain(path))
+        return {at: (id_, size, mtime, inode) for id_, at, size, mtime, inode in rows}
+
     def file_at(self, path: str) -> tuple[str, tuple[int, int, float, int]] | None:
         """경로 하나의 행: (저장된 경로, (id, size, mtime, inode)). 감시가 바뀐 파일 하나만 맞출 때 쓴다."""
-        where, which = pathkey.same(path, keyed=self._has_keys())
-        row = self.db.execute(f"SELECT id, path, size, mtime, inode FROM files WHERE {where}", which).fetchone()
-        return (row[1], (row[0], row[2], row[3], row[4])) if row else None
+        return next(iter(self.files_at(path).items()), None)
 
-    def upsert_file(self, path: str, kind: str, size: int, mtime: float, inode: int, device: int) -> int:
-        """새 파일이거나 바뀐 파일: 대기 상태로 두고 이름 구간만 남긴다."""
-        inode, device = signed64(inode), signed64(device)
-        old = self.file_at(path)
-        if old:
-            file_id = old[1][0]
-            self._delete_segments(file_id)
-            self.db.execute("""UPDATE files SET path=?, kind=?, size=?, mtime=?, inode=?, device=?, state='pending',
-                               detail=NULL, info=NULL, indexed_at=NULL WHERE id=?""",
-                            (path, kind, size, mtime, inode, device, file_id))
+    def upsert_file(self, path: str, kind: str, size: int, mtime: float, inode: int, device: int, old: int | None = -1) -> int:
+        """새 파일이거나 바뀐 파일: 대기 상태로 두고 이름 구간만 남긴다. `old`: 그 파일의 행. 새 파일이면 None, 주지 않으면 경로로 찾는다."""
+        path, inode, device = pathkey.plain(path), signed64(inode), signed64(device)
+        if old == -1:
+            there = self.file_at(path)
+            old = there[1][0] if there and (there[0] == path or spelling.Spelling().apart(there[0], path) is not True) else None
+        row = {"path": path, "kind": kind, "size": size, "mtime": mtime, "inode": inode, "device": device}
+        if self._filled():
+            row["path_key"] = pathkey.stored(path)
+        if old is not None:
+            self._delete_segments(old)
+            self.db.execute(f"""UPDATE files SET {', '.join(f'{name} = ?' for name in row)}, state = 'pending', detail = NULL,
+                                info = NULL, indexed_at = NULL WHERE id = ?""", (*row.values(), old))
+            file_id = old
         else:
-            row = {"path": path, "kind": kind, "size": size, "mtime": mtime, "inode": inode, "device": device}
-            if self._has_keys():
-                row["path_key"] = pathkey.stored(path)
-            file_id = self.db.execute(f"INSERT INTO files({', '.join(row)}) VALUES({', '.join('?' * len(row))})",
+            # OR FAIL: 이 표에는 방아쇠가 있어(pathkey.ensure), 그냥 INSERT면 행마다 되돌릴 자리를 만드느라 세 배 느리다. 한 행이라 결과는 같다
+            file_id = self.db.execute(f"INSERT OR FAIL INTO files({', '.join(row)}) VALUES({', '.join('?' * len(row))})",
                                       list(row.values())).lastrowid
         self._add_name_row(file_id, path)
         return file_id
 
     def respell(self, file_id: int, path: str) -> None:
         """이름의 대소문자만 바뀐 파일: 경로만 고쳐 적는다. 단어 색인은 대소문자를 가리지 않는다."""
-        self.db.execute("UPDATE OR IGNORE files SET path = ? WHERE id = ?", (path, file_id))
+        path = pathkey.plain(path)
+        keyed = ", path_key = ?" if self._filled() else ""
+        self.db.execute(f"UPDATE OR IGNORE files SET path = ?{keyed} WHERE id = ?", (path, *([pathkey.stored(path)] if keyed else []), file_id))
 
     def remove_file(self, file_id: int) -> None:
         self._delete_segments(file_id)
