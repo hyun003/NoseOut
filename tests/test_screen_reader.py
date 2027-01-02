@@ -122,3 +122,28 @@ def test_tab_goes_through_every_window_in_the_order_seen(opened):  # noqa: F811
                   if one.isVisible() and one.isEnabled() and one.focusPolicy() & Qt.FocusPolicy.TabFocus}
         assert wanted <= set(seen)
     check(opened.setup, walk(opened.setup, opened.setup.rows[0].box))
+
+
+def test_the_number_of_the_search_before_is_not_read(window, said):  # noqa: F811
+    """날짜와 종류만으로 찾으면 내용의 답을 기다리지 않는다. 이름과 날짜의 답이 늦는 동안 앞 검색의 수를 말하지 않는다."""
+    type_in(window, "회의")
+    answer(window, "회의", 3)
+    assert window._tell.isActive()
+    type_in(window, "작년 영상")
+    assert not window._tell.isActive()
+    window._render()                                        # 답이 오기 전에 다시 그려도
+    wait_out(window)
+    assert said == []
+    window.show_name_results(window.request, "작년 영상", [])
+    wait_out(window)
+    assert len(said) == 1 and said[0].startswith("맞는 파일이 없습니다.")
+
+
+def test_the_number_waits_for_the_names_too(window, said):  # noqa: F811
+    type_in(window, "회의")
+    window.show_results(window.request, "회의", [FakeHit(r"C:\d\a.txt", "doc", "chunk", 1.0, "글")])
+    wait_out(window)
+    assert said == []
+    window.show_name_results(window.request, "회의", [FakeHit(r"C:\d\회의.txt", "doc", "name", 1.0, "")])
+    wait_out(window)
+    assert said == ["파일 2개를 찾았습니다."]

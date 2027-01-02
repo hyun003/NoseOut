@@ -1327,7 +1327,8 @@ class SearchWindow(QWidget):
         """결과가 몇 개인지 한 번 읽어 준다. 치는 동안과 답이 마저 오기를 기다리는 동안에는 말하지 않고, 같은 검색의 같은 말은 되풀이하지 않는다.
         저절로 다시 찾아 수가 달라진 것도 말하지 않는다: 사용자가 부르지 않은 말이 읽던 것을 끊는다."""
         if self.debounce.isActive() or not self.isVisible() or self.idle() or not self.by_user \
-                or self.content_state == "waiting" and self.engine_ready and not self.waking:
+                or self.content_state == "waiting" and self.engine_ready and not self.waking \
+                or self.capture is None and self._named != self.request:         # 이름과 날짜의 답이 아직 오지 않았다: 수가 바뀐다
             return
         said = f"{self.count.text()}를 찾았습니다." if self.hits else self.status.text()
         if self.hits and self.content_state in ("waiting", "error"):
@@ -1465,6 +1466,7 @@ class SearchWindow(QWidget):
         self._next_request()
         self.debounce.stop()
         self._hold.stop()
+        self._tell.stop()                    # 앞 검색의 수를 말하지 않는다
         self._asked = text if self.capture is None else None
         self.when.hear(text if self.capture is None else "")
         as_before, self._read_as = self.when.reading == self._read_as, self.when.reading
@@ -1587,7 +1589,7 @@ class SearchWindow(QWidget):
         if request < self.request or text != self.text:
             return
         self.name_hits, self._names_for = list(hits), (None, text, self._read_as)
-        self._names_due = False
+        self._names_due, self._named = False, request
         if not self._hold.isActive():
             self._render()
 
