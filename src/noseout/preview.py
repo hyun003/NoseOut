@@ -236,6 +236,10 @@ class TimeBar(QWidget):
         if dragging:
             self.seek.emit(self._time_at(event.position().x()))
 
+    def let_go(self) -> None:
+        """다른 파일을 열었거나 다른 막대로 바뀌었다: 누르고 있던 손은 앞의 것을 누른 것이다. 놓을 때 새 파일이 그 자리로 가지 않게 한다."""
+        self._held, self._dragging = None, False
+
     def mouseMoveEvent(self, event):  # noqa: N802
         if self._drag(event):
             return
@@ -803,6 +807,9 @@ class MediaView(QWidget):
     def _show_moments(self, moments: list[Moment], duration: float, parts: list[Part] = (), spots: list[Spot] = ()) -> None:
         bar = self.each if parts else self.single
         if bar is not self.bar:
+            self.bar.let_go()
+            if self._dragged is not None:       # 숨긴 막대에는 놓았다는 것이 오지 않는다: 지금 자리에서 끌기를 마친다
+                self._put(self._dragged)
             focused, self.bar = self.bar.hasFocus(), bar
             shown, hidden = (self.lines, self.single) if parts else (self.single, self.lines)
             shown.show()
@@ -827,6 +834,7 @@ class MediaView(QWidget):
         """재생을 멈추고 원본을 놓는다."""
         self.waiting.stop()
         self.following.stop()
+        self.bar.let_go()
         self._dragged, self._resume = None, False
         self.path, self._ready, self.used, self._pictures, self._tired, self._frame = "", False, False, 0, False, None
         self._mine = self._broken = False

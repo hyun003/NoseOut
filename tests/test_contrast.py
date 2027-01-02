@@ -3,6 +3,7 @@
 import gc
 import re
 from collections import Counter
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -10,7 +11,7 @@ from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QColor, QImage, QPalette
 from PySide6.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QLineEdit, QMenu, QPlainTextEdit, QToolButton, QWidget
 
-from noseout import controls, loading, look, parts_panel, sentences, start, uses
+from noseout import controls, loading, look, parts_panel, results, sentences, start, uses
 from test_look import opened  # noqa: F401
 from test_preview import pdf
 from test_settings import make_app, qt  # noqa: F401
@@ -139,6 +140,36 @@ def test_found_words_are_underlined_in_high_contrast(qt):  # noqa: F811
     for colors, lined in ((look.LIGHT, False), (look.system(high()), True)):
         view.colors = colors
         assert [part.format.fontUnderline() for part in view._layout(0, marked=True).formats()] == [lined]
+
+
+@pytest.mark.parametrize("touched", [False, True], ids=["waiting", "chosen"])
+def test_found_words_in_the_list_are_underlined_in_high_contrast(qt, touched):  # noqa: F811
+    """찾은 말이 여럿이면(키워드마다) 저마다 긋는다. 고른 줄은 색이 뒤집혀도 같다. 밑줄이 있을 때와 없을 때의 그림을 견주어 그은 곳을 센다."""
+    def lines(colors, marks) -> list[tuple[int, str]]:
+        """그은 선마다 (길이, 색)."""
+        pictures = []
+        for one in (colors, replace(colors, found_line="")):
+            view = results.ResultList()
+            view.resize(420, 120)
+            view.add(results.Row("메모.txt", "TXT", detail="aaaa bbbb cccc", marks=marks), 0)
+            view.setCurrentRow(0)
+            view.paint_with(one, touched)
+            pictures.append(view.viewport().grab().toImage())
+            view.deleteLater()
+        new, old = pictures
+        changed = [[x for x in range(new.width()) if new.pixel(x, y) != old.pixel(x, y)] for y in range(new.height())]
+        row = max(range(new.height()), key=lambda y: len(changed[y]))
+        starts = [x for x in changed[row] if x - 1 not in changed[row]]
+        ends = [x for x in changed[row] if x + 1 not in changed[row]]
+        return [(end - start + 1, new.pixelColor(start, row).name()) for start, end in zip(starts, ends)]
+
+    for palette in (high(), high("#fffaef", "#3d3d3d", "#903909", "#fff5e3")):
+        colors = look.system(palette)
+        ink = QColor(colors.chosen if touched and colors.found == colors.chosen else colors.found_ink).name()
+        for marks in ([(0, 4)], [(0, 4), (10, 4)]):
+            found = lines(colors, marks)
+            assert len(found) == len(marks) and all(length >= 20 and color == ink for length, color in found)
+    assert lines(look.LIGHT, [(0, 4)]) == lines(look.DARK, [(0, 4)]) == []
 
 
 def test_found_words_in_a_pdf_get_a_line_in_high_contrast(tmp_path):

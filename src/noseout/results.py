@@ -182,12 +182,16 @@ def _marked_line(painter: QPainter, rect: QRect, row: Row, color: str, colors: l
                 continue
             width = metrics.horizontalAdvance(piece)
             found = found and piece != "…"           # 단어는 잘리고 줄임표만 남았다
+            base = rect.center().y() + (metrics.ascent() - metrics.descent()) // 2 + 1
             if found:
-                painter.fillRect(QRect(x, rect.center().y() - metrics.height() // 2, width + 4, metrics.height() + 1),
-                                 QColor(found_ground))
+                box = QRect(x, rect.center().y() - metrics.height() // 2, width + 4, metrics.height() + 1)
+                painter.fillRect(box, QColor(found_ground))
                 x += 2
+                if colors.found_line:       # 고대비: 색만으로 구별하지 않는다. 글꼴의 밑줄은 바탕 밖으로 나가 고른 줄의 색에 묻히기도 해, 바탕 안에 직접 긋는다
+                    thick = look.px(1)
+                    painter.fillRect(QRect(x, min(base + 2, box.bottom() + 1 - thick), width, thick), QColor(found_ink))
             painter.setPen(QColor(found_ink if found else color))
-            painter.drawText(x, rect.center().y() + (metrics.ascent() - metrics.descent()) // 2 + 1, piece)
+            painter.drawText(x, base, piece)
             x += width + (2 if found else 0)
         at = max(at, end)
     painter.restore()
