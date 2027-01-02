@@ -31,7 +31,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QImage
 
 from . import code as code_files
-from . import captures, crawler, engine, erase, media, names, narrowing, ntfs, ocr, pace, parts, places, prompts, retries, rules, scope, speech, stats, transcripts, when_what
+from . import captures, crawler, engine, erase, keywords, media, names, narrowing, ntfs, ocr, pace, parts, places, prompts, retries, rules, scope, speech, stats, transcripts, when_what
 from .crawler import root_problem, Stopped
 from .indexer import Chosen, CODE_COMPONENTS, disk_changed, EngineUnstable, IncompatibleIndex, Indexer, read_last, version_problem
 from .reading import forget, ReadingNote
@@ -370,17 +370,26 @@ class SearchService(QObject):
             self.failed.emit(request, self._why_not() or f"{why} 다시 찾거나 창을 열면 켜 봅니다.")
 
     def _embed(self, request: int, prompt: str):
-        """검색어 벡터. 엔진이 끊겼으면 다시 띄워 한 번만 더 해 본다. 그 사이 더 최근 검색이 왔거나 앱이 끝나면 None."""
-        if prompt in self._vectors:
-            self._vectors[prompt] = self._vectors.pop(prompt)        # 자주 쓰는 말을 먼저 버리지 않는다
-            return self._vectors[prompt]
+        """검색어 벡터. 더 최근 검색이 왔거나 앱이 끝나면 None."""
+        found = self._embed_all(request, [prompt])
+        return None if found is None else found[0]
+
+    def _embed_all(self, request: int, wanted: list[str]) -> list | None:
+        """검색어들의 벡터. 아직 모르는 것만 한 번에 만든다. 엔진이 끊겼으면 다시 띄워 한 번만 더 해 본다. 그 사이 더 최근 검색이 왔거나 앱이
+        끝나면 None."""
         for last_try in (False, True):
+            for prompt in wanted:
+                if prompt in self._vectors:
+                    self._vectors[prompt] = self._vectors.pop(prompt)        # 자주 쓰는 말을 먼저 버리지 않는다
+            unknown = [prompt for prompt in wanted if prompt not in self._vectors]
+            if not unknown:
+                return [self._vectors[prompt] for prompt in wanted]
             if request < self.latest or self._engine_down and not self._launch():
                 return None
             if request < self.latest:
                 return None
             try:
-                vector = self.embedder.embed_texts([prompt])[0]
+                made = self.embedder.embed_texts(unknown)
             except requests.RequestException:
                 self.embedder.close()    # 응답하지 않을 뿐 살아 있을 수도 있다. 색인 연결과 검색기는 그대로 둔다
                 self._engine_down = True
@@ -393,10 +402,13 @@ class SearchService(QObject):
             finally:
                 self._forget_doubted()
             self._launches = 0
-            self._vectors[prompt] = vector
-            if len(self._vectors) > VECTORS:
+            self._vectors.update(zip(unknown, made))
+            if any(prompt not in self._vectors for prompt in wanted):
+                return self._embed_all(request, wanted)      # 엔진이 다른 말에도 똑같은 벡터를 냈다: 알던 것도 버렸으므로 다시 만든다
+            found = [self._vectors[prompt] for prompt in wanted]
+            while len(self._vectors) > VECTORS:
                 del self._vectors[next(iter(self._vectors))]
-            return None if request < self.latest else vector
+            return None if request < self.latest else found
         return None
 
     def _forget_doubted(self) -> None:
@@ -512,12 +524,13 @@ class SearchService(QObject):
         except Exception:  # noqa: BLE001
             log.exception("search index refresh failed")
 
-    @Slot(int, str, object, object, bool)
+    @Slot(int, str, object, object, bool, object)
     def search(self, request: int, text: str, kinds: set[str] | None = None, reading: when_what.Reading | None = None,
-               asked: bool = True) -> None:
+               asked: bool = True, find: keywords.Find | None = None) -> None:
         """`reading`: 검색어에서 알아들은 날짜와 종류. 남은 말로 그 범위 안에서 찾은 것(Hit.listed)을 앞에 더한다. 쓴 말 그대로 찾은 것은 늘
         전과 같다: 한 파일이 두 번 들 수 있고, 무엇을 어디에 보일지는 화면이 정한다(app.arranged).
-        `asked`: 사용자가 찾았다. 아니면 색인이 바뀌어 창에 있는 말로 저절로 다시 찾는 것이다: 엔진을 쓴 것으로 세지도, 켜지도 않는다."""
+        `asked`: 사용자가 찾았다. 아니면 색인이 바뀌어 창에 있는 말로 저절로 다시 찾는 것이다: 엔진을 쓴 것으로 세지도, 켜지도 않는다.
+        `find`: 쉼표로 나눈 검색어를 찾는 법. 없으면 쓴 말 그대로 한 번 찾는다."""
         if request < self.latest or self.embedder is None or self._stop.is_set():
             return
         if asked:
@@ -533,32 +546,43 @@ class SearchService(QObject):
             self.results.emit(request, text, [])
             return
 
-        def find(vector) -> list:
-            return self.searcher.search(text, vector, kinds=kinds, limit=30, allowed_files=self.allowed_files)
-
-        narrowed = reading is not None and bool(reading.rest)
-        if self._asleep(asked, prompts.query(text), *([prompts.query(reading.rest)] if narrowed else [])):
-            self._meanwhile(asked, lambda: (self._within(reading, None, kinds) if narrowed else []) + find(None), request, text, kinds, reading)
+        if self._asleep(asked, *self._prompts(text, reading, find)):
+            self._meanwhile(asked, lambda: self._hits(text, kinds, reading, {}, find), request, text, kinds, reading, True, find)
             return
         try:
-            hits = self._hits(text, kinds, reading, lambda prompt: self._embed(request, prompt))
-            if hits is not None:
-                self.results.emit(request, text, hits)
+            wanted = self._prompts(text, reading, find)
+            vectors = self._embed_all(request, wanted) if find is not None else []      # 여러 키워드는 한 번에: 하나씩 만들면 그만큼 더 기다린다
+            for prompt in wanted if find is None else ():
+                if (vector := self._embed(request, prompt)) is None:
+                    return
+                vectors.append(vector)
+            if vectors is not None:
+                self.results.emit(request, text, self._hits(text, kinds, reading, dict(zip(wanted, vectors)), find))
         except Exception as error:  # noqa: BLE001
             log.exception("search failed")
             self.failed.emit(request, friendly(error))
 
-    def _hits(self, text: str, kinds: set[str] | None, reading: when_what.Reading | None, embed, limit: int = 30) -> list | None:
-        """`embed`: 글의 벡터. 그만둘 때는 None을 준다."""
-        vector = embed(prompts.query(text))
-        if vector is None:
-            return None
-        hits = self.searcher.search(text, vector, kinds=kinds, limit=limit, allowed_files=self.allowed_files)
+    @staticmethod
+    def _prompts(text: str, reading: when_what.Reading | None, find: keywords.Find | None) -> list[str]:
+        """이 검색에 벡터가 드는 말."""
+        if find is not None and not find.sentence:
+            asked = [*find.plain, *find.words]
+        else:
+            asked = [find.sentence if find is not None else text, *([reading.rest] if reading is not None and reading.rest else [])]
+        return list(dict.fromkeys(prompts.query(word) for word in asked))
+
+    def _hits(self, text: str, kinds: set[str] | None, reading: when_what.Reading | None, vectors: dict, find: keywords.Find | None = None,
+              limit: int = 30) -> list:
+        """`vectors`: 프롬프트마다의 벡터 (_prompts). 비었으면 글자로만 찾는다."""
+        def look(words: tuple[str, ...], text: str, allowed: set[int] | None) -> list:
+            if words:
+                return self.searcher.search_each(words, [vectors[prompts.query(word)] for word in words] if vectors else None, kinds=kinds, limit=limit,
+                                                 allowed_files=allowed)
+            return self.searcher.search(text, vectors.get(prompts.query(text)), kinds=kinds, limit=limit, allowed_files=allowed)
+
+        hits = look((), text, self.allowed_files) if find is None else look(find.plain, find.sentence, self.allowed_files)
         if reading is not None and reading.rest:
-            vector = embed(prompts.query(reading.rest))
-            if vector is None:
-                return None
-            hits = self._within(reading, vector, kinds, limit) + hits
+            hits = self._within(reading, lambda allowed: look(find.words if find is not None else (), reading.rest, allowed)) + hits
         return hits
 
     @Slot(int, str, object, object)
@@ -583,19 +607,23 @@ class SearchService(QObject):
         found: list | None = []
         if self.embedder is not None and not self._engine_down and self.searcher is not None:
             try:
-                with giving_way(self.store.db, lambda: number != self.probing):
-                    found = self._hits(text, kinds, reading, embed, limit=1)
+                wanted = self._prompts(text, reading, None)
+                vectors = {prompt: embed(prompt) for prompt in wanted}
+                found = None
+                if all(vector is not None for vector in vectors.values()):
+                    with giving_way(self.store.db, lambda: number != self.probing):
+                        found = self._hits(text, kinds, reading, vectors, limit=1)
             except Exception:  # noqa: BLE001 - 예시를 보이지 않을 뿐이다
                 if number == self.probing:
                     log.warning("an example could not be checked", exc_info=True)
         if (found is not None or self.resting) and number == self.probing:
             self.probed.emit(number, bool(found))
 
-    def _within(self, reading: when_what.Reading, vector, kinds: set[str] | None, limit: int = 30) -> list:
-        """날짜와 종류에 맞는 파일 안에서 남은 말로 찾은 것. 여기서 난 오류로 전처럼 찾은 것까지 잃지 않는다."""
+    def _within(self, reading: when_what.Reading, look: Callable[[set[int]], list]) -> list:
+        """날짜와 종류에 맞는 파일 안에서 남은 말로 찾은 것(`look`에 그 파일들을 준다). 여기서 난 오류로 전처럼 찾은 것까지 잃지 않는다."""
         try:
             allowed = narrowing.files(self.store, reading, self.allowed_files, self.db.with_name("names.sqlite"))
-            hits = self.searcher.search(reading.rest, vector, kinds=kinds, limit=limit, allowed_files=allowed)
+            hits = look(allowed)
         except sqlite3.OperationalError as error:
             if error.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT:      # 확인을 그만두었다 (probe)
                 raise

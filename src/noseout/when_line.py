@@ -1,5 +1,5 @@
-"""검색 칸 아래 줄의 왼쪽: 검색어에서 날짜와 종류로 알아들은 것을 보이고, 한 번에 끄고 켠다. 그 줄은 늘 있고 높이도 같아서, 입력하는 동안
-알아들은 것이 나타났다 사라져도 아래의 목록은 움직이지 않는다."""
+"""검색 칸 아래 줄의 왼쪽: 검색어에서 날짜와 종류로 알아들은 것을 보이고, 한 번에 끄고 켠다. 쉼표로 나눠 찾았으면 그것도 알리고, 한 문장으로
+찾기로 바꾸고 되돌린다. 그 줄은 늘 있고 높이도 같아서, 입력하는 동안 알아들은 것이 나타났다 사라져도 아래의 목록은 움직이지 않는다."""
 
 from __future__ import annotations
 
@@ -9,8 +9,7 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
-from . import code as code_files
-from . import when_what
+from . import keywords, when_what
 
 
 def day(when: float, now: datetime | None = None) -> str:
@@ -58,50 +57,78 @@ class OneLine(QLabel):
 class WhenLine(QWidget):
     switched = Signal()             # 껐거나 켰다: 같은 검색어로 다시 찾는다
 
-    def __init__(self, button: QPushButton):
-        """`button`: 끄고 켜는 단추 (app.FootButton)."""
+    def __init__(self, button: QPushButton, join: QPushButton):
+        """`button`: 끄고 켜는 단추, `join`: 한 문장으로 찾기와 따로 찾기를 오가는 단추 (app.FootButton)."""
         super().__init__()
         self.setObjectName("when")
         self.button = button
-        self.heard: when_what.Reading | None = None     # 알아들은 것. 껐어도 남는다
+        self.asked = keywords.Asked()                   # 검색어를 알아들은 것. 껐어도 남는다
+        self.joined: str | None = None                  # 한 문장으로 찾기로 한 검색어. 다른 말을 치면 다시 나눠 찾는다
+        self._text = ""
         self.off: str | None = None                     # 끈 것 (Reading.key). 같은 날짜와 종류를 말하는 동안 꺼 둔다
         self.dating = False                             # 이름 목록이 파일 날짜를 아직 채우는 중이다 (services.NameService)
-        self.label = OneLine()
-        self.label.setObjectName("sub")
+        self.label, self.split = OneLine(), OneLine()
+        for label in (self.label, self.split):
+            label.setObjectName("sub")
+        self.join = join
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(4)
         row.addWidget(self.label)
         row.addWidget(button)
+        row.addWidget(self.split)
+        row.addWidget(join)
         row.addStretch(1)
         button.clicked.connect(self.switch)
+        join.clicked.connect(self.switch_join)
         self.hide()
 
     @property
+    def heard(self) -> when_what.Reading | None:
+        """알아들은 날짜와 종류. 껐어도 남는다."""
+        return self.asked.reading
+
+    def _used(self, asked: keywords.Asked, text: str) -> tuple[when_what.Reading | None, keywords.Find | None]:
+        """이 검색어를 찾는 데 쓸 날짜와 종류, 나눠 찾는 법."""
+        reading = asked.reading if asked.reading is not None and asked.reading.key != self.off else None
+        return reading, asked.find(reading is not None, text == self.joined)
+
+    @property
     def reading(self) -> when_what.Reading | None:
-        """지금 찾는 데 쓰는 것."""
-        return self.heard if self.heard is not None and self.heard.key != self.off else None
+        """지금 찾는 데 쓰는 날짜와 종류."""
+        return self._used(self.asked, self._text)[0]
 
-    @staticmethod
-    def _read(text: str) -> when_what.Reading | None:
-        """코드 검색은 알아듣지 않는다."""
-        return when_what.read(text) if text and code_files.query_text(text) is None else None
+    @property
+    def find(self) -> keywords.Find | None:
+        """지금 쉼표로 나눠(또는 한 문장으로 이어) 찾는 법. 쉼표로 나눌 것이 없으면 None."""
+        return self._used(self.asked, self._text)[1]
 
-    def means(self, text: str) -> when_what.Reading | None:
-        """지금 이 말로 찾으면 쓸 것. 날이 바뀌면 "오늘"은 다른 날이다."""
-        heard = self._read(text)
-        return heard if heard is not None and heard.key != self.off else None
+    def means(self, text: str):
+        """지금 이 말로 찾으면 쓸 것 모두. 이것이 다르면 말이 같아도 다른 검색이다. 날이 바뀌면 "오늘"은 다른 날이다. 나눠 찾을 것이 없으면
+        날짜와 종류뿐이다."""
+        return self._whole(keywords.read(text), text)
+
+    @property
+    def meant(self):
+        """보낸 검색에 쓴 것 모두 (means와 같은 꼴)."""
+        return self._whole(self.asked, self._text)
+
+    def _whole(self, asked: keywords.Asked, text: str):
+        reading, find = self._used(asked, text)
+        return reading if find is None else (reading, find)
 
     def hear(self, text: str) -> None:
         """새로 찾을 검색어."""
-        self.heard = self._read(text)
+        self.asked, self._text = keywords.read(text), text
         if not text or self.heard is not None and self.heard.key != self.off:
             self.off = None
+        if text != self.joined:
+            self.joined = None
         self._show()
 
     def stale(self, text: str) -> bool:
         """날이 바뀌어 "어제"가 다른 날이 되었는가."""
-        return self.heard is not None and self._read(text) != self.heard
+        return self.heard is not None and keywords.read(text).reading != self.heard
 
     def switch(self) -> None:
         if self.heard is not None:
@@ -109,17 +136,40 @@ class WhenLine(QWidget):
             self._show()
             self.switched.emit()
 
+    def switch_join(self) -> None:
+        """나눠 찾기와 한 문장으로 찾기를 오간다."""
+        if self.find is not None:
+            self.joined = None if self.joined is not None else self._text
+            self._show()
+            self.switched.emit()
+
     def _show(self) -> None:
-        if self.heard is None:
-            self.hide()
-            return
+        find = self.find
+        for widget in (self.label, self.button):
+            widget.setVisible(self.heard is not None)
+        for widget in (self.split, self.join):
+            widget.setVisible(find is not None)
+        if find is not None:
+            self._show_split(find)
+        if self.heard is not None:
+            self._show_heard()
+        self.setVisible(self.heard is not None or find is not None)
+
+    def _show_split(self, find: keywords.Find) -> None:
+        if find.sentence:
+            self.split.setText("한 문장으로 찾았습니다")
+        else:
+            count = keywords.count(len(find.words or find.plain))
+            self.split.setText(f"처음 {count}만 따로 찾았습니다" if find.more else f"{count}를 따로 찾았습니다")
+        self.join.say("따로 찾기" if find.sentence else "한 문장으로 찾기")
+
+    def _show_heard(self) -> None:
         on = self.reading is not None
         self.label.setText(self.heard.label if on else f"좁히지 않고 찾음: {self.heard.label}")
         self.button.word = "끄기" if on else "켜기"
         self.button.setAccessibleName(f"{self.heard.label}로 좁히기 {self.button.word}")
         self.button.updateGeometry()
         self.button.update()
-        self.show()
 
     def nothing(self) -> str:
         """날짜와 종류만 말했는데 맞는 파일이 없을 때."""

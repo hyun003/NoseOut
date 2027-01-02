@@ -31,6 +31,12 @@ class Row:
     duration: float = 0.0
     thumb: QPixmap | None = None
     at: str = ""                                   # 받아쓴 문장의 시각. 있으면 detail과 시간 막대를 함께 보인다
+    held: str = ""                                 # 여러 키워드를 따로 찾았을 때 나온 것: "세 가지 모두 나옴", "바다, 강아지"
+
+    @property
+    def side(self) -> str:
+        """오른쪽에 쓸 것 모두."""
+        return " · ".join(t for t in (self.right, self.held) if t)
 
 
 def clock(seconds: float) -> str:
@@ -231,9 +237,9 @@ class _ListDelegate(_Delegate):
         top = QRect(text.x(), text.y(), text.width(), text.height() // (3 if row.at else 2))
         painter.setFont(look.font())
         metrics = QFontMetrics(look.font())
-        place = row.right
+        place = row.side
         if metrics.horizontalAdvance(place) > top.width() * 0.4:      # 좁으면 위치만: 파일 이름이 먼저다
-            place = place.rsplit(" · ", 1)[-1]
+            place = row.held or place.rsplit(" · ", 1)[-1]
         right = min(metrics.horizontalAdvance(place) + 1, top.width() // 2) if place else 0
         if right:
             painter.setPen(QColor(sub))
@@ -290,7 +296,7 @@ class _TileDelegate(_Delegate):
         painter.setFont(line)
         painter.setPen(QColor(colors.chosen_ink if chosen else colors.sub))
         painter.drawText(first.translated(0, look.tile_line()), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                         QFontMetrics(line).elidedText(row.right or row.badge, Qt.TextElideMode.ElideRight, width))
+                         QFontMetrics(line).elidedText(row.side or row.badge, Qt.TextElideMode.ElideRight, width))
         painter.restore()
 
 
@@ -330,7 +336,7 @@ class ResultList(QListWidget):
         item.setData(ROW, row)
         # 화면 읽기 프로그램에 읽어 줄 글
         item.setData(Qt.ItemDataRole.AccessibleTextRole,
-                     ", ".join(t for t in (row.title, row.badge, row.right, f"{row.at} {row.detail}".strip()) if t))
+                     ", ".join(t for t in (row.title, row.badge, row.side, f"{row.at} {row.detail}".strip()) if t))
         if tip:
             item.setToolTip(tip)
         if index == HEAD:

@@ -44,6 +44,13 @@ SPEECH_GATE = 4.0
 SPEECH_MOMENT_GATE = 3.0
 # 따로 찾은 키워드 둘이 이만큼(초)까지 떨어져 나오면 함께 나온 것으로 본다 (together_gap)
 TOGETHER = 12.0
+# 여러 키워드를 따로 찾을 때 뜻으로 나온 것으로 세는 기준. 나온 키워드의 수로 차례를 정하므로, 조금 비슷할 뿐인 장면 하나가 파일을 맨 위로 올린다.
+# 장면이 수백 개인 긴 영상은 어느 키워드에나 그런 것이 하나쯤 있다: Z_GATE로 세면 새 질문 50개에서 찾던 파일이 1위인 것이 22개, 이 값이면 40개다.
+# 대신 있는 키워드를 빠뜨리는 일이 9%에서 12%로 는다(results/keywords-ways.json). 글자가 맞은 것과 말한 것을 세는 기준은 그대로다.
+EACH_GATE = 3.0
+# 벡터가 있는 구간이 적으면 잘 맞은 것 자신이 눈금을 벌려 z가 3까지 오르기 어렵다(ENOUGH). 앞의 수까지는 Z_GATE로 세고, 뒤의 수까지 서서히 올린다:
+# 한 곳에서 바꾸면 파일 하나를 더 읽었을 때 1위가 다섯에 하나꼴로 바뀐다. 이미 본 질문으로만 정했다(docs/architecture.md).
+EACH_GROWS = (30, 150)
 BLOCK_ROWS = 16384
 
 STOPWORDS = {
@@ -401,6 +408,8 @@ def with_speech(windows: list[tuple[str, float, float]], spoken: list[Moment]) -
 
 def look_at(hit, duration: float) -> float:
     """결과를 고르면 미리보기가 처음 보일 시각."""
+    if together := getattr(hit, "spots", None):          # 가장 많은 키워드가 함께 나오는 곳. 같으면 먼저 나오는 곳
+        return max(together, key=lambda spot: (len(spot.words), -spot.at)).at
     moments = getattr(hit, "moments", None) or []
     if hit.segment == "speech" and hit.loc is not None:
         return float(hit.loc)              # 목록에 보인 그 문장부터
@@ -444,6 +453,13 @@ class _Ranked:
 
 TIMED = frozenset({"audio", "video"})
 WHOLE = frozenset({"image", "screenshot"})
+PAGED = frozenset({"page", "page_image", "chunk"})
+
+
+def each_gate(rows: int) -> float:
+    """구간이 `rows`개인 색인에서 여러 키워드를 따로 찾을 때, 뜻으로 나온 것으로 세는 기준."""
+    few, many = EACH_GROWS
+    return Z_GATE + (EACH_GATE - Z_GATE) * min(max((rows - few) / (many - few), 0.0), 1.0)
 
 
 def together_gap(duration: float) -> float:
@@ -485,11 +501,13 @@ def _spot(here: dict[int, list[tuple[float, float]]], at: float) -> Spot:
 
 
 def joined(words: list[str], own: list[Hit | None]) -> Hit | None:
-    """한 파일에서 키워드마다 찾은 결과를 하나로. 줄에 보일 것은 가장 잘 맞은 키워드의 것이고, 순간은 모두 모은다."""
+    """한 파일에서 키워드마다 찾은 결과를 하나로. 줄에 보일 것은 가장 잘 맞은 키워드의 것이고(문서는 여러 키워드가 가리키는 쪽이 먼저다),
+    순간은 모두 모은다."""
     found = [hit for hit in own if hit is not None]
     if not found:
         return None
-    first = max(found, key=lambda hit: hit.score)
+    pages = Counter(hit.loc for hit in found if hit.segment in PAGED)
+    first = max(found, key=lambda hit: (pages[hit.loc] if hit.segment in PAGED else 1, hit.score))
     moments = sorted((moment for hit in found for moment in hit.moments), key=lambda m: (m.start, m.kind))
     length = _number((first.info or {}).get("duration"))
     places = [[(shown_at(m, length), max(m.end, shown_at(m, length))) for m in hit.moments] if hit is not None else [] for hit in own]
@@ -575,11 +593,12 @@ class Searcher:
 
     def search_each(self, words: Sequence[str], vectors: Sequence[np.ndarray] | None, kinds: set[str] | None = None, limit: int = 20,
                     allowed_files: set[int] | None = None) -> list[Hit]:
-        """`words`를 하나씩 따로 찾아 파일마다 모은다. 무엇이 나온 것인지는 하나를 찾을 때(search)와 같은 기준으로 정한다.
-        차례: 나온 키워드의 수, 그 가운데 가까이 함께 나온 수, 점수의 합."""
+        """`words`를 하나씩 따로 찾아 파일마다 모은다. 뜻으로 나온 것은 하나를 찾을 때(search)보다 엄하게 센다(EACH_GATE). 보여 주는 순간도
+        센 것과 같은 기준이다. 차례: 나온 키워드의 수, 그 가운데 가까이 함께 나온 수, 점수의 합."""
+        gate = each_gate(len(self.row_file))
         with self._one_moment():
             scores = self._scores(np.stack([np.asarray(v, np.float32) for v in vectors], axis=1)) if vectors is not None and len(self.row_file) else None
-            each = [self._rank(word, None if scores is None else vectors[i], kinds, Z_GATE, False, allowed_files,
+            each = [self._rank(word, None if scores is None else vectors[i], kinds, gate, False, allowed_files,
                                None if scores is None else scores[:, i], every=True) for i, word in enumerate(words)]
             return self._gather(list(words), each, limit)
 
@@ -605,7 +624,7 @@ class Searcher:
         return hits
 
     def _near(self, files: list[int], each: list[_Ranked]) -> dict[int, int]:
-        """파일마다 가까이 함께 나온 키워드의 수. 영상과 녹음은 시각으로, 문서는 같은 쪽이나 같은 부분인지로, 사진은 통째로 한 곳으로 본다."""
+        """파일마다 가까이 함께 나온 키워드의 수. 나온 것으로 센 키워드의 자리만 본다: 세지 않은 것도 비슷한 문장이나 단어 하나는 있을 수 있다. 영상과 녹음은 시각으로, 문서는 같은 쪽이나 같은 부분인지로, 사진은 통째로 한 곳으로 본다."""
         wanted = np.array(sorted(files), np.int64)
         timed = {file for file in files if self.file_kind.get(file) in TIMED}
         gaps = dict.fromkeys(files, 0.0)
@@ -619,14 +638,15 @@ class Searcher:
             if found.z is not None:
                 rows = np.flatnonzero((found.z >= found.z_gate) & np.isin(self.row_file, wanted) & self.row_placed)
                 for file, start, end in zip(self.row_file[rows].tolist(), self.row_span[rows, 0].tolist(), self.row_span[rows, 1].tolist()):
-                    places[file][number].append((start, end))
+                    if file in found.scored:
+                        places[file][number].append((start, end))
             for file, heard in found.heard.items():
-                if file in places:
+                if file in places and file in found.scored:
                     places[file][number] += [tuple(self.spoken.span[row].tolist()) for row, _ in heard.rows]
             if found.query:
                 for file, loc, kind in self.store.db.execute(
                         "SELECT s.file, s.loc, s.kind FROM fts JOIN segments s ON s.id = fts.rowid WHERE fts MATCH ?", (found.query,)):
-                    if file in places and file not in timed and (kind != "name" or self.file_kind.get(file) in WHOLE):
+                    if file in places and file in found.scored and file not in timed and (kind != "name" or self.file_kind.get(file) in WHOLE):
                         places[file][number].append((loc or 0.0, loc or 0.0))
         return {file: max((len(spot.words) for spot in spots(found, gaps[file])), default=1) for file, found in places.items()}
 

@@ -1,4 +1,5 @@
-"""검색 창 오른쪽의 미리보기: 영상·녹음 재생과 시간 막대, PDF 한 쪽, 사진, 문서·코드의 찾은 부분.
+"""검색 창 오른쪽의 미리보기: 영상·녹음 재생과 시간 막대, PDF 한 쪽, 사진, 문서·코드의 찾은 부분. 여러 키워드를 따로 찾았으면 시간 막대가 키워드마다
+한 줄씩이고(KeywordBar), 사진과 문서에서는 키워드마다 어디에서 찾았는지 아래에 적는다(Places).
 
 - 사진과 PDF는 loading.Loader가 자기 스레드에서 읽는다. 여기서는 받은 그림만 그린다.
 - 재생은 QtMultimedia(FFmpeg)다. 장면은 직접 그린다: QVideoWidget은 숨었다가 다시 보이면 Windows에서 검게 남는다(Qt 6.12).
@@ -18,11 +19,11 @@ from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPixmap, QPoly
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QScrollArea,
                                QSizePolicy, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from . import look, pathkey, rules, stats
-from .controls import Button, Words
+from . import keywords, look, pathkey, rules, stats
+from .controls import Button, Words, say_changed
 from .loading import Answer, FrameReader, Job, Loader
 from .results import clock, find_words, held_enter, paint_strip, spans
-from .searcher import Moment, look_at, shown_at
+from .searcher import TIMED, Moment, Part, Spot, look_at, shown_at, terms
 from .sentences import SentenceList, utf16
 
 log = logging.getLogger("noseout")
@@ -70,6 +71,12 @@ def _stop_threads() -> None:
     until = time.monotonic() + 3
     for thread, _ in _threads:
         end_thread(thread, until)
+
+
+def _next(times: list[float], position: float, direction: int) -> float | None:
+    if direction > 0:
+        return next((t for t in times if t > position + 0.3), None)
+    return next((t for t in reversed(times) if t < position - 1.0), times[0] if times else None)
 
 
 class TimeBar(QWidget):
@@ -120,10 +127,7 @@ class TimeBar(QWidget):
 
     def next_from(self, direction: int) -> float | None:
         """지금 위치의 다음(1)·이전(-1) 순간의 시각. 순간이 시작하고 1초 안에 '이전'을 누르면 그 앞의 순간으로 간다."""
-        times = sorted(shown_at(m, self.duration) for m in self.moments)
-        if direction > 0:
-            return next((t for t in times if t > self.position + 0.3), None)
-        return next((t for t in reversed(times) if t < self.position - 1.0), times[0] if times else None)
+        return _next(sorted(shown_at(m, self.duration) for m in self.moments), self.position, direction)
 
     def paintEvent(self, _event):  # noqa: N802
         painter = QPainter(self)
@@ -193,6 +197,302 @@ class TimeBar(QWidget):
             self.toggle.emit()
         else:
             super().keyPressEvent(event)
+
+
+NOT_FOUND = "못 찾음"      # "없음"이 아니다: 있는 것을 찾지 못했을 수도 있다
+
+
+def found_in(part: Part) -> str:
+    """이 키워드를 파일의 어디에서 찾았는가."""
+    hit = part.hit
+    if hit is None:
+        return NOT_FOUND
+    if hit.segment in ("page", "page_image") and hit.loc is not None:
+        return f"{int(hit.loc)}쪽"
+    if hit.segment == "chunk":
+        return f"{int(hit.loc)}번째 부분" if hit.loc and hit.loc > 1 else "첫 부분"
+    return {"image": "그림에서", "ocr": "글자에서"}.get(hit.segment, "이름에서")
+
+
+class KeywordBar(TimeBar):
+    """키워드마다 시간 막대 한 줄. 왼쪽에 키워드, 오른쪽에 나온 횟수를 적고, 재생 위치는 모든 줄을 지나는 선 하나다. 아래에는 함께 나오는 곳.
+    초점이 있을 때 ←→는 함께 나오는 곳(없으면 모든 순간) 사이를 옮긴다. ↑↓로 키워드를 고르면 그 키워드의 순간 사이를 옮긴다."""
+
+    parts: list[Part] = []
+    spots: list[Spot] = []
+
+    def __init__(self):
+        super().__init__()
+        self.row = -1                 # ↑↓로 고른 키워드
+        self._times: list[tuple[QRect, int]] = []      # 아래에 적은 시각의 자리와 함께 나오는 곳의 번호
+        self.setAccessibleName("키워드마다의 시간 막대")
+
+    def show_parts(self, parts: list[Part], spots: list[Spot], moments: list[Moment], duration: float) -> None:
+        self.parts, self.spots, self.row, self._times = list(parts), list(spots), -1, []
+        self._fit()
+        self.show_moments(moments, duration)
+        self._describe()
+
+    def _describe(self) -> None:
+        if self.row >= 0:
+            text = self._said(self.row)
+        else:
+            best = [spot for spot in self.spots if len(spot.words) == self._most()]
+            text = ". ".join([*map(self._said, range(len(self.parts))), *([f"{self._together(self._most())} {', '.join(clock(s.at) for s in best)}"] if best else [])])
+        self.setAccessibleDescription(text)
+
+    def _said(self, row: int) -> str:
+        part = self.parts[row]
+        times = ", ".join(moment_label(moment, self.duration) for moment in part.moments)
+        return f"{part.word} {self._side(part)}" + (f": {times}" if times else "")
+
+    @staticmethod
+    def _side(part: Part) -> str:
+        return f"{len(part.moments)}번" if part.moments else found_in(part)
+
+    def _most(self) -> int:
+        return max((len(spot.words) for spot in self.spots), default=0)
+
+    @staticmethod
+    def _together(count: int) -> str:
+        return f"{keywords.count(count)}가 함께 나오는 곳"
+
+    # 자리
+
+    def _pitch(self) -> int:
+        return look.px(18) + 5
+
+    def _fit(self) -> None:
+        self.setFixedHeight(len(self.parts) * self._pitch() + 2 + (look.px(18) + 4 if self.spots else 0))
+
+    def _columns(self) -> tuple[int, int, int]:
+        """(막대의 왼쪽, 막대의 폭, 횟수의 폭)."""
+        bold, plain = QFontMetrics(look.font(bold=True)), QFontMetrics(look.font())
+        left = min(max((bold.horizontalAdvance(part.word) for part in self.parts), default=0) + 2, round(self.width() * 0.3)) + look.GAP
+        side = max((plain.horizontalAdvance(self._side(part)) for part in self.parts), default=0) + 2
+        return left, max(20, self.width() - left - side - look.GAP), side
+
+    def strip(self, row: int = 0) -> QRect:
+        left, width, _ = self._columns()
+        return QRect(left, row * self._pitch() + (self._pitch() - look.STRIP) // 2, width, look.STRIP)
+
+    def _seek_to(self, x: float) -> None:
+        strip = self.strip()
+        self.seek.emit(min(max((x - strip.x()) / strip.width(), 0.0), 1.0) * self.duration)
+
+    def _row_at(self, at: QPoint) -> int:
+        row = at.y() // self._pitch()
+        return row if 0 <= row < len(self.parts) else -1
+
+    def _mark_at(self, at: QPoint) -> Moment | None:
+        row = self._row_at(at)
+        if row < 0 or not self.parts[row].moments:
+            return None
+        strip, moments = self.strip(row), self.parts[row].moments
+        near = [(max(strip.x() + left - at.x(), at.x() - strip.x() - right, 0), i) for i, (left, right) in enumerate(spans(moments, self.duration, strip.width()))]
+        distance, index = min(near)
+        return moments[index] if distance <= 6 else None
+
+    def _spot_at(self, at: QPoint) -> Spot | None:
+        return next((self.spots[index] for rect, index in self._times if rect.contains(at)), None)
+
+    # 그리기
+
+    def paintEvent(self, _event):  # noqa: N802
+        painter = QPainter(self)
+        left, width, side = self._columns()
+        for row, part in enumerate(self.parts):
+            line = QRect(0, row * self._pitch(), self.width(), self._pitch())
+            strip, chosen = self.strip(row), self.hasFocus() and row == self.row
+            font = look.font(bold=chosen)
+            painter.setFont(font)
+            painter.setPen(QColor(self.colors.ink if part.hit is not None else self.colors.sub))
+            painter.drawText(QRect(0, line.y(), left - look.GAP, line.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                             QFontMetrics(font).elidedText(part.word, Qt.TextElideMode.ElideRight, left - look.GAP))
+            paint_strip(painter, strip, part.moments, self._length(), self.colors)
+            painter.setFont(look.font())
+            painter.setPen(QColor(self.colors.sub))
+            painter.drawText(QRect(self.width() - side, line.y(), side, line.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, self._side(part))
+            if chosen:
+                painter.fillRect(QRect(strip.x(), strip.bottom() + 3, strip.width(), 1), QColor(self.colors.ink))
+        if self.duration > 0:
+            x = left + min(width - 2, round(self.position / self.duration * width))
+            painter.fillRect(QRect(x, 0, 2, len(self.parts) * self._pitch()), QColor(self.colors.ink))
+        if self.hasFocus() and self.row < 0:
+            painter.fillRect(QRect(0, len(self.parts) * self._pitch(), self.width(), 1), QColor(self.colors.ink))
+        self._paint_spots(painter)
+
+    def _length(self) -> float:
+        """줄마다 같은 눈금: 길이를 아직 모르면 마지막 순간까지로 본다."""
+        return max([self.duration, *(moment.end for part in self.parts for moment in part.moments)])
+
+    def _paint_spots(self, painter: QPainter) -> None:
+        """많은 키워드가 모인 곳부터 적는다. 자리가 모자라면 남은 수만 적는다."""
+        self._times = []
+        if not self.spots:
+            return
+        plain, bold = look.font(), look.font(bold=True)
+        metrics, wide = QFontMetrics(plain), QFontMetrics(bold)
+        top, height, x = self.height() - look.px(18), look.px(18), 0
+        order = sorted(range(len(self.spots)), key=lambda i: (-len(self.spots[i].words), self.spots[i].at))
+        before = 0
+        for number, index in enumerate(order):
+            spot, count = self.spots[index], len(self.spots[index].words)
+            left = len(order) - number
+            rest = f"외 {left - 1}곳" if left > 1 else ""
+            time = clock(spot.at)
+            need = wide.horizontalAdvance(time) + 4 + (metrics.horizontalAdvance(rest) + 10 if rest else 0)
+            title = ""
+            if count != before:
+                titles = [self._together(count), "함께 나오는 곳", "함께"] if not before else [keywords.count(count)]
+                title = next((t for t in titles if x + metrics.horizontalAdvance(t) + 8 + need <= self.width()), titles[-1])
+            room = (metrics.horizontalAdvance(title) + 8 if title else 0) + need
+            if number and x + room > self.width():
+                painter.setFont(plain)
+                painter.setPen(QColor(self.colors.sub))
+                painter.drawText(QRect(x, top, self.width() - x, height), Qt.AlignmentFlag.AlignVCenter, f"외 {left}곳")
+                return
+            if title:
+                painter.setFont(plain)
+                painter.setPen(QColor(self.colors.sub))
+                painter.drawText(QRect(x, top, self.width() - x, height), Qt.AlignmentFlag.AlignVCenter, title)
+                x += metrics.horizontalAdvance(title) + 8
+            here = spot.at <= self.position + 0.3 and self.position <= max(spot.end, spot.at + 1.5)
+            rect = QRect(x, top, wide.horizontalAdvance(time) + 4, height)
+            painter.setFont(bold if here else plain)
+            painter.setPen(QColor(self.colors.ink))
+            painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter, time)
+            self._times.append((rect, index))
+            x, before = rect.right() + 10, count
+
+    # 누르기와 옮기기
+
+    def next_from(self, direction: int) -> float | None:
+        if self.row >= 0:
+            times = [shown_at(moment, self.duration) for moment in self.parts[self.row].moments]
+        else:
+            times = [spot.at for spot in self.spots] or [shown_at(moment, self.duration) for moment in self.moments]
+        return _next(sorted(times), self.position, direction)
+
+    def mousePressEvent(self, event):  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton or self.duration <= 0:
+            return
+        at = event.position().toPoint()
+        spot, mark = self._spot_at(at), self._mark_at(at)
+        if spot is not None:
+            self.seek.emit(spot.at)
+        elif mark is not None:
+            self.seek.emit(shown_at(mark, self.duration))
+        elif self._row_at(at) >= 0 and self.strip().left() <= at.x() <= self.strip().right():
+            self._seek_to(at.x())
+
+    def mouseMoveEvent(self, event):  # noqa: N802
+        at = event.position().toPoint()
+        row, spot, mark = self._row_at(at), self._spot_at(at), self._mark_at(at)
+        self.setCursor(Qt.CursorShape.PointingHandCursor if spot or mark else Qt.CursorShape.ArrowCursor)
+        if spot is not None:
+            tip = ", ".join(self.parts[number].word for number in spot.words)
+        elif mark is not None:
+            tip = "  ".join(t for t in (self.parts[row].word, moment_label(mark, self.duration), mark.text) if t)
+        else:
+            tip = self.parts[row].word if row >= 0 and at.x() < self.strip().x() else ""
+        self.setToolTip(tip)
+
+    def keyPressEvent(self, event):  # noqa: N802
+        if event.key() not in (Qt.Key.Key_Up, Qt.Key.Key_Down) or event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier:
+            super().keyPressEvent(event)
+            return
+        self.row = min(max(self.row + (1 if event.key() == Qt.Key.Key_Down else -1), -1), len(self.parts) - 1)
+        self._describe()
+        say_changed(self)
+        self.update()
+
+    def focusOutEvent(self, event):  # noqa: N802
+        super().focusOutEvent(event)
+        if self.row >= 0:
+            self.row = -1
+            self._describe()
+
+
+class Place(QAbstractButton):
+    """키워드 하나와 그것을 찾은 곳. 누르면 그곳을 보인다."""
+
+    def __init__(self, part: Part, goes: bool):
+        super().__init__()
+        self.colors = look.LIGHT
+        self.part, self.shown = part, False
+        self.setText(part.word)
+        self.setAccessibleName(f"{part.word} {found_in(part)}")
+        self.setToolTip(part.word)
+        self.setEnabled(goes)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus if goes else Qt.FocusPolicy.NoFocus)
+        if goes:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(120, look.px(18) + 5)
+
+    minimumSizeHint = sizeHint
+
+    def paintEvent(self, _event):  # noqa: N802
+        painter = QPainter(self)
+        text, side = self.rect().adjusted(look.PAD, 0, -look.PAD, 0), found_in(self.part)
+        painter.setFont(look.font())
+        width = QFontMetrics(look.font()).horizontalAdvance(side) + 2
+        painter.setPen(QColor(self.colors.ink if self.underMouse() and self.isEnabled() else self.colors.sub))
+        painter.drawText(text, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, side)
+        font = look.font(bold=self.shown)
+        painter.setFont(font)
+        painter.setPen(QColor(self.colors.ink if self.part.hit is not None else self.colors.sub))
+        painter.drawText(text, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                         QFontMetrics(font).elidedText(self.part.word, Qt.TextElideMode.ElideRight, text.width() - width - look.GAP))
+        if self.hasFocus():
+            painter.setPen(QColor(self.colors.ink))
+            look.frame(painter, self.rect().adjusted(look.PAD - 4, 0, 4 - look.PAD, 0))
+
+
+class Places(QWidget):
+    """사진과 문서에서 키워드마다 찾은 곳. 한 줄에 하나."""
+
+    chosen = Signal(int)
+
+    def __init__(self):
+        super().__init__()
+        self.colors = look.LIGHT
+        self.rows: list[Place] = []
+        self.layout_ = QVBoxLayout(self)
+        self.layout_.setContentsMargins(0, look.GAP, 0, 0)
+        self.layout_.setSpacing(0)
+        self.hide()
+
+    def show_parts(self, parts: list[Part], goes: bool) -> None:
+        """`goes`: 곳마다 보여 줄 것이 다르다(쪽, 부분). 사진은 한 장뿐이라 누를 것이 없다."""
+        for row in self.rows:
+            self.layout_.removeWidget(row)
+            row.hide()
+            row.deleteLater()
+        self.rows = [Place(part, goes and part.hit is not None and part.hit.segment != "name") for part in parts]
+        for number, row in enumerate(self.rows):
+            row.colors = self.colors
+            row.clicked.connect(lambda _=False, number=number: self.chosen.emit(number))
+            self.layout_.addWidget(row)
+        self.setVisible(bool(self.rows))
+
+    def mark(self, hit) -> None:
+        """지금 보이는 곳."""
+        for row in self.rows:
+            found = row.part.hit
+            row.shown = row.isEnabled() and (found.segment, found.loc) == (hit.segment, hit.loc)
+            row.setAccessibleDescription("지금 보이는 곳" if row.shown else "")
+            row.update()
+
+    def paint_with(self, colors: look.Look) -> None:
+        self.colors = colors
+        for row in self.rows:
+            row.colors = colors
+            row.updateGeometry()
+            row.update()
 
 
 class PlayButton(QAbstractButton):
@@ -284,7 +584,9 @@ class MediaView(QWidget):
         self.time.setAccessibleName("현재 시각과 전체 길이")
         self.hint = QLabel("Ctrl+P 재생   Alt+← → 순간 이동")
         self.hint.setObjectName("sub")
-        self.bar = TimeBar()
+        self.single, self.each = TimeBar(), KeywordBar()
+        self.each.hide()
+        self.bar: TimeBar = self.single       # 지금 보이는 것: 여러 키워드를 따로 찾았으면 each
         self.layout_ = QVBoxLayout(self)
         self.layout_.setContentsMargins(0, 0, 0, 0)
         self.layout_.setSpacing(0)
@@ -299,7 +601,8 @@ class MediaView(QWidget):
         row.addStretch(1)
         row.addWidget(self.hint)
         inside.addLayout(row)
-        inside.addWidget(self.bar)
+        inside.addWidget(self.single)
+        inside.addWidget(self.each)
         self.sentences = SentenceList()
         self.sentences.chosen.connect(self.go)
         self.note = Words()
@@ -312,9 +615,10 @@ class MediaView(QWidget):
         self.layout_.addStretch(0)
         self.show_lines([], [])
         self.play_button.clicked.connect(self.toggle)
-        self.bar.seek.connect(self.go)
-        self.bar.step.connect(self.step)
-        self.bar.toggle.connect(self.toggle)
+        for bar in (self.single, self.each):
+            bar.seek.connect(self.go)
+            bar.step.connect(self.step)
+            bar.toggle.connect(self.toggle)
         self.waiting = QTimer(self)
         self.waiting.setSingleShot(True)
         self.waiting.setInterval(PICTURE_MS)
@@ -361,11 +665,11 @@ class MediaView(QWidget):
         """남는 자리: 문장이 있으면 문장이, 없는 녹음에서는 빈칸이 가져간다."""
         self.layout_.setStretch(self.layout_.count() - 1, 0 if video or self.sentences.lines else 1)
 
-    def open(self, path: str, video: bool, moments: list[Moment], duration: float, start: float) -> None:
-        """멈춘 채로 start를 보여 준다. 저절로 재생하지 않는다."""
+    def open(self, path: str, video: bool, moments: list[Moment], duration: float, start: float, parts: list[Part] = (), spots: list[Spot] = ()) -> None:
+        """멈춘 채로 start를 보여 준다. 저절로 재생하지 않는다. `parts`, `spots`: 여러 키워드를 따로 찾은 것 (searcher.Hit)."""
         self.close_file()
         self.path, self.start, self.duration = path, start, duration
-        self._show_moments(moments, duration)
+        self._show_moments(moments, duration, parts, spots)
         self._show_time(start)
         if not self._make_player():
             self.trouble.emit(NO_PLAYER)
@@ -375,14 +679,24 @@ class MediaView(QWidget):
         self._spare(video)
         self.player.setSource(QUrl.fromLocalFile(path))
 
-    def _show_moments(self, moments: list[Moment], duration: float) -> None:
-        self.bar.show_moments(moments, duration)
-        self.hint.setText("Ctrl+P 재생   Alt+← → 순간 이동" if moments else "Ctrl+P 재생")
+    def _show_moments(self, moments: list[Moment], duration: float, parts: list[Part] = (), spots: list[Spot] = ()) -> None:
+        bar = self.each if parts else self.single
+        if bar is not self.bar:
+            focused, before, self.bar = self.bar.hasFocus(), self.bar, bar
+            bar.show()
+            if focused:
+                bar.setFocus()
+            before.hide()
+        if parts:
+            self.each.show_parts(parts, spots, moments, duration)
+        else:
+            self.single.show_moments(moments, duration)
+        self.hint.setText("Ctrl+P 재생" + ("   Alt+← → 함께 나오는 곳" if spots else "   Alt+← → 순간 이동" if moments else ""))
 
-    def refresh(self, moments: list[Moment], lines: list, words: list[str], read_to: float | None) -> None:
+    def refresh(self, moments: list[Moment], lines: list, words: list[str], read_to: float | None, parts: list[Part] = (), spots: list[Spot] = ()) -> None:
         """열어 둔 파일의 순간과 문장만 바꾼다. 재생과 재생 위치는 그대로다."""
         at = self.bar.position
-        self._show_moments(moments, self.duration)
+        self._show_moments(moments, self.duration, parts, spots)
         self.show_lines(lines, words, read_to, at)
         self._spare(not self.screen.isHidden())
         self.bar.set_position(at)
@@ -508,7 +822,8 @@ class MediaView(QWidget):
 
     def paint_with(self, colors: look.Look) -> None:
         self.play_button.colors = colors
-        self.bar.paint_with(colors)
+        self.single.paint_with(colors)
+        self.each.paint_with(colors)
         self.sentences.paint_with(colors)
         self.play_button.update()
 
@@ -608,6 +923,7 @@ class Preview(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.colors = look.LIGHT
         self.hit = None
+        self.spot = None              # 쪽이나 부분을 보여 줄 것: 결과 자신, 또는 키워드의 줄을 눌렀으면 그 키워드로 찾은 것
         self.words: list[str] = []
         self.number = 0               # 마지막으로 고른 결과의 번호: 늦게 온 답은 버린다
         self._playable = None         # 확인이 끝나면 재생기를 열 결과
@@ -640,6 +956,8 @@ class Preview(QWidget):
         self.stack = QStackedWidget()
         for page in (self.says, self.area, self.text, self.code, self.media):
             self.stack.addWidget(page)
+        self.places = Places()
+        self.places.chosen.connect(self._turn_to)
         self.path = PathLine()
         self.place = Words()              # 파일의 어디인지와, 일부만 읽었으면 그 까닭. 경로에 붙이면 긴 경로에서 가려진다
         self.place.setObjectName("sub")
@@ -648,6 +966,7 @@ class Preview(QWidget):
         layout.setContentsMargins(1, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self.stack, 1)
+        layout.addWidget(self.places)
         layout.addWidget(self.path)
         layout.addWidget(self.place)
         self.settle = QTimer(self)
@@ -664,6 +983,7 @@ class Preview(QWidget):
     def paint_with(self, colors: look.Look) -> None:
         self.colors = colors
         self.media.paint_with(colors)
+        self.places.paint_with(colors)
         self.path.setFont(look.font())
         self.place.setFont(look.font(look.SMALL))
         self.message.setFont(look.font())
@@ -681,13 +1001,14 @@ class Preview(QWidget):
         self.number += 1
         if self.loader is not None:
             self.loader.latest = self.number
-        self.hit = self._playable = None
+        self.hit = self.spot = self._playable = None
         self.media.close_file()
         self.media.show_lines([], [])
         self.area.picture.clear()
         self.path.setPlainText("")
         self.path.hide()
         self.place.hide()
+        self.places.show_parts([], False)
         self._say(message)
 
     def show_hit(self, hit, words: list[str]) -> None:
@@ -695,7 +1016,7 @@ class Preview(QWidget):
         if self.hit is not None and self.hit is hit and self.words == words:
             return
         same = self.hit is not None and (self.hit.path, self.hit.segment, self.hit.loc, self.words) == \
-            (hit.path, hit.segment, hit.loc, words) and _moments(self.hit) == _moments(hit)
+            (hit.path, hit.segment, hit.loc, words) and _moments(self.hit) == _moments(hit) and _parts(self.hit) == _parts(hit)
         if same:
             self.hit = hit
             return
@@ -704,14 +1025,17 @@ class Preview(QWidget):
             self.number += 1
             if self.loader is not None:
                 self.loader.latest = self.number
-            self.hit, self.words = hit, words
+            self.hit, self.spot, self.words = hit, hit, words
             self.settle.start()
             return
         self.clear("")
-        self.hit, self.words = hit, words
+        self.hit, self.spot, self.words = hit, hit, words
         self.path.setPlainText(hit.path)
         self.path.show()
         self._show_place()
+        if hit.kind not in TIMED and _parts(hit):
+            self.places.show_parts(hit.parts, hit.kind in ("pdf", "doc"))
+            self.places.mark(hit)
         body = getattr(hit, "body", None)
         if getattr(hit, "status", None) == "unavailable":
             self._say("이 파일이 있는 폴더를 지금 열 수 없습니다. 드라이브가 분리됐거나 이름이 바뀌었을 수 있습니다.")
@@ -726,13 +1050,26 @@ class Preview(QWidget):
             if rules.extension(hit.path) in rules.HANGUL_EXTENSIONS and not getattr(hit, "is_dir", False):
                 self.settle.start()
 
+    def _turn_to(self, number: int) -> None:
+        """문서에서 이 키워드를 찾은 쪽이나 부분을 보인다."""
+        self.spot = self.hit.parts[number].hit
+        self.places.mark(self.spot)
+        self._show_place()
+        if self.hit.kind == "doc" and self.spot.body:
+            self._show_text(self.spot.body, terms(self.hit.parts[number].word))
+        elif self.hit.kind == "pdf":
+            self.number += 1
+            if self.loader is not None:
+                self.loader.latest = self.number
+            self._load()
+
     def _using(self, hit) -> bool:
         """사용자가 재생하거나 자리를 옮긴 파일이다."""
         return self.media.used and pathkey.key(self.media.path) == pathkey.key(hit.path) \
             and getattr(hit, "status", None) != "unavailable"
 
     def _show_place(self, pages: int = 0) -> None:
-        hit = self.hit
+        hit = self.spot
         where = ""
         if hit.kind == "pdf" and hit.loc is not None and hit.segment in ("page", "page_image"):
             total = pages or int(float((getattr(hit, "info", None) or {}).get("pages") or 0))
@@ -786,7 +1123,8 @@ class Preview(QWidget):
             what = "why"
         if what == "pdf":
             size.setWidth(min(2400, round(size.width() * 1.25)))
-        page = int(hit.loc) if hit.loc is not None and hit.segment in ("page", "page_image") else 1
+        at = self.spot
+        page = int(at.loc) if at.loc is not None and at.segment in ("page", "page_image") else 1
         self._jobs.emit(Job(self.number, what, hit.path, size, page, words=self.words, found=self.colors.found,
                             index=self.index))
 
@@ -810,15 +1148,16 @@ class Preview(QWidget):
     def _play(self, hit, answer: Answer) -> None:
         moments = _moments(hit)
         if self._using(hit):
-            self.media.refresh(moments, answer.lines, self.words, answer.read_to)
+            self.media.refresh(moments, answer.lines, self.words, answer.read_to, *_together(hit))
             return
         duration = duration_of(hit)
         start = look_at(hit, duration)
         self.media.show_lines(answer.lines, self.words, answer.read_to, start)
         self.stack.setCurrentWidget(self.media)
-        self.media.open(hit.path, hit.kind == "video", moments, duration, start)
+        self.media.open(hit.path, hit.kind == "video", moments, duration, start, *_together(hit))
 
-    def _show_text(self, body: str) -> None:
+    def _show_text(self, body: str, first: list[str] = ()) -> None:
+        """`first`: 이 단어가 있는 곳을 먼저 보인다."""
         self.text.setPlainText(body)
         cursor = QTextCursor(self.text.document())
         cursor.select(QTextCursor.SelectionType.Document)
@@ -827,7 +1166,7 @@ class Preview(QWidget):
         cursor.setBlockFormat(block)
         self._mark(self.text)
         self.stack.setCurrentWidget(self.text)
-        self._reveal(self.text, find_words(body, self.words))
+        self._reveal(self.text, find_words(body, list(first)) or find_words(body, self.words))
 
     def _show_code(self, hit, body: str) -> None:
         numbered = hit.segment == "lines" and hit.loc is not None
@@ -898,6 +1237,15 @@ class Preview(QWidget):
 
 def _moments(hit) -> list[Moment]:
     return list(getattr(hit, "moments", None) or [])
+
+
+def _together(hit) -> tuple[list[Part], list[Spot]]:
+    return list(getattr(hit, "parts", None) or []), list(getattr(hit, "spots", None) or [])
+
+
+def _parts(hit) -> list[tuple]:
+    """키워드마다 찾은 곳. 이것이 다르면 미리보기에 보일 것이 다르다."""
+    return [(part.word, part.moments, part.hit and (part.hit.segment, part.hit.loc)) for part in _together(hit)[0]]
 
 
 def duration_of(hit) -> float:
