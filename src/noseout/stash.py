@@ -98,22 +98,32 @@ def _delete(path: Path, seen: str) -> None:
     """앱이 만든 그 파일을 연 채로 지운다. 읽기 전용이어도 지운다."""
     handle = _open_made(path, seen, 0x00010180, 0x7, alone=False)        # 지우기, 속성 읽기와 쓰기
     try:
-        if os.name != "nt":
-            return path.unlink()
-        import ctypes
-        import msvcrt
-        from ctypes import wintypes
-
-        change = ctypes.WinDLL("kernel32", use_last_error=True).SetFileInformationByHandle
-        change.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-        if not change(msvcrt.get_osfhandle(handle), 21, ctypes.byref(wintypes.DWORD(0x13)), 4):        # FileDispositionInfoEx
-            with contextlib.suppress(OSError):                           # NTFS가 아니면 위의 것이 없다
-                os.fchmod(handle, stat.S_IREAD | stat.S_IWRITE)
-            if not change(msvcrt.get_osfhandle(handle), 4, ctypes.byref(wintypes.DWORD(1)), 1):        # FileDispositionInfo
-                code = ctypes.get_last_error()
-                raise OSError(None, ctypes.FormatError(code), str(path), code)
+        delete_opened(handle, path)
     finally:
         os.close(handle)
+
+
+def open_to_delete(path: Path) -> int:
+    """읽어 본 그 파일을 그대로 지울 수 있게 연다. 열어 둔 동안 다른 프로그램은 쓰지 못한다. 링크면 링크 자체를 연다."""
+    return open_file(path, 0x80010100, 0x5, 0x00200080)                  # 읽기, 지우기, 속성 쓰기
+
+
+def delete_opened(handle: int, path: Path) -> None:
+    """연 그 파일을 지운다. `path`는 오류에 적을 이름이다."""
+    if os.name != "nt":
+        return path.unlink()
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    change = ctypes.WinDLL("kernel32", use_last_error=True).SetFileInformationByHandle
+    change.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    if not change(msvcrt.get_osfhandle(handle), 21, ctypes.byref(wintypes.DWORD(0x13)), 4):        # FileDispositionInfoEx
+        with contextlib.suppress(OSError):                               # NTFS가 아니면 위의 것이 없다
+            os.fchmod(handle, stat.S_IREAD | stat.S_IWRITE)
+        if not change(msvcrt.get_osfhandle(handle), 4, ctypes.byref(wintypes.DWORD(1)), 1):        # FileDispositionInfo
+            code = ctypes.get_last_error()
+            raise OSError(None, ctypes.FormatError(code), str(path), code)
 
 
 def _allowed(name: str) -> bool:

@@ -125,7 +125,10 @@ def tarred(files: dict[str, bytes]) -> bytes:
 
 CONTENT = {"ffmpeg": {"bin/ffmpeg.exe": noise("ffmpeg", 300_000), "bin/ffprobe.exe": noise("ffprobe", 200_000), "LICENSE.txt": b"LGPL"},
            "engine": {"transcribe.dll": noise("dll", 90_000), "ggml.dll": noise("ggml", 50_000), "licenses/MIT.txt": b"MIT"},
-           "model": {"model.gguf": noise("model", 400_000)}}
+           "model": {"model.gguf": noise("model", 400_000)},
+           "cuda": {"cublas64_13.dll": noise("cublas", 300_000), "cudart64_13.dll": noise("cudart", 20_000), "ggml-cuda.dll": noise("cuda", 100_000)}}
+PIECES = (("cublas64_13.dll", "cudart64_13.dll"), ("ggml-cuda.dll",))      # cuda는 주소 둘에서 받는다: /cuda-0, /cuda-1
+FITS = b"the engine"                                                       # 엔진의 판을 알아보는 파일 (Part.fits)
 
 
 @pytest.fixture(scope="session")
@@ -147,6 +150,14 @@ def shop(qt, tmp_path, monkeypatch):
         monkeypatch.setitem(parts.PARTS, key, replace(
             part, url=f"{made.url}/{key}", size=len(body), sha256=sha(body), inside="top" if pack else None, begins=body[:64],
             files=tuple(parts.File(name, len(data), sha(data)) for name, data in files.items())))
+    pieces = []
+    for number, names in enumerate(PIECES):
+        files = {name: CONTENT["cuda"][name] for name in names}
+        body = made.goods[f"/cuda-{number}"] = zipped(files | {"llama-server.exe": b"x" * 5000, "../evil.exe": b"x"})
+        pieces.append(replace(parts.read_list()["cuda"].pieces[number], url=f"{made.url}/cuda-{number}", size=len(body), sha256=sha(body), begins=body[:64],
+                              files=tuple(parts.File(name, len(data), sha(data)) for name, data in files.items())))
+    fits = parts.File("vendor/llama/ggml-base.dll", len(FITS), sha(FITS))
+    monkeypatch.setitem(parts.PARTS, "cuda", parts.joined(pieces, fits))
     monkeypatch.setattr(fetch, "WAITS", (0.02, 0.02))
     monkeypatch.setattr(parts, "PATIENCE", 0.6)
     monkeypatch.setattr(parts, "_known", {})

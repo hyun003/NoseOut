@@ -1,11 +1,14 @@
-"""따로 받는 부품(FFmpeg, 받아쓰기 엔진과 모델): 목록, 상태, 확인, 꺼내서 제자리에 놓기. 내려받기는 fetch.py, 화면은 parts_panel.py.
+"""따로 받는 부품(FFmpeg, 받아쓰기 엔진과 모델, NVIDIA 전용 파일): 목록, 상태, 확인, 꺼내서 제자리에 놓기. 내려받기는 fetch.py, 화면은 parts_panel.py.
 
 - 무엇을 어디서 받는지는 assets/parts.json에만 적는다. 받아쓰기 도우미와 설치 파일을 만드는 도구도 그 파일을 읽는다.
-- 받는 자리는 앱 폴더 바로 아래의 임시 폴더다(stash.py). 이름은 `.ffmpeg-download-`나 `.transcribe-download-` 뒤에 받을 파일의 SHA-256
+- 받는 자리는 앱 폴더 바로 아래의 임시 폴더다(stash.py). 이름은 `.ffmpeg-download-` 같은 머리말(temporary) 뒤에 받을 파일의 SHA-256
   앞 32자다. 그 이름의 폴더가 앱의 것인지 확인되지 않으면 그대로 두고, 앞 24자가 같은 새 이름을 쓴다. 앱이 만든 것이 확인된 파일만 이어 받거나 지운다.
 - 크기와 SHA-256이 모두 맞는 파일만, **비어 있는 자리에만** 놓는다. 그 자리에 내용이 다른 파일이 있으면 누구의 것인지 알 수 없으므로 바꾸거나 지우지
   않고 알린다. 확인한 뒤에 생긴 파일도 같다(_move). 폴더를 다른 곳으로 이어 두어도 이 규칙만으로 그곳의 파일이 그대로 남는다.
 - 그래서 새 버전의 부품은 경로가 달라야 한다(tests/test_parts.py가 parts.json을 확인한다).
+- 주소 여럿에서 받는 부품(목록의 downloads)은 주소마다 따로 받아 확인하고 같은 폴더에 놓는다(Part.pieces). 모두 놓여야 READY다. 하나만 놓고 멈췄으면
+  손상된 것이 아니라 받다가 멈춘 것이고, 이어 받으면 놓인 것은 다시 받지 않는다.
+- 지울 때(remove)도 내용이 목록과 같은 파일만 지운다.
 - FFmpeg는 앱을 켠 뒤 처음 쓸 때 내용을 다시 읽고, 그때부터 앱을 끌 때까지 바꾸지 못하게 열어 둔다(trusted).
 - 압축 파일에서는 목록에 있는 파일만, 목록에 적힌 자리에 쓴다. 압축 파일에 적힌 이름은 고르는 데만 쓰므로 폴더 밖에 쓸 수 없다.
 """
@@ -25,17 +28,17 @@ import tempfile
 import threading
 import time
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator
 
-from .stash import DOWNLOAD, IN_USE, Stash, is_link, number, open_file, single
+from .stash import DOWNLOAD, IN_USE, Stash, delete_opened, is_link, number, open_file, open_to_delete, single
 
 log = logging.getLogger("noseout")
 
 ROOT = Path(__file__).resolve().parents[2]
 LIST = Path(__file__).with_name("assets") / "parts.json"
-TEMPORARY = re.compile(r"\.(?:ffmpeg|transcribe)-download-[0-9a-f]{32}")
+TEMPORARY = re.compile(r"\.(?:ffmpeg|transcribe|cuda)-download-[0-9a-f]{32}")
 SPARE = 64 << 20           # 받는 동안 다른 프로그램이 쓸 공간까지 본 여유
 PATIENCE = 20.0            # 백신이 방금 쓴 파일을 검사하느라 잡고 있는 동안 기다리는 시간(초)
 BLOCK = 1 << 20
@@ -83,7 +86,7 @@ class Part:
     size: int
     sha256: str
     folder: str            # 앱 폴더에서 본 자리
-    inside: str | None     # 압축 파일 안의 맨 위 폴더. None이면 받은 파일이 곧 부품이다
+    inside: str | None     # 압축 파일 안의 맨 위 폴더. 폴더 없이 바로 들어 있으면 "", None이면 받은 파일이 곧 부품이다
     temporary: str
     begins: bytes          # 받을 파일의 처음 몇 바이트. 예전 버전이 받다 만 것을 알아본다
     license: str
@@ -91,6 +94,13 @@ class Part:
     license_file: str | None
     source: str
     files: tuple[File, ...]
+    pieces: tuple[Part, ...] = ()       # 주소 여럿에서 받으면 주소마다 하나. 그때 이 부품의 url, sha256, begins, inside는 비어 있고 size와 files는 모두 합친 것이다
+    fits: File | None = None            # 앱 폴더의 이 파일이 적힌 그대로일 때만 쓸 수 있다. 이름은 앱 폴더에서 본 자리다
+
+    @property
+    def each(self) -> tuple[Part, ...]:
+        """받는 것 하나하나."""
+        return self.pieces or (self,)
 
     def home(self, root: Path) -> Path:
         return root / self.folder
@@ -99,18 +109,36 @@ class Part:
         return root / f"{self.temporary}{self.sha256[:32]}"
 
     @property
+    def packed(self) -> bool:
+        """압축 파일인가. 아니면 받은 파일이 곧 부품이다."""
+        return self.inside is not None
+
+    @property
     def unpacked(self) -> int:
         return sum(f.size for f in self.files)
 
 
 def read_list(path: Path = LIST) -> dict[str, Part]:
     listed = json.loads(path.read_text(encoding="utf-8"))
-    return {key: Part(key=key, name=p["name"], version=p["version"], url=p["url"], size=p["bytes"], sha256=p["sha256"],
-                      folder=p["folder"], inside=p["inside"], temporary=p["temporary"],
-                      begins=bytes.fromhex(p["begins"]), license=p["license"],
-                      license_page=p["license_page"], license_file=p["license_file"], source=p["source"],
-                      files=tuple(File(f["file"], f["bytes"], f["sha256"]) for f in p["files"]))
-            for key, p in listed.items() if isinstance(p, dict)}
+    return {key: _read(key, p) for key, p in listed.items() if isinstance(p, dict)}
+
+
+def _read(key: str, p: dict) -> Part:
+    def file(f: dict) -> File:
+        return File(f["file"], f["bytes"], f["sha256"])
+
+    def one(d: dict) -> Part:
+        return Part(key=key, name=p["name"], version=p["version"], url=d["url"], size=d["bytes"], sha256=d["sha256"],
+                    folder=p["folder"], inside=d["inside"], temporary=p["temporary"], begins=bytes.fromhex(d["begins"]), license=p["license"],
+                    license_page=p["license_page"], license_file=p["license_file"], source=p["source"], files=tuple(map(file, d["files"])))
+
+    return joined([one(d) for d in p["downloads"]], file(p["fits"]) if "fits" in p else None) if "downloads" in p else one(p)
+
+
+def joined(pieces: list[Part], fits: File | None = None) -> Part:
+    """주소마다 하나인 것들을 부품 하나로 묶는다. 적힌 차례로 받는다."""
+    return replace(pieces[0], url="", size=sum(p.size for p in pieces), sha256="", inside=None, begins=b"", files=tuple(f for p in pieces for f in p.files),
+                   pieces=tuple(pieces), fits=fits)
 
 
 PARTS = read_list()
@@ -158,6 +186,7 @@ def _digest(source: BinaryIO, stop: Callable[[], object]) -> str:
     return sha.hexdigest()
 
 
+LOADED_WHOLE = {"engine": "받아쓰기", "cuda": "NVIDIA 전용 파일"}      # 부품 → 안내에서 부르는 폴더의 이름
 RIGHT, OTHER, FOLDER, GONE, BUSY, DENIED, BLOCKED, UNREADABLE = "right", "other", "folder", "gone", "busy", "denied", "blocked", "unreadable"
 IN_USE_CODES, VIRUS_CODES = (32, 33), (225, 226)      # 공유 위반과 잠금 위반, 백신이 바이러스라고 막음
 
@@ -203,10 +232,10 @@ def intact(path: Path, file: File, stop: Callable[[], object] = lambda: None) ->
 
 
 def strangers(part: Part, root: Path) -> list[str]:
-    """엔진 폴더에 있는, 목록에 없는 프로그램. 도우미는 이런 폴더를 열지 않는다(transcribe_helper.check_parts)."""
-    if part.key != "engine":
+    """엔진이 통째로 불러오는 폴더에 있는, 목록에 없는 프로그램. 이런 폴더는 쓰지 않는다(transcribe_helper.check_parts, cuda.py)."""
+    if part.key not in LOADED_WHOLE:
         return []
-    ours = {os.path.normcase(f.name) for f in part.files}
+    ours = {os.path.normcase(f.name) for p in (part, PARTS[part.key]) for f in p.files}      # 받는 것 하나만 볼 때도 함께 놓이는 것은 남의 것이 아니다
     try:
         names = os.listdir(part.home(root))
     except OSError:
@@ -216,6 +245,9 @@ def strangers(part: Part, root: Path) -> list[str]:
 
 def state(part: Part, root: Path | None = None, test: Callable[[Path, File], bool] = _looks_right) -> str:
     """MISSING | DAMAGED | READY. 기본은 파일을 읽지 않아 화면에서 불러도 된다. `test=intact`면 내용까지 본다."""
+    if part.pieces:          # 아직 놓지 않은 것이 있는 것과, 놓은 것이 바뀐 것은 다르다
+        states = {state(piece, root, test) for piece in part.pieces}
+        return DAMAGED if DAMAGED in states or strangers(part, root or ROOT) else MISSING if MISSING in states else READY
     home = part.home(root or ROOT)
     needed = [f for f in part.files if f.opened]
     if not any((home / f.name).exists() for f in needed):
@@ -317,7 +349,9 @@ def _stashes(part: Part, root: Path, deep: bool = False) -> list[Stash]:
 
 
 def part_received(part: Part, root: Path) -> int:
-    """받다가 멈춘 양(바이트). 이어 받을 수 있는 것만 센다."""
+    """받다가 멈춘 양(바이트). 이어 받을 수 있는 것만 센다. 주소 여럿에서 받으면 이미 제자리에 놓은 것도 받은 것이다."""
+    if part.pieces:
+        return sum(piece.size if state(piece, root) == READY else part_received(piece, root) for piece in part.pieces)
     return min(max((stash.size(DOWNLOAD) for stash in _stashes(part, root) if stash.usable()), default=0), part.size)
 
 
@@ -330,6 +364,8 @@ def get(part: Part, root: Path, fetch: Callable, stop: Callable[[], object] = la
 
     `fetch(주소, 연 파일, 크기, stop, 진행)`은 fetch.fetch. `say("receiving" | "checking", 받은 바이트)`.
     실패하면 Trouble, 멈추면 Stopped를 낸다. 어느 쪽이든 받던 파일은 남아 다음에 이어 받는다. 버리려면 discard."""
+    if part.pieces:
+        return _get_each(part, root, fetch, stop, say)
     say("checking", part_received(part, root))
     if state(part, root, lambda path, file: intact(path, file, stop)) == READY:
         discard(part, root)
@@ -351,6 +387,27 @@ def get(part: Part, root: Path, fetch: Callable, stop: Callable[[], object] = la
     discard(part, root)
 
 
+def _get_each(part: Part, root: Path, fetch: Callable, stop: Callable[[], object], say: Callable[[str, int], None]) -> None:
+    """주소마다 차례로. 놓지 못할 것과 모자란 공간은 첫 번째를 받기 전에 알린다."""
+    say("checking", part_received(part, root))
+    wanted = [piece for piece in part.pieces if state(piece, root, lambda path, file: intact(path, file, stop)) != READY]
+    if odd := strangers(part, root):
+        raise _strangers(part, root, odd)
+    placed = most = 0
+    for piece in wanted:                    # 압축 파일은 꺼내고 나면 지운다: 가장 많이 차지하는 순간을 셈한다
+        _empty_places(piece, root, stop)
+        most = max(most, placed + piece.size - part_received(piece, root) + (piece.unpacked if piece.packed else 0))
+        placed += piece.unpacked
+    if wanted and (free := shutil.disk_usage(root).free) < most + SPARE:
+        raise _full(root, most + SPARE - free)
+    before = part.size - sum(piece.size for piece in wanted)
+    for piece in wanted:
+        get(piece, root, fetch, stop, lambda doing, received, before=before: say(doing, before + received))
+        before += piece.size
+    for piece in part.pieces:
+        discard(piece, root)
+
+
 def _receive(part: Part, root: Path, stash: Stash, fetch: Callable, stop: Callable[[], object], say) -> None:
     if not stash.owns(DOWNLOAD):
         stash.create(DOWNLOAD).close()
@@ -366,7 +423,7 @@ def _receive(part: Part, root: Path, stash: Stash, fetch: Callable, stop: Callab
 def _fetch(part: Part, root: Path, download: BinaryIO, fetch: Callable, stop: Callable[[], object], say) -> None:
     size = download.seek(0, os.SEEK_END)
     have = min(size, part.size)
-    need = part.size - have + (part.unpacked if part.inside else 0) + SPARE
+    need = part.size - have + (part.unpacked if part.packed else 0) + SPARE
     free = shutil.disk_usage(root).free
     if free < need:
         raise _full(root, need - free)
@@ -386,7 +443,7 @@ def _check(part: Part, stash: Stash, stop: Callable[[], object]) -> None:
 
 def unpack(part: Part, archive: Path, create: Callable[[str], BinaryIO], stop: Callable[[], object] = lambda: None) -> None:
     """목록에 있는 파일만 꺼낸다. `create(이름)`이 새 파일을 만든다. 하나라도 없거나 크기나 내용이 다르면 그만둔다."""
-    wanted = {f"{part.inside}/{f.name}": f for f in part.files}
+    wanted = {f"{part.inside}/{f.name}" if part.inside else f.name: f for f in part.files}
     try:
         if zipfile.is_zipfile(archive):
             with zipfile.ZipFile(archive) as packed:
@@ -474,7 +531,7 @@ def in_the_way(part: Part, root: Path) -> Trouble | None:
 def _put(part: Part, root: Path, stash: Stash, stop: Callable[[], object]) -> None:
     """확인한 파일을 빈 자리에 놓는다. 같은 드라이브면 이름만 바뀐다. 이미 있는 파일은 온전한 것도 아닌 것도 건드리지 않는다."""
     home, download = part.home(root), stash.folder / DOWNLOAD
-    if part.inside:
+    if part.packed:
         for top in {name.split("/")[0] for name in stash.made if "/" in name and not name.startswith("..")}:
             stash.remove_under(top)        # 지난번에 꺼내다 멈췄다
         made = stash.folder_for("files")
@@ -489,12 +546,12 @@ def _put(part: Part, root: Path, stash: Stash, stop: Callable[[], object]) -> No
             _settle(received)
     empty = _empty_places(part, root, stop)
     home.parent.mkdir(parents=True, exist_ok=True)
-    if not (part.inside and _move(stash, made, home, stop)):
+    if not (part.packed and _move(stash, made, home, stop)):
         for file in empty:
             try:
                 target = home / file.name
                 target.parent.mkdir(parents=True, exist_ok=True)
-                there = not _move(stash, f"{made}/{file.name}" if part.inside else DOWNLOAD, target, stop, None if file.opened else 0)
+                there = not _move(stash, f"{made}/{file.name}" if part.packed else DOWNLOAD, target, stop, None if file.opened else 0)
             except (OSError, Trouble):
                 if file.opened:
                     raise
@@ -562,6 +619,88 @@ def _copy(stash: Stash, source: Path, target: Path, stop: Callable[[], object], 
             stash.remove(temporary)        # 이름을 바꾼 뒤에 같은 이름으로 생긴 것은 다른 파일이라 남는다
 
 
+# 지우기
+
+
+def old_files(part: Part, root: Path) -> list[tuple[Path, File]]:
+    """예전 버전이 이 부품의 자리 옆에 받아 둔 파일. 이제 쓰지 않는다."""
+    beside = part.folder.rpartition("/")[0] + "/"
+    return [(root / name, File(name, size, sha256)) for name, size, sha256 in _removed_too()
+            if name.startswith(beside) and (root / name).is_file() and os.path.getsize(root / name) == size]
+
+
+def remove(part: Part, root: Path, stop: Callable[[], object] = lambda: None) -> None:
+    """받은 부품과, 그 옆에 남은 예전 판을 지운다. 내용이 목록과 같은 파일만 지우고 다른 것은 그대로 둔다. 다른 프로그램이 쓰는 중이면 아무것도 지우지
+    않고 Trouble. 마지막에 놓은 것부터 지운다: 거기서 멈추면 부품이 없는 것으로 보여 쓰지 않는다."""
+    _erase([(part.home(root) / file.name, file) for file in reversed(part.files)] + old_files(part, root), root, stop)
+    discard(part, root)
+
+
+def remove_old(part: Part, root: Path, stop: Callable[[], object] = lambda: None) -> None:
+    _erase(old_files(part, root), root, stop)
+
+
+def _erase(files: list[tuple[Path, File]], root: Path, stop: Callable[[], object]) -> None:
+    release([path for path, _ in files])
+    opened: list[tuple[Path, int]] = []
+    until = time.monotonic() + PATIENCE
+    try:
+        for path, file in files:
+            if not os.path.isfile(path):
+                continue
+            while True:
+                try:
+                    handle = open_to_delete(path)
+                    break
+                except FileNotFoundError:
+                    handle = None
+                    break
+                except OSError as error:                 # 방금 끝낸 엔진이나 백신이 아직 놓지 않았을 수 있다
+                    if _code(error) not in (5, *IN_USE_CODES) or time.monotonic() > until:
+                        raise _not_removed(path, error) from error
+                if stop():
+                    raise Stopped
+                time.sleep(0.25)
+            if handle is None:
+                continue
+            with open(handle, "rb", closefd=False) as source:
+                right = os.fstat(handle).st_size == file.size and _digest(source, stop) == file.sha256
+            if right:
+                opened.append((path, handle))
+            else:
+                os.close(handle)
+        for path, handle in opened:
+            while True:
+                try:
+                    delete_opened(handle, path)
+                    break
+                except OSError as error:                 # 실행 중인 DLL은 열리지만 지워지지 않는다
+                    if time.monotonic() > until:
+                        raise _not_removed(path, error) from error
+                time.sleep(0.25)
+    finally:
+        for _, handle in opened:
+            os.close(handle)
+    above = {folder for path, _ in files for folder in path.parents if root in folder.parents}
+    for folder in sorted(above, key=lambda folder: -len(folder.parts)):
+        if not is_link(folder):
+            with contextlib.suppress(OSError):           # 비어 있을 때만 없어진다
+                os.rmdir(folder)
+
+
+def release(paths: list[Path]) -> None:
+    """쓰느라 열어 둔 것을 놓는다(_hold). 지우려면 먼저 놓아야 한다."""
+    with _held_lock:
+        for path in paths:
+            if held := _held.pop(os.path.normcase(path), None):
+                held.close()
+
+
+def _not_removed(path: Path, error: OSError) -> Trouble:
+    log.warning("a part could not be removed: %s (%s)", type(error).__name__, _code(error) or error.errno)
+    return Trouble("in use", f"다른 프로그램이 {path.name} 파일을 쓰고 있어 지우지 못했습니다. 다른 NoseOut이 켜져 있으면 끄고 다시 누르세요.", path.parent)
+
+
 # 까닭과 할 일. 확인한 것만 말하고, 모르면 모른다고 한다
 
 
@@ -597,7 +736,7 @@ def _in_the_way(found: dict[str, list[Path]]) -> Trouble:
 
 
 def _strangers(part: Part, root: Path, odd: list[str]) -> Trouble:
-    return Trouble("strangers", f"받아쓰기 폴더에 이 앱의 것이 아닌 파일이 있어 쓸 수 없습니다: {', '.join(odd[:3])}. "
+    return Trouble("strangers", f"{LOADED_WHOLE[part.key]} 폴더에 이 앱의 것이 아닌 파일이 있어 쓸 수 없습니다: {', '.join(odd[:3])}. "
                    f"{part.home(root)} 폴더를 열어 그 파일을 다른 곳으로 옮긴 뒤 다시 누르세요.", part.home(root))
 
 
@@ -686,9 +825,10 @@ def _alone(part: Part, root: Path) -> Iterator[Stash]:
 
 
 def discard(part: Part, root: Path) -> None:
-    """받던 것을 버린다. 다른 NoseOut이 쓰는 중이면 그대로 둔다."""
-    for stash in _stashes(part, root, deep=True):
-        _clear(stash, part.sha256)
+    """받던 것을 버린다. 다른 NoseOut이 쓰는 중이면 그대로 둔다. 주소 여럿에서 받으면 제자리에 놓은 파일은 여기서 지우지 않는다(remove)."""
+    for piece in part.each:
+        for stash in _stashes(piece, root, deep=True):
+            _clear(stash, piece.sha256)
 
 
 def _clear(stash: Stash, sha256: str) -> None:
@@ -701,7 +841,7 @@ def _clear(stash: Stash, sha256: str) -> None:
 
 def _sweep(root: Path) -> None:
     """지금 목록의 것이 아닌 임시 폴더(옛 버전이나 옛 받기 도구가 남긴 것)에서 앱이 만든 것을 지운다."""
-    current = tuple(f"{part.temporary}{part.sha256[:24]}" for part in PARTS.values())
+    current = tuple(f"{one.temporary}{one.sha256[:24]}" for part in PARTS.values() for one in part.each)
     with contextlib.suppress(OSError):
         for name in os.listdir(root):
             if TEMPORARY.fullmatch(name) and not name.startswith(current) and \
@@ -733,7 +873,7 @@ def _proven(folder: Path, deep: bool) -> dict[str, str] | None:
         path = folder / name
         if os.path.lexists(path):
             with contextlib.suppress(OSError):
-                if single(path) and any(_begins(path, part.begins) for part in PARTS.values()):
+                if single(path) and any(_begins(path, one.begins) for part in PARTS.values() for one in part.each):
                     made[name] = number(path)
                 elif name == DOWNLOAD and os.lstat(path).st_size:
                     return None                # 앱이 받던 자리에 다른 파일이 있다: 이 폴더는 쓰지 않는다
@@ -749,7 +889,7 @@ def _proven(folder: Path, deep: bool) -> dict[str, str] | None:
                     with contextlib.suppress(OSError):
                         if number(path) and (size := os.lstat(path).st_size) in sizes and (size, digest(path)) in listed:
                             made[path.relative_to(folder).as_posix()] = number(path)
-    if made or folder.name in {part.stash(folder.parent).name for part in PARTS.values()}:
+    if made or folder.name in {one.stash(folder.parent).name for part in PARTS.values() for one in part.each}:
         for name in (IN_USE, DOWNLOAD):
             path = folder / name
             if single(path) and os.lstat(path).st_size == 0:

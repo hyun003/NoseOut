@@ -176,21 +176,22 @@ def test_every_downloaded_part_is_on_the_removal_list():
         assert {f"{part.folder}/{file.name}": file.sha256 for file in part.files}.items() <= listed.items()
     old = "vendor/ffmpeg/ffmpeg-n8.1.3-9-g29e619e767-win64-lgpl-8.1"      # 예전의 받기 도구가 함께 풀어 둔 것도 지운다
     assert {f"{old}/bin/ffplay.exe", f"{old}/doc/ffmpeg.html"} <= set(listed)
-    assert not [name for name in listed if ".." in name or not name.startswith(("vendor/ffmpeg/", "vendor/transcribe/", "models/koasr"))]
+    assert not [name for name in listed if ".." in name or not name.startswith(("vendor/ffmpeg/", "vendor/transcribe/", "vendor/cuda/", "models/koasr"))]
 
 
 def test_folders_for_unfinished_downloads_are_known_to_the_uninstaller():
     """받다가 끊긴 폴더의 이름, 그 안의 기록, 예전 버전이 쓰던 이름을 앱(stash.py, parts.py)과 제거 프로그램이 똑같이 알아야 한다."""
     for part in parts.PARTS.values():
-        name = part.stash(Path()).name
-        assert fits(name, constant("StashFolders")) and parts.TEMPORARY.fullmatch(name)
+        for name in (one.stash(Path()).name for one in part.each):
+            assert fits(name, constant("StashFolders")) and parts.TEMPORARY.fullmatch(name)
     assert constant("Archives").split("|") == list(parts.ARCHIVES)
     for folder in parts.UNPACKED:
         assert f"PickListed(Folder, '{folder}'," in SCRIPT
     assert f"ReadRecord(Folder, '{stash.RECORD}', '{stash.HEAD}'," in SCRIPT and f"['{stash.IN_USE}', '{stash.DOWNLOAD}']" in SCRIPT
     assert f"Length(Path) - {len(stash.BESIDE) - 1}, {len(stash.BESIDE)}) <> '{stash.BESIDE}'" in SCRIPT
     lines = load("build_installer").unfinished_parts()
-    assert {f"begins|{part.begins.hex()}" for part in parts.PARTS.values()} | {f"folder|{part.stash(Path()).name}" for part in parts.PARTS.values()} == set(lines)
+    received = [one for part in parts.PARTS.values() for one in part.each]
+    assert {f"begins|{one.begins.hex()}" for one in received} | {f"folder|{one.stash(Path()).name}" for one in received} == set(lines)
 
 
 def test_nothing_says_that_everything_was_put_back_before_it_was():

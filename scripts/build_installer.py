@@ -52,19 +52,25 @@ def check_bundle(bundle: Path) -> list[str]:
     return found
 
 
+def downloads(listed: dict) -> list[tuple[dict, dict]]:
+    """(부품, 받는 것) 모두. 주소 여럿에서 받는 부품은 downloads에 주소마다 하나씩 적혀 있고, 아니면 부품에 바로 적혀 있다."""
+    return [(part, download) for part in listed.values() if isinstance(part, dict) for download in part.get("downloads", [part])]
+
+
 def downloaded_parts() -> list[str]:
     """앱이 받는 부품 가운데 제거할 때 지울 파일: "크기|SHA-256|경로". 앱과 같은 목록(assets/parts.json)에서 만든다.
     removed_too는 이제 받지 않지만 예전 버전이 받아 두었을 수 있는 파일이다."""
     listed = json.loads(PARTS.read_text(encoding="utf-8"))
     lines = [f"{file['bytes']}|{file['sha256']}|{part['folder']}/{file['file']}"
-             for part in listed.values() if isinstance(part, dict) for file in part["files"]] + listed["removed_too"]
+             for part, download in downloads(listed) for file in download["files"]] + listed["removed_too"]
     return sorted((line.replace("/", "\\") for line in lines), key=lambda line: line.split("|")[2])
 
 
 def unfinished_parts() -> list[str]:
     """받다가 끊긴 임시 폴더가 앱의 것인지 제거할 때 알아볼 것: 받는 파일의 앞부분("begins|16진수")과 앱이 쓰는 폴더 이름("folder|이름")."""
-    made = [part for part in json.loads(PARTS.read_text(encoding="utf-8")).values() if isinstance(part, dict)]
-    return [f"begins|{part['begins']}" for part in made] + [f"folder|{part['temporary']}{part['sha256'][:32]}" for part in made]
+    made = downloads(json.loads(PARTS.read_text(encoding="utf-8")))
+    return [f"begins|{download['begins']}" for _, download in made] + \
+        [f"folder|{part['temporary']}{download['sha256'][:32]}" for part, download in made]
 
 
 def compile_installer(iscc: Path, bundle: Path, lines: list[str], output: Path, name: str, icon: Path,

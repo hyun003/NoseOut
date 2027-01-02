@@ -3257,7 +3257,7 @@ begin
 end;
 
 const
-  StashFolders = '.ffmpeg-download-<h32>|.transcribe-download-<h32>';
+  StashFolders = '.ffmpeg-download-<h32>|.transcribe-download-<h32>|.cuda-download-<h32>';
 
 // 받은 부품과, 받다가 끊긴 임시 폴더를 지운다. 모르는 파일이나 연결이 있으면 그것과 폴더는 남는다.
 function RemoveDownloads: Boolean;

@@ -59,7 +59,9 @@ def full(source, out, *_):
 
 def test_the_real_list_is_pinned_to_secure_addresses():
     for part in parts.read_list().values():
-        assert fetch.is_secure(QUrl(part.url)) and part.size > 10**7 and len(part.files) == len({f.name for f in part.files})
+        assert part.size > 10**7 and len(part.files) == len({f.name for f in part.files})
+        for one in part.each:
+            assert fetch.is_secure(QUrl(one.url)) and re.fullmatch("[0-9a-f]{64}", one.sha256) and len(one.begins) >= 64
         for file in part.files:
             assert re.fullmatch("[0-9a-f]{64}", file.sha256) and not re.search(r"(^|/)\.\.(/|$)|^/|\\|:", file.name)
             assert not re.search(r"\.\.|^/|\\|:", part.folder)

@@ -1,5 +1,5 @@
 {
- "about": "앱이 받는 부품의 유일한 목록. 앱, 받아쓰기 도우미, 설치 파일(제거할 때 지울 것), 테스트가 모두 이 파일을 읽는다. 버전을 올리면 옛 files를 removed_too로 옮겨 제거할 때 함께 지워지게 한다.",
+ "about": "앱이 받는 부품의 유일한 목록. 앱, 받아쓰기 도우미, 설치 파일(제거할 때 지울 것), 테스트가 모두 이 파일을 읽는다. 버전을 올리면 옛 files를 removed_too로 옮겨 제거할 때 함께 지워지게 한다. 한 부품을 주소 여럿에서 받으면 url, bytes, sha256, begins, inside, files를 부품에 바로 적지 않고 downloads에 주소마다 하나씩 적는다. 적힌 차례로 받아 같은 folder에 놓는다. inside는 압축 파일 안의 폴더이고, 파일이 맨 위에 있으면 빈 글, 받은 파일이 곧 부품이면 null이다.",
  "ffmpeg": {
   "name": "FFmpeg",
   "version": "n8.1.3-9-g29e619e767 (2026-09-30)",
@@ -151,6 +151,62 @@
     "file": "koasr-nano-450m-v5.1.3-Q8_0.gguf",
     "bytes": 527797280,
     "sha256": "6d622caeccf1562ae0ba5a58f62c0210abed43f0be16b093015fbf25ab18c93d"
+   }
+  ]
+ },
+ "cuda": {
+  "name": "llama.cpp CUDA",
+  "version": "b11461",
+  "folder": "vendor/cuda/llama-b11461",
+  "temporary": ".cuda-download-",
+  "license": "MIT, NVIDIA CUDA EULA",
+  "license_page": "https://docs.nvidia.com/cuda/eula/index.html",
+  "license_file": null,
+  "source": "github.com/ggml-org",
+  "fits": {
+   "file": "vendor/llama/ggml-base.dll",
+   "bytes": 801792,
+   "sha256": "517b4e91214e61da6cc63ae3279c76c529017e6adc0fff6ee44129c8416baa10"
+  },
+  "note": "fits의 파일이 적힌 그대로일 때만 쓴다: 엔진(vendor/llama)과 같은 릴리스여야 한다. 엔진을 올리면 version, folder, fits, downloads를 함께 바꾸고 옛 files를 removed_too로 옮긴다. 큰 것을 먼저 받아 두 압축 파일이 함께 자리를 차지하지 않게 하고, ggml-cuda.dll은 마지막에 놓는다.",
+  "downloads": [
+   {
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11461/cudart-llama-bin-win-cuda-13.4-x64.zip",
+    "bytes": 423535356,
+    "sha256": "738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668",
+    "begins": "504b0304140000000800fb0c0b5d0187e4ff4c6f0703705a46030f0000006375626c617336345f31332e646c6ccc9d0758155716c70701c1828f18494c6caca2",
+    "inside": "",
+    "files": [
+     {
+      "file": "cublasLt64_13.dll",
+      "bytes": 492752496,
+      "sha256": "0f5bc315fef706b5626248ebd74e8a48a9e82fa2f0cad38330f5f70984913107"
+     },
+     {
+      "file": "cublas64_13.dll",
+      "bytes": 54942320,
+      "sha256": "1119dbca0a808e0c8850bb4221e330daf0b5ddb348d62d37b6ac533854723df9"
+     },
+     {
+      "file": "cudart64_13.dll",
+      "bytes": 551024,
+      "sha256": "05bfafcb97bd53b0089568a96e1e5bd6921637bd0853ff7f5342bd31a6a16890"
+     }
+    ]
+   },
+   {
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11461/llama-b11461-bin-win-cuda-13.4-x64.zip",
+    "bytes": 153137923,
+    "sha256": "62c91b76abe5a704304eb1d2a5041944953d438c1b1d9f6b56261ea36b0461cf",
+    "begins": "504b03041400000008005934475dfd5eb78d5c4cef07009ccf080d00000067676d6c2d637564612e646c6cec5d0b5c54551abf03838c0a0e960f4a4d544a0cb3",
+    "inside": "",
+    "files": [
+     {
+      "file": "ggml-cuda.dll",
+      "bytes": 147823616,
+      "sha256": "47f17d9f1434192b7536b1dc96ac4214b3fb9ea074e138eb986abc579ad35fc0"
+     }
+    ]
    }
   ]
  },
