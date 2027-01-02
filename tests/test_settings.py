@@ -326,7 +326,7 @@ def test_turning_off_removes_only_our_entry_and_source_run_cannot_turn_on(make_a
     assert application.apply_preferences({"launch_at_login": False}) is None
     assert run.values == {"Other": r'"C:\Other\other.exe"'} and saved(base)["launch_at_login"] is False
     source, _ = make_app(None, run=prefs.MemoryRun(), exe="")
-    assert not source.preferences.launch_box.isEnabled() and "설치한 NoseOut" in source.preferences.launch_note.text()
+    assert not source.preferences.launch_box.isEnabled() and "NoseOut.exe로 켰을 때만" in source.preferences.launch_note.text()
     assert "NoseOut.exe로 켰을 때만" in source.apply_preferences({"launch_at_login": True})
 
 

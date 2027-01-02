@@ -17,7 +17,7 @@ from pathlib import Path  # noqa: E402
 import pytest  # noqa: E402
 
 from noseout import app, services  # noqa: E402
-from noseout.indexer import (CODE_COMPONENTS, ENGINE, LEGACY_STAGE2_3, LEGACY_STAGE4, IncompatibleIndex,  # noqa: E402
+from noseout.indexer import (CODE_COMPONENTS, ENGINE, INDEX_FORMAT, LEGACY_STAGE2_3, LEGACY_STAGE4, IncompatibleIndex,  # noqa: E402
                                Indexer, check_versions, version_problem)
 from noseout.store import IndexStore  # noqa: E402
 from test_review_fixes import FakeEmbedder  # noqa: E402
@@ -92,9 +92,9 @@ def test_search_service_refuses_other_engine_and_explains(qt, tmp_path, test_dat
     service.embedder = FakeEmbedder()
     service.embedder.close = lambda: None
     service._open()
-    assert service.searcher is None and "버전이 다른 NoseOut" in ready[-1] and "index.sqlite" in ready[-1]
+    assert service.searcher is None and "다른 모델" in ready[-1] and "index.sqlite" in ready[-1]
     service.search(1, "Tokyo trip")
-    assert not results and "버전이 다른 NoseOut" in failed[-1]          # 맞지 않는 벡터로 결과를 내지 않는다
+    assert not results and "다른 모델" in failed[-1]          # 맞지 않는 벡터로 결과를 내지 않는다
     service.shutdown()
     assert digest(db) == before
 
@@ -135,7 +135,7 @@ def test_failed_automatic_update_holds_watching(qt, tmp_path, test_data, monkeyp
     try:
         # 앱 시작의 놓친 변경 확인이 자동 갱신으로 돌다가 버전 불일치로 실패한다
         assert wait_for(lambda: application.watch.held, 10), application.watch.state
-        assert "버전이 다른 NoseOut" in application.folders.state.text()
+        assert "다른 모델" in application.folders.state.text()
         assert "멈췄습니다" in application.watch.state
         (root / "late.md").write_text("Written after the failure.", encoding="utf-8")
         wait_for(lambda: False, 1.0)
@@ -200,3 +200,27 @@ def test_missing_engine_folder_gets_a_specific_message(tmp_path):
         engine.Embedder(config)
     assert caught.value.filename.endswith("llama-server.exe")
     assert "내용으로 찾는 데 쓰는 파일이 없습니다" in services.friendly(caught.value)
+
+
+@pytest.mark.parametrize("meta, why", [
+    ({"index_format": INDEX_FORMAT, "engine": "embeddinggemma-2@other q4_0 llama.cpp-b12000"}, "지금과 다른 모델이나 프로그램으로 만든"),
+    ({"index_format": "99", "engine": ENGINE}, "더 새 버전의 NoseOut이 만든"),
+    ({"index_format": "1", "engine": ENGINE}, "버전이 다른 NoseOut이 만든"),
+    ({"vector_source": "some other model"}, "무엇으로 만든 것인지 알 수 없어"),
+    ({}, "무엇으로 만든 것인지 알 수 없어"),
+], ids=["engine", "newer", "older", "unknown", "no record"])
+def test_why_what_was_read_cannot_be_used_is_told_as_it_is(tmp_path, test_data, meta, why):
+    """버전이 다르다는 말은 정말 그때만 한다. 다음에 할 일은 늘 함께 적는다. 읽을 때와 찾을 때의 말이 같다."""
+    _root, db = indexed(tmp_path, test_data)
+    with IndexStore(db) as store:
+        store.db.execute("DELETE FROM meta")
+        store.db.executemany("INSERT INTO meta(key, value) VALUES(?, ?)", list(meta.items()))
+        store.db.commit()
+        problem = version_problem(store)
+        with pytest.raises(IncompatibleIndex) as refused:
+            check_versions(store)
+    told = services.friendly(refused.value)
+    assert told == services.friendly(IncompatibleIndex(f"{problem}; the index at index.sqlite was left unchanged"))
+    assert why in told and ("버전" in told) == ("버전" in why)
+    assert "NoseOut을 끄고" in told and "index.sqlite" in told and "'읽기 시작'" in told
+    assert not any(word in told for word in (ENGINE, "llama", "vector", "engine"))

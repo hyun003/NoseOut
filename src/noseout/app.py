@@ -1088,7 +1088,7 @@ class SearchWindow(QWidget):
         outer.addWidget(self.page)
         self._set_buttons(None)
         self.status.said.connect(self._place_status)              # 모두 제자리에 붙은 뒤에: 그 전에 보이라고 하면 저 혼자 창이 된다
-        self.status.quiet("검색 엔진을 준비하는 중…")
+        self.status.quiet("내용으로 찾을 준비를 하는 중…")
 
         self.debounce = QTimer(self)
         self.debounce.setSingleShot(True)
@@ -1398,7 +1398,7 @@ class SearchWindow(QWidget):
             self.content_state = "error" if self.engine_problem else "waiting"
             self.content_error = self.engine_problem or ""
             self.status.setText(f"{self.engine_problem} 이름 일치만 찾습니다." if self.engine_problem
-                                else "검색 엔진을 준비하는 중… 준비되면 바로 찾습니다. 이름 일치는 먼저 보여 줍니다.")
+                                else "내용으로 찾을 준비를 하는 중… 준비되면 바로 찾습니다. 이름 일치는 먼저 보여 줍니다.")
             return
         self.content_state = "waiting"
         if self.hits:
@@ -1597,7 +1597,7 @@ class SearchWindow(QWidget):
             if self.content_state == "done":
                 self.status.setText("찾은 코드가 없습니다.", go="" if self.index_info.get("code") else "code")
         elif name_count:
-            tail = {"waiting": "내용은 찾는 중…" if self.engine_ready else "내용은 검색 엔진 준비 중",
+            tail = {"waiting": "내용은 찾는 중…" if self.engine_ready else "내용은 찾을 준비를 하는 중…",
                     "error": self.content_error or "내용 검색을 쓸 수 없습니다"}.get(self.content_state, "내용 결과 없음")
             if self.content_state == "done" and self.index_info.get("running"):
                 tail += " (아직 읽는 중)"
@@ -1635,7 +1635,7 @@ class SearchWindow(QWidget):
 
     def _groups(self, reading: when_what.Reading | None, kept: int | None = None) -> tuple[list[Group], set[str]]:
         """(목록의 묶음들, 이름과 내용이 모두 맞은 파일). `kept`: 골라 둔 '더 보기' 줄."""
-        waiting = {"waiting": "찾는 중…" if self.engine_ready and not self.waking else "검색 엔진 준비 중",
+        waiting = {"waiting": "찾는 중…" if self.engine_ready and not self.waking else "찾을 준비를 하는 중…",
                    "error": "사용할 수 없음"}.get(self.content_state)
         if reading is not None:
             opened = {MORE} if self.names_expanded else set()
@@ -3394,7 +3394,7 @@ class SettingsDialog(QDialog):
     def _show_startup_state(self, settings: Settings) -> None:
         state, notes = self.startup.state(), []
         if not self.startup.supported:
-            notes.append("설치한 NoseOut에서만 켤 수 있습니다.")
+            notes.append("NoseOut.exe로 켰을 때만 쓸 수 있습니다.")
             self.launch_box.setEnabled(settings.launch_at_login)
         else:
             self.launch_box.setEnabled(True)

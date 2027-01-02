@@ -778,7 +778,7 @@ def test_missing_parts_are_said_and_words_still_find_pages(shelf, serve):
     service, heard = serve(missing)
     service.find(1, as_qimage(slide(2)), None)
     number, hits, note, end = heard.found[-1]
-    assert end and names(hits) == ["week3.pdf"] and hits[0].loc == 2.0 and "그림을 읽는 모델이 없어" in note and not heard.failed
+    assert end and names(hits) == ["week3.pdf"] and hits[0].loc == 2.0 and "그림을 읽는 데 쓰는 파일이 없어" in note and not heard.failed
 
 
 def test_a_newer_request_ends_the_running_one(shelf, serve):

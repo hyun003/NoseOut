@@ -179,9 +179,9 @@ def test_friendly_messages_hide_internals():
         services.friendly(KeyError("boom")),
     ]
     assert "그대로 두었습니다" in messages[0]
-    assert "연결이 끊겼습니다" in messages[1]
+    assert "도중에 멈췄습니다" in messages[1]
     assert "다시 설치" in messages[2]
-    assert "시작하지 못했습니다" in messages[3]
+    assert "켜지 못했습니다" in messages[3]
     assert "app.log" in messages[4]
     assert not any(word in m for m in messages for word in ("Traceback", "HTTPConnectionPool", "KeyError", "boom"))
 
@@ -362,7 +362,7 @@ def test_index_service_engine_failure_is_friendly(qt, tmp_path, test_data):
     failed = []
     service.failed.connect(failed.append)
     service.run([str(small_folder(tmp_path, test_data))])
-    assert failed and "연결이 끊겼습니다" in failed[0]
+    assert failed and "도중에 멈췄습니다" in failed[0]
 
 
 def test_app_stop_button_reaches_busy_worker(qt, tmp_path, test_data, monkeypatch):

@@ -102,7 +102,7 @@ def test_name_search_does_not_wait_for_or_depend_on_the_engine(qt):
     window._send()
     assert names_sent and not sent and "준비" in window.status.text()   # 엔진 준비 전: 이름만
     window.show_name_results(window.request, "청구서", [name_hit(r"C:\d\청구서.pdf", "pdf")])
-    assert groups(window) == ["이름 일치 · 1개", "내용 · 검색 엔진 준비 중"]
+    assert groups(window) == ["이름 일치 · 1개", "내용 · 찾을 준비를 하는 중…"]
     window.show_error(-1, "검색 엔진을 시작하지 못했습니다.")              # 엔진 시작 실패
     assert groups(window) == ["이름 일치 · 1개", "내용 · 사용할 수 없음"] and len(window.hits) == 1
     assert "이름 일치 1개" in window.status.text() and "시작하지 못했습니다" in window.status.text()
