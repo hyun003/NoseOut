@@ -18,13 +18,11 @@ from collections.abc import Iterable
 from functools import cached_property
 from pathlib import Path
 
+from .scope import key
+
 META = "roots"                                  # 색인의 meta에 적어 두는 것: 폴더(key) → 가리킨 곳들, 마지막 것이 가장 최근
 KEEP, ERASE, LATER = "keep", "erase", "later"
 DRIVE_REMOTE = 4
-
-
-def key(path) -> str:
-    return os.path.normcase(os.path.abspath(path)).rstrip("\\/")
 
 
 def _is_remote(drive: str) -> bool:
@@ -191,14 +189,24 @@ class Range:
         return any(not places for places in self.places.values()) or self._excluded[3]
 
     def memory(self) -> dict[str, list[str]]:
-        """색인에 적어 둘 것(remember)."""
-        return {**self._excluded[2], **self.places}
+        """색인에 적어 둘 것(remember). 고른 폴더 안에서 따로 고른 파일도 적는다: 그 파일을 빼면 바깥 폴더의 규칙으로 다시 보아야 한다."""
+        return {**self._excluded[2], **{key(f): [os.path.abspath(f)] for f in self.files if self._bounds[0](key(f))}, **self.places}
+
+    def left_inside(self) -> list[str]:
+        """전에 골랐다가 뺐지만 지금 고른 폴더의 안에 있는 것. 그것을 고른 덕에 저장한 것은 바깥 폴더를 걸을 때는 보이지 않을 수 있다(건너뛰는 폴더의
+        안이면 그렇다). 적어 둔 것과 견주므로 뺀 뒤에 앱이 꺼졌어도 안다."""
+        now = {key(f) for f in self.folders} | self._picked
+        return [known[-1] for path, known in self.known.items() if path not in now and known and self._bounds[0](key(known[-1]))]
 
     # 판정
 
     @cached_property
     def _picked(self) -> set[str]:
-        return {os.path.normcase(os.path.abspath(f)) for f in self.files}
+        return {key(f) for f in self.files}
+
+    def picked(self, path: str) -> bool:
+        """하나씩 고른 파일인가."""
+        return key(path) in self._picked
 
     @cached_property
     def _bounds(self) -> tuple[Within, Within, Within]:
@@ -206,10 +214,8 @@ class Range:
 
     def allows(self, path: str) -> bool:
         """찾기에 보이고, 읽어도 되는가. `path`: 저장된 절대 경로(고른 폴더의 꼴이어도 된다)."""
-        if os.path.normcase(path) in self._picked:
-            return True
         k, (inside, hidden, _) = key(path), self._bounds
-        return inside(k) and not hidden(k)
+        return k in self._picked or inside(k) and not hidden(k)
 
     def may_hold(self, path: str) -> bool:
         """어디를 가리키는지 모르는 폴더의 것일 수 있는가. 어디를 가리키든 폴더의 이름은 경로에 들어 있다."""
@@ -218,9 +224,9 @@ class Range:
 
     def verdict(self, path: str) -> str:
         """저장된 것을 어떻게 할까: KEEP | ERASE(사용자가 뺀 것이 확실하다) | LATER(지금은 알 수 없다)."""
-        if os.path.normcase(path) in self._picked:
-            return KEEP
         k, (inside, hidden, surely) = key(path), self._bounds
+        if k in self._picked:
+            return KEEP
         if surely(k):
             return ERASE
         if hidden(k):

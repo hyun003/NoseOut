@@ -72,7 +72,7 @@ class Place:
             store.empty_log()
 
     def exclude(self, folder):
-        """설정에서는 제외한 것을 바로 지운 뒤, 앱을 다시 켜고 다시 색인한다."""
+        """제외한 것을 지운 뒤, 앱을 다시 켜고 다시 색인한다."""
         if self.how == "settings":
             made = services.IndexService(self.db, Embedder)
             made.set_scope([str(self.root)], [str(folder)], [], [])

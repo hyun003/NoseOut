@@ -393,3 +393,39 @@ def test_speech_gives_way_to_cleaning_only_when_there_is_something_to_clean(home
     home.voices.hold.set()
     assert wait_for(lambda: home.done() == [(1,)] and not application.speech_active)
     assert not again
+
+
+def test_a_recording_taken_out_while_it_is_transcribed_keeps_its_sentences_until_the_window_closes(home):
+    """설정 창에서 폴더를 빼면 그 녹음은 더 받아쓰지 않되 받아쓴 글은 남긴다. 되돌리면 그 자리부터 잇고, 창을 닫으면 지운다 (App._settle_scope)."""
+    for name in ("go", "keep"):
+        (home.lab.folder / name).mkdir()
+        home.lab.record(f"{name}/{name}.m4a")
+    go, keep = (str(home.lab.folder / name) for name in ("go", "keep"))
+
+    def told(name):
+        return [row[0] for row in home.ask(f"SELECT l.text FROM lines l JOIN files f ON f.id = l.file WHERE f.path LIKE '%{name}.m4a' ORDER BY l.start")]
+
+    def quiet():
+        return not application.speech_active and not application.indexing.running
+
+    home.voices.hold = threading.Event()
+    application = home.start(folders=[go, keep])
+    assert wait_for(lambda: application.speech_job["state"] == "running" and home.voices.asked)      # go의 첫 조각
+    application.show_settings("scope")
+    included = application.folders.included
+    included.list.setCurrentRow(0)
+    included.take()
+    home.voices.hold.set()
+    assert wait_for(lambda: home.done() == [(1,)] and quiet())
+    assert len(told("keep")) == 3 and told("go") == told("keep")[:1]                                 # 하던 조각까지만 넣었다
+    asked = len(home.voices.asked)
+    included.undo.button.click()
+    assert wait_for(lambda: home.done() == [(2,)] and quiet()) and told("go") == told("keep")
+    assert len(home.voices.asked) < 2 * (asked - 1) + 1                                              # 처음부터 다시 받아쓰지 않았다
+    included.list.setCurrentRow([*map(str, included.paths())].index(go))
+    included.take()
+    application.start_indexing([keep])
+    assert wait_for(quiet) and told("go")
+    application.preferences.close_button.click()
+    assert wait_for(lambda: quiet() and not told("go") and home.done() == [(1,)]) and len(told("keep")) == 3
+    assert home.ask("SELECT path FROM files WHERE path LIKE '%go.m4a'") == []

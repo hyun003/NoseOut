@@ -910,7 +910,7 @@ def test_removing_a_folder_can_be_undone_without_reading_again(home):
     section, seen = one.folders.included, scans(one)
     section.list.setCurrentRow(0)
     section.remove_button.click()
-    assert one.settings.folders == [str(home.places["사진"])] and section.undo.isVisible() and section.undo.text.text() == "문서 폴더를 뺐습니다."
+    assert one.settings.folders == [str(home.places["사진"])] and section.undo.isVisible() and section.undo.text.text() == "문서 폴더를 뺐습니다. 설정 창을 닫으면 읽어 둔 내용도 지웁니다."
     assert (seen[-1][0], seen[-1][3]) == ([str(home.places["사진"])], True)          # 범위에서는 빠지지만 이름은 아직 지우지 않는다
     assert wait_for(lambda: docs not in one.name_search.roots)
     section.undo.button.click()

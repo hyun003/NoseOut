@@ -239,6 +239,21 @@ def unread_without_tool(db: sqlite3.Connection) -> list[tuple[int, str]]:
                          AND detail LIKE '%' || ?""", (parts.NEEDED,)).fetchall()
 
 
+def disk_changed(store: IndexStore, path: str, file_id: int) -> bool:
+    """같은 드라이브 문자에 지금 다른 디스크가 꽂혀 있는가. 그러면 그 파일이 지워진 것이 아니다: 읽은 내용을 그대로 둔다."""
+    if path[1:2] != ":":
+        return False
+    device = store.db.execute("SELECT device FROM files WHERE id = ?", (file_id,)).fetchone()[0]
+    folder = os.path.dirname(path)
+    while True:
+        try:
+            return signed64(os.stat(folder).st_dev) != device
+        except OSError:
+            if folder == os.path.dirname(folder):
+                return True             # 드라이브가 통째로 없다
+            folder = os.path.dirname(folder)
+
+
 Chosen = places.Range       # 사용자가 AI에 읽기를 허락한 범위: 고른 폴더(제외 폴더를 뺀)와 '내용 분석'으로 하나씩 고른 파일
 
 
@@ -246,13 +261,14 @@ class Indexer:
     def __init__(self, store: IndexStore, embedder: Embedder | Callable[[], Embedder], code: bool = False,
                  release: Callable[[], None] | None = None, note: reading.ReadingNote | None = None,
                  cancelled: Callable[[], bool] | None = None, chosen: Callable[[], "Chosen"] | None = None,
-                 job: retries.Job | None = None):
+                 job: retries.Job | None = None, settled: Callable[[], int | None] | None = None):
         """`code`: 코드 색인(code.sqlite)을 맞춘다. 코드 파일만 걷고(crawler code=True) 줄 묶음으로 읽는다.
         `embedder`가 엔진을 띄우는 함수면 엔진이 죽었을 때 다시 띄운다. `release`: 그 함수가 엔진을 기억해 두는 경우 놓게 한다.
         `cancelled`: 앱을 끄는 중이라 지금 파일도 끝내지 않는다('중지'는 지금 파일을 끝낸다).
         `chosen`: 지금 사용자가 고른 범위. 색인하는 사이 바뀔 수 있어 파일을 읽기 직전마다 묻는다. 없으면 sync에 준 범위를 쓴다.
         `job`: 여러 번 맞추는 것이 한 작업이면 준다. 그때 `embedder`는 떠 있는 엔진을 주거나 job.launch로 띄우고(다른 색인기가 다시 띄울 수 있어 쓸
-        때마다 묻는다), 부른 쪽이 마지막에 read_last를 부른다. 없으면 맞출 때마다 하나이고 맨 끝 차례까지 여기서 한다."""
+        때마다 묻는다), 부른 쪽이 마지막에 read_last를 부른다. 없으면 맞출 때마다 하나이고 맨 끝 차례까지 여기서 한다.
+        `settled`: 범위를 확정했으면 그 차례(바뀔 때마다 는다), 사용자가 아직 되돌릴 수 있으면 None (_forget)."""
         self.store = store
         self._launch = embedder if callable(embedder) and not isinstance(embedder, Embedder) else None
         self._embedder = None if self._launch else embedder     # 떠 있는 엔진
@@ -263,6 +279,8 @@ class Indexer:
         self._used: set[str] = set()          # 지금 파일로 보낸 종류들
         self._chosen = chosen
         self._given: Chosen | None = None     # 지금 sync에 준 범위
+        self._settled = settled or (lambda: 0)
+        self._turn: int | None = 0            # 지금 sync를 시작할 때의 _settled
         self.code = code
         self.versions = check_versions(store, CODE_COMPONENTS if code else COMPONENTS)
         store.ensure_path_index()
@@ -309,6 +327,7 @@ class Indexer:
 
     def _limits(self, roots: list[str | Path], exclusions: list[str | Path] | None) -> list[str]:
         """이번에 맞출 범위를 정하고, 제외한 폴더를 색인에 적힌 꼴로 준다(places.py)."""
+        self._turn = self._settled()
         self._given = Chosen(list(roots), exclusions or [], known=places.load(self.store.db))
         return self._given.excluded_surely
 
@@ -327,7 +346,9 @@ class Indexer:
         """이름 결과에서 '내용 분석'으로 하나씩 고른 파일만 맞춘다(폴더는 승인하지 않는다). 규칙은 crawler.file_problem.
         없어졌거나 규칙에 맞지 않게 된 파일은 색인에서 지운다. 열 수 없는 파일은 지우지 않는다."""
         started = time.perf_counter()
+        self._turn = self._settled()
         self._given = Chosen(files=list(paths))
+        self._remember({})
         found = crawler.crawl_files(paths)
         known: dict[str, tuple] = {}
         for path in paths:
@@ -384,13 +405,20 @@ class Indexer:
         unreadable = {os.path.normcase(p) for p in found.unreadable}
         under = tuple(p.rstrip("\\") + "\\" for p in unreadable)
         chosen = self._scope()
+        # 이번에 맞추는 폴더의 안에 따로 고른 폴더가 있으면, 여기서 보이지 않아도(건너뛰는 폴더의 안이면 그렇다) 그 폴더를 맞출 때 본다
+        given = {places.key(folder) for folder in self._given.folders}
+        apart = places.Within(place for folder in chosen.folders if places.key(folder) not in given for place in chosen.forms(folder)
+                              if scope.excluded(place, self._given.folder_forms))
         for path, (file_id, *_rest) in known.items():
             if scope.excluded(path, exclusions):        # 제외한 것은 바로 지운다. 하나씩 고른 파일은 제외한 폴더 안이어도 찾을 수 있으므로 남긴다
-                if not (chosen and chosen.allows(path)):
-                    self.store.remove_file(file_id)
-                    report.removed += 1
-                continue
-            if path not in seen and path not in unreadable and not path.startswith(under) and not self._other_disk(path, file_id):
+                gone = not chosen.allows(path)
+            elif path in seen or path in unreadable or path.startswith(under) or chosen.picked(path) and not self._given.picked(path):
+                gone = False                            # 하나씩 고른 파일은 바깥 폴더를 걸을 때 안 보여도 sync_files가 본다
+            elif apart(places.key(path)) and os.path.lexists(scope.long_path(os.path.abspath(path))):
+                gone = False
+            else:
+                gone = not disk_changed(self.store, path, file_id)
+            if gone and self._may_forget(path):
                 self.store.remove_file(file_id)
                 report.removed += 1
         self.store.commit()
@@ -427,19 +455,11 @@ class Indexer:
         report.seconds = time.perf_counter() - started
         return report
 
-    def _other_disk(self, path: str, file_id: int) -> bool:
-        """같은 드라이브 문자에 지금 다른 디스크가 꽂혀 있는가. 그러면 그 파일이 지워진 것이 아니다: 읽은 내용을 그대로 둔다."""
-        if path[1:2] != ":":
-            return False
-        device = self.store.db.execute("SELECT device FROM files WHERE id = ?", (file_id,)).fetchone()[0]
-        folder = os.path.dirname(path)
-        while True:
-            try:
-                return signed64(os.stat(folder).st_dev) != device
-            except OSError:
-                if folder == os.path.dirname(folder):
-                    return True             # 드라이브가 통째로 없다
-                folder = os.path.dirname(folder)
+    def _may_forget(self, path: str) -> bool:
+        """이번에 찾지 못한 파일을 색인에서 지워도 되는가. 뺀 것을 아직 되돌릴 수 있거나 걷는 사이에 범위가 달라졌으면, 찾지 못한 것이 사용자가 잠깐
+        뺐기 때문일 수 있다. 그때는 디스크에서 정말 없어진 것만 지우고, 뺀 것은 범위를 확정한 뒤에 지운다(services.IndexService.narrow)."""
+        turn = self._settled()
+        return turn is not None and turn == self._turn or not os.path.lexists(scope.long_path(os.path.abspath(path)))
 
     def _check_photo_dates(self, seen: set[str], checkpoint: Callable[[], None] | None) -> None:
         """전에는 촬영한 때를 모르면 고친 때를 "taken"에 적었다. 둘을 색인만으로는 가릴 수 없어, 그런 사진은 파일의 머리만 다시 읽고 촬영한 때를

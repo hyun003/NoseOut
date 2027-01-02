@@ -206,6 +206,7 @@ _STORED = re.compile(rf"(?:{_BASES})(?:-wal|-shm|-journal)?|(?:index|code)\.sqli
                      r"|settings\.json\.bad(?:-\d+)?|settings\.json\.[a-z0-9_]{8}\.tmp|etilqs_[A-Za-z0-9]{15}")
 _LITTER = re.compile(r"(?:settings|erase-all)\.json\.[a-z0-9_]{8}\.tmp|etilqs_[A-Za-z0-9]{15}")
 SCOPE = ("folders", "exclusions", "code_folders", "name_folders", "extra_files")       # 설정 가운데 사용자의 폴더와 파일이 적힌 것
+FRESH = {**{key: [] for key in SCOPE}, "searches": 0}       # 모두 지운 뒤의 값. 몇 번 찾아 보았는지도 처음으로 돌아가 예시가 다시 나온다
 BUSY, DENIED, UNREAD, LINK = "busy", "denied", "unread", "link"
 
 
@@ -417,7 +418,7 @@ def _clear_scope(base: Path) -> None:
         return
     if any(data.get(key) for key in SCOPE):
         workdir.writable(path)
-        prefs.atomic_write(path, json.dumps({**data, **{key: [] for key in SCOPE}}, ensure_ascii=False, indent=2))
+        prefs.atomic_write(path, json.dumps({**data, **FRESH}, ensure_ascii=False, indent=2))
 
 
 def finish(base: Path) -> bool:

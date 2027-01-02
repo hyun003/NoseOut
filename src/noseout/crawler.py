@@ -271,14 +271,16 @@ def _visit(path: Path, st: os.stat_result, root: Path, place: Place, result: Cra
 
 
 def crawl_targets(roots: list[str | Path], targets: list[str | Path],
-                  exclusions: list[str | Path] | None = None, code: bool = False) -> tuple[CrawlResult, set[str]]:
+                  exclusions: list[str | Path] | None = None, code: bool = False,
+                  watching: Callable[[CrawlResult], None] | None = None) -> tuple[CrawlResult, set[str]]:
     """감시가 알려 준 경로만 살핀다(6단계). 결과와 함께 '살핀 범위'(normcase 경로)를 준다: 그 경로(폴더면 그 아래)의
     기존 색인만 찾은 결과와 맞춘다. 전체 걷기와 같은 판정을 쓰려고 고른 폴더에서 대상까지의 상위 폴더도 다시 확인한다.
     - 없어진 경로(FileNotFoundError)만 살핀 범위에 넣는다: 지워진 것으로 맞춘다.
     - 접근이 안 되는 경로·고른 폴더 자체의 문제는 unreadable로 두어 기존 색인을 지우지 않는다.
-    - 상위 폴더가 링크·정션·숨김·건너뛸 폴더가 되었으면 전체 걷기처럼 그 아래 파일을 색인 대상에서 뺀다."""
+    - 상위 폴더가 링크·정션·숨김·건너뛸 폴더가 되었으면 전체 걷기처럼 그 아래 파일을 색인 대상에서 뺀다.
+    `watching`: crawl과 같다."""
     exclusions = exclusions or []
-    result = CrawlResult(roots=_keys(roots))
+    result = CrawlResult(roots=_keys(roots), watching=watching)
     covered: set[str] = set()
     whole: list[Path] = []   # 하위까지 다 걸은 폴더 (데이터셋 판정에 폴더 전체가 들어 있다)
     resolved_roots = [Path(r).resolve() for r in roots]

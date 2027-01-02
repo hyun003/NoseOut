@@ -332,8 +332,10 @@ class NameIndex:
             for excluded in here.excluded_surely:
                 gone += self._delete_under(excluded, include_self=True)
         # 제외해서 목록에 없는 폴더를 적어 둔다. 제외를 풀면 USN에는 그 폴더의 기록이 없으므로 이 목록을 보고 걷는다(reveal).
+        # 제외한 폴더가 고른 폴더를 통째로 덮으면 고른 폴더를 적는다.
         # 뺐지만 다른 고른 폴더의 안인 폴더도 적는다: 그 폴더를 고른 덕에 모은 이름은 바깥 폴더의 규칙으로 다시 보아야 한다.
-        self._set_gaps(gaps + self.exclusions + ([] if hold else self._left_inside(here)))
+        covered = [root for root in outer if scope.excluded(root, self.exclusions)]
+        self._set_gaps(gaps + self.exclusions + covered + ([] if hold else here.left_inside()))
         gone += len(set(gaps) - set(self._gaps()))
         if not hold:
             forms = {places.key(f) for f in here.folder_forms}
@@ -365,12 +367,6 @@ class NameIndex:
         if gone:
             erase.mark_soon(self.db)             # 목록에 이름이 없어도 폴더의 경로가 적혀 있었다
         self.db.commit()
-
-    @staticmethod
-    def _left_inside(here: places.Range) -> list[str]:
-        """전에 골랐다가 뺐지만 지금 고른 폴더의 안에 있는 폴더. 적어 둔 것(places.META)과 견주므로 뺀 뒤에 앱이 꺼졌어도 안다."""
-        now, inside = {places.key(f) for f in here.folders}, places.Within(here.folder_forms)
-        return [known[-1] for folder, known in here.known.items() if folder not in now and known and inside(places.key(known[-1]))]
 
     def _drop_outside(self, here: places.Range) -> int:
         """고르지 않은 폴더의 이름을 지운다."""
@@ -563,7 +559,10 @@ class NameIndex:
             if self._lost & {os.path.normcase(root), os.path.normcase(owner)}:
                 continue
             self._set_root(root, "ok")
-            self._filled(root)
+            # 걸으면서 들어가지 않는 자리(건너뛰는 폴더의 안)에 전에 따로 골라 모은 이름이 남았으면, 걸은 것만으로는 보이지 않는다
+            if all(self._drop(gap, owner, report) for gap in self._gaps() if scope.contains(root, gap) and self.allowed(gap)
+                   and self._ancestors_ok(owner, gap) in ("blocked", "gone")):
+                self._filled(root)
         self._commit(force=True)
         report.trouble = self.counts()["trouble"]
         report.seconds = time.perf_counter() - started

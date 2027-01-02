@@ -28,9 +28,9 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QImage
 
 from . import code as code_files
-from . import captures, engine, erase, media, names, narrowing, ntfs, ocr, pace, parts, places, prompts, retries, rules, scope, speech, stats, transcripts, when_what
-from .crawler import root_problem
-from .indexer import Chosen, CODE_COMPONENTS, EngineUnstable, IncompatibleIndex, Indexer, read_last, version_problem
+from . import captures, crawler, engine, erase, media, names, narrowing, ntfs, ocr, pace, parts, places, prompts, retries, rules, scope, speech, stats, transcripts, when_what
+from .crawler import root_problem, Stopped
+from .indexer import Chosen, CODE_COMPONENTS, disk_changed, EngineUnstable, IncompatibleIndex, Indexer, read_last, version_problem
 from .reading import location, now as reading_now, ReadingNote
 from .searcher import Searcher
 from .store import IndexStore, SCHEMA_VERSION
@@ -697,7 +697,7 @@ class NameService(QObject):
         self.exclusions: list[str] = []
         self.code_roots: list[str] = []
         self.name_roots: list[str] = []     # 이름만 검색하는 범위(드라이브 전체 등)
-        self.holding = False                # 설정 창이 열려 있다: 뺀 것을 되돌릴 수 있어 그 이름을 지우지 않는다 (names.NameIndex.set_scope)
+        self.holding = False                # 설정 창에서 뺀 것이 있다: 그것을 되돌릴 수 있어 그 이름을 지우지 않는다 (names.NameIndex.set_scope)
         self._stop = threading.Event()      # 앱 종료
         self._cancel = threading.Event()    # 지금 전체 걷기만 중지 (다음 scan에서 처음부터 다시 맞춘다)
         self._replaced = False              # 좁아진 범위로 곧 다시 맞춘다(replace): 그때까지 아무것도 모으지 않고, 걷기가 멈춘 것도 알리지 않는다
@@ -1162,6 +1162,9 @@ class IndexService(QObject):
         self._speech_yield = threading.Event()
         self._transcriber: transcripts.Transcriber | None = None      # 지금 도는 받아쓰기
         self._narrowed = threading.Event()  # 고른 범위가 줄었다: 범위 밖의 파일을 색인에서 지운다
+        self._settled: tuple | None = None  # 마지막으로 확정한 범위 (narrow)
+        self._undoable = False              # 그 뒤에 범위가 달라졌고 사용자가 아직 되돌릴 수 있다 (hold)
+        self._turn = 0                      # 확정하거나 풀 때마다 는다
         self._opened: list[IndexStore] = [] # 지금 작업이 열어 둔 색인
         self._flushed = 0.0                 # 마지막으로 -wal을 비운 때
         self._wiping = None                 # 지금 다시 쓰는 색인의 연결
@@ -1169,7 +1172,7 @@ class IndexService(QObject):
         self._unsettled = False             # 범위 밖인지 아직 알 수 없거나 지우다 만 것이 있다: 다음에 다시 본다
         self._hold: dict[str, float] = {}   # 디스크가 모자랐던 색인: 이때(time.monotonic) 전에는 다시 쓰지 않는다
         self._look = threading.Event()      # 받아쓰는 중에 정리할 때가 되었다: 정말 할 일이 있는지 본다
-        self._ranges: dict[bool, tuple] = {}
+        self._ranges: dict[tuple, tuple] = {}
         self._make_way = threading.Event()  # 사용자가 새 작업을 시작했다: 흔적 정리는 나중에 한다
         self._speech_factory = speech_factory or (
             lambda: speech.Recognizer(should_stop=self._speech_stop.is_set),
@@ -1180,10 +1183,28 @@ class IndexService(QObject):
         self.exclusions, self.folders = list(exclusions), list(folders)
         self.code_roots, self.extra_files = list(code_roots), list(extra_files)
 
+    def hold(self) -> None:
+        """화면 스레드에서, set_scope보다 먼저: 곧 바뀔 범위를 사용자가 아직 되돌릴 수 있다(설정 창이 열려 있다). narrow를 부를 때까지 뺀 것을 읽지
+        않고 찾지도 않지만 지우지도 않는다."""
+        self._undoable = True
+        self._turn += 1
+
     def narrow(self) -> None:
-        """화면 스레드에서, 저장된 설정으로 set_scope를 부른 뒤에: 지금 고른 범위 밖의 파일을 색인에서 지우게 한다. 색인하는 중이면 지금
-        파일이 끝난 뒤, 아니면 erase에서 한다. 설정을 읽지 못해 범위가 빈 동안에는 부르면 안 된다: 색인이 모두 지워진다."""
+        """화면 스레드에서, 저장된 설정으로 set_scope를 부른 뒤에: 지금 고른 범위를 확정하고, 그 밖의 파일을 색인에서 지우게 한다. 색인하는 중이면
+        지금 파일이 끝난 뒤, 아니면 erase에서 한다. 설정을 읽지 못해 범위가 빈 동안에는 부르면 안 된다: 색인이 모두 지워진다."""
+        self._settled = self._picks()
+        self._undoable = False
+        self._turn += 1
         self._narrowed.set()
+
+    def _picks(self) -> tuple:
+        """지금 고른 것: 폴더, 제외, 코드 폴더, 하나씩 고른 파일."""
+        folders, files = (self._roots, self.extra_files + self._paths) if self.folders is None else (self.folders, self.extra_files)
+        return list(folders), list(self.exclusions), list(self.code_roots), list(files)
+
+    def _settled_turn(self) -> int | None:
+        """Indexer의 `settled`."""
+        return None if self._undoable else self._turn
 
     def make_way(self) -> None:
         """화면 스레드에서: 사용자가 시작한 작업을 큐에 넣는다. 흔적 정리를 그만두고 되돌린다. 작업이 끝난 뒤 다시 한다."""
@@ -1227,27 +1248,72 @@ class IndexService(QObject):
         except sqlite3.Error:
             return None
 
-    def _chosen(self, code: bool, store: IndexStore | None = None) -> Chosen:
-        """지금 고른 범위. 파일을 읽기 직전마다 묻는데, 폴더가 가리키는 곳은 30초에 한 번만 다시 본다(끊긴 드라이브에서는 몇 초 걸린다)."""
-        if code:
-            given = (list(self.code_roots), list(self.exclusions), [])
-        elif self.folders is None:
-            given = (list(self._roots), list(self.exclusions), self.extra_files + self._paths)
-        else:
-            given = (list(self.folders), list(self.exclusions), list(self.extra_files))
+    def _chosen(self, code: bool, store: IndexStore | None = None, settled: bool = False) -> Chosen:
+        """지금 고른 범위(`settled`면 확정한 범위). 파일을 읽기 직전마다 묻는데, 폴더가 가리키는 곳은 30초에 한 번만 다시 본다(끊긴 드라이브에서는
+        몇 초 걸린다)."""
+        folders, exclusions, code_roots, files = self._settled if settled and self._settled else self._picks()
+        given = (code_roots, exclusions, []) if code else (folders, exclusions, files)
         known = places.load(store.db) if store is not None else None
-        before = self._ranges.get(code)
+        before = self._ranges.get((code, settled))
         if before and before[0] == given and time.monotonic() < before[1] and known in (None, before[2].known):
             return before[2]
         here, started = Chosen(*given, known=known), time.monotonic()
         here.excluded_surely                # 여기서 폴더가 가리키는 곳을 본다
         now = time.monotonic()
-        self._ranges[code] = (given, now + max(30.0, 20 * (now - started)), here)
+        self._ranges[code, settled] = (given, now + max(30.0, 20 * (now - started)), here)
         return here
 
     def _indexer(self, store: IndexStore, code: bool = False) -> Indexer:
         return Indexer(store, self._engine, code=code, release=self._close_engine, note=self.note,
-                       cancelled=self._abort.is_set, chosen=lambda: self._chosen(code, store), job=self._job)
+                       cancelled=self._abort.is_set, chosen=lambda: self._chosen(code, store), job=self._job,
+                       settled=self._settled_turn)
+
+    def _verdict(self, code: bool, store: IndexStore) -> Callable[[str], str]:
+        """저장된 것을 어떻게 할까 (places.Range.verdict). 확정한 범위와 지금 범위 둘 다에서 빠진 것만 지운다: 확정한 뒤에 뺀 것은 아직 되돌릴
+        수 있고, 뺐다가 그 사이에 다시 넣은 것은 남겨야 한다."""
+        settled, now = self._chosen(code, store, settled=True), self._chosen(code, store)
+
+        def verdict(path: str) -> str:
+            say = settled.verdict(path)
+            return now.verdict(path) if say == places.ERASE else say
+
+        return verdict
+
+    def _overlooked(self, code: bool, store: IndexStore) -> tuple[set[str], int]:
+        """뺀 폴더나 파일이 다른 고른 폴더의 안에 있으면 그 폴더의 규칙으로 다시 본다: 건너뛰는 폴더(node_modules 등)의 안이라 그것을 고른 덕에만 읽은
+        것은 이제 범위 밖이다. (지울 것(places.key), 지금은 알 수 없어 남긴 수)"""
+        here, turn = self._chosen(code, store, settled=True), self._turn
+
+        def saved(path: str) -> dict[str, int]:
+            exact = store.file_at(path)
+            files = {under: row[0] for under, row in store.files_under(path).items()} | ({exact[0]: exact[1][0]} if exact else {})
+            return {under: file for under, file in files.items() if here.verdict(under) == places.KEEP and not here.picked(under)}
+
+        left = [path for path in here.left_inside() if saved(path)]
+        if not left:
+            return set(), 0
+        if self._undoable:                  # 그 사이에 또 바뀌고 있다: 확정하면 그때 본다
+            return set(), 1
+
+        def watching(_found) -> None:
+            if self._stop_erasing():
+                raise Stopped
+
+        found, covered = crawler.crawl_targets([here.place(f) for f in here.folders if not here.lost(f)], left,
+                                               exclusions=here.excluded_surely, code=code, watching=watching)
+        seen, unread = {places.key(file.path) for file in found.files}, places.Within(found.unreadable)
+        gone, unsure = set(), 0
+        for path in left:
+            sure = any(scope.contains(top, path) for top in covered)
+            for under, file in saved(path).items():
+                k = places.key(under)
+                if k in seen:
+                    continue
+                if not sure or unread(k) or disk_changed(store, under, file):
+                    unsure += 1
+                else:
+                    gone.add(k)
+        return (gone, unsure) if turn == self._turn else (set(), 1)
 
     def request_stop(self) -> None:
         """화면 스레드에서 부른다: 지금 파일이 끝나면 멈춘다. ffmpeg가 도는 중이면 바로 끊고 그 파일은 다음에 다시 읽는다."""
@@ -1305,13 +1371,20 @@ class IndexService(QObject):
             store.ensure_erasing()
             gone, settled = 0, True
             if narrowed:
-                here = self._chosen(code, store)
-                gone, later, done = erase.drop(store, here.verdict, self._stop_erasing)
+                try:
+                    hidden, unsure = self._overlooked(code, store)
+                except Stopped:
+                    return 60.0, False
+                verdict, memory = self._verdict(code, store), self._chosen(code, store, settled=True).memory()
+                gone, later, done = erase.drop(
+                    store, lambda path: places.ERASE if places.key(path) in hidden else verdict(path), self._stop_erasing)
                 out["removed"] += gone
+                later += unsure
                 settled = done and not later
                 if later:
                     log.info("%d files in %s belong to a folder that cannot be reached; they are kept for now", later, db.name)
-                if places.remember(store.db, here.memory(), whole=True):
+                # 되돌릴 수 있는 것과 아직 다 보지 못한 것이 있으면, 적어 둔 것을 없애지 않는다
+                if places.remember(store.db, memory, whole=done and not unsure and not self._undoable):
                     store.commit()
                     out["moved"] = True
             waits = [] if erase.empty_log(store.db) else [60.0]
@@ -1357,7 +1430,7 @@ class IndexService(QObject):
             path = reading_now(db)
             if path and db.exists():
                 with IndexStore(db) as store:
-                    gone = self._chosen(code, store).verdict(path) == places.ERASE
+                    gone = self._verdict(code, store)(path) == places.ERASE
                 if gone:
                     location(db).unlink(missing_ok=True)
 
