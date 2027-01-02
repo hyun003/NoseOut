@@ -46,7 +46,7 @@ def jpegs(count: int, pause: float, tail: str = "") -> str:
     """장면을 `pause`초마다 하나씩 쓰는 가짜 ffmpeg."""
     return ("import sys, time\nfrom PIL import Image\n"
             f"for i in range({count}):\n    time.sleep({pause})\n"
-            "    Image.effect_noise((64, 48), 90).convert('RGB').save(sys.argv[-1] % (i + 1))\n" + tail)
+            "    Image.effect_noise((64, 48), 90).convert('RGB').save(sys.argv[-1] % i)\n" + tail)
 
 
 def test_hung_probe_ends(tools, tmp_path, monkeypatch):
@@ -71,6 +71,7 @@ def test_waiting_for_the_reader_is_not_a_hang(tools, tmp_path, monkeypatch):
     """길이를 모르는 파일은 이어서 푼다. 받은 쪽이 오래 걸려 ffmpeg가 기다리는 것은 멈춘 것이 아니다."""
     monkeypatch.setattr(media, "STALL_SECONDS", 0.6)
     monkeypatch.setattr(media, "SECTION", 1.0)
+    monkeypatch.setattr(media, "_last_at", lambda *_: 7.9)         # 소리가 거기까지다
     tools["ffmpeg"] = "import sys; sys.stderr.write('@0 128000\\n'); sys.stderr.flush(); sys.stdout.buffer.write(bytes(32000 * 8))"
     seconds = 0
     for section in media.sound("x.mp4", 0.0):
@@ -161,7 +162,7 @@ def test_stop_during_a_video_leaves_it_for_next_time(tools, tmp_path):
         report = Indexer(store, FakeEmbedder()).sync([root], should_stop=stop.is_set)
         assert report.stopped and states(store) == {"a.txt": "done", "b.mp4": "pending"}
         assert not list(tmp_path.glob("noseout-video-*"))
-        tools["ffmpeg"] = jpegs(1, 0)
+        tools["ffmpeg"] = jpegs(3, 0)
         tools["ffprobe"] = PROBED.replace("print('codec_type=audio'); ", "")
         Indexer(store, FakeEmbedder()).sync([root])
         assert states(store)["b.mp4"] == "done"

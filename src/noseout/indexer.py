@@ -969,8 +969,8 @@ class Indexer:
         return held
 
     def _no_less(self, file_id: int, before: dict[str, float]) -> None:
-        """새로 읽은 것이 전에 읽은 것(`before`)에서 빠뜨린 것이 있으면 Less. 수는 견주지 않는다: 시각을 바로잡으면 장면이 조금 늘거나 준다. 그림이 전보다
-        일찍 그쳤는지는 고르기 전의 그림을 아는 media.keyframes가 본다."""
+        """새로 읽은 것이 전에 읽은 것(`before`)에서 빠뜨린 것이 있으면 Less. 수는 견주지 않는다: 시각을 바로잡으면 장면이 조금 늘거나 준다. 그림이나 소리가
+        일찍 그쳤는지는 어디까지 풀었는지 아는 media.keyframes와 media.sound가 본다."""
         now, missed = self._held(file_id), self.store.info(file_id).get("ocr")
         if missed and now.get("letters", 0) < before.get("letters", 0):           # 글자 인식이 되지 않았다
             raise Less(OCR_LATER if missed == OCR_NOT_READY else "fewer letters than before")
@@ -996,9 +996,9 @@ class Indexer:
         if kind == "doc":
             return self._doc(file_id, source, step)
         if kind == "audio":
-            return self._audio(file_id, source)
+            return self._audio(file_id, source, before)
         if kind == "video":
-            return self._video(file_id, source, before.get("frame", 0.0))
+            return self._video(file_id, source, before)
         if kind == "code":
             return self._code(file_id, source)
         self.store.finish(file_id, "skipped", f"{kind}: not handled")
@@ -1140,11 +1140,11 @@ class Indexer:
         summary = f"{stop - start} chunks" + (f", {keyword_only} keywords only" if keyword_only else "")
         return self._finish_step(file_id, info, stop, end, f"chunks {start + 1}-{stop} of {end}", summary)
 
-    def _audio(self, file_id: int, source: Original) -> str:
-        """30초 창마다 벡터 하나. 검색 결과는 그 창의 시작 초를 가리킨다."""
+    def _audio(self, file_id: int, source: Original, before: dict[str, float]) -> str:
+        """30초 창마다 벡터 하나. 검색 결과는 그 창의 시작 초를 가리킨다. `before`: 전에 읽은 내용(_held). 처음 읽는 것이면 비어 있다."""
         with working_folder("audio", self.store.path.parent) as folder:
             duration, has_audio, _ = media.probe(source, self._should_stop)
-            count, end = self._sound(file_id, source, folder, duration) if has_audio else (0, 0.0)
+            count, end = self._sound(file_id, source, folder, duration, before) if has_audio else (0, 0.0)
             if not count:
                 self.store.finish(file_id, "skipped", "silent")
                 return "skipped: silent"
@@ -1152,14 +1152,15 @@ class Indexer:
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}"})
             return f"done: {count} windows, {int(duration)} s"
 
-    def _video(self, file_id: int, source: Original, before: float) -> str:
-        """장면마다 프레임 하나(70토큰)와 소리 30초 창들. 검색 결과는 그 장면·구간의 시작 초를 가리킨다. `before`: 전에 마지막 장면이 있던 곳."""
+    def _video(self, file_id: int, source: Original, before: dict[str, float]) -> str:
+        """장면마다 프레임 하나(70토큰)와 소리 30초 창들. 검색 결과는 그 장면·구간의 시작 초를 가리킨다. `before`: 전에 읽은 내용(_held)."""
         with working_folder("video", self.store.path.parent) as folder:
-            frames, duration, has_audio = media.keyframes(source, folder, should_stop=self._should_stop, before=before)
+            frames, duration, has_audio = media.keyframes(source, folder, should_stop=self._should_stop,
+                                                          before=before.get("frame", 0.0) if before else None)
             for frame in frames:
                 self.store.add_segment(file_id, "frame", "image", loc=frame.start, loc_end=frame.end,
                                        vector=self._ask("image", lambda e: e.embed_image(frame.path, FRAME_BUDGET)))
-            sound = self._sound(file_id, source, folder, duration)[0] if has_audio else 0
+            sound = self._sound(file_id, source, folder, duration, before)[0] if has_audio else 0
             if not frames and not sound:
                 self.store.finish(file_id, "skipped", "no frames or sound")
                 return "skipped: no frames or sound"
@@ -1168,10 +1169,10 @@ class Indexer:
                                                      **{"canvas": frame.canvas for frame in frames if frame.canvas}})
             return f"done: {len(frames)} frames, {sound} sound windows, {int(duration)} s"
 
-    def _sound(self, file_id: int, source: Original, folder: Path, duration: float) -> tuple[int, float]:
+    def _sound(self, file_id: int, source: Original, folder: Path, duration: float, before: dict[str, float]) -> tuple[int, float]:
         """30초 창을 하나씩 만들어 벡터로 바꾸고 지운다. (창의 수, 마지막 창의 끝)"""
         count, end = 0, 0.0
-        for piece in media.audio_windows(source, folder, duration, should_stop=self._should_stop):
+        for piece in media.audio_windows(source, folder, duration, should_stop=self._should_stop, before=before.get("audio", 0.0) if before else None):
             self.store.add_segment(file_id, "audio", "audio", loc=piece.start, loc_end=piece.end,
                                    vector=self._ask("audio", lambda e: e.embed_audio(piece.path)))
             count, end = count + 1, piece.end

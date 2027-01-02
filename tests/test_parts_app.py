@@ -257,7 +257,7 @@ def home(shop, tmp_path, monkeypatch):
         return 20.0, True, False
     monkeypatch.setattr(media, "probe", probe)
     monkeypatch.setattr(media, "_takes_open_files", lambda tool: True)       # 가짜 프로그램이라 실행해 볼 수 없다
-    monkeypatch.setattr(media, "audio_windows", lambda path, folder, duration, should_stop=None: iter(
+    monkeypatch.setattr(media, "audio_windows", lambda path, folder, duration, should_stop=None, before=None: iter(
         [media.Piece(path, 0.0, 20.0)]))
 
     class Embedder(FakeEmbedder):

@@ -117,6 +117,44 @@ def test_each_scene_is_shown_at_its_time(tmp_path, kind):
 
 
 @requires_ffmpeg
+def test_the_first_scene_of_an_mpg_with_few_pictures_is_not_lost(tmp_path):
+    """목차가 없는 MPG(초당 5장)에서 0.5초로 옮겨 가면 첫 키프레임을 지나쳐 그다음 것부터 나온다. 맨 앞은 처음부터 풀어 따로 받는다."""
+    path = part(tmp_path / "영상.mpg", 0, every(0, 12), 12, SMALL, "-c:v", "mpeg2video", "-q:v", "3", "-r", "5", "-pix_fmt", "yuv420p")
+    frames, *_ = media.keyframes(str(path), tmp_path)
+    seen = [(piece.start, stamp(Image.open(piece.path))) for piece in frames]
+    assert seen[0][0] == .5 and abs(seen[0][1] - 2) <= .4 and [int(at // 5) for _, at in seen] == [0, 1, 2], seen
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("what, cut", [("-frame_pts", 2.6), ("-frame_pts", 5.2), ("s16le", 3.0), ("s16le", 5.5)])
+def test_a_tool_that_stops_early_without_a_word_loses_nothing(tmp_path, monkeypatch, what, cut):
+    """진짜 ffmpeg가 앞의 `cut`초만 풀고 0으로 끝나게 한다. 6초짜리에서 3초를 놓쳐도 전에는 그것이 전부인 줄 알았다."""
+    root = tmp_path / "영상"
+    root.mkdir()
+    ffmpeg("-i", part(tmp_path / "a.mkv", 2, every(2, 8), 8), "-f", "lavfi", "-i", "sine=523:d=6:r=16000", "-c:v", "copy", "-c:a", "pcm_s16le", root / "b.mkv")
+    real, broken = media.subprocess.Popen, [False]
+
+    def popen(args, **options):
+        if broken[0] and what in args:
+            args = [*args[:args.index("-i")], "-t", str(cut - .5 if "-frame_pts" == what else cut), *args[args.index("-i"):]]
+        return real(args, **options)
+
+    monkeypatch.setattr(media.subprocess, "Popen", popen)
+    rows = lambda: store.db.execute("SELECT kind, loc, loc_end FROM segments WHERE kind != 'name' ORDER BY id").fetchall()      # noqa: E731
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        sync = lambda: list(Indexer(store, Counting()).sync([root]).results.values())      # noqa: E731
+        first = sync()
+        before = rows()
+        assert first == ["done: 2 frames, 1 sound windows, 6 s"]
+        store.db.execute("UPDATE files SET state = 'pending'")
+        store.commit()
+        broken[0] = True
+        assert sync()[0].startswith("done: kept previous index (ffmpeg ended before the end of the ") and rows() == before
+        broken[0] = False
+        assert sync() == first and rows() == before
+
+
+@requires_ffmpeg
 @pytest.mark.parametrize("keys_only", [True, False])
 @pytest.mark.parametrize("kind", KINDS)
 def test_looking_for_a_capture_gives_the_time_of_each_picture(tmp_path, kind, keys_only):
@@ -317,7 +355,7 @@ def test_the_time_comes_from_ffmpeg_and_not_from_counting(tools, tmp_path):  # n
     assert [(piece.start, piece.end) for piece in frames] == [(6.5, 15.5), (15.5, 18.5), (18.5, 33.5), (33.5, 60.0)]
     args = next(tool.args for tool in tools["started"] if "-reinit_filter" in tool.args)
     assert args[args.index("-reinit_filter") + 1] == "0" and args.index("-reinit_filter") < args.index("-i")      # 필터를 다시 시작하지 않는다
-    assert args.count("-frame_pts") == args.count("-fps_mode") == 2 and "passthrough" in args
+    assert args.count("-frame_pts") == 2 and args.count("-fps_mode") == args.count("passthrough") == 3       # 장면, 끝의 것, 어디까지 풀었는지
 
 
 def test_pictures_after_the_written_length_keep_their_time(tools, tmp_path):  # noqa: F811

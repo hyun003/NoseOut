@@ -49,7 +49,7 @@ def touched(monkeypatch):
             return answer(source, *args, **options) if answer else real(source, *args, **options)
         monkeypatch.setattr(module, name, call)
 
-    def windows(source, folder, duration, should_stop=None):
+    def windows(source, folder, duration, should_stop=None, before=None):
         out = folder / f"{Path(source.path).stem}.wav"
         out.write_bytes(b"x")
         yield media.Piece(str(out), 0.0, 30.0)

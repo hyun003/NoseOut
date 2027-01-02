@@ -76,7 +76,7 @@ def test_pictures_that_stop_early_are_a_failure_only_when_there_are_more(tools, 
             media.keyframes("x.mp4", tmp_path)
 
 
-@pytest.mark.parametrize("last, whole", [(9.0, True), (59.0, False)])
+@pytest.mark.parametrize("last, whole", [(9.0, True), (12.0, False), (59.0, False)])
 def test_sound_that_stops_early_is_a_failure_only_when_there_is_more(tools, last, whole):  # noqa: F811
     tools["ffprobe"] = probed(60, audio=True, sounds=[0.0, last])
     tools["ffmpeg"] = "import sys; sys.stderr.write('@0 144000\\n'); sys.stderr.flush(); sys.stdout.buffer.write(bytes([0, 40]) * 144000)"
@@ -96,6 +96,131 @@ def test_scenes_written_too_late_before_do_not_hold_back_the_right_ones(tools, t
         tools["ffprobe"] = probed(60, pictures=[0.0, 8.0, 50.0])
         with pytest.raises(ExtractError, match="before the end of the video"):
             media.keyframes("x.mp4", tmp_path, before=50.0)
+
+
+def player(pictures: float, sounds: float = 0.0, cut: float = 1e9, sound_cut: float = 1e9, says: str = "", only_first: Path | None = None) -> str:
+    """진짜처럼 내보내는 가짜 ffmpeg. 그림은 `pictures`초까지 3초마다 다른 것이 초당 5장, 소리는 `sounds`초까지. `cut`, `sound_cut`초까지만 풀고도 0으로 끝난다.
+    `says`: 그때 하는 말. `only_first`(아직 없는 파일의 이름)를 주면 첫 번에만 그친다."""
+    return f"""
+import random, sys
+from pathlib import Path
+from PIL import Image
+pictures, sounds, cut, sound_cut, says, once = {pictures}, {sounds}, {cut}, {sound_cut}, {says!r}, {str(only_first or "")!r}
+args = sys.argv
+after = float(args[args.index('-ss') + 1]) if '-ss' in args else 0.0
+if once and Path(once).exists():
+    cut = sound_cut = 1e9
+elif once:
+    Path(once).touch()
+def tell(line):
+    sys.stderr.write(line + chr(10)); sys.stderr.flush()
+if 's16le' in args:
+    length = float(args[args.index('-t') + 1]) if '-t' in args else 1e9
+    count = round(16000 * (min(after + length, sounds, sound_cut) - after))
+    if count > 0:
+        tell(f'@0 {{count}}')
+        sys.stdout.buffer.write(bytes([0, 40]) * count)
+    if says and sound_cut < sounds:
+        tell(says)
+    sys.exit()
+def draw(path, number, at):
+    Image.frombytes('L', (8, 8), random.Random(int(at // 3)).randbytes(64)).resize((64, 48), 0).save(path % number)
+end = min(pictures, cut)
+for path in (a for a in args if a.endswith('.jpg')):
+    if '-frames:v' in args:
+        if after < (pictures if 'late-' in path else end):
+            draw(path, 0, after)
+    elif 'end-' in path:
+        for number in range(200):
+            if pictures - 3.5 <= after + number / 2 < end:
+                draw(path, number, after + number / 2)
+    else:
+        for number in range(round((end - after) / 3)):
+            draw(path, number, min(after + 3 * number + 1.5, end))
+        if end - after < 1.5:
+            tell('[error] Nothing was written into output file')
+if '-stats_enc_pre' in args:
+    for number in range(round(end * 5)):
+        if number / 5 >= after:
+            tell(f'@{{round(200 * number - 1000 * after)}}')
+if says and cut < pictures:
+    tell(says)
+"""
+
+
+@pytest.mark.parametrize("length, cut", [(6, 2.6), (10, 6.9), (20, 14.0), (32, 27.0), (32, 29.0), (60, 45.0)])
+def test_pictures_cut_short_without_a_word_do_not_replace_what_was_read(tools, tmp_path, length, cut):  # noqa: F811
+    """ffmpeg가 일부만 내보내고도 잘 끝났다고 한다. 전에는 끝에서 몇 초 안이면 그것이 전부인 줄 알고 마지막 장면을 지웠다."""
+    tools["ffprobe"], good = probed(length, pictures=[0.0, length - .2]), player(length)
+    tools["ffmpeg"] = good
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        root = folder_with(tmp_path, {"영상.mp4": "x"})
+        (result,) = sync(store, root)
+        before = store.db.execute(CONTENT).fetchall()
+        assert len(before) >= 2, result
+        reread(store)
+        tools["ffmpeg"] = player(length, cut=cut)
+        assert sync(store, root) == ["done: kept previous index (ffmpeg ended before the end of the video)"]
+        assert store.db.execute(CONTENT).fetchall() == before and info(store)["rereads"] == 1
+        tools["ffmpeg"] = good                                  # 다음에 켰을 때 도구가 나아 있으면 새것으로 바뀐다
+        assert sync(store, root) == [result] and "rereads" not in info(store)
+
+
+@pytest.mark.parametrize("length, cut", [(35, 28.0), (35, 34.0), (60, 50.0)])
+def test_sound_cut_short_without_a_word_does_not_replace_what_was_heard(tools, tmp_path, length, cut):  # noqa: F811
+    tools["ffprobe"] = probed(length, audio=True, sounds=[0.0, length - .1]).replace("index=0\\ncodec_type=video\\nwidth=1280\\nheight=720\\n", "")
+    tools["ffmpeg"] = good = player(0, length)
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        root = folder_with(tmp_path, {"녹음.mp3": "x"})
+        (result,) = sync(store, root)
+        before = store.db.execute(CONTENT).fetchall()
+        assert len(before) == 2 + (length == 60), result
+        reread(store)
+        tools["ffmpeg"] = player(0, length, sound_cut=cut)
+        assert sync(store, root) == ["done: kept previous index (ffmpeg ended before the end of the audio)"]
+        assert store.db.execute(CONTENT).fetchall() == before
+        tools["ffmpeg"] = good
+        assert sync(store, root) == [result] and "rereads" not in info(store)
+
+
+def test_a_new_file_cut_short_is_read_once_more_and_then_is_a_failure(tools, tmp_path):  # noqa: F811
+    """처음 읽는 것도 조용히 모자란 것을 다 읽었다고 적지 않는다."""
+    tools["ffprobe"] = probed(30, pictures=[0.0, 29.8], audio=True, sounds=[0.0, 29.9])
+    for number, (cut, result) in enumerate([
+            ({"cut": 26.0}, "failed: ffmpeg ended before the end of the video"), ({"cut": 1.0}, "failed: ffmpeg ended before the end of the video"),
+            ({"sound_cut": 26.0}, "failed: ffmpeg ended before the end of the audio"),
+            ({"cut": 26.0, "only_first": tmp_path / "once"}, "done: 10 frames, 1 sound windows, 30 s"), ({}, "done: 10 frames, 1 sound windows, 30 s")]):
+        tools["ffmpeg"] = player(30, 30, **cut)
+        with IndexStore(tmp_path / f"{number}.sqlite") as store:
+            root = folder_with(tmp_path / str(number), {"영상.mp4": "x"})
+            assert sync(store, root) == [result]
+
+
+@pytest.mark.parametrize("says", ["[error] Error during demuxing: Permission denied", "[error] Error during demuxing: Invalid argument", "x.mp4: Input/output error"])
+@pytest.mark.parametrize("what", ["cut", "sound_cut"])
+def test_a_file_that_could_not_be_read_is_not_a_short_one(tools, tmp_path, what, says):  # noqa: F811
+    """디스크나 네트워크에서 읽지 못해도 ffmpeg는 0으로 끝난다. 깨진 파일이면 거기까지가 전부지만 이것은 아니다."""
+    tools["ffprobe"] = probed(30, pictures=[0.0, 29.8], audio=True, sounds=[0.0, 29.9])
+    tools["ffmpeg"] = player(30, 30, **{what: 12.0}, says=says)
+    with pytest.raises(ExtractError, match="could not read all of the"):
+        media.keyframes("x.mp4", tmp_path)
+        list(media.sound("x.mp4", 30.0))
+
+
+@pytest.mark.parametrize("written, pictures, says", [(60, 20, ""), (30, 20, "[error] broken"), (20.3, 20, ""), (0, 20, "")],
+                         ids=["길이가 길게 적힘", "중간이 깨짐", "소리가 조금 김", "길이를 모름"])
+def test_odd_but_whole_videos_are_read_again_as_before(tools, tmp_path, monkeypatch, written, pictures, says):  # noqa: F811
+    """다시 읽을 때 늘 확인해도 멀쩡한 영상을 실패로 만들지 않는다."""
+    monkeypatch.setattr(media, "video_length", lambda *_: 20.0)        # 길이가 적혀 있지 않을 때만 부른다
+    tools["ffprobe"] = probed(written, pictures=[0.0, 19.8, *([28.0] if says else [])])
+    tools["ffmpeg"] = player(28 if says else pictures, cut=pictures if says else 1e9, says=says)
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        root = folder_with(tmp_path, {"영상.mp4": "x"})
+        (result,) = sync(store, root)
+        before = store.db.execute(CONTENT).fetchall()
+        assert result.startswith("done: ") and len(before) >= 6
+        reread(store)
+        assert sync(store, root) == [result] and store.db.execute(CONTENT).fetchall() == before
 
 
 def captured(pictures: list[tuple[str, int]], end: str = "") -> str:
@@ -150,6 +275,7 @@ def test_a_long_silence_takes_no_memory(tools, monkeypatch):  # noqa: F811
     """세 시간 비었다가 다시 나오는 소리. 전에는 ffmpeg가 그만큼을 한꺼번에 만들어 시간마다 1~3GB를 썼다."""
     monkeypatch.setattr(media, "SECTION", 60.0)
     again = 3 * 3600 * media.SAMPLE_RATE + 5
+    tools["ffprobe"] = probed(0, audio=True, sounds=[0.0, 10800.0])
     tools["ffmpeg"] = ("import sys\nfor at in (0, %d):\n    sys.stderr.write(f'@{at} 16000\\n'); sys.stderr.flush()\n"
                        "    sys.stdout.buffer.write(bytes([0, 40]) * 16000); sys.stdout.flush()\n") % again
     total, heard = 0, []

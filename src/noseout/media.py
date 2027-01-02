@@ -73,8 +73,11 @@ MILLISECONDS = ["-enc_time_base", "1:1000"]     # 그림의 시각을 받는 단
 # 소리의 빈 곳: 시각이 이보다 어긋나면 그만큼 비우거나 겹친 것을 버린다(_Told.placed). 그보다 작은 것은 적힌 시각이 거친 것이다(ffmpeg의 aresample=async=1과 같은 값)
 OFF, OFF_AT_FIRST = int(0.1 * SAMPLE_RATE), int(0.001 * SAMPLE_RATE)
 MOST_EMPTY = 24 * 3600 * SAMPLE_RATE      # 이보다 긴 빈 곳과 1초 넘게 뒤로 간 시각은 잘못 적힌 것이다: 앞의 소리에 그대로 잇는다
-EARLY = 5.0      # 소리가 적힌 길이보다 이만큼 일찍 그치면 정말 거기까지인지 본다 (_last_at)
+EARLY = 0.5      # 그림이나 소리가 적힌 길이보다 이만큼 일찍 그치면 정말 거기까지인지 본다 (_last_at). 파일은 그대로인데 다시 읽는 것이면 늘 본다
 JOINED = 10.0    # 그대로 이어 붙일 수 있는 형식(MPEG)에서 시각이 이보다 크게 뛰면 ffmpeg는 이어진 것으로 본다
+GUESSED = {"avi", "ogv"}      # 그림마다의 시각이 적혀 있지 않은 형식: ffmpeg와 ffprobe가 짐작한 것이 한 그림까지 다르다
+# 깨진 파일이 아니라 디스크나 네트워크에서 읽지 못했다는 말. ffmpeg는 이러고도 0으로 끝난다. Windows는 읽기 오류를 거의 모두 뒤의 둘로 알린다
+UNREAD = re.compile(rb"Input/output error|demuxing: (?:Permission denied|Invalid argument)")
 _TICK = 0.2      # 중지와 진행을 확인하는 간격
 # 내용의 머리가 깨져 알아볼 수 없을 때 ffmpeg는 확장자를 보고 형식을 정한다. 연 파일을 넘기면 이름을 모르므로 그때만 우리가 알려 준다.
 DEMUXERS = {"mp3": "mp3", "aac": "aac", "flac": "flac", "ogg": "ogg", "oga": "ogg", "opus": "ogg", "amr": "amr",
@@ -349,7 +352,7 @@ def _shape(source: str | Original, should_stop: Callable[[], bool] = _never) -> 
 
 
 def sound(source: str | Original, duration: float, start: float = 0.0,
-          should_stop: Callable[[], bool] = _never) -> Iterator[np.ndarray]:
+          should_stop: Callable[[], bool] = _never, before: float | None = None) -> Iterator[np.ndarray]:
     """`start`초부터 끝까지의 소리(16 kHz 모노 int16)를 SECTION초씩 준다. `duration`은 probe가 알려 준 길이(모르면 0).
 
     받은 쪽이 한 덩어리를 처리하는 동안 ffmpeg는 이미 끝나 있다: 한 시간짜리 녹음을 몇 분 동안 받아쓰는 사이에도 그 파일을 옮기거나
@@ -360,9 +363,11 @@ def sound(source: str | Original, duration: float, start: float = 0.0,
     처리하는 동안에도 ffmpeg가 끝까지 파일을 열어 두므로, 새 파일로 통째로 바꿔 넣는 저장이 그동안 막힌다.
 
     늦게 시작하는 소리의 앞과 소리가 없는 가운데는 그 길이만큼 조용하게 채워 준다: 없으면 뒤의 소리가 당겨져 시각이 이르게 나온다. 아무리 길어도
-    SECTION씩 나눠 준다. ffmpeg에 채우게 하면(aresample=async) 빈 곳을 한꺼번에 만들어 한 시간에 3GB를 쓴다."""
+    SECTION씩 나눠 준다. ffmpeg에 채우게 하면(aresample=async) 빈 곳을 한꺼번에 만들어 한 시간에 3GB를 쓴다.
+
+    `before`: 파일은 그대로인데 다시 읽는 것이면, 전에 소리를 얻은 데. 그러면 끝까지 읽었는지 늘 확인한다(_cut_short)."""
     if duration <= 0:
-        yield from _stream(source, start, should_stop)    # 길이를 모르는 파일은 끝도 모른다: 한 번에 이어서 푼다
+        yield from _stream(source, start, should_stop, before=before)    # 길이를 모르는 파일은 끝도 모른다: 한 번에 이어서 푼다
         return
     at, empty = start, 0
     head = _decode(source, 0.0, 10.0, should_stop) if start > 0 else None
@@ -375,13 +380,13 @@ def sound(source: str | Original, duration: float, start: float = 0.0,
             again = rms(head) > SILENCE_RMS and np.array_equal(part.samples[:len(head)], head)
         if again or part.told.jumped:
             # 옮겨 가지 못해 처음부터 다시 나왔거나(목차가 깨진 파일) 시각이 터무니없어 자리로 옮겨 갈 수 없다: 이어서 풀며 앞부분을 버린다
-            yield from _stream(source, at, should_stop, duration)
+            yield from _stream(source, at, should_stop, duration, before)
             return
         samples = part.samples
         if part.following is None:             # 그 뒤로 소리가 없다고 한다
             empty = 0 if len(samples) else empty + 1
-            if not part.told.trouble and at + part.heard + EARLY < min(duration, at + SECTION) and _goes_on(source, at + part.heard, should_stop):
-                yield from _stream(source, at, should_stop, duration)      # 그런데 있다: 옮겨 가지 못했거나 도구가 일찍 그쳤다
+            if _cut_short(source, at + part.heard, min(duration, at + SECTION), part.told.trouble, before, should_stop):
+                yield from _stream(source, at, should_stop, duration, before)      # 그런데 있다: 옮겨 가지 못했거나 도구가 일찍 그쳤다
                 return
             if at + SECTION >= duration or empty == 2:
                 if len(samples):
@@ -406,12 +411,14 @@ class _Told:
 
     def __init__(self) -> None:
         self.trouble = False           # 그 밖의 말을 했다: 오류다
+        self.unread = False            # 그 가운데 디스크에서 읽지 못했다는 말 (UNREAD)
         self.jumped = False            # 터무니없이 먼 시각이 적혀 있었다 (MOST_EMPTY)
         self._pieces: SimpleQueue = SimpleQueue()
 
     def __call__(self, line: bytes) -> None:
         told = re.search(rb"@(-?\d+) (\d+)", line)
         self.trouble |= line.strip() != (told[0] if told else b"")
+        self.unread |= not told and bool(UNREAD.search(line))
         if told or not line:
             self._pieces.put(told and (int(told[1]), int(told[2])))
 
@@ -468,8 +475,7 @@ def _section(source: str | Original, at: float, seconds: float, should_stop: Cal
                     raise Stopped
                 return _Section(whole, end / SAMPLE_RATE, max(place, len(whole)) / SAMPLE_RATE, told)
         code = tool.finish()
-    if code != 0:
-        raise ExtractError(f"ffmpeg failed ({code}) on audio")
+    _whole_sound(code, told)
     return _Section(whole[:end], end / SAMPLE_RATE, None, told)
 
 
@@ -477,7 +483,15 @@ def _decode(source: str | Original, at: float, seconds: float, should_stop: Call
     return _section(source, at, seconds, should_stop).samples
 
 
-def _stream(source: str | Original, start: float, should_stop: Callable[[], bool], duration: float = 0.0) -> Iterator[np.ndarray]:
+def _whole_sound(code: int, told: _Told) -> None:
+    if code != 0:
+        raise ExtractError(f"ffmpeg failed ({code}) on audio")
+    if told.unread:
+        raise ExtractError("ffmpeg could not read all of the audio")
+
+
+def _stream(source: str | Original, start: float, should_stop: Callable[[], bool], duration: float = 0.0,
+            before: float | None = None) -> Iterator[np.ndarray]:
     """처음부터 이어서 풀며 `start`초부터의 소리를 SECTION초씩. `duration`: 적힌 길이(모르면 0)."""
     size, begin = int(SECTION * SAMPLE_RATE), int(start * SAMPLE_RATE)
     section, filled, heard, reading, received, told = np.zeros(size, np.int16), 0, 0, True, 0, _Told()
@@ -499,24 +513,26 @@ def _stream(source: str | Original, start: float, should_stop: Callable[[], bool
                     reading = True
                     section, filled, begin, place = np.zeros(size, np.int16), 0, begin + size, max(place - size, 0)
         code = tool.finish()
-    if code != 0:
-        raise ExtractError(f"ffmpeg failed ({code}) on audio")
-    if not (told.trouble or told.jumped) and heard / SAMPLE_RATE + EARLY < duration and _goes_on(source, heard / SAMPLE_RATE, should_stop):
+    _whole_sound(code, told)
+    if not told.jumped and _cut_short(source, heard / SAMPLE_RATE, duration or math.inf, told.trouble, before, should_stop):
         raise ExtractError("ffmpeg ended before the end of the audio")
     if filled:
         yield section[:filled]
 
 
-def _goes_on(source: str | Original, heard: float, should_stop: Callable[[], bool]) -> bool:
-    """`heard`초보다 뒤에도 소리가 들어 있는가."""
-    last = _last_at(source, "a", should_stop)
-    return last is not None and last > heard + EARLY
+def _cut_short(source: str | Original, heard: float, end: float, trouble: bool, before: float | None, should_stop: Callable[[], bool]) -> bool:
+    """소리가 `heard`초에서 그쳤는데 그 뒤에도 들어 있는가. `end`(끝이라고 적힌 데)까지 왔으면 보지 않는다. 깨진 곳이 있다고 했으면(`trouble`) 거기까지가
+    전부다. 파일은 그대로인데 다시 읽는 것이면(`before`: 전에 얻은 데) 늘 보고, 깨졌더라도 전에는 더 뒤까지 읽었으면 본다."""
+    if trouble and (before is None or before <= heard + EARLY) or before is None and heard + EARLY >= end:
+        return False
+    last = _last_at(source, "a", should_stop)          # 마지막 소리 조각이 시작하는 때: 끝까지 풀었으면 늘 그보다 뒤까지 나온다
+    return last is not None and last > heard + 2 * OFF / SAMPLE_RATE         # 그보다 작은 차이는 적힌 시각이 거친 것이다 (OFF)
 
 
 def audio_windows(source: str | Original, folder: Path, duration: float, window: float = AUDIO_WINDOW, hop: float = AUDIO_HOP,
-                  should_stop: Callable[[], bool] = _never) -> Iterator[Piece]:
+                  should_stop: Callable[[], bool] = _never, before: float | None = None) -> Iterator[Piece]:
     """소리가 있는 창을 WAV로 하나씩 준다. 다음 창을 달라고 하면 앞 창의 WAV는 지운다: 긴 녹음의 소리를 한꺼번에 디스크에 쓰지 않는다
-    (한 시간이면 약 140 MB였다)."""
+    (한 시간이면 약 140 MB였다). `before`: sound의 것."""
     window_n, hop_n = int(window * SAMPLE_RATE), int(hop * SAMPLE_RATE)
     buffer = np.zeros(0, np.int16)
     offset = 0
@@ -531,7 +547,7 @@ def audio_windows(source: str | Original, folder: Path, duration: float, window:
         finally:
             out.unlink(missing_ok=True)
 
-    for section in sound(source, duration, should_stop=should_stop):
+    for section in sound(source, duration, should_stop=should_stop, before=before):
         buffer = np.concatenate([buffer, section])
         while len(buffer) >= window_n:
             yield from pieces(buffer[:window_n])
@@ -577,7 +593,7 @@ def video_length(source: str | Original, should_stop: Callable[[], bool] = _neve
 
 def _last_at(source: str | Original, track: str, should_stop: Callable[[], bool]) -> float | None:
     """그 트랙의 마지막 그림이나 소리가 파일이 시작하고 몇 초에 있는가. 여럿이면 가장 먼저 끝나는 트랙의 것이고, 하나도 없으면 None. 풀지 않고 넘겨만 보아도
-    파일을 다 읽으므로, 적힌 길이보다 일찍 그쳤을 때만 부른다: 화면이 바뀔 때만 적는 녹화와 길이가 틀리게 적힌 파일은 거기가 정말 끝이다."""
+    파일을 다 읽으므로, 적힌 길이보다 일찍 그쳤을 때와 다시 읽을 때만 부른다: 화면이 바뀔 때만 적는 녹화와 길이가 틀리게 적힌 파일은 거기가 정말 끝이다."""
     last: dict[bytes, list[float]] = {}         # 트랙 → [적힌 그대로의 마지막, 크게 뛴 곳을 이은 것의 마지막, 바로 앞의 것, 이으려고 옮긴 만큼]
     begins, joins = 0.0, False
     for section, *row in _rows(source, "packet=stream_index,pts_time,dts_time,size,flags", should_stop, "-select_streams", track):
@@ -646,10 +662,16 @@ class _Words:
         self.trouble = False                    # 깨진 곳이 있다고 했다
         self.unread = False                     # 디스크에서 읽지 못했다
         self.sizes: set[tuple[int, int]] = set()     # 중간에 바뀐 그림의 크기
+        self.seen: float | None = None          # 마지막으로 푼 그림의 시각(초). `gap`: 그 앞의 것과의 사이
+        self.gap = 0.0
 
     def __call__(self, line: bytes) -> None:
+        if told := re.match(rb"@(-?\d+)\s*$", line):
+            at = int(told[1]) / 1000
+            self.seen, self.gap = at, at - (at if self.seen is None else self.seen)
+            return
         self.trouble |= b"[error]" in line or b"[fatal]" in line
-        self.unread |= b"Input/output error" in line
+        self.unread |= bool(UNREAD.search(line))
         size = re.search(rb"incoming frame - w: (\d+) h: (\d+)", line)
         if size and len(self.sizes) < 100:
             self.sizes.add((int(size[1]), int(size[2])))
@@ -659,10 +681,10 @@ class _Words:
         return any(abs(w * height - h * width) > 0.02 * w * height for w, h in self.sizes if w and h)
 
 
-def keyframes(source: str | Original, folder: Path, interval: float = FRAME_INTERVAL,
-              should_stop: Callable[[], bool] = _never, before: float = 0.0) -> tuple[list[Piece], float, bool]:
+def keyframes(source: str | Original, folder: Path, interval: float = FRAME_INTERVAL, should_stop: Callable[[], bool] = _never,
+              before: float | None = None, last_try: bool = False) -> tuple[list[Piece], float, bool]:
     """(프레임 JPEG 조각들, 길이 초, 소리 있음). 그림이 있는데 얻지 못했거나 중간에 그쳤으면 ExtractError: 얻은 데까지를 영상의 전부로 주지 않는다.
-    `before`: 전에 이 파일에서 마지막 장면을 얻은 자리. 그보다 일찍 그쳤는데 그림이 더 들어 있으면, 깨진 곳이 있어 그랬더라도 ExtractError."""
+    `before`: 파일은 그대로인데 다시 읽는 것이면, 전에 마지막 장면을 얻은 자리. 그러면 마지막 그림까지 풀었는지 늘 확인한다."""
     found = _shape(source, should_stop)
     duration, has_audio = found.duration, found.audio
     if not found.pictures:
@@ -675,21 +697,22 @@ def keyframes(source: str | Original, folder: Path, interval: float = FRAME_INTE
     ending = f"end-{prefix}"
     size = _fit(FRAME_PIXELS)
     track = ["-map", f"0:{found.track}"] if len(found.pictures) > 1 else []      # 하나뿐이면 ffmpeg가 고르는 것이 그것이다
-    words = _Words()
+    final = None if before is None else _last_at(source, str(found.track), should_stop)       # 마지막 그림이 있는 때. 처음 읽을 때는 일찍 그쳤을 때만 본다
 
     def progress() -> int:
         """지금까지 나온 장면 수."""
         with os.scandir(folder) as entries:
             return sum(entry.name.startswith(prefix) for entry in entries)
 
-    def extract(seek: list[str], whats: dict[str, list[str]]) -> int:
+    def extract(seek: list[str], whats: dict[str, list[str]], *more: str) -> tuple[int, _Words]:
         # 출력 쪽 -threads 1: 여러 스레드로 JPEG을 만들면 스레드 수만큼 모은 뒤에야 첫 장이 나와 진행이 보이지 않는다. 그림은 같다.
         # -frame_pts: 파일 이름의 수가 몇 번째인지가 아니라 그 그림의 시각이다(칸의 번호, MILLISECONDS를 주면 밀리초). passthrough: 그 시각을 고치지 않는다
         outs = [[*track, *what, "-q:v", "3", "-threads", "1", "-fps_mode", "passthrough", "-f", "image2", "-frame_pts", "1", str(folder / f"{name}%06d.jpg")]
                 for name, what in whats.items()]
-        with _Tool([_tool("ffmpeg"), "-v", "level+warning", "-nostdin", *STEADY, *seek, *_input(source), *(part for out in outs for part in ("-an", *out))],
+        words = _Words()
+        with _Tool([_tool("ffmpeg"), "-v", "level+warning", "-nostdin", *STEADY, *seek, *_input(source), *more, *(part for out in outs for part in ("-an", *out))],
                    max(STALL_SECONDS, step * SLOWEST_DECODING), should_stop, progress, stdout=subprocess.DEVNULL, source=source, hear=words) as tool:
-            return tool.finish()
+            return tool.finish(), words
 
     def timed(name: str) -> list[tuple[int, Path]]:
         """(이름에 적힌 시각, 그림)을 시각 순으로."""
@@ -699,37 +722,60 @@ def keyframes(source: str | Original, folder: Path, interval: float = FRAME_INTE
     # -noaccurate_seek: `first`에 보이던 그림이 그보다 먼저 나온 것이어도(몇 초에 한 장인 영상) 그것을 받는다.
     # 마지막 ENDING초는 한 번 푸는 김에 촘촘히 따로 받는다(_last_scene)
     tail, begin = duration - first - ENDING, ["-noaccurate_seek", "-ss", str(first)]
+    # 어디까지 풀었는지는 푼 그림의 시각으로 안다(_Words.seen): EARLY초에 하나씩, `near`초부터는 모두 받는다. 그림은 만들지 않는다
+    near = tail if final is None else min(tail, final - first - 1)
+    times = [*track, "-an", "-vf", f"select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,{EARLY})+gte(t\\,{near:.3f})", "-fps_mode", "passthrough",
+             *MILLISECONDS, "-stats_enc_pre", "pipe:2", "-stats_enc_pre_fmt", "@{pts}", "-f", "null", "-"]
 
-    def read(size: str, mark: str = "") -> int:
+    def read(size: str, mark: str = "") -> tuple[int, _Words]:
         ends = {ending + mark: ["-vf", f"fps={ENDING_RATE}:eof_action=pass,select=between(t\\,{tail:.3f}\\,{tail + ENDING + 1:.3f}),{size}"]} if tail > 0 else {}
         usual = {prefix + mark: ["-vf", f"fps={1 / step},{size}"]}
-        code = extract(begin, {**ends, **usual})
+        more = [] if mark else times
+        code, words = extract(begin, {**ends, **usual}, *more)
         if code != 0 and ends and progress() and not any(folder.glob(f"{ending}{mark}*.jpg")):
-            code = extract(begin, usual)      # 소리보다 먼저 끝나는 그림: 마지막 몇 초에는 받을 것이 없어 ffmpeg가 오류로 끝난다
-        return code
+            code, words = extract(begin, usual, *more)      # 소리보다 먼저 끝나는 그림: 마지막 몇 초에는 받을 것이 없어 ffmpeg가 오류로 끝난다
+        return code, words
 
-    code = read(size)
-    taken = [(first + slot * step, path) for slot, path in timed(prefix)]
+    code, words = read(size)
+    slots = timed(prefix)
+    if slots and slots[0][0] > 0:
+        # 맨 앞의 칸이 없다. 목차가 없는 MPG에서는 `first`로 옮겨 가다 첫 키프레임을 지나치기도 한다: 그 앞은 처음부터 풀어 받는다. 그림이 늦게 시작하는 것이면 거기에는 없다
+        until = slots[0][0]
+        extract([], {prefix: ["-vf", f"trim=end={first + (until - .5) * step:.3f},setpts=PTS-{first}/TB,fps={1 / step}:eof_action=pass,select=lt(pts\\,{until}),{size}"]})
+        slots = timed(prefix)
+    taken = [(first + slot * step, path) for slot, path in slots]
     if not taken:                # 간격의 반보다 짧은 영상에서는 한 장도 나오지 않는다: 그 자리의 한 장, 그것도 없으면(한 장짜리) 맨 처음 것
         for at in (first, 0.0):
-            once = extract(["-ss", str(at)] if at else [], {prefix: ["-frames:v", "1", "-vf", size, *MILLISECONDS]})
+            once, _ = extract(["-ss", str(at)] if at else [], {prefix: ["-frames:v", "1", "-vf", size, *MILLISECONDS]})
             if once == 0 and (taken := [(at + milliseconds / 1000, path) for milliseconds, path in timed(prefix)]):
                 taken = [(first if abs(at - first) < step / 2 else at, path) for at, path in taken]      # 거의 그때면 다른 영상처럼 칸의 처음으로 적는다
                 code = 0
+                words.trouble &= before is not None      # 처음 것은 받을 칸이 없다고 낸 오류다. 처음 읽을 때는 아래에서 그 뒤의 그림을 풀어 본다
                 break
     if code != 0 or not taken:
         raise ExtractError(f"ffmpeg failed ({code}) on video frames")
     if words.unread:
         raise ExtractError("ffmpeg could not read all of the video")
-    reached = taken[-1][0] + 2 * step
-    fewer = reached < min(before, duration)
-    if fewer or reached < duration and not words.trouble:
-        # 적힌 길이나 전에 읽은 데보다 일찍 그쳤다. 마지막 그림이 오래 머물거나, 길이가 틀리게 적혔거나, 소리만 더 긴 것이면 거기가 끝이다(전에 적은 시각이 늦게
-        # 적힌 것일 수도 있다). 그 뒤에 그림이 더 있고 풀 수 있거나 전에는 읽었으면 도구가 그친 것이다. 깨진 곳이 있다고 했으면(trouble) 거기까지가 전부다
-        last, late = _last_at(source, str(found.track), should_stop), f"late-{prefix}"
-        if last is not None and last > reached and (
-                fewer or extract(["-ss", f"{reached:.3f}"], {late: ["-frames:v", "1", "-vf", size, *MILLISECONDS]}) == 0 and timed(late)):
-            raise ExtractError("ffmpeg ended before the end of the video")
+    # 도구가 0으로 끝나고도 일찍 그쳤는가. `reached`보다 뒤의 그림은 풀지 않았다
+    if words.seen is None:
+        reached = taken[-1][0] + 2 * step           # 위에서 한 장만 따로 받았다
+    elif words.seen < near:
+        reached = first + words.seen + EARLY
+    else:
+        reached = first + words.seen + (words.gap if rules.extension(source if isinstance(source, str) else source.path) in GUESSED else .01)
+    # 처음 읽을 때는 적힌 길이까지 왔으면, 깨진 곳이 있다고 했으면(trouble) 거기까지가 전부다. 다시 읽을 때는 늘 보고, 깨졌더라도 전에는 더 뒤까지 읽었으면 본다
+    if reached + EARLY < duration and not words.trouble if before is None else not words.trouble or reached < min(before, duration):
+        # 마지막 그림이 오래 머물거나, 길이가 틀리게 적혔거나, 소리만 더 긴 것이면 거기가 끝이다(전에 적은 시각이 늦게 적힌 것일 수도 있다). 그 뒤에 그림이 더 있고
+        # 풀 수 있으면 도구가 그친 것이다. 다시 읽다가 한 칸 넘게 모자라면 풀어 보지 않고도 그렇게 본다: 전의 것이 있다
+        missing = ((_last_at(source, str(found.track), should_stop) if before is None else final) or 0.0) - reached
+        late = f"late-{prefix}"
+        if missing > 0 and (before is not None and missing > step or extract(
+                ["-ss", f"{reached:.3f}"], {late: ["-frames:v", "1", "-vf", size, *MILLISECONDS]})[0] == 0 and timed(late)):
+            if last_try:
+                raise ExtractError("ffmpeg ended before the end of the video")
+            for path in folder.glob(f"*{prefix}*.jpg"):
+                path.unlink()
+            return keyframes(source, folder, interval, should_stop, before, True)        # 그때만의 일일 수 있다: 한 번 더 뽑는다
     longer = taken[-1][0] > duration
     if longer:                   # 적힌 길이보다 뒤에도 그림이 있다(그대로 이어 붙인 TS 등). 끝이라고 보고 받은 것은 끝이 아니다
         duration = taken[-1][0] + step / 2
@@ -767,7 +813,7 @@ def keyframes(source: str | Original, folder: Path, interval: float = FRAME_INTE
         # 첫 그림의 크기에 맞추느라 눌린 것이 있다. 중간에 그런 줄은 다 풀어 보아야 알므로 이런 영상만 한 번 더 뽑아, 고른 장면의 그림을 바꿔 넣는다.
         # 고르는 것은 눌린 그림으로 한다: 검은 곳이 넓으면 그 안에서 바뀐 것이 작아 보인다
         canvas, mark = f"{wide}x{high}", "whole-"
-        if read(_fit(FRAME_PIXELS, canvas), mark) == 0:
+        if read(_fit(FRAME_PIXELS, canvas), mark)[0] == 0:
             for piece in frames:
                 name = Path(piece.path).name
                 whole = folder / name.replace(prefix, prefix + mark)
