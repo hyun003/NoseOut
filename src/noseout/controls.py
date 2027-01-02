@@ -664,15 +664,17 @@ class PathList(QListWidget):
 
 class Flow(QLayout):
     """단추들을 왼쪽부터 놓고, 자리가 모자라면 다음 줄로 넘긴다(큰 글자, 좁은 창). `lead`가 있으면 첫째 것이 남는 폭을 모두 쓰고 나머지는 오른쪽에
-    붙는다. 그렇게 했을 때 첫째 것이 `lead`보다 좁아지면 첫째 것만 한 줄에 두고 나머지를 그 아래에 놓는다."""
+    붙는다. 그렇게 했을 때 첫째 것이 `lead`보다 좁아지면 첫째 것만 한 줄에 두고 나머지를 그 아래에 놓는다. `right`는 오른쪽 끝에 붙일 것들이고, 모두 한
+    줄에 들어갈 때만 그렇게 한다. 그때의 높이는 쓰는 쪽이 정한다(SearchWindow._make_room): 늘 있는 줄이 폭에 따라 높이가 바뀐다고 하면 Qt가 창의 가장 작은
+    높이를 한 박자 늦게 고친다."""
 
-    def __init__(self, *items: QWidget, lead: int = 0):
+    def __init__(self, *items: QWidget, lead: int = 0, right: tuple[QWidget, ...] = ()):
         super().__init__()
         self._items: list[QLayoutItem] = []
-        self.lead = lead
+        self.lead, self.right = lead, right
         self.setSpacing(8)
         self.setContentsMargins(0, 0, 0, 0)
-        for item in items:
+        for item in (*items, *right):
             self.addWidget(item)
 
     def addItem(self, item: QLayoutItem) -> None:  # noqa: N802
@@ -691,7 +693,7 @@ class Flow(QLayout):
         return Qt.Orientation(0)
 
     def hasHeightForWidth(self) -> bool:  # noqa: N802
-        return True
+        return not self.right
 
     def heightForWidth(self, width: int) -> int:  # noqa: N802
         return self._place(QRect(0, 0, width, 0), False)
@@ -738,7 +740,10 @@ class Flow(QLayout):
             y += tall + 6
             items = rest
         x, row = room.x(), 0
+        spare = max(0, room.width() - self.sizeHint().width()) if self.right else 0
         for item in items:
+            if spare and item.widget() in self.right:
+                x, spare = x + spare, 0
             hint = item.sizeHint()
             width = min(hint.width(), room.width())
             if x > room.x() and x + width > room.x() + room.width():
