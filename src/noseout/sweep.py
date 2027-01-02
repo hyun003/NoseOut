@@ -49,7 +49,8 @@ class Sweeper(QObject):
 
 
 def delete_here(*made: QObject) -> None:
-    """이 스레드가 만든 Qt 객체를 지금 지운다. 뒤쪽 스레드에서 만든 것은 예외나 콜백의 순환에 묶여 남아도 여기서 끝나 있어야 한다."""
+    """이 스레드가 만든 Qt 객체를 지금 지운다. 뒤쪽 스레드에서 만든 것은 예외나 콜백의 순환에 묶여 남아도 여기서 끝나 있어야 한다.
+    지우는 동안 화면 스레드도 기다리지만 통신 객체도 2밀리초 남짓이다."""
     for one in made:
         one.deleteLater()
         QCoreApplication.sendPostedEvents(one, QEvent.Type.DeferredDelete)
