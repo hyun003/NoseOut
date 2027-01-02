@@ -1,0 +1,2577 @@
+{
+ "result": {
+  "index": {
+   "read": 49,
+   "index_seconds": 85.7,
+   "problems": {},
+   "files": {
+    "audio": {
+     "done": 11,
+     "skipped": 1
+    },
+    "doc": {
+     "done": 65
+    },
+    "image": {
+     "done": 39,
+     "skipped": 1
+    },
+    "pdf": {
+     "done": 17
+    },
+    "screenshot": {
+     "done": 12
+    },
+    "video": {
+     "done": 23
+    }
+   },
+   "segments": 819,
+   "vectors": 796
+  },
+  "questions": {
+   "sentence": [
+    {
+     "q": "바다, 강아지, 생일 케이크",
+     "has_together": true,
+     "rank": 3,
+     "hits": 14,
+     "top": [
+      "메모/0618.txt",
+      "영상/VID_0503.mp4",
+      "영상/VID_0501.mp4"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 1,
+     "wrong": 0,
+     "missed": [],
+     "at": 41.0,
+     "first": true
+    },
+    {
+     "q": "기차, 강 위의 다리, 불꽃놀이",
+     "has_together": true,
+     "rank": 1,
+     "hits": 8,
+     "top": [
+      "영상/VID_0505.mp4",
+      "사진/IMG_3004.jpg",
+      "사진/IMG_3005.jpg"
+     ],
+     "asked": 3,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [
+      "기차"
+     ],
+     "at": 41.0,
+     "first": true
+    },
+    {
+     "q": "기차, 눈 덮인 산, 텐트",
+     "has_together": true,
+     "rank": 4,
+     "hits": 17,
+     "top": [
+      "영상/VID_0516.mp4",
+      "영상/VID_0511.mp4",
+      "test_data_korean/회사/2026/출장_부산.md"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [],
+     "at": 32.0,
+     "first": true
+    },
+    {
+     "q": "해바라기, 자전거, 바다",
+     "has_together": true,
+     "rank": 1,
+     "hits": 12,
+     "top": [
+      "영상/VID_0507.mp4",
+      "영상/VID_0518.mp4",
+      "영상/VID_0515.mp4"
+     ],
+     "asked": 3,
+     "pointed": 2,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [
+      "바다"
+     ],
+     "at": 2.0,
+     "first": true
+    },
+    {
+     "q": "피아노, 통기타, 풍선",
+     "has_together": false,
+     "rank": 1,
+     "hits": 9,
+     "top": [
+      "영상/VID_0508.mp4",
+      "영상/VID_0514.mp4",
+      "영상/VID_0503.mp4"
+     ],
+     "asked": 3,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [
+      "통기타"
+     ]
+    },
+    {
+     "q": "축구장, 우산",
+     "has_together": false,
+     "rank": 1,
+     "hits": 11,
+     "top": [
+      "영상/VID_0509.mp4",
+      "test_data_holdout/pictures/IMG_3301.jpg",
+      "영상/VID_0513.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "자는 고양이, 피아노",
+     "has_together": true,
+     "rank": 3,
+     "hits": 10,
+     "top": [
+      "test_data_korean/사진/2026/IMG_2011.jpg",
+      "영상/VID_0508.mp4",
+      "영상/VID_0510.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 1,
+     "wrong": 0,
+     "missed": [],
+     "at": 23.0,
+     "first": true
+    },
+    {
+     "q": "등대, 오로라, 텐트",
+     "has_together": true,
+     "rank": 1,
+     "hits": 9,
+     "top": [
+      "영상/VID_0511.mp4",
+      "test_data_korean/영상/lec_1104.mp4",
+      "영상/VID_0506.mp4"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [],
+     "at": 20.0,
+     "first": true
+    },
+    {
+     "q": "눈사람, 강아지",
+     "has_together": true,
+     "rank": 1,
+     "hits": 8,
+     "top": [
+      "영상/VID_0512.mp4",
+      "영상/VID_0501.mp4",
+      "영상/VID_0504.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [],
+     "at": 17.0,
+     "first": true
+    },
+    {
+     "q": "과일 가게, 자전거, 우산, 강 위의 다리",
+     "has_together": true,
+     "rank": 2,
+     "hits": 6,
+     "top": [
+      "test_data_korean/영상/lec_1104.mp4",
+      "영상/VID_0513.mp4",
+      "영상/VID_0515.mp4"
+     ],
+     "asked": 4,
+     "pointed": 1,
+     "shown": 1,
+     "wrong": 0,
+     "missed": [
+      "과일 가게",
+      "자전거",
+      "우산"
+     ],
+     "at": 47.0,
+     "first": true
+    },
+    {
+     "q": "단풍, 들판의 말, 통기타",
+     "has_together": true,
+     "rank": 2,
+     "hits": 8,
+     "top": [
+      "영상/VID_0504.mp4",
+      "영상/VID_0514.mp4",
+      "test_data_korean/회사/2026/워크숍.txt"
+     ],
+     "asked": 3,
+     "pointed": 2,
+     "shown": 4,
+     "wrong": 0,
+     "missed": [
+      "들판의 말"
+     ],
+     "at": 62.0,
+     "first": false
+    },
+    {
+     "q": "등대, 자전거",
+     "has_together": true,
+     "rank": 2,
+     "hits": 10,
+     "top": [
+      "영상/VID_0511.mp4",
+      "영상/VID_0515.mp4",
+      "영상/VID_0502.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 4,
+     "wrong": 0,
+     "missed": [],
+     "at": 2.0,
+     "first": false
+    },
+    {
+     "q": "단풍, 강아지",
+     "has_together": true,
+     "rank": 2,
+     "hits": 11,
+     "top": [
+      "사진/IMG_3012.jpg",
+      "영상/VID_0504.mp4",
+      "영상/VID_0514.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "at": 14.0,
+     "first": true
+    },
+    {
+     "q": "풍선, 생일 케이크",
+     "has_together": true,
+     "rank": 3,
+     "hits": 17,
+     "top": [
+      "메모/0618.txt",
+      "영상/VID_0508.mp4",
+      "영상/VID_0503.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "at": 2.0,
+     "first": true
+    },
+    {
+     "q": "텐트, 보조 배터리",
+     "has_together": true,
+     "rank": 1,
+     "hits": 9,
+     "top": [
+      "영상/VID_0516.mp4",
+      "영상/VID_0511.mp4",
+      "영상/VID_0506.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "at": 48.2,
+     "first": true
+    },
+    {
+     "q": "피아노, 조율 비용",
+     "has_together": true,
+     "rank": 1,
+     "hits": 15,
+     "top": [
+      "영상/VID_0517.mp4",
+      "영상/VID_0508.mp4",
+      "영상/VID_0510.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "at": 36.1,
+     "first": true
+    },
+    {
+     "q": "자전거, 브레이크 패드, 교회 종소리",
+     "has_together": true,
+     "rank": 1,
+     "hits": 10,
+     "top": [
+      "영상/VID_0518.mp4",
+      "영상/VID_0515.mp4",
+      "영상/VID_0513.mp4"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "at": 34.1,
+     "first": true
+    },
+    {
+     "q": "교회 종소리, 치과 예약",
+     "has_together": true,
+     "rank": 1,
+     "hits": 9,
+     "top": [
+      "녹음/새로운 녹음 31.m4a",
+      "영상/VID_0518.mp4",
+      "test_data_korean/학교/2학기/독후감.txt"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 1,
+     "wrong": 0,
+     "missed": [],
+     "at": 0.0,
+     "first": true
+    },
+    {
+     "q": "보증금, 에어컨 수리, 이사 날짜",
+     "has_together": true,
+     "rank": null,
+     "hits": 18,
+     "top": [
+      "test_data_korean/집/메모/이사견적.pdf",
+      "test_data_korean/회사/2026/scan_0031.pdf",
+      "test_data_korean/회사/2026/출장_부산.md"
+     ],
+     "asked": 3,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0
+    },
+    {
+     "q": "시험 범위, 장학금, 기숙사 신청",
+     "has_together": false,
+     "rank": 3,
+     "hits": 12,
+     "top": [
+      "test_data_korean/학교/2학기/notice_1107.html",
+      "test_data_korean/학교/2학기/시험범위.txt",
+      "녹음/새로운 녹음 33.m4a"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 3,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "호랑이, 백신",
+     "has_together": false,
+     "rank": 6,
+     "hits": 6,
+     "top": [
+      "test_data_korean/학교/2학기/독후감.txt",
+      "test_data_korean/영상/lec_1111.mp4",
+      "test_data_korean/영상/lec_1104.mp4"
+     ],
+     "asked": 2,
+     "pointed": 1,
+     "shown": 1,
+     "wrong": 0,
+     "missed": [
+      "백신"
+     ]
+    },
+    {
+     "q": "오로라, 홍콩",
+     "has_together": false,
+     "rank": 6,
+     "hits": 10,
+     "top": [
+      "영상/VID_0511.mp4",
+      "test_data_korean/영상/lec_1111.mp4",
+      "test_data_korean/영상/lec_1104.mp4"
+     ],
+     "asked": 2,
+     "pointed": 1,
+     "shown": 1,
+     "wrong": 0,
+     "missed": [
+      "오로라"
+     ]
+    },
+    {
+     "q": "보물 지도, 바티칸",
+     "has_together": false,
+     "rank": null,
+     "hits": 4,
+     "top": [
+      "test_data_korean/영상/lec_1111.mp4",
+      "test_data_korean/영상/lec_1104.mp4",
+      "test_data_holdout/documents/long/IT_안내서.txt"
+     ],
+     "asked": 2,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0
+    },
+    {
+     "q": "강아지, 바다",
+     "has_together": false,
+     "rank": 1,
+     "hits": 7,
+     "top": [
+      "사진/IMG_3001.jpg",
+      "영상/VID_0501.mp4",
+      "영상/VID_0504.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 1,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "강아지, 눈 덮인 산",
+     "has_together": false,
+     "rank": 1,
+     "hits": 8,
+     "top": [
+      "사진/IMG_3002.jpg",
+      "영상/VID_0501.mp4",
+      "영상/VID_0512.mp4"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0
+    },
+    {
+     "q": "자전거, 바다",
+     "has_together": false,
+     "rank": 1,
+     "hits": 13,
+     "top": [
+      "사진/IMG_3003.jpg",
+      "영상/VID_0515.mp4",
+      "영상/VID_0507.mp4"
+     ],
+     "asked": 2,
+     "pointed": 1,
+     "shown": 1,
+     "wrong": 0,
+     "missed": [
+      "바다"
+     ]
+    },
+    {
+     "q": "기차, 강 위의 다리",
+     "has_together": false,
+     "rank": 1,
+     "hits": 5,
+     "top": [
+      "사진/IMG_3004.jpg",
+      "영상/VID_0506.mp4",
+      "영상/VID_0505.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 3,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "불꽃놀이, 강 위의 다리",
+     "has_together": false,
+     "rank": 1,
+     "hits": 9,
+     "top": [
+      "사진/IMG_3005.jpg",
+      "영상/VID_0505.mp4",
+      "사진/IMG_3016.jpg"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "숙소 체크인, 렌터카 반납, 우도 배편",
+     "has_together": false,
+     "rank": 1,
+     "hits": 15,
+     "top": [
+      "메모/0412.md",
+      "test_data_korean/집/메모/제주.md",
+      "test_data_korean/사진/캡처/스크린샷 2026-10-27 091103.png"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0
+    },
+    {
+     "q": "필터 청소, 오류 코드, 보증 기간",
+     "has_together": false,
+     "rank": 1,
+     "hits": 4,
+     "top": [
+      "문서/HX-200.pdf",
+      "test_data/misc/memo_3.txt",
+      "test_data/documents/long/facilities_manual.pdf"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0
+    },
+    {
+     "q": "청첩장, 축가, 하객 식사",
+     "has_together": false,
+     "rank": 1,
+     "hits": 10,
+     "top": [
+      "문서/준비_0530.docx",
+      "문서/견적_0611.docx",
+      "test_data_korean/회사/2026/guide.docx"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0
+    },
+    {
+     "q": "김밥, 돗자리",
+     "has_together": false,
+     "rank": 1,
+     "hits": 9,
+     "top": [
+      "사진/캡처/스크린샷 2026-04-25 113002.png",
+      "사진/캡처/스크린샷 2026-05-02 080911.png",
+      "test_data_korean/사진/캡처/스크린샷 2026-11-03 221640.png"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0
+    },
+    {
+     "q": "회식 장소, 법인 카드",
+     "has_together": false,
+     "rank": 1,
+     "hits": 6,
+     "top": [
+      "메모/0618.txt",
+      "test_data_holdout/documents/long/IT_안내서.txt",
+      "test_data_korean/회사/2026/scan_0031.pdf"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0
+    },
+    {
+     "q": "바다, 강아지, 코끼리",
+     "has_together": false,
+     "rank": 1,
+     "hits": 8,
+     "top": [
+      "사진/IMG_3001.jpg",
+      "test_data_korean/학교/2학기/독후감.txt",
+      "영상/VID_0501.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "기차, 불꽃놀이, 잠수함",
+     "has_together": false,
+     "rank": 1,
+     "hits": 11,
+     "top": [
+      "영상/VID_0505.mp4",
+      "영상/VID_0506.mp4",
+      "사진/IMG_3005.jpg"
+     ],
+     "asked": 2,
+     "pointed": 1,
+     "shown": 1,
+     "wrong": 0,
+     "missed": [
+      "기차"
+     ]
+    },
+    {
+     "q": "피아노, 자는 고양이, 낙하산",
+     "has_together": false,
+     "rank": 4,
+     "hits": 8,
+     "top": [
+      "영상/VID_0508.mp4",
+      "test_data_korean/영상/lec_1104.mp4",
+      "test_data_korean/영상/lec_1111.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 1,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "등대, 오로라, 선인장",
+     "has_together": false,
+     "rank": 1,
+     "hits": 6,
+     "top": [
+      "영상/VID_0511.mp4",
+      "test_data_korean/영상/lec_1104.mp4",
+      "영상/VID_0502.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "보증금, 이사 날짜, 수영 강습",
+     "has_together": false,
+     "rank": null,
+     "hits": 18,
+     "top": [
+      "문서/HX-200.pdf",
+      "test_data_korean/회사/2026/사무실.pdf",
+      "test_data_korean/회사/2026/guide.docx"
+     ],
+     "asked": 2,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0
+    },
+    {
+     "q": "청첩장, 축가, 특허 출원",
+     "has_together": false,
+     "rank": 1,
+     "hits": 10,
+     "top": [
+      "문서/준비_0530.docx",
+      "문서/견적_0611.docx",
+      "test_data_korean/회사/2026/guide.docx"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0
+    }
+   ],
+   "joined": [
+    {
+     "q": "바다, 강아지, 생일 케이크",
+     "has_together": true,
+     "rank": 2,
+     "hits": 14,
+     "top": [
+      "메모/0618.txt",
+      "영상/VID_0501.mp4",
+      "test_data_korean/사진/캡처/스크린샷 2026-10-19 184522.png"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 1,
+     "wrong": 0,
+     "missed": [],
+     "at": 41.0,
+     "first": true
+    },
+    {
+     "q": "기차, 강 위의 다리, 불꽃놀이",
+     "has_together": true,
+     "rank": 3,
+     "hits": 7,
+     "top": [
+      "사진/IMG_3005.jpg",
+      "사진/IMG_3004.jpg",
+      "영상/VID_0505.mp4"
+     ],
+     "asked": 3,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [
+      "기차"
+     ],
+     "at": 41.0,
+     "first": true
+    },
+    {
+     "q": "기차, 눈 덮인 산, 텐트",
+     "has_together": true,
+     "rank": 2,
+     "hits": 12,
+     "top": [
+      "영상/VID_0516.mp4",
+      "영상/VID_0506.mp4",
+      "영상/VID_0511.mp4"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [],
+     "at": 32.0,
+     "first": true
+    },
+    {
+     "q": "해바라기, 자전거, 바다",
+     "has_together": true,
+     "rank": 3,
+     "hits": 11,
+     "top": [
+      "사진/IMG_3003.jpg",
+      "영상/VID_0515.mp4",
+      "영상/VID_0507.mp4"
+     ],
+     "asked": 3,
+     "pointed": 2,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [
+      "바다"
+     ],
+     "at": 2.0,
+     "first": true
+    },
+    {
+     "q": "피아노, 통기타, 풍선",
+     "has_together": false,
+     "rank": 1,
+     "hits": 8,
+     "top": [
+      "영상/VID_0508.mp4",
+      "영상/VID_0514.mp4",
+      "영상/VID_0503.mp4"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 3,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "축구장, 우산",
+     "has_together": false,
+     "rank": 1,
+     "hits": 6,
+     "top": [
+      "영상/VID_0509.mp4",
+      "test_data_holdout/pictures/IMG_3301.jpg",
+      "영상/VID_0513.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "자는 고양이, 피아노",
+     "has_together": true,
+     "rank": 3,
+     "hits": 12,
+     "top": [
+      "영상/VID_0508.mp4",
+      "test_data_korean/사진/2026/IMG_2011.jpg",
+      "영상/VID_0510.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 1,
+     "wrong": 0,
+     "missed": [],
+     "at": 23.0,
+     "first": true
+    },
+    {
+     "q": "등대, 오로라, 텐트",
+     "has_together": true,
+     "rank": 1,
+     "hits": 10,
+     "top": [
+      "영상/VID_0511.mp4",
+      "영상/VID_0516.mp4",
+      "test_data_korean/영상/lec_1104.mp4"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [],
+     "at": 20.0,
+     "first": true
+    },
+    {
+     "q": "눈사람, 강아지",
+     "has_together": true,
+     "rank": 1,
+     "hits": 6,
+     "top": [
+      "영상/VID_0512.mp4",
+      "영상/VID_0501.mp4",
+      "사진/IMG_3002.jpg"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [],
+     "at": 17.0,
+     "first": true
+    },
+    {
+     "q": "과일 가게, 자전거, 우산, 강 위의 다리",
+     "has_together": true,
+     "rank": 3,
+     "hits": 7,
+     "top": [
+      "test_data_holdout/documents/long/river_city_guide.pdf",
+      "영상/VID_0515.mp4",
+      "영상/VID_0513.mp4"
+     ],
+     "asked": 4,
+     "pointed": 3,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [
+      "우산"
+     ],
+     "at": 2.0,
+     "first": true
+    },
+    {
+     "q": "단풍, 들판의 말, 통기타",
+     "has_together": true,
+     "rank": 1,
+     "hits": 8,
+     "top": [
+      "영상/VID_0514.mp4",
+      "test_data_korean/작업/분류과제/기록.md",
+      "영상/VID_0508.mp4"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 4,
+     "wrong": 0,
+     "missed": [],
+     "at": 356.0,
+     "first": true
+    },
+    {
+     "q": "등대, 자전거",
+     "has_together": true,
+     "rank": 1,
+     "hits": 10,
+     "top": [
+      "영상/VID_0515.mp4",
+      "영상/VID_0511.mp4",
+      "영상/VID_0502.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 5,
+     "wrong": 0,
+     "missed": [],
+     "at": 2.0,
+     "first": false
+    },
+    {
+     "q": "단풍, 강아지",
+     "has_together": true,
+     "rank": 7,
+     "hits": 10,
+     "top": [
+      "test_data_korean/작업/분류과제/기록.md",
+      "영상/VID_0501.mp4",
+      "사진/IMG_3012.jpg"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "at": 2.0,
+     "first": true
+    },
+    {
+     "q": "풍선, 생일 케이크",
+     "has_together": true,
+     "rank": 1,
+     "hits": 12,
+     "top": [
+      "영상/VID_0503.mp4",
+      "영상/VID_0501.mp4",
+      "영상/VID_0508.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "at": 2.0,
+     "first": true
+    },
+    {
+     "q": "텐트, 보조 배터리",
+     "has_together": true,
+     "rank": 1,
+     "hits": 10,
+     "top": [
+      "영상/VID_0516.mp4",
+      "test_data_korean/영상/lec_1111.mp4",
+      "test_data_korean/사진/2026/IMG_2203.jpg"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "at": 48.2,
+     "first": true
+    },
+    {
+     "q": "피아노, 조율 비용",
+     "has_together": true,
+     "rank": 1,
+     "hits": 11,
+     "top": [
+      "영상/VID_0517.mp4",
+      "영상/VID_0508.mp4",
+      "영상/VID_0510.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "at": 36.1,
+     "first": true
+    },
+    {
+     "q": "자전거, 브레이크 패드, 교회 종소리",
+     "has_together": true,
+     "rank": 1,
+     "hits": 13,
+     "top": [
+      "영상/VID_0518.mp4",
+      "영상/VID_0515.mp4",
+      "영상/VID_0513.mp4"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [],
+     "at": 34.1,
+     "first": true
+    },
+    {
+     "q": "교회 종소리, 치과 예약",
+     "has_together": true,
+     "rank": 9,
+     "hits": 14,
+     "top": [
+      "test_data/media/음성메모_0917.m4a",
+      "영상/VID_0518.mp4",
+      "test_data_holdout/documents/long/IT_안내서.txt"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 1,
+     "wrong": 0,
+     "missed": [],
+     "at": 0.0,
+     "first": true
+    },
+    {
+     "q": "보증금, 에어컨 수리, 이사 날짜",
+     "has_together": true,
+     "rank": 1,
+     "hits": 14,
+     "top": [
+      "녹음/새로운 녹음 32.m4a",
+      "test_data_korean/집/메모/이사견적.pdf",
+      "문서/세탁기.pdf"
+     ],
+     "asked": 3,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [
+      "이사 날짜"
+     ],
+     "at": 12.2,
+     "first": true
+    },
+    {
+     "q": "시험 범위, 장학금, 기숙사 신청",
+     "has_together": false,
+     "rank": 1,
+     "hits": 8,
+     "top": [
+      "녹음/새로운 녹음 33.m4a",
+      "test_data_korean/학교/2학기/notice_1107.html",
+      "test_data_korean/학교/2학기/시험범위.txt"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 3,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "호랑이, 백신",
+     "has_together": false,
+     "rank": 1,
+     "hits": 6,
+     "top": [
+      "녹음/새로운 녹음 35.m4a",
+      "test_data_korean/영상/lec_1104.mp4",
+      "test_data_holdout/documents/long/IT_안내서.txt"
+     ],
+     "asked": 2,
+     "pointed": 1,
+     "shown": 2,
+     "wrong": 1,
+     "missed": [
+      "백신"
+     ]
+    },
+    {
+     "q": "오로라, 홍콩",
+     "has_together": false,
+     "rank": 2,
+     "hits": 6,
+     "top": [
+      "영상/VID_0511.mp4",
+      "녹음/새로운 녹음 35.m4a",
+      "test_data_korean/영상/lec_1104.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "보물 지도, 바티칸",
+     "has_together": false,
+     "rank": 1,
+     "hits": 6,
+     "top": [
+      "녹음/새로운 녹음 35.m4a",
+      "test_data_holdout/documents/long/IT_안내서.txt",
+      "메모/0618.txt"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 3,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "강아지, 바다",
+     "has_together": false,
+     "rank": 1,
+     "hits": 12,
+     "top": [
+      "사진/IMG_3001.jpg",
+      "test_data_korean/집/메모/제주.md",
+      "영상/VID_0502.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 1,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "강아지, 눈 덮인 산",
+     "has_together": false,
+     "rank": 1,
+     "hits": 9,
+     "top": [
+      "사진/IMG_3002.jpg",
+      "영상/VID_0501.mp4",
+      "영상/VID_0506.mp4"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0
+    },
+    {
+     "q": "자전거, 바다",
+     "has_together": false,
+     "rank": 1,
+     "hits": 9,
+     "top": [
+      "사진/IMG_3003.jpg",
+      "test_data_korean/집/메모/제주.md",
+      "영상/VID_0515.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "기차, 강 위의 다리",
+     "has_together": false,
+     "rank": 1,
+     "hits": 6,
+     "top": [
+      "사진/IMG_3004.jpg",
+      "test_data_holdout/documents/long/river_city_guide.pdf",
+      "영상/VID_0505.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 3,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "불꽃놀이, 강 위의 다리",
+     "has_together": false,
+     "rank": 1,
+     "hits": 7,
+     "top": [
+      "사진/IMG_3005.jpg",
+      "영상/VID_0505.mp4",
+      "test_data_holdout/documents/long/river_city_guide.pdf"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "숙소 체크인, 렌터카 반납, 우도 배편",
+     "has_together": false,
+     "rank": 1,
+     "hits": 17,
+     "top": [
+      "메모/0412.md",
+      "메모/0502.txt",
+      "test_data_korean/사진/캡처/스크린샷 2026-10-27 091103.png"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0
+    },
+    {
+     "q": "필터 청소, 오류 코드, 보증 기간",
+     "has_together": false,
+     "rank": 1,
+     "hits": 6,
+     "top": [
+      "문서/HX-200.pdf",
+      "test_data/misc/memo_3.txt",
+      "test_data_korean/집/메모/정비.txt"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0
+    },
+    {
+     "q": "청첩장, 축가, 하객 식사",
+     "has_together": false,
+     "rank": 1,
+     "hits": 15,
+     "top": [
+      "문서/준비_0530.docx",
+      "문서/견적_0611.docx",
+      "메모/0618.txt"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0
+    },
+    {
+     "q": "김밥, 돗자리",
+     "has_together": false,
+     "rank": 1,
+     "hits": 8,
+     "top": [
+      "사진/캡처/스크린샷 2026-04-25 113002.png",
+      "사진/캡처/스크린샷 2026-05-02 080911.png",
+      "메모/0618.txt"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0
+    },
+    {
+     "q": "회식 장소, 법인 카드",
+     "has_together": false,
+     "rank": 1,
+     "hits": 6,
+     "top": [
+      "메모/0618.txt",
+      "메모/0625.txt",
+      "test_data_korean/회사/2026/scan_0031.pdf"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0
+    },
+    {
+     "q": "바다, 강아지, 코끼리",
+     "has_together": false,
+     "rank": 2,
+     "hits": 5,
+     "top": [
+      "녹음/새로운 녹음 35.m4a",
+      "사진/IMG_3001.jpg",
+      "test_data_korean/집/메모/제주.md"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 1,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "기차, 불꽃놀이, 잠수함",
+     "has_together": false,
+     "rank": 1,
+     "hits": 14,
+     "top": [
+      "영상/VID_0505.mp4",
+      "사진/IMG_3005.jpg",
+      "test_data_korean/사진/2026/IMG_2260.jpg"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 3,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "피아노, 자는 고양이, 낙하산",
+     "has_together": false,
+     "rank": 7,
+     "hits": 8,
+     "top": [
+      "영상/VID_0508.mp4",
+      "test_data_korean/집/메모/제주.md",
+      "test_data_holdout/documents/allergy_note.txt"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 1,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "등대, 오로라, 선인장",
+     "has_together": false,
+     "rank": 1,
+     "hits": 5,
+     "top": [
+      "영상/VID_0511.mp4",
+      "test_data_korean/영상/lec_1104.mp4",
+      "test_data/misc/note_a.md"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": []
+    },
+    {
+     "q": "보증금, 이사 날짜, 수영 강습",
+     "has_together": false,
+     "rank": 1,
+     "hits": 17,
+     "top": [
+      "녹음/새로운 녹음 32.m4a",
+      "문서/HX-200.pdf",
+      "test_data_korean/회사/2026/guide.docx"
+     ],
+     "asked": 2,
+     "pointed": 1,
+     "shown": 1,
+     "wrong": 0,
+     "missed": [
+      "이사 날짜"
+     ]
+    },
+    {
+     "q": "청첩장, 축가, 특허 출원",
+     "has_together": false,
+     "rank": 1,
+     "hits": 8,
+     "top": [
+      "문서/준비_0530.docx",
+      "문서/견적_0611.docx",
+      "test_data_korean/사진/캡처/스크린샷 2026-10-27 091103.png"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0
+    }
+   ],
+   "split": [
+    {
+     "q": "바다, 강아지, 생일 케이크",
+     "has_together": true,
+     "rank": 1,
+     "hits": 26,
+     "top": [
+      "영상/VID_0501.mp4",
+      "test_data/media/clip_2026-08-30.mp4",
+      "test_data_korean/영상/lec_1104.mp4"
+     ],
+     "asked": 3,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [
+      "바다"
+     ],
+     "at": 41.0,
+     "first": true,
+     "forced": []
+    },
+    {
+     "q": "기차, 강 위의 다리, 불꽃놀이",
+     "has_together": true,
+     "rank": 1,
+     "hits": 19,
+     "top": [
+      "영상/VID_0505.mp4",
+      "사진/IMG_3004.jpg",
+      "녹음/새로운 녹음 35.m4a"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 4,
+     "wrong": 0,
+     "missed": [],
+     "at": 26.0,
+     "first": true,
+     "forced": []
+    },
+    {
+     "q": "기차, 눈 덮인 산, 텐트",
+     "has_together": true,
+     "rank": 1,
+     "hits": 29,
+     "top": [
+      "영상/VID_0506.mp4",
+      "영상/VID_0516.mp4",
+      "영상/VID_0505.mp4"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [],
+     "at": 32.0,
+     "first": true,
+     "forced": []
+    },
+    {
+     "q": "해바라기, 자전거, 바다",
+     "has_together": true,
+     "rank": 1,
+     "hits": 19,
+     "top": [
+      "영상/VID_0507.mp4",
+      "test_data_korean/작업/졸업작품/보고서/최종.docx",
+      "test_data_korean/영상/lec_1104.mp4"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 4,
+     "wrong": 0,
+     "missed": [],
+     "at": 2.0,
+     "first": true,
+     "forced": []
+    },
+    {
+     "q": "피아노, 통기타, 풍선",
+     "has_together": false,
+     "rank": 2,
+     "hits": 13,
+     "top": [
+      "test_data_holdout/documents/long/IT_안내서.txt",
+      "영상/VID_0508.mp4",
+      "test_data_korean/영상/lec_1104.mp4"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [],
+     "forced": []
+    },
+    {
+     "q": "축구장, 우산",
+     "has_together": false,
+     "rank": 2,
+     "hits": 10,
+     "top": [
+      "test_data_holdout/documents/long/IT_안내서.txt",
+      "영상/VID_0509.mp4",
+      "영상/VID_0513.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "forced": []
+    },
+    {
+     "q": "자는 고양이, 피아노",
+     "has_together": true,
+     "rank": 1,
+     "hits": 11,
+     "top": [
+      "영상/VID_0510.mp4",
+      "영상/VID_0517.mp4",
+      "영상/VID_0508.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "at": 23.0,
+     "first": true,
+     "forced": []
+    },
+    {
+     "q": "등대, 오로라, 텐트",
+     "has_together": true,
+     "rank": 2,
+     "hits": 14,
+     "top": [
+      "test_data_korean/영상/lec_1104.mp4",
+      "영상/VID_0511.mp4",
+      "test_data_holdout/documents/long/IT_안내서.txt"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [],
+     "at": 20.0,
+     "first": true,
+     "forced": []
+    },
+    {
+     "q": "눈사람, 강아지",
+     "has_together": true,
+     "rank": 1,
+     "hits": 18,
+     "top": [
+      "영상/VID_0512.mp4",
+      "test_data_korean/영상/lec_1104.mp4",
+      "영상/VID_0501.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [],
+     "at": 17.0,
+     "first": true,
+     "forced": []
+    },
+    {
+     "q": "과일 가게, 자전거, 우산, 강 위의 다리",
+     "has_together": true,
+     "rank": 1,
+     "hits": 21,
+     "top": [
+      "영상/VID_0513.mp4",
+      "영상/VID_0515.mp4",
+      "test_data_holdout/documents/long/IT_안내서.txt"
+     ],
+     "asked": 4,
+     "pointed": 4,
+     "shown": 4,
+     "wrong": 0,
+     "missed": [],
+     "at": 2.0,
+     "first": true,
+     "forced": []
+    },
+    {
+     "q": "단풍, 들판의 말, 통기타",
+     "has_together": true,
+     "rank": 1,
+     "hits": 14,
+     "top": [
+      "영상/VID_0514.mp4",
+      "test_data_korean/작업/분류과제/기록.md",
+      "test_data_korean/영상/lec_1104.mp4"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 5,
+     "wrong": 0,
+     "missed": [],
+     "at": 356.0,
+     "first": true,
+     "forced": []
+    },
+    {
+     "q": "등대, 자전거",
+     "has_together": true,
+     "rank": 1,
+     "hits": 12,
+     "top": [
+      "영상/VID_0515.mp4",
+      "영상/VID_0511.mp4",
+      "영상/VID_0513.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 5,
+     "wrong": 0,
+     "missed": [],
+     "at": 161.0,
+     "first": true,
+     "forced": []
+    },
+    {
+     "q": "단풍, 강아지",
+     "has_together": true,
+     "rank": 1,
+     "hits": 15,
+     "top": [
+      "영상/VID_0504.mp4",
+      "test_data_korean/영상/lec_1104.mp4",
+      "test_data_holdout/documents/long/IT_안내서.txt"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [],
+     "at": 2.0,
+     "first": true,
+     "forced": []
+    },
+    {
+     "q": "풍선, 생일 케이크",
+     "has_together": true,
+     "rank": 1,
+     "hits": 15,
+     "top": [
+      "영상/VID_0503.mp4",
+      "메모/0618.txt",
+      "영상/VID_0508.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [],
+     "at": 14.0,
+     "first": true,
+     "forced": []
+    },
+    {
+     "q": "텐트, 보조 배터리",
+     "has_together": true,
+     "rank": 1,
+     "hits": 16,
+     "top": [
+      "영상/VID_0516.mp4",
+      "test_data_holdout/documents/long/IT_안내서.txt",
+      "test_data_korean/영상/lec_1104.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "at": 48.2,
+     "first": true,
+     "forced": []
+    },
+    {
+     "q": "피아노, 조율 비용",
+     "has_together": true,
+     "rank": 1,
+     "hits": 22,
+     "top": [
+      "영상/VID_0517.mp4",
+      "test_data_holdout/documents/long/IT_안내서.txt",
+      "영상/VID_0508.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "at": 36.1,
+     "first": true,
+     "forced": []
+    },
+    {
+     "q": "자전거, 브레이크 패드, 교회 종소리",
+     "has_together": true,
+     "rank": 1,
+     "hits": 20,
+     "top": [
+      "영상/VID_0518.mp4",
+      "test_data_holdout/documents/long/IT_안내서.txt",
+      "영상/VID_0513.mp4"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [],
+     "at": 34.1,
+     "first": true,
+     "forced": []
+    },
+    {
+     "q": "교회 종소리, 치과 예약",
+     "has_together": true,
+     "rank": 1,
+     "hits": 21,
+     "top": [
+      "녹음/새로운 녹음 31.m4a",
+      "test_data_holdout/documents/long/IT_안내서.txt",
+      "test_data/media/음성메모_0917.m4a"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "at": 26.1,
+     "first": true,
+     "forced": []
+    },
+    {
+     "q": "보증금, 에어컨 수리, 이사 날짜",
+     "has_together": true,
+     "rank": 1,
+     "hits": 23,
+     "top": [
+      "녹음/새로운 녹음 32.m4a",
+      "test_data_korean/집/메모/이사견적.pdf",
+      "test_data_korean/집/메모/정비.txt"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [],
+     "at": 12.2,
+     "first": true,
+     "forced": []
+    },
+    {
+     "q": "시험 범위, 장학금, 기숙사 신청",
+     "has_together": false,
+     "rank": 2,
+     "hits": 24,
+     "top": [
+      "test_data_korean/학교/2학기/notice_1107.html",
+      "녹음/새로운 녹음 33.m4a",
+      "test_data_holdout/documents/long/IT_안내서.txt"
+     ],
+     "asked": 3,
+     "pointed": 3,
+     "shown": 5,
+     "wrong": 2,
+     "missed": [],
+     "forced": []
+    },
+    {
+     "q": "호랑이, 백신",
+     "has_together": false,
+     "rank": 2,
+     "hits": 10,
+     "top": [
+      "test_data_holdout/documents/long/IT_안내서.txt",
+      "녹음/새로운 녹음 35.m4a",
+      "메모/0618.txt"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "forced": []
+    },
+    {
+     "q": "오로라, 홍콩",
+     "has_together": false,
+     "rank": 1,
+     "hits": 7,
+     "top": [
+      "녹음/새로운 녹음 35.m4a",
+      "영상/VID_0511.mp4",
+      "test_data_korean/영상/lec_1104.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "forced": []
+    },
+    {
+     "q": "보물 지도, 바티칸",
+     "has_together": false,
+     "rank": 3,
+     "hits": 10,
+     "top": [
+      "test_data_holdout/documents/long/IT_안내서.txt",
+      "test_data_korean/회사/2026/guide.docx",
+      "녹음/새로운 녹음 35.m4a"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 4,
+     "wrong": 1,
+     "missed": [],
+     "forced": []
+    },
+    {
+     "q": "강아지, 바다",
+     "has_together": false,
+     "rank": 3,
+     "hits": 17,
+     "top": [
+      "test_data_korean/영상/lec_1104.mp4",
+      "test_data_korean/집/메모/제주.md",
+      "영상/VID_0501.mp4"
+     ],
+     "asked": 2,
+     "pointed": 1,
+     "shown": 1,
+     "wrong": 0,
+     "missed": [
+      "바다"
+     ],
+     "forced": []
+    },
+    {
+     "q": "강아지, 눈 덮인 산",
+     "has_together": false,
+     "rank": 11,
+     "hits": 22,
+     "top": [
+      "영상/VID_0512.mp4",
+      "test_data_korean/영상/lec_1104.mp4",
+      "사진/IMG_3017.jpg"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0,
+     "forced": []
+    },
+    {
+     "q": "자전거, 바다",
+     "has_together": false,
+     "rank": 1,
+     "hits": 16,
+     "top": [
+      "영상/VID_0507.mp4",
+      "test_data_korean/집/메모/제주.md",
+      "영상/VID_0513.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "forced": []
+    },
+    {
+     "q": "기차, 강 위의 다리",
+     "has_together": false,
+     "rank": 1,
+     "hits": 12,
+     "top": [
+      "영상/VID_0505.mp4",
+      "사진/IMG_3004.jpg",
+      "녹음/새로운 녹음 35.m4a"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [],
+     "forced": []
+    },
+    {
+     "q": "불꽃놀이, 강 위의 다리",
+     "has_together": false,
+     "rank": 1,
+     "hits": 11,
+     "top": [
+      "영상/VID_0505.mp4",
+      "사진/IMG_3016.jpg",
+      "test_data_holdout/documents/long/river_city_guide.pdf"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "forced": []
+    },
+    {
+     "q": "숙소 체크인, 렌터카 반납, 우도 배편",
+     "has_together": false,
+     "rank": 1,
+     "hits": 21,
+     "top": [
+      "메모/0412.md",
+      "메모/0618.txt",
+      "test_data_korean/집/메모/제주.md"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0,
+     "forced": []
+    },
+    {
+     "q": "필터 청소, 오류 코드, 보증 기간",
+     "has_together": false,
+     "rank": 1,
+     "hits": 20,
+     "top": [
+      "문서/HX-200.pdf",
+      "test_data/misc/memo_3.txt",
+      "test_data_korean/회사/2026/용역_최종.pdf"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0,
+     "forced": []
+    },
+    {
+     "q": "청첩장, 축가, 하객 식사",
+     "has_together": false,
+     "rank": 1,
+     "hits": 15,
+     "top": [
+      "문서/준비_0530.docx",
+      "문서/견적_0611.docx",
+      "메모/0618.txt"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0,
+     "forced": []
+    },
+    {
+     "q": "김밥, 돗자리",
+     "has_together": false,
+     "rank": 1,
+     "hits": 15,
+     "top": [
+      "사진/캡처/스크린샷 2026-04-25 113002.png",
+      "test_data_korean/회사/2026/guide.docx",
+      "사진/캡처/스크린샷 2026-05-02 080911.png"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0,
+     "forced": []
+    },
+    {
+     "q": "회식 장소, 법인 카드",
+     "has_together": false,
+     "rank": 1,
+     "hits": 14,
+     "top": [
+      "메모/0618.txt",
+      "test_data_holdout/documents/long/IT_안내서.txt",
+      "메모/0625.txt"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0,
+     "forced": []
+    },
+    {
+     "q": "바다, 강아지, 코끼리",
+     "has_together": false,
+     "rank": 4,
+     "hits": 21,
+     "top": [
+      "test_data_korean/영상/lec_1104.mp4",
+      "test_data_holdout/documents/long/IT_안내서.txt",
+      "test_data_korean/집/메모/제주.md"
+     ],
+     "asked": 2,
+     "pointed": 1,
+     "shown": 1,
+     "wrong": 0,
+     "missed": [
+      "바다"
+     ],
+     "forced": []
+    },
+    {
+     "q": "기차, 불꽃놀이, 잠수함",
+     "has_together": false,
+     "rank": 3,
+     "hits": 19,
+     "top": [
+      "test_data_korean/사진/2026/IMG_2140.jpg",
+      "메모/0618.txt",
+      "영상/VID_0505.mp4"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 3,
+     "wrong": 0,
+     "missed": [],
+     "forced": []
+    },
+    {
+     "q": "피아노, 자는 고양이, 낙하산",
+     "has_together": false,
+     "rank": 1,
+     "hits": 13,
+     "top": [
+      "영상/VID_0510.mp4",
+      "영상/VID_0517.mp4",
+      "test_data_holdout/documents/long/IT_안내서.txt"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "forced": []
+    },
+    {
+     "q": "등대, 오로라, 선인장",
+     "has_together": false,
+     "rank": 2,
+     "hits": 13,
+     "top": [
+      "test_data_korean/영상/lec_1104.mp4",
+      "영상/VID_0511.mp4",
+      "녹음/새로운 녹음 35.m4a"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "forced": []
+    },
+    {
+     "q": "보증금, 이사 날짜, 수영 강습",
+     "has_together": false,
+     "rank": 2,
+     "hits": 30,
+     "top": [
+      "test_data_korean/회사/2026/guide.docx",
+      "녹음/새로운 녹음 32.m4a",
+      "문서/세탁기.pdf"
+     ],
+     "asked": 2,
+     "pointed": 2,
+     "shown": 2,
+     "wrong": 0,
+     "missed": [],
+     "forced": []
+    },
+    {
+     "q": "청첩장, 축가, 특허 출원",
+     "has_together": false,
+     "rank": 3,
+     "hits": 12,
+     "top": [
+      "메모/0618.txt",
+      "test_data_korean/사진/캡처/스크린샷 2026-10-27 091103.png",
+      "문서/준비_0530.docx"
+     ],
+     "asked": 0,
+     "pointed": 0,
+     "shown": 0,
+     "wrong": 0,
+     "forced": []
+    }
+   ]
+  },
+  "sentence": {
+   "n": 33,
+   "top1": 20,
+   "top3": 28,
+   "pointed": "51/66",
+   "pointed_rate": 0.773,
+   "wrong": "0/52",
+   "wrong_rate": 0.0,
+   "first": "14/17",
+   "hits": 10.0,
+   "by_tag": {
+    "audio": {
+     "n": 6,
+     "top1": 1,
+     "top3": 2,
+     "pointed": "7/14",
+     "pointed_rate": 0.5,
+     "wrong": "0/6",
+     "wrong_rate": 0.0,
+     "first": "1/2",
+     "hits": 9.8
+    },
+    "doc": {
+     "n": 5,
+     "top1": 5,
+     "top3": 5,
+     "pointed": "0/0",
+     "pointed_rate": 0.0,
+     "wrong": "0/0",
+     "wrong_rate": 0.0,
+     "first": "0/0",
+     "hits": 8.8
+    },
+    "one-missing": {
+     "n": 6,
+     "top1": 4,
+     "top3": 4,
+     "pointed": "7/10",
+     "pointed_rate": 0.7,
+     "wrong": "0/6",
+     "wrong_rate": 0.0,
+     "first": "0/0",
+     "hits": 10.2
+    },
+    "pdf": {
+     "n": 1,
+     "top1": 1,
+     "top3": 1,
+     "pointed": "0/0",
+     "pointed_rate": 0.0,
+     "wrong": "0/0",
+     "wrong_rate": 0.0,
+     "first": "0/0",
+     "hits": 4
+    },
+    "photo": {
+     "n": 6,
+     "top1": 6,
+     "top3": 6,
+     "pointed": "7/8",
+     "pointed_rate": 0.875,
+     "wrong": "0/7",
+     "wrong_rate": 0.0,
+     "first": "0/0",
+     "hits": 8.5
+    },
+    "real": {
+     "n": 3,
+     "top1": 0,
+     "top3": 0,
+     "pointed": "2/6",
+     "pointed_rate": 0.333,
+     "wrong": "0/2",
+     "wrong_rate": 0.0,
+     "first": "0/0",
+     "hits": 6.7
+    },
+    "sound": {
+     "n": 2,
+     "top1": 2,
+     "top3": 2,
+     "pointed": "5/5",
+     "pointed_rate": 1.0,
+     "wrong": "0/3",
+     "wrong_rate": 0.0,
+     "first": "2/2",
+     "hits": 9.5
+    },
+    "speech": {
+     "n": 9,
+     "top1": 4,
+     "top3": 5,
+     "pointed": "14/21",
+     "pointed_rate": 0.667,
+     "wrong": "0/12",
+     "wrong_rate": 0.0,
+     "first": "4/5",
+     "hits": 10.3
+    },
+    "video": {
+     "n": 17,
+     "top1": 9,
+     "top3": 16,
+     "pointed": "37/44",
+     "pointed_rate": 0.841,
+     "wrong": "0/39",
+     "wrong_rate": 0.0,
+     "first": "13/15",
+     "hits": 10.8
+    }
+   }
+  },
+  "joined": {
+   "n": 33,
+   "top1": 24,
+   "top3": 31,
+   "pointed": "61/66",
+   "pointed_rate": 0.924,
+   "wrong": "1/65",
+   "wrong_rate": 0.015,
+   "first": "16/17",
+   "hits": 9.6,
+   "by_tag": {
+    "audio": {
+     "n": 6,
+     "top1": 4,
+     "top3": 5,
+     "pointed": "12/14",
+     "pointed_rate": 0.857,
+     "wrong": "1/13",
+     "wrong_rate": 0.077,
+     "first": "2/2",
+     "hits": 9
+    },
+    "doc": {
+     "n": 5,
+     "top1": 5,
+     "top3": 5,
+     "pointed": "0/0",
+     "pointed_rate": 0.0,
+     "wrong": "0/0",
+     "wrong_rate": 0.0,
+     "first": "0/0",
+     "hits": 10.4
+    },
+    "one-missing": {
+     "n": 6,
+     "top1": 4,
+     "top3": 5,
+     "pointed": "9/10",
+     "pointed_rate": 0.9,
+     "wrong": "0/8",
+     "wrong_rate": 0.0,
+     "first": "0/0",
+     "hits": 9.5
+    },
+    "pdf": {
+     "n": 1,
+     "top1": 1,
+     "top3": 1,
+     "pointed": "0/0",
+     "pointed_rate": 0.0,
+     "wrong": "0/0",
+     "wrong_rate": 0.0,
+     "first": "0/0",
+     "hits": 6
+    },
+    "photo": {
+     "n": 6,
+     "top1": 6,
+     "top3": 6,
+     "pointed": "8/8",
+     "pointed_rate": 1.0,
+     "wrong": "0/8",
+     "wrong_rate": 0.0,
+     "first": "0/0",
+     "hits": 8.5
+    },
+    "real": {
+     "n": 3,
+     "top1": 2,
+     "top3": 3,
+     "pointed": "5/6",
+     "pointed_rate": 0.833,
+     "wrong": "1/7",
+     "wrong_rate": 0.143,
+     "first": "0/0",
+     "hits": 6
+    },
+    "sound": {
+     "n": 2,
+     "top1": 1,
+     "top3": 1,
+     "pointed": "5/5",
+     "pointed_rate": 1.0,
+     "wrong": "0/4",
+     "wrong_rate": 0.0,
+     "first": "2/2",
+     "hits": 13.5
+    },
+    "speech": {
+     "n": 9,
+     "top1": 7,
+     "top3": 8,
+     "pointed": "19/21",
+     "pointed_rate": 0.905,
+     "wrong": "1/20",
+     "wrong_rate": 0.05,
+     "first": "5/5",
+     "hits": 9.8
+    },
+    "video": {
+     "n": 17,
+     "top1": 10,
+     "top3": 16,
+     "pointed": "41/44",
+     "pointed_rate": 0.932,
+     "wrong": "0/44",
+     "wrong_rate": 0.0,
+     "first": "14/15",
+     "hits": 9.8
+    }
+   }
+  },
+  "split": {
+   "n": 33,
+   "top1": 25,
+   "top3": 32,
+   "pointed": "64/66",
+   "pointed_rate": 0.97,
+   "wrong": "3/79",
+   "wrong_rate": 0.038,
+   "first": "17/17",
+   "hits": 16.7,
+   "by_tag": {
+    "audio": {
+     "n": 6,
+     "top1": 3,
+     "top3": 6,
+     "pointed": "14/14",
+     "pointed_rate": 1.0,
+     "wrong": "3/18",
+     "wrong_rate": 0.167,
+     "first": "2/2",
+     "hits": 15.8
+    },
+    "doc": {
+     "n": 5,
+     "top1": 5,
+     "top3": 5,
+     "pointed": "0/0",
+     "pointed_rate": 0.0,
+     "wrong": "0/0",
+     "wrong_rate": 0.0,
+     "first": "0/0",
+     "hits": 17
+    },
+    "one-missing": {
+     "n": 6,
+     "top1": 1,
+     "top3": 5,
+     "pointed": "9/10",
+     "pointed_rate": 0.9,
+     "wrong": "0/10",
+     "wrong_rate": 0.0,
+     "first": "0/0",
+     "hits": 18
+    },
+    "pdf": {
+     "n": 1,
+     "top1": 1,
+     "top3": 1,
+     "pointed": "0/0",
+     "pointed_rate": 0.0,
+     "wrong": "0/0",
+     "wrong_rate": 0.0,
+     "first": "0/0",
+     "hits": 20
+    },
+    "photo": {
+     "n": 6,
+     "top1": 4,
+     "top3": 5,
+     "pointed": "7/8",
+     "pointed_rate": 0.875,
+     "wrong": "0/8",
+     "wrong_rate": 0.0,
+     "first": "0/0",
+     "hits": 15.5
+    },
+    "real": {
+     "n": 3,
+     "top1": 1,
+     "top3": 3,
+     "pointed": "6/6",
+     "pointed_rate": 1.0,
+     "wrong": "1/8",
+     "wrong_rate": 0.125,
+     "first": "0/0",
+     "hits": 9
+    },
+    "sound": {
+     "n": 2,
+     "top1": 2,
+     "top3": 2,
+     "pointed": "5/5",
+     "pointed_rate": 1.0,
+     "wrong": "0/5",
+     "wrong_rate": 0.0,
+     "first": "2/2",
+     "hits": 20.5
+    },
+    "speech": {
+     "n": 9,
+     "top1": 6,
+     "top3": 9,
+     "pointed": "21/21",
+     "pointed_rate": 1.0,
+     "wrong": "3/25",
+     "wrong_rate": 0.12,
+     "first": "5/5",
+     "hits": 17
+    },
+    "video": {
+     "n": 17,
+     "top1": 14,
+     "top3": 17,
+     "pointed": "43/44",
+     "pointed_rate": 0.977,
+     "wrong": "0/53",
+     "wrong_rate": 0.0,
+     "first": "15/15",
+     "hits": 17.3
+    }
+   }
+  },
+  "forced": {
+   "pairs": "110/2787",
+   "rate": 0.039,
+   "found": "95/102",
+   "by_kind": {
+    ".m4a": "12/280",
+    ".md": "5/114",
+    ".txt": "27/173",
+    ".pdf": "8/114",
+    ".docx": "15/114",
+    ".jpg": "0/865",
+    ".png": "11/115",
+    ".mp4": "32/1012"
+   },
+   "nowhere_files_of_all": 169,
+   "nowhere": {
+    "낙하산": [
+     3,
+     "test_data_korean/영상/lec_1104.mp4",
+     "test_data_korean/회사/2026/guide.docx",
+     "test_data_holdout/documents/long/IT_안내서.txt"
+    ],
+    "선인장": [
+     7,
+     "test_data/misc/note_a.md",
+     "test_data_korean/집/메모/화분.txt",
+     "test_data_korean/작업/졸업작품/보고서/최종.docx"
+    ],
+    "수영 강습": [
+     14,
+     "녹음/새로운 녹음 35.m4a",
+     "test_data_korean/학교/2학기/수강계획.md",
+     "test_data_korean/영상/lec_1104.mp4"
+    ],
+    "잠수함": [
+     5,
+     "test_data_korean/사진/2026/IMG_2140.jpg",
+     "사진/캡처/스크린샷 2026-04-25 113002.png",
+     "메모/0618.txt"
+    ],
+    "코끼리": [
+     5,
+     "메모/0618.txt",
+     "test_data_korean/학교/2학기/조모임_1005.md",
+     "test_data_holdout/documents/long/IT_안내서.txt"
+    ],
+    "특허 출원": [
+     6,
+     "test_data_korean/영상/lec_1111.mp4",
+     "test_data_korean/사진/캡처/스크린샷 2026-10-27 091103.png",
+     "test_data_korean/영상/lec_1104.mp4"
+    ],
+    "풍력 발전기": [
+     6,
+     "test_data_korean/영상/lec_1111.mp4",
+     "문서/HX-200.pdf",
+     "test_data_korean/영상/lec_1104.mp4"
+    ],
+    "혈액형": [
+     10,
+     "test_data_korean/학교/2학기/week06.pdf",
+     "test_data_korean/집/메모/result_2026.pdf",
+     "test_data_korean/작업/분류과제/기록.md"
+    ]
+   },
+   "in_expected": "0/6"
+  },
+  "nothing": {
+   "n": 4,
+   "sentence": [
+    8,
+    8,
+    8,
+    7
+   ],
+   "joined": [
+    10,
+    6,
+    7,
+    7
+   ],
+   "split": [
+    8,
+    9,
+    12,
+    17
+   ]
+  },
+  "gaps": {
+   "3": {
+    "first": 16,
+    "of": 17,
+    "far_joined": 0,
+    "far": 6,
+    "top3": 23
+   },
+   "6": {
+    "first": 16,
+    "of": 17,
+    "far_joined": 0,
+    "far": 6,
+    "top3": 23
+   },
+   "9": {
+    "first": 17,
+    "of": 17,
+    "far_joined": 0,
+    "far": 6,
+    "top3": 23
+   },
+   "12": {
+    "first": 17,
+    "of": 17,
+    "far_joined": 0,
+    "far": 6,
+    "top3": 23
+   },
+   "15": {
+    "first": 17,
+    "of": 17,
+    "far_joined": 0,
+    "far": 6,
+    "top3": 23
+   },
+   "20": {
+    "first": 17,
+    "of": 17,
+    "far_joined": 0,
+    "far": 6,
+    "top3": 23
+   },
+   "25": {
+    "first": 17,
+    "of": 17,
+    "far_joined": 0,
+    "far": 6,
+    "top3": 23
+   },
+   "30": {
+    "first": 17,
+    "of": 17,
+    "far_joined": 0,
+    "far": 6,
+    "top3": 23
+   }
+  },
+  "seconds": {
+   "embed_sentence": 14.4,
+   "embed_3_together": 38.6,
+   "embed_3_one_by_one": 40.7,
+   "embed_5_together": 62.2,
+   "search_sentence": 6.8,
+   "search_3": 7.6,
+   "search_5": 11.2
+  }
+ },
+ "speed-100k": {
+  "segments": 100296,
+  "files": 21294,
+  "search_sentence": {
+   "median": 270.3,
+   "max": 329.1
+  },
+  "search_1_word": {
+   "median": 260.3,
+   "max": 313.5
+  },
+  "search_3": {
+   "median": 342.7,
+   "max": 511.6
+  },
+  "search_5": {
+   "median": 437.5,
+   "max": 648.6
+  }
+ }
+}
