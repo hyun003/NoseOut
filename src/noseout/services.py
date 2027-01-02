@@ -1344,6 +1344,10 @@ class IndexService(QObject):
         self._turn += 1
         self._narrowed.set()
 
+    def owes_erasing(self) -> bool:
+        """범위가 줄었는데 아직 그 밖의 파일을 지우지 않았는가. 화면 스레드에서도 부른다."""
+        return self._narrowed.is_set()
+
     def _picks(self) -> tuple:
         """지금 고른 것: 폴더, 제외, 코드 폴더, 하나씩 고른 파일."""
         folders, files = (self._roots, self.extra_files + self._paths) if self.folders is None else (self.folders, self.extra_files)

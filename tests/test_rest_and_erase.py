@@ -266,3 +266,19 @@ def test_what_the_search_engine_says_reaches_the_window_on_its_own_thread(home, 
     sent.join()
     assert wait_for(lambda: {name for name, _ in seen} == {"show_early", "engine_is_awake", "forget"}, 5)
     assert all(there for _, there in seen), seen
+
+
+def test_taking_a_file_out_in_settings_does_not_wake_the_engine(home, lab, clock):  # noqa: F811
+    """하나씩 고른 파일을 뺐다. 창에 남은 말로 저절로 다시 찾지만 사용자가 찾은 것이 아니다."""
+    it = home()
+    extra = it.base.parent / "alone.txt"
+    extra.write_text("lighthouse alone", encoding="utf-8")
+    assert it.app._change_settings(extra_files=[str(extra)])
+    it.ask("lighthouse")
+    assert wait_for(lambda: it.window.content_state == "done")
+    clock(LATER)
+    assert wait_for(lambda: it.app.search.resting)
+    used = it.app.search.used_at
+    it.app._save_extra([])
+    wait_for(lambda: False, 0.3)
+    assert it.app.search.resting and lab.launches == 1 and it.app.search.used_at == used

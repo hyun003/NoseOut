@@ -4192,6 +4192,11 @@ class App(QObject):
         self.indexing.yield_transcripts()
         self.erase_request.emit(False)
 
+    def _erase_missed(self) -> None:
+        """읽을 파일을 모두 지난 뒤, 작업이 끝나기 전에 범위가 줄었다: 그 작업이 지우지 못했으므로 쉬는 시간(TIDY_MS)을 기다리지 않고 지운다."""
+        if self.indexing.owes_erasing() and not (self.quitting or self.erasing or self.index_active):
+            self.erase_request.emit(False)
+
     def _tidy_now(self) -> None:
         """정리할 때가 되었다. 받아쓰는 중이면 정말 정리할 것이 있을 때만 물러나게 한다."""
         if self.quitting or self.erasing or self.index_active:
@@ -4914,6 +4919,7 @@ class App(QObject):
             self.speech_job = {"state": "stopped", "progress": None, "error": ""}     # 중지를 누르면 받아쓰기도 시작하지 않는다
         self._show_finished(summary)
         self._run_queued_files()
+        self._erase_missed()
         self._start_speech()
 
     def _show_finished(self, summary: dict) -> None:
@@ -4968,6 +4974,7 @@ class App(QObject):
         if not self.quitting:
             self.tray.showMessage("파일을 읽지 못했습니다", message, app_icon(), 6000)
         self._run_queued_files()
+        self._erase_missed()
         self._start_speech()
 
     # 따로 받는 부품 (parts_panel.py)
