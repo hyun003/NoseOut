@@ -794,10 +794,10 @@ def test_a_name_others_read_as_another_file_is_never_handed_over(window, odd_fil
 def test_a_reserved_name_is_judged_by_what_windows_does_with_it(tmp_path):
     for name in ("con.txt", "aux.c", "CON", "com1.log", " 앞 빈칸.txt", "...숨김", "a..txt"):
         path = str(tmp_path / name)
-        with open("\\\\?\\" + path, "w") as file:
+        with open("\\\\?\\" + path, "w", encoding="utf-8") as file:
             file.write(name)
         try:
-            with open(path) as file:
+            with open(path, encoding="utf-8") as file:
                 same = file.read() == name
         except OSError:
             same = False

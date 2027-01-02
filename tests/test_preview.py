@@ -824,7 +824,7 @@ def test_broken_video_says_why_and_offers_the_default_program(window, tmp_path, 
     window.move_selection(1)
     assert wait_for(lambda: window.preview.message.text() == preview.BROKEN and not window.preview.open_button.isHidden(), 10)
     window.preview.open_button.click()
-    assert opened == [(str(path), None, 3.0)]
+    assert opened == [(str(path), None, 4.5)]      # 재생할 수 있었으면 미리보기가 보였을 시각 (구간의 시작 3초가 아니다)
     window.escape()
     os.rename(path, tmp_path / "other.mp4")
 
