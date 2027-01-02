@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator
 
-from .stash import DOWNLOAD, IN_USE, Stash, is_link, number, single
+from .stash import DOWNLOAD, IN_USE, Stash, is_link, number, open_file, single
 
 log = logging.getLogger("noseout")
 
@@ -145,12 +145,16 @@ def _looks_right(path: Path, file: File) -> bool:
 
 
 def digest(path: Path, stop: Callable[[], object] = lambda: None) -> str:
-    sha = hashlib.sha256()
     with open(path, "rb") as source:
-        while block := source.read(BLOCK):
-            if stop():
-                raise Stopped
-            sha.update(block)
+        return _digest(source, stop)
+
+
+def _digest(source: BinaryIO, stop: Callable[[], object]) -> str:
+    sha = hashlib.sha256()
+    while block := source.read(BLOCK):
+        if stop():
+            raise Stopped
+        sha.update(block)
     return sha.hexdigest()
 
 
@@ -291,20 +295,7 @@ def _hold(path: Path, file: File) -> bool:
 
 def _open_unchangeable(path: str, flags: int, shared: int = 0x1) -> int:
     """읽기로 열고, 닫을 때까지 다른 프로그램에는 읽기와 실행만 허락한다(`shared`=FILE_SHARE_READ)."""
-    if os.name != "nt":
-        return os.open(path, flags)
-    import ctypes
-    import msvcrt
-    from ctypes import wintypes
-
-    k = ctypes.WinDLL("kernel32", use_last_error=True)
-    k.CreateFileW.restype = wintypes.HANDLE
-    k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
-                              wintypes.HANDLE]
-    handle = k.CreateFileW(path, 0x80000000, shared, None, 3, 0x80, None)      # GENERIC_READ, OPEN_EXISTING
-    if handle == wintypes.HANDLE(-1).value:
-        raise ctypes.WinError(ctypes.get_last_error())
-    return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT)
+    return open_file(path, 0x80000000, shared)      # GENERIC_READ
 
 
 def _names(part: Part, root: Path) -> Iterator[Path]:
@@ -337,7 +328,7 @@ def get(part: Part, root: Path, fetch: Callable, stop: Callable[[], object] = la
         say: Callable[[str, int], None] = lambda doing, received: None) -> None:
     """부품 하나를 받아 확인하고 제자리에 놓는다. 이미 온전하면 아무것도 받지 않는다.
 
-    `fetch(주소, 파일, 크기, stop, 진행)`은 fetch.fetch. `say("receiving" | "checking", 받은 바이트)`.
+    `fetch(주소, 연 파일, 크기, stop, 진행)`은 fetch.fetch. `say("receiving" | "checking", 받은 바이트)`.
     실패하면 Trouble, 멈추면 Stopped를 낸다. 어느 쪽이든 받던 파일은 남아 다음에 이어 받는다. 버리려면 discard."""
     say("checking", part_received(part, root))
     if state(part, root, lambda path, file: intact(path, file, stop)) == READY:
@@ -363,16 +354,17 @@ def get(part: Part, root: Path, fetch: Callable, stop: Callable[[], object] = la
 def _receive(part: Part, root: Path, stash: Stash, fetch: Callable, stop: Callable[[], object], say) -> None:
     if not stash.owns(DOWNLOAD):
         stash.create(DOWNLOAD).close()
-    with stash.held(DOWNLOAD) as download:       # 받는 동안 이 이름이 다른 파일이 되지 않는다
-        resumed = os.path.getsize(download) > 0
+    with stash.held(DOWNLOAD) as download:       # 여기서 연 파일에만 쓴다. 이름으로 다시 열지 않는다
+        resumed = download.seek(0, os.SEEK_END) > 0
         _fetch(part, root, download, fetch, stop, say)
-        if resumed and digest(download, stop) != part.sha256:
-            os.truncate(download, 0)             # 이어 붙인 것이 틀렸다: 처음부터 한 번 더
+        download.seek(0)
+        if resumed and _digest(download, stop) != part.sha256:
+            download.truncate(0)                 # 이어 붙인 것이 틀렸다: 처음부터 한 번 더
             _fetch(part, root, download, fetch, stop, say)
 
 
-def _fetch(part: Part, root: Path, download: Path, fetch: Callable, stop: Callable[[], object], say) -> None:
-    size = os.path.getsize(download)
+def _fetch(part: Part, root: Path, download: BinaryIO, fetch: Callable, stop: Callable[[], object], say) -> None:
+    size = download.seek(0, os.SEEK_END)
     have = min(size, part.size)
     need = part.size - have + (part.unpacked if part.inside else 0) + SPARE
     free = shutil.disk_usage(root).free
@@ -493,7 +485,7 @@ def _put(part: Part, root: Path, stash: Stash, stop: Callable[[], object]) -> No
                 stash.remove_under(made)   # 공간이 모자라 멈췄을 수 있다
             raise
     else:
-        with open(download, "r+b") as received:
+        with stash.held(DOWNLOAD) as received:
             _settle(received)
     empty = _empty_places(part, root, stop)
     home.parent.mkdir(parents=True, exist_ok=True)
@@ -681,8 +673,11 @@ def explain(error: OSError, root: Path) -> Trouble:
 def _alone(part: Part, root: Path) -> Iterator[Stash]:
     """임시 폴더를 혼자 쓴다. 같은 앱 폴더에서 NoseOut을 두 개 켤 수 있다(설정 폴더가 다를 때)."""
     stash = max((found for found in _stashes(part, root, deep=True) if found.usable()), key=lambda found: found.size(DOWNLOAD), default=None)
-    if stash and not stash.open(part.sha256):
-        raise Trouble("another", "다른 NoseOut이 같은 것을 받고 있습니다. 끝난 뒤 다시 누르세요.")
+    try:
+        if stash and not stash.open(part.sha256):
+            raise Trouble("another", "다른 NoseOut이 같은 것을 받고 있습니다. 끝난 뒤 다시 누르세요.")
+    except FileNotFoundError:          # 그사이 다른 파일이 되었다: 쓰지 않고 새 이름으로 받는다
+        stash = None
     stash = stash or Stash.make(_names(part, root), part.sha256)
     try:
         yield stash

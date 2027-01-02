@@ -654,6 +654,54 @@ def test_a_record_cannot_point_outside():
 
 @windows_only
 @KEYS
+@pytest.mark.parametrize("name", ["record", "download"])
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_a_file_changed_after_the_check_is_not_touched(shop, tmp_path, monkeypatch, key, name, linked, cancelled):
+    """쓰거나 지우는 것은 확인한 그 파일이다. 확인한 바로 뒤에 같은 이름의 다른 파일이 되었으면 내용도 읽기 전용 표시도 그대로 둔다."""
+    part, mine, changed = parts.PARTS[key], tmp_path / "내 메모.txt", []
+    file, number = half(shop, shop.goods[f"/{key}"][:300], key).with_name(name), stash.number
+    mine.write_bytes(b"mine")
+
+    def seen(path):
+        found = number(path)
+        if Path(path) == file and not changed and found and sys._getframe(1).f_code.co_name == ("owns" if name == "download" else "read_record"):
+            file.unlink()
+            file.hardlink_to(mine) if linked else file.write_bytes(b"mine")
+            changed.append(file.chmod(stat.S_IREAD))
+        return found
+    monkeypatch.setattr(stash, "number", seen)
+    if cancelled:
+        parts.discard(part, shop.root)
+    else:
+        shop.get(key)
+        assert shop.has(key) == CONTENT[key]
+    assert changed and file.read_bytes() == mine.read_bytes() == b"mine" and not os.access(file, os.W_OK)
+    file.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+@KEYS
+@pytest.mark.parametrize("ending", [b"", b"\0" * 40], ids=["cut", "zeros"])
+@pytest.mark.parametrize("lost", [1, 5, 15, 30, 36, 43])
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_a_record_cut_short_still_tells_what_is_ours(shop, key, ending, lost, cancelled):
+    """기록의 마지막 줄을 적다가 꺼졌다. 받던 것을 이어 받고, 끝나면 남는 것이 없다. 이어 적은 기록도 다시 읽을 수 있다."""
+    part = parts.PARTS[key]
+    record = half(shop, shop.goods[f"/{key}"][:300], key).with_name("record")
+    record.write_bytes(record.read_bytes()[:-lost] + ending)
+    if cancelled:
+        parts.discard(part, shop.root)
+    else:
+        shop.acts = [shop.stall(400)]
+        with pytest.raises(parts.Stopped):
+            shop.get(key, stop=lambda: parts.part_received(part, shop.root) == 400)
+        shop.get(key)
+        assert [asked[1]["Range"] for asked in shop.asked] == ["bytes=300-", "bytes=400-"] and shop.has(key) == CONTENT[key]
+    assert not leftovers(shop)
+
+
+@windows_only
+@KEYS
 def test_a_link_to_nowhere_is_explained(shop, tmp_path, key):
     """연결한 드라이브를 뺐다."""
     part = parts.PARTS[key]
