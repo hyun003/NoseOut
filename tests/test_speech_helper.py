@@ -81,17 +81,108 @@ def test_partial_results_are_used(fake, status, usable):
 
 
 @windows_only
-def test_engine_that_dies_or_hangs_is_reported_and_ended(fake, tmp_path, monkeypatch):
+@pytest.mark.parametrize("busy", [False, True])
+def test_engine_that_dies_or_hangs_is_reported_and_ended(fake, tmp_path, monkeypatch, busy):
+    """`busy`: PC의 CPU가 꽉 차 있었다가 한가해진다. 그동안은 기다리고, 그래도 일하지 않으면 멈춘 것이다."""
     with speech.Recognizer(command=fake("os._exit(3)")) as engine:
         for _ in range(2):
             with pytest.raises(speech.SpeechError, match="ended"):
                 engine.words(SOUND)
             engine._answers.put(None)
-    monkeypatch.setattr(speech, "ANSWER_SECONDS", 0.5)
+    monkeypatch.setattr(speech, "ANSWER_SECONDS", 1.5)
+    started = time.monotonic()
+    use_pc(monkeypatch, lambda: busy and time.monotonic() < started + 4)
     with speech.Recognizer(command=fake("time.sleep(600)")) as engine:
         with pytest.raises(speech.SpeechError, match="no answer"):
             engine.words(SOUND)
     assert gone(tmp_path)
+    assert (time.monotonic() - started > 5) == busy
+
+
+def use_pc(monkeypatch, full) -> None:
+    """PC가 바쁜지를 정한다: 논 시간이 늘지 않으면 꽉 찬 것이다."""
+    seen = [0.0, time.monotonic()]
+
+    def seconds():
+        now = time.monotonic()
+        seen[0] += 0 if full() else 8 * (now - seen[1])
+        seen[1] = now
+        return seen[0], now * 16
+    monkeypatch.setattr(speech, "_pc_seconds", seconds)
+
+
+WORKS = """(lambda until: [sum(range(20000)) for _ in iter(lambda: time.monotonic() < until, False)])(time.monotonic() + 5); send('{"status": 0, "words": []}')"""
+
+
+@windows_only
+@pytest.mark.parametrize("how", ["working", "no turn"])
+def test_a_slow_engine_is_waited_for(fake, monkeypatch, how):
+    """오래 걸려도 일하고 있으면, 그리고 PC가 바빠 차례를 얻지 못하면 멈춘 것이 아니다."""
+    monkeypatch.setattr(speech, "ANSWER_SECONDS", 1.5)
+    use_pc(monkeypatch, lambda: how == "no turn")
+    body = WORKS if how == "working" else """time.sleep(5); send('{"status": 0, "words": []}')"""
+    with speech.Recognizer(command=fake(body)) as engine:
+        started = time.monotonic()
+        assert engine.words(SOUND) == [] and time.monotonic() - started > 4
+
+
+@windows_only
+def test_an_engine_that_works_forever_without_an_answer_is_ended(fake, tmp_path, monkeypatch):
+    monkeypatch.setattr(speech, "WORK_SECONDS", 2.0)
+    with speech.Recognizer(command=fake("while True: pass")) as engine:
+        with pytest.raises(speech.SpeechError, match="no answer"):
+            engine.words(SOUND)
+    assert gone(tmp_path)
+
+
+class Clock:
+    """시계, 도우미가 쓴 CPU, PC의 논 시간을 시험이 정한다."""
+
+    def __init__(self, monkeypatch, full: bool):
+        self.now, self.cpu, self.moved, self.idle = 1000.0, 0.0, 0, 0.0
+        self.full = full
+        monkeypatch.setattr(speech.time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(speech, "_work", lambda job: (self.cpu, self.moved))
+        monkeypatch.setattr(speech, "_pc_seconds", lambda: (self.idle, self.now * 16))
+
+    def over_after(self, patience, limit: int, cpu: float = 0.0) -> int | None:
+        """1초씩 `limit`초까지. 멈췄다고 한 때(초). `cpu`: 1초마다 쓰는 CPU 시간."""
+        for second in range(1, limit + 1):
+            self.now += 1
+            self.cpu += cpu
+            self.idle += 0 if self.full else 8
+            if patience.over():
+                return second
+
+
+def test_time_limits_of_the_helper(monkeypatch):
+    """꽉 찬 PC: 30분 동안 한 일이 전혀 없을 때만 멈춘 것이다. 한가한 PC: 2분. 일하고 있으면 CPU를 40분 쓸 때까지."""
+    def after(full, limit, cpu=0.0):
+        clock = Clock(monkeypatch, full)
+        return clock.over_after(speech._Patience(None, speech.ANSWER_SECONDS), limit, cpu)
+    assert speech.ANSWER_SECONDS == 120 and after(False, 200) == 121
+    assert after(True, 2000) == 1801
+    assert after(True, 20_000, cpu=0.01) is None                    # 아주 조금씩이라도 차례를 얻는다
+    assert after(False, 2399, cpu=1.0) is None and after(True, 2500, cpu=1.0) == 2401
+    assert after(False, 700, cpu=4.0) == 601                        # 여러 스레드로 쓴 것은 더한다
+
+
+@windows_only
+@pytest.mark.parametrize("how", ["stop", "hang"])
+def test_an_engine_that_does_not_take_the_sound_is_not_waited_for_forever(tmp_path, monkeypatch, how):
+    """도우미가 읽지 않으면 30초 조각(약 1MB)을 다 쓰지 못한다."""
+    path = tmp_path / "fake_helper.py"
+    path.write_text("""import struct, sys, time
+body = b'{"ready": true}'
+sys.stdout.buffer.write(struct.pack("<I", len(body)) + body); sys.stdout.buffer.flush()
+time.sleep(600)""")
+    monkeypatch.setattr(speech, "ANSWER_SECONDS", 1.5)
+    use_pc(monkeypatch, lambda: False)
+    started = time.monotonic()
+    with speech.Recognizer(command=[sys.executable, "-I", str(path)]) as engine:
+        with pytest.raises(Stopped if how == "stop" else speech.SpeechError):
+            engine.words(np.ones(30 * RATE, np.int16), should_stop=lambda: how == "stop" and time.monotonic() - started > 1)
+    assert time.monotonic() - started < 15
 
 
 @windows_only

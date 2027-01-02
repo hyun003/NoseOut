@@ -23,6 +23,7 @@ from noseout import app, erase, places, prefs, scope, services, start  # noqa: E
 from noseout.indexer import Indexer  # noqa: E402
 from noseout.store import IndexStore  # noqa: E402
 from test_code_search import git  # noqa: E402
+from test_case_sensitive_folders import case_sensitive  # noqa: E402
 from test_erase_app import home, Search, Slow  # noqa: E402,F401
 from test_preview import tone  # noqa: E402,F401
 from test_scope_saving import locked  # noqa: E402
@@ -33,12 +34,21 @@ READ, NAMES = "설정 창을 닫으면 읽어 둔 내용도 지웁니다.", "설
 
 def rows(base: Path, name: str = "index.sqlite", table: str = "files") -> set[str]:
     """색인(files)이나 이름 목록(entries)에 적힌 파일의 경로."""
+    return set(map(os.path.normcase, listed(base, name, table)))
+
+
+def listed(base: Path, name: str = "index.sqlite", table: str = "files") -> list[str]:
+    """적힌 그대로."""
     if not (base / name).exists():
-        return set()
+        return []
     db = sqlite3.connect(f"file:{base / name}?mode=ro", uri=True)
     try:
         where = " WHERE is_dir = 0" if table == "entries" else ""
-        return {os.path.normcase(path) for (path,) in db.execute(f"SELECT path FROM {table}{where}")}
+        return [path for (path,) in db.execute(f"SELECT path FROM {table}{where}")]
+    except sqlite3.OperationalError as error:
+        if "no such table" not in str(error):        # 막 만드는 중이다
+            raise
+        return []
     finally:
         db.close()
 
@@ -678,23 +688,60 @@ def test_nothing_of_the_first_days_is_left(home, tmp_path, monkeypatch):  # noqa
 
 
 class Model:
-    """폴더 몇 개와 그 안의 글 파일들. 읽은 것과 모은 이름이 무엇이어야 하는지를 앱과 따로 헤아린다."""
+    """폴더 몇 개와 그 안의 글 파일들. 읽은 것과 모은 이름이 무엇이어야 하는지를 앱과 따로 헤아린다.
+    `case`: "renamed"(폴더와 파일 이름의 대소문자가 바뀐다) | "twins"(대소문자를 구별하는 폴더에 이름의 대소문자만 다른 파일이 둘씩 있다)."""
 
     PLACES = ("가", "가/안", "가/node_modules/따로", "나", "나/깊이/더", "다")
+    CASED = ("École", "École/안", "École/node_modules/Ärger", "나", "나/Über/더", "다")
 
-    def __init__(self, base: Path, seed: int):
-        self.rng, self.home, self.root = random.Random(seed), base / f"home{seed}", base / f"files{seed}"
+    def __init__(self, base: Path, seed: int, case: str = ""):
+        self.rng, self.home, self.root, self.case = random.Random(seed), base / f"home{seed}", base / f"files{seed}", case
         self.home.mkdir()
-        self.words, self.files = {}, []
-        for at, place in enumerate(self.PLACES):
+        self.words, self.files, self.lost, self.stale = {}, [], [], False
+        self.places = self.CASED if case == "renamed" else self.PLACES
+        for at, place in enumerate(self.places):
+            if case == "twins":
+                case_sensitive(self.root / place)
             (self.root / place).mkdir(parents=True, exist_ok=True)
             for number in range(2):
                 name, word = (f"q{self.rng.getrandbits(60):015x}" for _ in "이말")         # 앞부분이 겹치지 않아야 조각으로 찾는다
-                path = self.root / place / f"{name}.txt"
-                path.write_text(f"적어 둔 말 {word} 끝", encoding="utf-8")
-                self.files.append(path)
-                self.words[path] = (name, word)
-        self.read: set[Path] = set()
+                self.add(self.root / place / f"{'É' if case else ''}{name}.txt", name, word)
+                if case == "twins":
+                    self.add(self.root / place / f"é{name}.txt", name, f"q{self.rng.getrandbits(60):015x}")
+        self.read: set[str] = set()
+
+    def add(self, path: Path, name: str, word: str) -> None:
+        path.write_text(f"적어 둔 말 {word} 끝", encoding="utf-8")
+        self.files.append(path)
+        self.words[self.key(path)] = (name, word)
+
+    def key(self, path) -> str:
+        """같은 파일이면 같다. 대소문자만 다른 파일이 따로 있으면 적힌 그대로 견준다."""
+        return str(path) if self.case == "twins" else os.path.normcase(path)
+
+    def keys(self, paths) -> set[str]:
+        return set(map(self.key, paths))
+
+    def turn(self) -> bool:
+        """폴더나 파일 하나의 이름을 대소문자만 바꾼다."""
+        path = self.rng.choice([*self.files, *(self.root / place for place in self.places)])
+        letters = {a: b for pair in ("Éé", "Ää", "Üü") for a, b in (pair, pair[::-1])}
+        now = next(name for name in os.listdir(path.parent) if os.path.normcase(name) == os.path.normcase(path.name))
+        if now[0] not in letters:
+            return False
+        try:
+            (path.parent / now).rename(path.parent / (letters[now[0]] + now[1:]))
+        except PermissionError:              # 안쪽 폴더를 감시하는 중이면 Windows가 막는다
+            return False
+        return True
+
+    def lose(self) -> None:
+        """파일 하나를 지운다. 대소문자만 다른 것이 있으면 그것은 남는다."""
+        path = self.files.pop(self.rng.randrange(len(self.files)))
+        path.unlink()
+        self.lost.append(path)
+        self.read.discard(self.key(path))
+        self.stale = True
 
     def saved(self) -> dict:
         return json.loads((self.home / "settings.json").read_text(encoding="utf-8"))
@@ -713,15 +760,19 @@ class Model:
                 return False
         return False
 
-    def content(self, now: dict) -> set[Path]:
-        return {p for p in self.files if str(p) in now["extra_files"] or self.reached(p, now["folders"], now["exclusions"])}
+    def content(self, now: dict) -> set[str]:
+        picked = self.keys(now["extra_files"])
+        return {k for p in self.files if (k := self.key(p)) in picked or self.reached(p, now["folders"], now["exclusions"])}
 
-    def names(self, now: dict) -> tuple[set[Path], set[Path]]:
+    def names(self, now: dict) -> tuple[set[str], set[str]]:
         """(모여 있어야 하는 이름, 있어도 되는 이름). 이름은 겹친 폴더를 바깥 것 하나로 합쳐 훑으므로, 건너뛰는 폴더 안에서 따로 고른 것은 바깥 폴더도
         골랐으면 모으지 않을 수 있다."""
         folders = [Path(f) for f in now["folders"] + now["name_folders"]]
         outer = [str(f) for f in folders if not any(up in folders for up in f.parents)]
-        return tuple({p for p in self.files if self.reached(p, chosen, now["exclusions"])} for chosen in (outer, [str(f) for f in folders]))
+        least, most = (self.keys(p for p in self.files if self.reached(p, chosen, now["exclusions"])) for chosen in (outer, [str(f) for f in folders]))
+        # 그런 곳은 바깥 폴더를 훑을 때 들어가지 않으므로, 디스크에서 지워진 것을 모르고 이름이 남아 있을 수 있다
+        return least, most | self.keys(p for p in self.lost if self.reached(p, map(str, folders), now["exclusions"])
+                                       and not self.reached(p, outer, now["exclusions"]))
 
 
 def mix(qt_app, model: Model, steps: int, watch: bool = False, say=lambda *_: None) -> dict:
@@ -737,25 +788,35 @@ def mix(qt_app, model: Model, steps: int, watch: bool = False, say=lambda *_: No
     def check(why):
         now = model.saved()
         keep = model.content(now)
+        if model.stale:                          # 지워진 파일은 읽을 때 안다
+            model.stale = False
+            wait_for(lambda: idle(made), 20)
+            made.start_indexing(list(made.settings.folders))
+            made._scan_names()
+            model.read |= keep
         model.read &= keep
-        read, least, most = ({os.path.normcase(p) for p in some} for some in (model.read, *model.names(now)))
-        gone = [word for p in model.files for at, word in enumerate(model.words[p])
-                if p not in model.read and (at or p not in model.names(now)[1] and str(p) not in now["extra_files"])]
-
         if watch:
             wait_for(lambda: idle(made) and not len(made.watch.batcher), 20)
-            model.read |= {p for p in keep if os.path.normcase(p) in rows(base)}
-            gone = [word for word in gone if not any(word in model.words[p] for p in model.read)]
-            read = {os.path.normcase(p) for p in model.read}
+            model.read |= keep & model.keys(listed(base))
+        read, (least, most) = model.read, model.names(now)
+        picked = model.keys(now["extra_files"])
+        kept = {model.words[k][1] for k in read} | {model.words[k][0] for k in read | most | picked & set(model.words)}
+        gone = [word for pair in model.words.values() for word in pair if word not in kept]
+
+        def left() -> set[str]:                  # 남긴 낱말과 우연히 같은 조각은 세지 않는다
+            return {piece for found in traces(base, gone).values() for piece in found if not any(piece in word for word in kept)}
 
         def right():
-            return idle(made) and rows(base) == read and least <= rows(base, "names.sqlite", "entries") <= most and not traces(base, gone)
+            files, names = listed(base), listed(base, "names.sqlite", "entries")
+            return idle(made) and len(files) == len(model.keys(files)) and model.keys(files) == read and len(names) == len(model.keys(names)) \
+                and least <= model.keys(names) <= most and not left()
 
-        assert wait_for(right, 20), (why, count, now, "내용", sorted(rows(base) ^ read), "이름", sorted(rows(base, "names.sqlite", "entries") - most),
-                                     sorted(least - rows(base, "names.sqlite", "entries")), traces(base, gone), state(made))
+        assert wait_for(right, 20), (why, count, now, "내용", sorted(model.keys(listed(base)) ^ read), "이름",
+                                     sorted(model.keys(listed(base, "names.sqlite", "entries")) - most),
+                                     sorted(least - model.keys(listed(base, "names.sqlite", "entries"))), left(), state(made))
         say(why, len(model.read), len(gone))
 
-    app.Settings([str(root / "가"), str(root / "가/node_modules/따로"), str(root / "나")], update_check="off", watch=watch).save(base / "settings.json")
+    app.Settings([str(root / model.places[at]) for at in (0, 2, 3)], update_check="off", watch=watch).save(base / "settings.json")
     made = start_app()
     sections = lambda: (made.folders.included, made.folders.naming, made.folders.picked, made.folders.excluded)  # noqa: E731
     try:
@@ -763,12 +824,12 @@ def mix(qt_app, model: Model, steps: int, watch: bool = False, say=lambda *_: No
         model.read |= model.content(model.saved())
         check("처음")
         for _ in range(steps):
-            what = rng.choices(("빼기", "더하기", "제외", "고르기", "되돌리기", "저장 실패", "읽기", "닫기", "끄기", "죽음", "끊김"),
-                               (22, 12, 10, 6, 16, 6, 8, 12, 3, 3, 4))[0]
+            what = rng.choices(("빼기", "더하기", "제외", "고르기", "되돌리기", "저장 실패", "읽기", "닫기", "끄기", "죽음", "끊김", "대소문자", "지움"),
+                               (22, 12, 10, 6, 16, 6, 8, 12, 3, 3, 4, 14 * (model.case == "renamed"), 4 * bool(model.case)))[0]
             count[what] = count.get(what, 0) + 1
             if what not in ("닫기", "끄기", "죽음") and not made.preferences.isVisible():
                 made.show_settings("scope")
-            place = str(root / rng.choice(model.PLACES))
+            place = str(root / rng.choice(model.places))
             if what == "빼기":
                 full = [section for section in sections() if section.paths()]
                 if full:
@@ -783,7 +844,7 @@ def mix(qt_app, model: Model, steps: int, watch: bool = False, say=lambda *_: No
                 if not made._ai_scope(path) and "node_modules" not in path:
                     made.analyze_file(path)
                     assert wait_for(lambda: idle(made), 20)
-                    model.read.add(Path(path))
+                    model.read.add(model.key(path))
             elif what == "되돌리기":
                 undo = [section for section in sections() if section.undo.done]
                 if undo:
@@ -801,6 +862,13 @@ def mix(qt_app, model: Model, steps: int, watch: bool = False, say=lambda *_: No
                 made.start_indexing(list(made.settings.folders))
                 assert wait_for(lambda: idle(made), 20)
                 model.read |= model.content(model.saved())
+            elif what == "대소문자":
+                wait_for(lambda: idle(made), 20)
+                model.turn()
+            elif what == "지움":
+                if len(model.files) > 6:
+                    wait_for(lambda: idle(made), 20)
+                    model.lose()
             elif what == "닫기":
                 made.show_settings("scope")
                 made.preferences.hide()
@@ -841,6 +909,13 @@ def mix(qt_app, model: Model, steps: int, watch: bool = False, say=lambda *_: No
 def test_any_order_of_changes_leaves_exactly_the_last_list(home, tmp_path, seed):  # noqa: F811
     """빼기, 더하기, 제외, 되돌리기, 저장 실패, 읽기, 닫기, 끄기, 죽음, 끊김을 아무렇게나 섞는다."""
     mix(home.qt, Model(tmp_path, seed), 25, watch=bool(seed % 2))
+
+
+@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("case", ["renamed", "twins"])
+def test_any_order_of_changes_with_names_that_differ_only_in_case(home, tmp_path, case, seed):  # noqa: F811
+    """위의 것에 대소문자만 바꾼 이름과, 대소문자를 구별하는 폴더에 나란히 있는 다른 파일을 섞는다. 살아 있는 파일의 것은 남고 뺀 것은 남지 않는다."""
+    mix(home.qt, Model(tmp_path, seed, case), 25, watch=bool(seed % 2))
 
 
 @pytest.mark.parametrize("fails", [False, True])

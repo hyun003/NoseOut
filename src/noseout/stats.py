@@ -16,7 +16,7 @@ from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import parts, places
+from . import parts, pathkey, places
 
 FAILURE_LIMIT = 200
 
@@ -47,7 +47,7 @@ def unread_reason(index: Path | None, path: str) -> str | None:
         return None
     try:
         with closing(_connect(index)) as db:
-            row = db.execute("SELECT state, detail, info FROM files WHERE path = ? COLLATE NOCASE", (path,)).fetchone()
+            row = pathkey.find(db, "SELECT state, detail, info FROM files", path, pathkey.filled(db, "files"))
     except sqlite3.Error:
         return None
     if row is None or row[0] == "pending":
@@ -88,7 +88,7 @@ def _names(path: Path, scope: tuple[list[str], list[str]] | None = None) -> dict
                 here = places.Range(*scope, known=places.load(db), ask=False)
                 bounds = here.folder_forms, here.excluded_forms
                 files, folders, trouble = names.count_inside(db, *bounds)
-                clauses, params = names.inside(*bounds)
+                clauses, params = names.inside(*bounds, pathkey.filled(db, "entries"))
                 where = f" AND {' AND '.join(clauses)}"
             kinds = dict(db.execute(f"SELECT kind, MAX(mtime) FROM entries e WHERE is_dir = 0 AND mtime IS NOT NULL{where} GROUP BY kind", params))
         except sqlite3.OperationalError as error:
@@ -139,7 +139,7 @@ def _ai(path: Path, roots: list[str], exclusions: list[str], extra: list[str], f
             raise
     each = [places.Within(here.forms(root)) for root in roots]
     for path_text, state, detail, indexed_at, kind, mtime in rows:
-        key = os.path.normcase(path_text)      # 색인의 경로는 이미 절대 경로다
+        key = pathkey.key(path_text)      # 색인의 경로는 이미 절대 경로다
         seen_roots.update(i for i, within in enumerate(each) if within(key))
         if not here.allows(path_text):
             continue
@@ -177,7 +177,7 @@ def holds(index: Path, path: str) -> bool:
         return False
     try:
         with closing(_connect(index)) as db:
-            return db.execute("SELECT 1 FROM files WHERE path = ? AND state NOT IN ('failed', 'skipped')", (path,)).fetchone() is not None
+            return pathkey.find(db, "SELECT 1 FROM files", path, pathkey.filled(db, "files"), more="AND state NOT IN ('failed', 'skipped')") is not None
     except sqlite3.Error:
         return False
 
@@ -187,8 +187,9 @@ def _missed(index: Path, paths: list[str]) -> dict:
     out = {"done": 0, "failed": 0, "left": 0}
     if paths and _wal_ready(index):
         with closing(_connect(index)) as db:
+            keyed = pathkey.filled(db, "files")
             for path in paths:
-                if row := db.execute("SELECT state, detail FROM files WHERE path = ?", (path,)).fetchone():
+                if row := pathkey.find(db, "SELECT state, detail FROM files", path, keyed):
                     left = row[0] in ("pending", "partial") or (row[1] or "").endswith(parts.NEEDED)
                     out["left" if left else "failed" if row[0] == "failed" else "done"] += 1
     return out

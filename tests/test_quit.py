@@ -50,7 +50,7 @@ def opened(qt, tmp_path, monkeypatch):  # noqa: F811
                             startup=prefs.Startup(prefs.MemoryRun(), exe=""), **options))
         made[-1].start()
         for part in (made[-1].window, made[-1].watch):
-            monkeypatch.setattr(part, "shutdown", lambda stop=part.shutdown: (time.sleep(WAITING), stop()))
+            monkeypatch.setattr(part, "shutdown", lambda *limit, stop=part.shutdown: (time.sleep(WAITING), stop(*limit)))
         return made[-1], str(root)
 
     yield make

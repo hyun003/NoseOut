@@ -592,12 +592,12 @@ class Chooser:
             check(running, ("text",))
             self._confirmed = mark
 
-    def exclude(self, target: str) -> None:
+    def exclude(self, target: str, should_stop: Callable[[], bool] | None = None) -> None:
         """답이 틀린 그래픽카드를 그래픽카드나 드라이버가 바뀔 때까지 뺀다. 전에 잰 다른 카드가 있으면 그것을 쓰고, 없으면 다음에 다시 정한다."""
         mark = fingerprint()
         choice = self.choice if self.choice.mark == mark else Choice(mark)
         if target == "cuda":
-            target, title = next(((key, card.title) for key, card in _named(cards()).items() if card.cuda), (_key("cuda", "", False, 0), ""))
+            target, title = next(((key, card.title) for key, card in _named(cards(should_stop)).items() if card.cuda), (_key("cuda", "", False, 0), ""))
             shared = False
         else:
             title, shared = self.choice.title, self.choice.shared
@@ -742,16 +742,19 @@ class Carrier:
             self._engine.close()
 
     def _cpu(self) -> None:
+        first = self._should_stop if self._engine is None else None          # 처음 띄우는 것이면 확인하는 동안에도 본다 (_stopping)
         self._leave()
         self._use(self._start(_config(self.pictures, "none")), "")
         suspect, self._suspect = self._suspect, ""
         if suspect and not self._stopping():
             try:
-                check(self._engine, ("text",))         # CPU는 맞는 답을 낸다: 틀린 것은 모델이나 맞는 답의 파일이 아니라 그래픽카드다
+                # CPU는 맞는 답을 낸다: 틀린 것은 모델이나 맞는 답의 파일이 아니라 그래픽카드다
+                with _closing_on(lambda: self._stopping() or first is not None and first(), self._engine):
+                    check(self._engine, ("text",))
             except Exception:  # noqa: BLE001      (CPU의 문제는 다음 요청이 알린다)
                 log.warning("the CPU does not give the right answer either", exc_info=True)
             else:
-                self._chooser.exclude(suspect)
+                self._chooser.exclude(suspect, self._stopping)
 
     def _card(self, target: str) -> bool:
         """그래픽카드로 띄운다. 안 되면 까닭을 적고 False: 부른 쪽이 CPU로 잇는다. 쓰던 엔진은 쓸 수 있는 것을 본 뒤, 띄우기 전에 닫는다."""

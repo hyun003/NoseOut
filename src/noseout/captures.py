@@ -2,7 +2,7 @@
 
 1. 후보: 캡처의 그림 벡터를 이미 있는 색인의 그림·쪽 벡터와 견주고, 캡처에서 읽은 글자(OCR이 있으면)로 PDF 쪽을 찾는다.
 2. 확인: 후보의 원본을 다시 읽어 캡처와 겹쳐 견준다(matching.py). 순서, 쪽, 시각, '없음'은 모두 이 값으로 정한다.
-색인은 바꾸지 않는다. 색인은 서로 비슷한 장면을 하나로 합쳐 두므로(media.HASH_BITS_SAME: 슬라이드 36장이 장면 5개가 되기도 한다)
+색인은 바꾸지 않는다. 색인은 3초마다 한 장만 보고 비슷한 장면을 합쳐 두므로(media.new_scene. 전의 색인은 슬라이드 36장이 장면 5개가 되기도 했다)
 영상은 고른 파일을 처음부터 끝까지 다시 훑는다.
 캡처와 원본의 그림은 메모리에만 두고, 읽은 글자와 함께 로그에도 남기지 않는다."""
 
@@ -326,20 +326,25 @@ class Finder:
         closest = max((file.near[0][0] for file in files if file.near), default=0.0)
         videos = [video for file in files if (video := self._guarded(self._around, file, closest)) is not None]
         videos.sort(key=lambda video: -video.best)
-        scanned = []
+        scanned, original = [], any(hit.sure and hit.kind not in ("pdf", "video") for hit in self.hits)
         for number, video in enumerate(videos):
             if number >= SCANS and (video.file.near[0][0] < closest - FAR or any(hit.sure for hit in self.hits)):
                 continue
-            if video.best < HINT and any(hit.sure and hit.kind != "pdf" for hit in self.hits):
-                continue           # 원본 사진이나 다른 영상에서 이미 찾았고, 이 영상에는 비슷한 틀도 없다
+            # 이 영상의 가까운 장면 둘레에는 비슷한 틀도 없다. 다른 영상에서 이미 찾았으면 그만둔다. 원본 사진만 찾았으면 가장 가까운 영상은 훑는다:
+            # 같은 그림이 나오는 장면이 다른 장면과 합쳐져 있을 수 있고, 사진과 영상이 모두 나와야 한다
+            if video.best < HINT and (any(hit.sure and hit.kind == "video" for hit in self.hits)
+                                      or original and video.file.near[0][0] < closest - CLOSE):
+                continue
             if self._guarded(self._scan, video.file, video) is not None:
                 scanned.append(video)
                 self._place_moments(video)
                 yield
         most = max((video.best for video in scanned), default=0.0)
         for video in sorted(scanned, key=lambda video: -video.best):
-            likely = video.best >= max(most - APART, HINT) or (most < SURE and video.file.near[0][0] >= closest - CLOSE)
-            if likely and self._guarded(self._between, video.file, video):
+            near = video.file.near[0][0] >= closest - CLOSE
+            likely = video.best >= max(most - APART, HINT) or (most < SURE and not original and near)
+            # 원본 사진을 이미 찾았으면 영상은 끝만 풀어 본다: 마지막 몇 초에만 나온 장면은 전에 만든 색인에 없을 수 있다
+            if (likely or original and near) and self._guarded(self._between, video.file, video, not likely):
                 most = max(most, video.best)
                 self.hits = [hit for hit in self.hits if hit.path != video.file.path]
                 self._place_moments(video)
@@ -368,9 +373,10 @@ class Finder:
         for at, gray, colors in media.scan(file.path, start, length, step, matching.SIDE, keys_only, self.should_stop):
             yield at, matching.Picture(gray, colors)
 
-    def _full(self, video: "_Video", frames: list[tuple[float, matching.Picture]]) -> None:
+    def _full(self, video: "_Video", frames: list[tuple[float, matching.Picture]]) -> list[matching.Place]:
         """자리를 모르는 채 하나씩 견준다. 맞은 자리는 이 영상의 다른 장면을 볼 때 쓴다: 한 영상에서 캡처가 놓이는 자리는 하나이고,
-        다른 슬라이드라도 틀이 같으면 그 자리가 나온다."""
+        다른 슬라이드라도 틀이 같으면 그 자리가 나온다. 여기서 찾은, 틀이라도 맞은 자리를 맞은 정도가 높은 것부터 준다."""
+        found = []
         for (at, _), (match, place) in zip(frames, self.pool.map(lambda frame: self.capture.compare(frame[1]), frames)):
             if self.should_stop():
                 raise Stopped
@@ -379,6 +385,9 @@ class Finder:
                 video.seen.append((at, match))
                 video.places = sorted([*video.places, (match.score, place)], key=lambda p: -p[0])[:PLACES]
                 video.best = max(video.best, match.score)
+                if match.score >= HINT:
+                    found.append((match.score, place))
+        return [place for _, place in sorted(found, key=lambda p: -p[0])]
 
     def _scan(self, file: _File, video: "_Video") -> bool:
         """영상 전체의 키프레임."""
@@ -419,10 +428,16 @@ class Finder:
         if video.best < SURE:      # 다른 슬라이드의 글자에 우연히 맞은 자리일 수 있다: 골라 둔 장면을 마저 본다
             seen = {at for at, _ in video.fitted}
             before = video.best
-            self._full(video, [(frame[0], picture(frame)) for frame in chosen if frame[0] not in seen])
+            others = self._full(video, [(frame[0], picture(frame)) for frame in chosen if frame[0] not in seen])
             if video.best > before and video.best < SURE:
                 self._keep(video, zip((frame[0] for frame in frames),
                                       self.pool.map(lambda frame: matching.compare(video.known(), picture(frame))[0], frames)))
+            # 지금까지의 자리가 모두 한 장면에서 나왔으면 조금씩 어긋나 있을 수 있다. 다른 장면에서 찾은 자리로 가장 맞은 곳만 다시 본다
+            if HINT <= video.best < SURE and others:
+                near = {at for at, match in video.seen if match.score >= video.best - TIE}
+                again = [frame for frame in frames if frame[0] in near]
+                self._keep(video, zip((frame[0] for frame in again),
+                                      self.pool.map(lambda frame: matching.compare(others[:PLACES], picture(frame))[0], again)))
         return True
 
     @staticmethod
@@ -430,10 +445,13 @@ class Finder:
         video.seen = sorted([*video.seen, *looks], key=lambda look: (look[0], -look[1].score))
         video.best = max((match.score for _, match in video.seen), default=0.0)
 
-    def _between(self, file: _File, video: "_Video") -> bool:
-        """키프레임 사이가 멀면 그 사이에만 나온 장면이 있을 수 있다. 가장 맞은 곳(모르면 색인에서 가까운 곳)의 둘레부터 풀어 본다."""
+    def _between(self, file: _File, video: "_Video", ending: bool = False) -> bool:
+        """키프레임 사이가 멀면 그 사이에만 나온 장면이 있을 수 있다. 가장 맞은 곳(모르면 색인에서 가까운 곳)의 둘레부터 풀어 본다. `ending`: 끝만."""
         keys = [*video.keys, (video.duration, True)]
         gaps = [(a, b) for (a, _), (b, new) in zip(keys, keys[1:]) if new and b - a > SPARSE]
+        if ending:
+            end = video.duration - 2 * media.FRAME_INTERVAL
+            gaps = [(max(a, end), b) for a, b in gaps if b == video.duration]
         if not gaps:
             return False
         if video.best >= HINT:

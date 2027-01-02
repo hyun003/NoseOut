@@ -212,6 +212,7 @@ def test_command_of_the_cuda_engine_is_unchanged(monkeypatch):
         raise Stop
 
     monkeypatch.setattr(engine, "_free_port", lambda: 1)
+    monkeypatch.setattr(engine.secrets, "token_hex", lambda size: "k" * size * 2)       # 띄울 때마다 새로 만드는 것
     monkeypatch.setattr(engine.Path, "exists", lambda self: True)
     monkeypatch.setattr(engine.subprocess, "Popen", popen)
     for config in (devices._config(True), engine.ServerConfig(), devices._config(False), engine.ServerConfig(media_model=None)):
@@ -222,7 +223,8 @@ def test_command_of_the_cuda_engine_is_unchanged(monkeypatch):
     with pytest.raises(Stop):
         engine.Embedder(devices._config(True, "Vulkan1"))
     args, env = seen[-1]
-    assert args[:-2] == seen[0][0] and args[-2:] == ["--device", "Vulkan1"]
+    at = args.index("--device")
+    assert args[:at] + args[at + 2:] == seen[0][0] and args[at + 1] == "Vulkan1"
     assert env["CUDA_VISIBLE_DEVICES"] == "-1" and env["GGML_BACKEND_PATH"] == str(engine.VULKAN_DLL)
     with pytest.raises(Stop):
         engine.Embedder(devices._config(True, "none"))

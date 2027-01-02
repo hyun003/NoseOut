@@ -218,7 +218,7 @@ def test_a_start_that_keeps_failing_says_so_and_is_tried_again_later(lab, slept,
     """게임이 그래픽 메모리를 다 쓰고 있을 수 있다. 글자를 칠 때마다 세 번씩 띄우지 않고, 영영 포기하지도 않는다."""
     lab.launch = [EXITED] * 3
     slept.search(2, "harbour")
-    assert wait_for(lambda: slept.out["failed"][-1][0] == 2)
+    assert wait_for(lambda: slept.out["failed"] and slept.out["failed"][-1][0] == 2)
     assert slept.out["failed"][-1][1] == services.friendly(EXITED) + " 1분 뒤부터 다시 찾거나 창을 열면 켜 봅니다."
     clock(20)
     for request in range(3, 9):

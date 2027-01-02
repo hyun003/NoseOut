@@ -8,6 +8,7 @@ import random
 import subprocess
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -473,6 +474,73 @@ def test_every_time_the_scene_appears_is_marked(shelf):
     shelf.film("talk.mp4", [(0.0, slide(1)), (20.0, slide(2)), (40.0, slide(1)), (60.0, slide(3))], 80.0, 0)
     film, = shelf.find(slide(1)).ordered()
     assert [(m.start, m.end, m.kind) for m in film.moments] == [(0.0, 20.0, "capture"), (40.0, 60.0, "capture")]
+
+
+@pytest.mark.parametrize("original", ["사진", "PDF"])
+def test_the_original_and_the_video_that_shows_it_both_come(shelf, original):
+    """색인은 영상의 비슷한 장면을 하나로 합쳐 두어 가까운 장면의 둘레에는 그 그림이 없다. 원본을 먼저 찾았어도 영상을 훑는다."""
+    shown = scene(7, (1280, 720))
+    shelf.film("발표.mp4", [(0.0, slide(50)), (10.0, shown), (20.0, slide(51)), (30.0, shown)], 40.0, seed=3)
+    without = shelf.find(shown, seed=3).ordered()
+    assert [hit.kind for hit in without] == ["video"] and len(without[0].moments) == 2
+    if original == "사진":
+        shelf.photo("기차.png", shown, seed=3)
+    else:
+        shown.save(shelf.folder / "기차.pdf", "PDF")
+        shelf.store.add_segment(shelf.add("기차.pdf", "pdf", {"pages": 1}), "page_image", "image", 1, vector=unit(3))
+        shelf.store.commit()
+    found = shelf.find(shown, seed=3).ordered()
+    assert sorted(hit.kind for hit in found) == sorted(["video", "image" if original == "사진" else "pdf"])
+    assert next(hit for hit in found if hit.kind == "video").moments == without[0].moments
+
+
+def test_only_near_videos_are_read_to_the_end_once_the_original_is_found(shelf, monkeypatch):
+    """원본 사진을 찾은 뒤 상관없는 영상까지 모두 훑으면 오래 걸린다."""
+    shown, read = scene(7, (1280, 720)), []
+    shelf.photo("기차.png", shown, seed=3)
+    shelf.film("가까운 것.mp4", [(0.0, slide(50)), (10.0, shown)], 40.0, seed=3)
+    shelf.film("먼 것.mp4", [(0.0, slide(51))], 40.0, seed=4)
+    monkeypatch.setattr(media, "scan", lambda path, start, length, step, side, keys_only, should_stop=None:
+                        (keys_only and read.append(Path(path).name), shelf.scan(path, start, length, step, side, keys_only))[1])
+    assert sorted(names(shelf.find(shown, seed=3).ordered())) == ["가까운 것.mp4", "기차.png"]
+    assert set(read) == {"가까운 것.mp4"}
+
+
+def test_the_last_few_seconds_are_read_even_if_the_original_is_found(shelf, monkeypatch):
+    """마지막 3초에만 나온 쪽은 전에 만든 색인에도, 키프레임에도 없을 수 있다. 원본 사진을 찾은 뒤에는 끝만 풀어 본다."""
+    shown, read = scene(7, (1280, 720)), []
+    shelf.film("발표.mp4", [(0.0, slide(50)), (35.0, shown)], 38.0, seed=3)
+    shelf.photo("기차.png", shown, seed=3)
+    monkeypatch.setattr(media, "scan", lambda path, start, length, step, side, keys_only, should_stop=None:
+                        (not keys_only and read.append((start, length)), shelf.scan(path, start, length, step, side, keys_only))[1])
+    found = shelf.find(shown, seed=3).ordered()
+    assert sorted(names(found)) == ["기차.png", "발표.mp4"]
+    assert next(hit for hit in found if hit.kind == "video").loc == pytest.approx(35, abs=1)
+    assert sum(length for start, length in read if start >= 30) <= 6 and all(length <= 6 for _, length in read)      # 오래 걸리지 않게
+
+
+def test_a_better_fit_found_in_another_scene_is_tried_on_the_best_one(shelf, monkeypatch):
+    """가까운 장면의 둘레에서 잡은 자리 셋이 모두 조금씩 어긋나 있으면, 다른 장면에서 찾은 자리가 그 장면에 더 잘 맞을 수 있다."""
+    path = str(shelf.folder / "강의.mp4")
+    times = [float(at) for at in range(0, 100, 10)]
+    monkeypatch.setattr(captures.Finder, "_frames", lambda self, file, start, length, step, keys:
+                        iter([(at, SimpleNamespace(at=at, gray=np.full((4, 4), at, np.uint8), colors=np.zeros((4, 4, 3), np.uint8))) for at in times]))
+    monkeypatch.setattr(matching, "Picture", lambda gray, colors: SimpleNamespace(at=float(gray[0, 0]), gray=gray, colors=colors))
+    monkeypatch.setattr(matching, "changed", lambda new, old: True)
+
+    def match(score: float) -> matching.Match:
+        return matching.Match(score, 10 ** 6)
+
+    near, other = SimpleNamespace(shape=(9, 9)), SimpleNamespace(shape=(9, 9))
+    fits = lambda place, at: {10.0: .79 if place is near else .82, 70.0: .6}.get(at, .1)      # noqa: E731
+    monkeypatch.setattr(matching, "compare", lambda places, picture: max(((match(fits(p, picture.at)), p) for p in places), key=lambda m: m[0].score))
+    finder = captures.Finder(shelf.store, slide(1), lambda: "", lambda: None)
+    finder.capture = SimpleNamespace(compare=lambda picture: (match(fits(other, picture.at)), other) if picture.at == 70 else (match(.1), None))
+    finder.pool = SimpleNamespace(map=map)
+    file = captures._File(1, path, "video", {"duration": 50.0})
+    video = captures._Video(file, 50.0, best=.79, places=[(.79, near), (.79, near), (.79, near)], seen=[(10.0, match(.79))])
+    assert finder._scan(file, video)
+    assert video.best >= captures.SURE and max(video.seen, key=lambda look: look[1].score)[0] == 10.0
 
 
 def test_words_in_the_capture_find_pages_without_the_image_engine(shelf):

@@ -23,6 +23,7 @@ from .original import Original
 from .retries import DOUBT_REST, ENGINE_DOUBT, ENGINE_SILENT, ENGINE_STOPPED, EngineUnstable  # noqa: F401 (시험이 여기서 가져간다)
 from .store import IndexStore, signed64
 from .workdir import working_folder
+from . import pathkey, spelling
 
 log = logging.getLogger("noseout")
 
@@ -72,6 +73,14 @@ COMPONENTS: dict[str, tuple[str, str]] = {
     "audio.vectors": (f"audio{media.AUDIO_WINDOW:g}/{media.AUDIO_HOP:g}s", "kind = 'audio'"),
     "video.vectors": (f"frame{FRAME_BUDGET}/{media.FRAME_INTERVAL:g}s audio{media.AUDIO_WINDOW:g}/{media.AUDIO_HOP:g}s",
                       "kind = 'video'"),
+    # 아주 짧거나 길이가 적혀 있지 않은 영상과 녹음. 전에는 장면이나 소리를 얻지 못했다: 그런 것만 다시 읽는다
+    "audio.short": ("any1", "kind = 'audio' AND state = 'skipped' AND detail = 'silent or shorter than 2 s'"),
+    "video.short": ("any1", """kind = 'video' AND (state = 'failed' AND detail LIKE 'ffmpeg failed (%) on video frames'
+                    OR state = 'skipped' AND detail = 'no frames or sound' OR info LIKE '%"frames": "0"%'
+                    OR info LIKE '%"sound_windows": "0"%' AND json_extract(info, '$.duration') + 0 < 4)"""),
+    # 표지 그림이 따로 든 영상. 전에는 그림 없는 것으로 보았다. 표지가 있었는지는 적혀 있지 않아, 그림 없이 끝난 것만 한 번 다시 읽는다
+    "video.cover": ("skip1", """kind = 'video' AND (state = 'failed' AND detail LIKE 'ffmpeg failed (%) on video frames'
+                    OR state = 'skipped' AND detail = 'no frames or sound' OR info LIKE '%"frames": "0"%')"""),
 }
 # 코드 색인(code.sqlite, 6단계)의 구성요소. 일반 색인의 표와 따로 둔다: 두 색인은 서로의 파일을 갖지 않는다.
 # "code1": 원본 IndexOptions.fingerprint와 같은 뜻(줄 묶음, 저장소 기준 경로를 제목으로). 읽는 방법을 바꾸면 올린다.
@@ -340,12 +349,13 @@ class Indexer:
             if self._given.lost(root):
                 raise ValueError(f"not a folder: {root}")      # 네트워크 드라이브의 주소가 지금 풀리지 않는다
         found = crawler.crawl(roots, exclusions=exclusions, code=self.code, chosen=self._scope().folders)
-        reached = {places.key(root): str(Path(root).resolve()) for root in roots}
-        self._remember(reached)
-        known: dict[str, tuple] = {}
-        for place in reached.values():
+        at = [pathkey.plain(Path(root).resolve()) for root in roots]
+        self._remember({places.key(root): place for root, place in zip(roots, at, strict=True)})
+        known: dict[str, tuple[int, int, float, int, str]] = {}
+        for place in at:
             for path, row in self.store.files_under(place).items():
-                known[os.path.normcase(path)] = (*row, path)
+                if path not in known or path.startswith(place):
+                    known[path] = (*row, place)
         return self._apply(found, known, exclusions, started, finish_long, progress, should_stop, checkpoint, on_plan)
 
     def _limits(self, roots: list[str | Path], exclusions: list[str | Path] | None) -> list[str]:
@@ -373,11 +383,12 @@ class Indexer:
         self._given = Chosen(files=list(paths))
         self._remember({})
         found = crawler.crawl_files(paths)
-        known: dict[str, tuple] = {}
+        known: dict[str, tuple[int, int, float, int, str]] = {}
         for path in paths:
-            exact = self.store.file_at(os.path.abspath(path))
-            if exact:
-                known[os.path.normcase(exact[0])] = (*exact[1], os.path.abspath(path))       # 설정에 적힌 표기라 디스크의 것과 다를 수 있다: 고치지 않는다
+            path = pathkey.plain(os.path.abspath(path))
+            for at, row in self.store.files_at(path).items():
+                if at not in known or at == path:
+                    known[at] = (*row, path)
         return self._apply(found, known, [], started, True, progress, should_stop, checkpoint, on_plan)
 
     def sync_paths(self, roots: list[str | Path], targets: list[str | Path],
@@ -392,16 +403,14 @@ class Indexer:
         exclusions = self._limits(roots, exclusions)
         roots = [root for root in roots if not self._given.lost(root)]
         found, covered = crawler.crawl_targets(roots, targets, exclusions=exclusions, code=self.code)
-        known: dict[str, tuple] = {}
+        known: dict[str, tuple[int, int, float, int, str]] = {}
         for path in covered:
-            for under, row in self.store.files_under(path).items():
-                known[os.path.normcase(under)] = (*row, under)
-            exact = self.store.file_at(path)
-            if exact:
-                known[os.path.normcase(exact[0])] = (*exact[1], exact[0])
+            for at, row in [*self.store.files_under(path).items(), *self.store.files_at(path).items()]:
+                if at not in known or at.startswith(path):
+                    known[at] = (*row, path)
         return self._apply(found, known, exclusions, started, True, progress, should_stop, checkpoint, on_plan)
 
-    def _apply(self, found: crawler.CrawlResult, known: dict[str, tuple],
+    def _apply(self, found: crawler.CrawlResult, known: dict[str, tuple[int, int, float, int, str]],
                exclusions: list[str | Path], started: float, finish_long: bool,
                progress: Callable[[int, int, str, str], None] | None,
                should_stop: Callable[[], bool] | None,
@@ -410,34 +419,38 @@ class Indexer:
         report = SyncReport()
         report.skipped = found.skipped
         self._should_stop = should_stop or (lambda: False)
-        # Windows 경로는 대소문자를 가리지 않는다: 폴더 이름의 대소문자만 바뀐 경우도 같은 파일로 본다
-        seen = {os.path.normcase(f.path) for f in found.files}
-        for f in found.files:
-            old = known.get(os.path.normcase(f.path))
-            if old and old[1] == f.size and old[2] == f.mtime and old[3] == signed64(f.file_id):
+        disk = spelling.Spelling()
+        files, olds = self._match(found.files, known, disk)
+        seen = {pathkey.key(f.path) for f in files}
+        for f in files:
+            old = olds.pop(f.path, None)
+            if old and old[1:4] == (f.size, f.mtime, signed64(f.file_id)):
                 report.unchanged += 1
                 if old[4] != f.path:            # 파일이나 폴더 이름의 대소문자만 바뀌었다: 다시 읽지 않고 적힌 경로만 고친다
                     self.store.respell(old[0], f.path)
                 continue
-            self.store.upsert_file(f.path, f.kind, f.size, f.mtime, f.file_id, f.device)
+            self.store.upsert_file(f.path, f.kind, f.size, f.mtime, f.file_id, f.device, old and old[0])
             if old:
                 report.changed += 1
             else:
                 report.added += 1
         # 읽지 못한 폴더(접근 거부 등) 아래의 파일은 지워진 것이 아니므로 색인에 남겨 둔다
-        unreadable = {os.path.normcase(p) for p in found.unreadable}
+        unreadable = {pathkey.key(p) for p in found.unreadable}
         under = tuple(p.rstrip("\\") + "\\" for p in unreadable)
         chosen = self._scope()
         # 이번에 맞추는 폴더의 안에 따로 고른 폴더가 있으면, 여기서 보이지 않아도(건너뛰는 폴더의 안이면 그렇다) 그 폴더를 맞출 때 본다
         given = {places.key(folder) for folder in self._given.folders}
         apart = places.Within(place for folder in chosen.folders if places.key(folder) not in given for place in chosen.forms(folder)
                               if scope.excluded(place, self._given.folder_forms))
-        for path, (file_id, *_rest) in known.items():
+        for path, (file_id, *_rest, place) in known.items():       # 찾은 파일과 짝이 없는 것만 남았다
+            key = pathkey.key(path)
             if scope.excluded(path, exclusions):        # 제외한 것은 바로 지운다. 하나씩 고른 파일은 제외한 폴더 안이어도 찾을 수 있으므로 남긴다
-                gone = not chosen.allows(path)
-            elif path in seen or path in unreadable or path.startswith(under) or chosen.picked(path) and not self._given.picked(path):
+                gone = not chosen.allows(path) and chosen.verdict(path) == places.ERASE
+            elif key in unreadable or key.startswith(under) or chosen.picked(path) and not self._given.picked(path):
                 gone = False                            # 하나씩 고른 파일은 바깥 폴더를 걸을 때 안 보여도 sync_files가 본다
-            elif apart(places.key(path)) and os.path.lexists(scope.long_path(os.path.abspath(path))):
+            elif not spelling.own(path, place, disk):
+                gone = False                            # 표기만 다른 다른 폴더의 것이다(대소문자를 구별하는 폴더). 여기서는 살피지 않았다
+            elif apart(key) and os.path.lexists(scope.long_path(path)):
                 gone = False
             else:
                 gone = not disk_changed(self.store, path, file_id)
@@ -481,6 +494,45 @@ class Indexer:
         report.seconds = time.perf_counter() - started
         return report
 
+    def _match(self, found: list[crawler.Found], known: dict[str, tuple[int, int, float, int, str]], disk: spelling.Spelling) \
+            -> tuple[list[crawler.Found], dict[str, tuple[int, int, float, int, str]]]:
+        """찾은 파일과 색인의 행을 짝짓는다: (한 번씩만 남긴 파일들, 찾은 경로 → (id, 크기, 고친 때, 번호, 적힌 경로)). 짝이 된 행은 `known`에서 뺀다.
+        그대로 적힌 행이 먼저다. 표기만 다른 행은 디스크를 보고 같은 파일일 때만 짝이고(대소문자만 바꾼 이름), 그런 행이 더 있으면 하나로 합친다.
+        확실하지 않으면 둘 다 둔다: 한 파일이 두 번 나오는 것보다 다른 파일이 없어지는 것이 나쁘다."""
+        alike: dict[str, list[str]] = {}
+        for path in known:
+            alike.setdefault(pathkey.key(path), []).append(path)
+        by_key: dict[str, list[crawler.Found]] = {}
+        for f in found:
+            by_key.setdefault(pathkey.key(f.path), []).append(f)
+        files, olds = [], {}
+        for key, several in by_key.items():
+            rows = alike.get(key, [])
+            if len(several) > 1:            # 한 파일이 두 표기로 알려졌거나, 대소문자를 구별하는 폴더의 다른 파일들이다
+                several.sort(key=lambda f: f.path not in rows)
+                once = {group[0] for group in spelling.groups([f.path for f in several], disk)}
+                several = [f for at, f in enumerate(several) if f.path in once and f.path not in [other.path for other in several[:at]]]
+            files += several
+            if len(several) == 1 and rows == [several[0].path]:       # 거의 모든 파일
+                olds[rows[0]] = (*known.pop(rows[0])[:4], rows[0])
+                continue
+            own = {f.path for f in several}
+            for f in several:
+                mine = [path for path in rows if path in known and (path == f.path or path not in own and disk.apart(path, f.path) is False)]
+                if not mine:
+                    continue
+                if len(mine) > 1:
+                    file_id = self.store.join([known[path][0] for path in mine], f.path)
+                    row = self.store.db.execute("SELECT id, size, mtime, inode, path FROM files WHERE id = ?", (file_id,)).fetchone()
+                else:
+                    row = (*known[mine[0]][:4], mine[0])
+                for path in mine:
+                    del known[path]
+                olds[f.path] = row
+            for path in rows:               # 같은 파일인지 지금은 알 수 없는 행: 지워진 것으로 보지 않는다
+                if path in known and any(disk.apart(path, f.path) is None for f in several):
+                    del known[path]
+        return files, olds
     def _may_forget(self, path: str) -> bool:
         """이번에 찾지 못한 파일을 색인에서 지워도 되는가. 뺀 것을 아직 되돌릴 수 있거나 걷는 사이에 범위가 달라졌으면, 찾지 못한 것이 사용자가 잠깐
         뺐기 때문일 수 있다. 그때는 디스크에서 정말 없어진 것만 지우고, 뺀 것은 범위를 확정한 뒤에 지운다(services.IndexService.narrow)."""
@@ -492,7 +544,7 @@ class Indexer:
         "shot"에 옮겨 적는다. 그림은 다시 분석하지 않는다(엔진을 부르지 않는다). 지금 읽지 못하는 사진은 그대로 두고 다음 색인 때 본다."""
         old = [row for row in self.store.db.execute(
             """SELECT id, path FROM files WHERE kind IN ('image', 'screenshot') AND state = 'done' AND info LIKE '%"taken"%'""")
-            if os.path.normcase(row[1]) in seen]
+            if pathkey.key(row[1]) in seen]
         for at in range(0, len(old), 50):
             if checkpoint:
                 checkpoint()
@@ -518,7 +570,7 @@ class Indexer:
                           checkpoint: Callable[[], None] | None = None) -> dict[str, str]:
         """긴 PDF·문서의 나머지를 한 단계씩 읽는다 (원본 Indexer.finishLongFiles). 모든 파일의 첫 단계가 끝난 뒤에
         돌아서, 책 한 권의 뒷부분보다 다른 파일들의 앞부분이 먼저 검색된다. 단계마다 커밋하므로 중간에 멈춰도
-        다음에 그 자리부터 이어진다. `scope`: normcase한 경로들, 이 밖의 파일은 건드리지 않는다."""
+        다음에 그 자리부터 이어진다. `scope`: pathkey.key로 바꾼 경로들, 이 밖의 파일은 건드리지 않는다."""
         results: dict[str, str] = {}
         self._read_files(self._long(scope), results, progress, should_stop, checkpoint, to_end=True)
         return results
@@ -526,7 +578,7 @@ class Indexer:
     def waiting(self, seen: set[str] | None) -> list[tuple[retries.Place, tuple]]:
         """끝까지 읽지 못한 파일 가운데 이번에 읽을 것: (차례, (id, 경로, 종류, 크기, mtime))."""
         return [(place, row) for place, row in retries.waiting(self.store, self.job.asked)
-                if not place.until and (seen is None or os.path.normcase(row[1]) in seen)]
+                if not place.until and (seen is None or pathkey.key(row[1]) in seen)]
 
     def _long(self, seen: set[str] | None) -> list[tuple]:
         return sorted((row for place, row in self.waiting(seen) if place.turn == retries.LONG), key=lambda row: (row[2] != "pdf", row[1]))
@@ -734,7 +786,7 @@ class Indexer:
         """FFmpeg가 없어 읽지 못한 영상과 녹음은 FFmpeg가 생기면 처음 보는 파일처럼 읽는다. 이번에 찾은 것만이고, 이미 분석한 파일은 그대로다.
         색인을 시작할 때 보고, 나머지를 읽은 뒤에 또 본다: 그 사이에 받았으면 차례가 지나간 것을 지금 읽는다. 받기가 그보다 뒤에 끝나면 이
         파일들은 이미 색인에 적혀 있어 App._part_ready가 찾는다. 그래서 언제 끝나든 빠지지 않는다. 다시 읽을 파일을 준다."""
-        again = {file_id for file_id, path in unread_without_tool(self.store.db) if os.path.normcase(path) in seen}
+        again = {file_id for file_id, path in unread_without_tool(self.store.db) if pathkey.key(path) in seen}
         if not again or not media.usable():
             return []
         self.store.db.executemany("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", [(file_id,) for file_id in again])
@@ -745,7 +797,7 @@ class Indexer:
         """글자 인식기가 준비되지 않아 글자 없이 적은 스크린샷과 스캔한 PDF를, 준비된 뒤의 첫 색인에서 다시 읽는다. 읽다가 오류가 난 것은 다시 읽지
         않는다: 같은 그림은 또 같은 오류를 낸다."""
         again = [(file_id,) for file_id, path in self.store.db.execute(
-            "SELECT id, path FROM files WHERE state = 'done' AND info LIKE ?", (f'%"ocr": "{OCR_NOT_READY}"%',)) if os.path.normcase(path) in seen]
+            "SELECT id, path FROM files WHERE state = 'done' AND info LIKE ?", (f'%"ocr": "{OCR_NOT_READY}"%',)) if pathkey.key(path) in seen]
         if again and ocr.available():
             self.store.db.executemany("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", again)
             self.store.commit()
@@ -756,15 +808,18 @@ class Indexer:
         죽이는 것만 또 죽는다."""
         note = reading.take(self.store.path)
         for one in [note, *note.get("ahead", ())] if note else ():
-            row = self.store.db.execute("SELECT id, kind, size, mtime, inode FROM files WHERE path = ?", (one["path"],)).fetchone()
-            if (not row or row[2:] != (one["size"], one["mtime"], one.get("inode", row[4]))      # 이전 버전의 쪽지에는 inode가 없다
-                    or retries.now_at(self.store, row[0]) is None):
+            # 그 뒤로 이름의 대소문자만 바뀌었어도 그 파일이다. 대소문자를 구별하는 폴더에 나란히 있는 다른 파일은 inode가 가린다.
+            # 이전 버전의 쪽지에는 inode가 없다
+            path, row = next(((path, row) for path, row in self.store.files_at(one["path"]).items()
+                              if row[1:] == (one["size"], one["mtime"], one.get("inode", row[3]))), (None, None))
+            if not row or retries.now_at(self.store, row[0]) is None:
                 continue
-            file_id, kind = row[:2]
+            file_id = row[0]
+            kind, = self.store.db.execute("SELECT kind FROM files WHERE id = ?", (file_id,)).fetchone()
             crashes = retries.mark(self.store, file_id, crashes=1)
             log.warning("the app ended while reading a file (%d)", crashes)
             if crashes >= retries.CRASHES:
-                report.results[one["path"]] = self._give_up(file_id, self._next_step(file_id, kind), retries.APP_CLOSED, again=True)
+                report.results[path] = self._give_up(file_id, self._next_step(file_id, kind), retries.APP_CLOSED, again=True)
                 self.store.commit()
 
     def _read(self, file_id: int, source: Original, kind: str, step: tuple[int, int] | None) -> str:
@@ -960,8 +1015,8 @@ class Indexer:
             duration, has_audio, _ = media.probe(source, self._should_stop)
             count, end = self._sound(file_id, source, folder, duration) if has_audio else (0, 0.0)
             if not count:
-                self.store.finish(file_id, "skipped", "silent or shorter than 2 s")
-                return "skipped: silent or too short"
+                self.store.finish(file_id, "skipped", "silent")
+                return "skipped: silent"
             duration = duration or end
             self.store.finish(file_id, "done", info={"duration": f"{duration:.1f}"})
             return f"done: {count} windows, {int(duration)} s"
@@ -1052,7 +1107,7 @@ def read_last(job: retries.Job, progress: Callable[[int, int, str, str], None] |
     def came() -> Iterator[tuple]:
         """맨 끝 차례에 읽던 영상과 녹음도 그 사이에 FFmpeg를 받았으면 빠뜨리지 않는다(_tools_came). 제 차례에 읽은 것은 여기서 다루지 않는다."""
         for key, (indexer, *_) in groups.items():
-            turn = {os.path.normcase(file[1]) for _, (_, of, file) in files if of == key}
+            turn = {pathkey.key(file[1]) for _, (_, of, file) in files if of == key}
             yield from (("", key, file) for file in indexer._tools_came(turn))
 
     for done, (_, key, file) in enumerate(chain(job.in_turn(files), came()), 1):

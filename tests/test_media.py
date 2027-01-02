@@ -86,8 +86,8 @@ def test_short_tail_and_short_file(tmp_path):
     media.write_wav(tone(31), tmp_path / "a.wav")             # 꼬리의 새 소리 1초 < 2초 → 버림
     pieces, _ = windows(tmp_path / "a.wav", tmp_path)
     assert [(round(p.start), round(p.end)) for p in pieces] == [(0, 30)]
-    media.write_wav(tone(1.5), tmp_path / "b.wav")            # 30초보다 짧은 파일은 통째로 (2초 미만이면 버림)
-    assert windows(tmp_path / "b.wav", tmp_path)[0] == []
+    media.write_wav(tone(1.5), tmp_path / "b.wav")            # 30초보다 짧은 파일은 통째로. 2초가 안 되어도 읽는다
+    assert [(p.start, p.end) for p in windows(tmp_path / "b.wav", tmp_path)[0]] == [(0, 1.5)]
     media.write_wav(tone(8), tmp_path / "c.wav")
     assert [(round(p.start), round(p.end)) for p in windows(tmp_path / "c.wav", tmp_path)[0]] == [(0, 8)]
 

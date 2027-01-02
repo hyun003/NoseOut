@@ -319,6 +319,69 @@ def test_a_broken_engine_is_reported_once(home):
     assert wait_for(lambda: home.done() == [(1,)])
 
 
+def test_a_stopped_engine_is_tried_again_when_the_pc_is_idle(home, monkeypatch):
+    """사용자가 손대지 않아도 이어 간다. PC가 바쁜 동안은 기다린다."""
+    clock = [0.0, 0.0]                                       # 논 시간, 모두 합친 시간
+    idle = [False]
+
+    def seconds():
+        clock[0] += 50 if idle[0] else 0
+        clock[1] += 100
+        return tuple(clock)
+    monkeypatch.setattr(app, "_pc_seconds", seconds)
+    monkeypatch.setattr(app, "SPEECH_AGAIN", (0.2,))
+    monkeypatch.setattr(app, "SPEECH_LOOK_MS", 50)
+    home.lab.record()
+    home.voices.dead = True
+    application = home.start()
+    assert wait_for(lambda: application.speech_job["state"] == "failed")
+    assert wait_for(lambda: "PC가 한가해지면 이어서" in _stats(application))
+    home.voices.dead = False
+    assert not wait_for(lambda: home.done() == [(1,)], 0.8)  # 바쁘다
+    idle[0] = True
+    assert wait_for(lambda: home.done() == [(1,)])
+    assert wait_for(lambda: application.speech_job["state"] == "idle" and not application._speech_look.isActive())
+
+
+def test_an_engine_that_never_works_is_given_up_after_three_times(home, monkeypatch):
+    """시험용 소리도 받아쓰지 못하는 PC에서 한 시간마다 끝없이 띄우지 않는다. 앱을 다시 켜거나 부품을 받으면 다시 해 본다."""
+    monkeypatch.setattr(app, "_pc_seconds", lambda: None)
+    monkeypatch.setattr(app, "SPEECH_AGAIN", (0.05, 0.05))
+    monkeypatch.setattr(app, "SPEECH_LOOK_MS", 30)
+    home.lab.record()
+    home.voices.dead = True
+    application = home.start()
+    ended = []
+    application.indexing.transcribed.connect(lambda report, problem: ended.append(report.trouble))
+    assert wait_for(lambda: len(ended) >= 3 or application._speech_troubles >= 3)
+    assert wait_for(lambda: application.speech_job["error"] == app.SPEECH_GAVE_UP)
+    assert not wait_for(lambda: application.speech_active, 0.5) and not application._speech_look.isActive()
+    assert wait_for(lambda: "자꾸 멈춰" in _stats(application) and "앱을 다시 켜" in _stats(application))
+    count = len(ended)
+    home.voices.dead = False
+    application._begin_job()                       # 새로 색인해도 그대로다
+    application.index_active = False
+    application._start_speech()
+    assert not wait_for(lambda: application.speech_active, 0.3) and len(ended) == count and application.speech_job["state"] == "failed"
+    application._part_ready("speech")              # 부품이 바뀌었다
+    assert wait_for(lambda: home.done() == [(1,)]) and application._speech_troubles == 0
+
+
+def test_a_part_left_out_is_heard_again_by_itself(home, monkeypatch):
+    monkeypatch.setattr(app, "_pc_seconds", lambda: None)
+    monkeypatch.setattr(app, "SPEECH_LOOK_MS", 50)
+    monkeypatch.setattr(transcripts, "AGAIN", (1.0, 1.0, 1.0))
+    home.lab.record()
+    broken = [True]
+    home.voices.kills = lambda second: second == 0 and broken[0]
+    application = home.start()
+    assert wait_for(lambda: home.done() == [(1,)])
+    before = len(home.lab.store.lines(1))
+    broken[0] = False
+    assert wait_for(lambda: len(home.lab.store.lines(1)) > before)
+    assert wait_for(lambda: not application.speech_active) and application.speech_job["state"] == "idle"
+
+
 def test_parts_that_arrive_while_bad_ones_are_refused_are_used(home):
     """틀린 부품으로 시작하는 사이에 새로 받기가 끝난다. 먼저 시작한 쪽이 나중에 '부품이 틀렸다'고 알려도 새 부품으로 다시 한다."""
     home.lab.record()

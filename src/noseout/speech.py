@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import logging
 import os
@@ -24,7 +25,7 @@ import numpy as np
 
 from . import parts
 from . import transcribe_helper as helper
-from .engine import ROOT, _ServerJob
+from .engine import ROOT, _pc_seconds, _ServerJob
 from .extractors import Stopped
 from .media import SAMPLE_RATE, find
 
@@ -34,8 +35,11 @@ ENGINE_FOLDER = parts.PARTS["engine"].home(ROOT)
 MODEL_FILE = ROOT / "models" / helper.MODEL[0]
 MODEL_NAME = "koasr-nano-450m-v5.1.3 q8_0 transcribe.cpp-0.6.0"      # 색인에 적어 두는 이름
 THREADS = 4
-START_SECONDS = 120.0      # 해시 확인(약 0.6 GB 읽기)과 모델 열기까지. 느린 하드디스크도 이 안에 끝난다
-ANSWER_SECONDS = 600.0     # 30초 조각 하나. 물리 코어 2개짜리 서버에서 약 5초 걸렸다
+# 도우미는 우선순위가 가장 낮아 PC가 바쁘면 한참 차례를 얻지 못한다. 그래서 지난 시간이 아니라 한 일로 멈춤을 가린다(_Patience).
+START_SECONDS = 120.0      # 켜질 때 이만큼 아무 일도 하지 않으면 멈춘 것이다. 해시 확인(약 0.6 GB 읽기)과 모델 열기가 있다
+ANSWER_SECONDS = 120.0     # 조각 하나를 받아쓰는 동안
+WORK_SECONDS = 2400.0      # CPU를 이만큼 쓰고도 답이 없으면 헛돌고 있는 것이다. 30초 조각 하나에 물리 코어 2개짜리 서버에서 약 10초를 썼다
+TURN_SECONDS = 1800.0      # PC가 계속 꽉 차 있어도 이만큼 한 일이 전혀 없으면 멈춘 것이다. 차례가 아무리 뜸해도 그동안 1초는 쓴다
 
 LONGEST = 30.0             # 한 번에 받아쓰는 길이
 SEARCH = 10.0              # 자를 곳을 찾는 마지막 구간
@@ -88,6 +92,45 @@ def helper_environment() -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if not key.upper().startswith(("TRANSCRIBE_", "GGML_"))}
 
 
+def _work(job: _ServerJob | None) -> tuple[float, int] | None:
+    """도우미가 지금까지 (쓴 CPU 시간, 읽고 쓴 바이트). 소스 실행에서는 도우미가 다시 파이썬을 띄우므로 작업 개체로 모두 센다. 알 수 없으면 None."""
+    handle = job and job.handle
+    if not handle:
+        return None
+    counted = (ctypes.c_uint64 * 12)()        # 처음 둘이 사용자·커널 시간(100ns), 뒤의 여섯이 읽고 쓴 횟수와 바이트다
+    if not job.api.QueryInformationJobObject(ctypes.c_void_p(handle), 8, counted, ctypes.sizeof(counted), None):
+        return None                            # 8 = JobObjectBasicAndIoAccountingInformation
+    return (counted[0] + counted[1]) / 1e7, counted[9] + counted[10]
+
+
+class _Patience:
+    """도우미가 느린 것인지 멈춘 것인지. over()를 1초쯤마다 부른다. 아무 일도 하지 않은 채 `idle`초가 지났거나 CPU를 WORK_SECONDS 넘게 썼으면 참.
+    PC의 CPU가 거의 다 차 있는 동안은 차례를 얻지 못하는 것일 수 있어 TURN_SECONDS까지 기다린다. 절전에서 깨어나면 시계가 몇 시간을 건너뛰므로 한 번에 2초까지만 센다."""
+
+    def __init__(self, job: _ServerJob | None, idle: float):
+        self._job, self._idle = job, idle
+        self.still = self.used = self.waited = 0.0          # waited: 마지막으로 CPU 1초나 1MB를 쓴 뒤로 기다린 시간
+        self._since = 0.0, 0
+        self._at, self._work, self._pc = time.monotonic(), _work(job), _pc_seconds()
+
+    def over(self) -> bool:
+        now, work, pc = time.monotonic(), _work(self._job), _pc_seconds()
+        passed = min(now - self._at, 2.0)
+        used, moved = (work[0] - self._work[0], work[1] - self._work[1]) if work and self._work else (0.0, 0)
+        full = pc is not None and self._pc is not None and pc[0] - self._pc[0] < 0.1 * (pc[1] - self._pc[1])
+        self.used += used
+        if used > 0.05 * passed or moved > 1e6 * passed:
+            self.still = 0.0
+        elif not full:
+            self.still += passed
+        self._since = self._since[0] + used, self._since[1] + moved
+        self.waited += passed
+        if self._since[0] >= 1.0 or self._since[1] >= 1e6:
+            self._since, self.waited = (0.0, 0), 0.0
+        self._at, self._work, self._pc = now, work, pc
+        return self.still > self._idle or self.used > WORK_SECONDS or self.waited > max(TURN_SECONDS, self._idle)
+
+
 class Recognizer:
     """도우미 하나. `with`를 벗어나거나 앱이 죽으면 도우미도 끝난다(작업 개체, 끊긴 표준 입력)."""
 
@@ -131,19 +174,26 @@ class Recognizer:
             pass
         self._answers.put(None)
 
-    def _wait(self, limit: float, should_stop: Callable[[], bool]) -> dict:
-        waited, before = 0.0, time.monotonic()
+    def _send(self, data: bytes) -> None:
+        try:
+            self.process.stdin.write(data)
+            self.process.stdin.flush()
+        except (OSError, ValueError):
+            self._answers.put(None)
+
+    def _wait(self, idle: float, should_stop: Callable[[], bool]) -> dict:
+        patience, looked = _Patience(self._job, idle), time.monotonic()
         while True:
             if should_stop():
                 raise Stopped
             try:
                 answer = self._answers.get(timeout=0.1)
             except queue.Empty:
-                now = time.monotonic()
-                waited += min(now - before, 1.0)      # 절전에서 깨어나 건너뛴 시간은 세지 않는다
-                before = now
-                if waited > limit:
-                    raise SpeechError(f"the speech engine gave no answer for {limit:.0f} s") from None
+                if time.monotonic() - looked >= 1:
+                    looked = time.monotonic()
+                    if patience.over():
+                        raise SpeechError(f"the speech engine gave no answer (idle for {max(patience.still, patience.waited):.0f} s, "
+                                          f"worked for {patience.used:.0f} s)") from None
                 continue
             if answer is None:
                 raise SpeechError(f"the speech engine ended ({self.process.poll()})")
@@ -152,11 +202,8 @@ class Recognizer:
     def words(self, samples: np.ndarray, should_stop: Callable[[], bool] = lambda: False) -> list[tuple[float, float, str]]:
         """16 kHz 모노 int16 조각 하나 → (시작, 끝, 단어). 시각은 조각의 처음부터 센 초."""
         pcm = np.asarray(samples, "<i2").tobytes()
-        try:
-            self.process.stdin.write(struct.pack("<I", len(pcm)) + pcm)
-            self.process.stdin.flush()
-        except (OSError, ValueError) as error:
-            raise SpeechError(f"the speech engine ended ({self.process.poll()})") from error
+        # 도우미가 읽지 않으면 쓰는 쪽이 끝없이 기다린다: 따로 쓰고, 여기서는 중지와 멈춤을 본다. 도우미를 끝내면(close) 쓰기도 풀려난다
+        threading.Thread(target=self._send, args=(struct.pack("<I", len(pcm)) + pcm,), daemon=True).start()
         answer = self._wait(ANSWER_SECONDS, should_stop)
         if answer.get("status") not in (helper.OK, helper.TRUNCATED, helper.REPETITION):
             raise SpeechError(f"the speech engine refused this sound ({answer.get('status')})")

@@ -720,6 +720,57 @@ def test_real_usn_journal_follows_synthetic_changes(tmp_path):
 # 앱: 설정의 방식 선택, 감시 연동, 실행 중 반영, UAC는 사용자가 고를 때만
 
 
+@pytest.mark.parametrize("before, after", [("École", "école"), ("Scope", "SCOPE")])
+def test_a_chosen_folder_respelled_while_running_shows_its_new_spelling(tmp_path, monkeypatch, before, after):
+    """고른 폴더의 상위가 바뀌었다는 변경 기록 하나만 온다. 이름과 내용 결과가 모두 새 표기가 되고, 내용은 다시 읽지 않는다."""
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtWidgets import QApplication
+
+    from noseout import app, services
+    from test_same_path import CountingEmbedder
+    from noseout.indexer import Indexer
+    from noseout.store import IndexStore
+
+    qt = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(services.SearchService, "start", lambda self: None)
+    root, base = (tmp_path / before).resolve(), tmp_path / "home"
+    touch(root / "docs" / "report.txt")
+    journal = FakeJournal()
+    journal.folder(5, tmp_path), journal.folder(10, root), journal.folder(11, root / "docs")
+    volume_root = os.path.splitdrive(str(tmp_path))[0] + "\\"
+    backend = {"volume_factory": lambda r: FakeVolume(journal), "volume_of": lambda p: (volume_root, ""), "helper": FakeHelper()}
+    app.Settings(folders=[str(root)]).save(base / "settings.json")
+    with IndexStore(base / "index.sqlite") as store:
+        Indexer(store, CountingEmbedder()).sync([root])
+    made = []
+    application = app.App(qt, base, index_factory=lambda: made.append(1), register_hotkey=False, setup=False, name_backend=backend)
+
+    def paths(db, table):
+        import sqlite3
+        with sqlite3.connect(f"{(base / db).as_uri()}?mode=ro", uri=True) as reader:
+            return {path for (path,) in reader.execute(f"SELECT path FROM {table}") if path.endswith("report.txt")}
+
+    def wait_for(condition, seconds=15.0):
+        end = time.time() + seconds
+        while time.time() < end and not condition():
+            QCoreApplication.processEvents()
+            time.sleep(0.02)
+        return condition()
+
+    try:
+        application.start()
+        assert wait_for(lambda: application.name_method_state.get("usn_roots"))
+        assert wait_for(lambda: not application.watch.batcher.rescans and application.ai_job["state"] not in ("running", "starting"))
+        root.rename(tmp_path / after)
+        journal.log(5, NEW, 10, DIR)
+        now = {str(tmp_path.resolve() / after / "docs" / "report.txt")}
+        assert wait_for(lambda: paths("names.sqlite", "entries") == now), paths("names.sqlite", "entries")
+        assert wait_for(lambda: paths("index.sqlite", "files") == now), paths("index.sqlite", "files")
+        assert not made
+    finally:
+        application.quit()
+
+
 def test_app_method_choice_watch_and_polling(tmp_path, monkeypatch):
     from PySide6.QtCore import QCoreApplication
     from PySide6.QtWidgets import QApplication

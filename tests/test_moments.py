@@ -35,6 +35,7 @@ def fill(store, count=40):
 def test_order_scores_and_best_place_match_the_previous_version(tmp_path):
     """tests/reference/ranking.json은 이 기능이 들어가기 전 코드(fc19b21)로 같은 색인을 검색한 결과다."""
     before = json.loads((Path(__file__).parent / "reference" / "ranking.json").read_text(encoding="utf-8"))
+    before = [[[h[0].replace("/", "\\"), *h[1:]] for h in hits] for hits in before]      # 이제 경로는 늘 \\로 적는다
     with build(tmp_path / "index.sqlite") as store:
         after = run(store)
     assert sum(len(hits) for hits in before) > 80

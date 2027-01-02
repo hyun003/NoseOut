@@ -52,7 +52,8 @@ _ENDING = re.compile(rf"{_PARTICLES.pattern}|(?:{'|'.join((*OPEN_COPULA, *COPULA
 class Word:
     """검색어의 단어. `forms`: 이 가운데 하나를 말하면 된다. `open`: 뒤에 다른 말을 붙여 쓴 것도 찾는다(통째로 말한 것보다 아래).
     `counts`: 말해야 하는 단어. 찾는 데 쓰지 않는 단어("이", "대한")는 세지 않지만, 앞뒤가 붙어 있을 때("이침략은") 잇는 데는 쓴다.
-    `article`: "plan a review"의 "a". 관사인지 이름인지 알 수 없어, 그대로 말한 문장이 하나라도 있을 때만 센다."""
+    `article`: "plan a review"의 "a". 관사인지 이름인지 알 수 없어, 그대로 말한 문장이 하나라도 있을 때만 센다. "토요일에 만나는 곳"의 "곳"도 그렇다(_MODIFIES):
+    찾는 것이 무엇인지 말할 뿐이고 녹음에서는 "인천공항에서"처럼 다른 말로 나온다."""
     forms: tuple[str, ...]
     open: bool = False
     counts: bool = True
@@ -62,6 +63,25 @@ class Word:
 
 def _forms(word: Word) -> tuple[str, ...]:
     return (*word.forms, word.bare) if word.bare else word.forms
+
+
+# 검색어 맨 끝에서 무엇을 묻는지만 말하는 것. 다른 단어가 둘 이상이고, 바로 앞말이 꾸미는 꼴("만나는 곳", "맡긴 날")일 때만 그렇게 본다
+ASKED = frozenset({"곳", "때", "날"})
+# 꾸미는 꼴로 끝나는가. "톱 날", "생일 때"처럼 이름이 앞에 오면 '날'과 '때'도 찾는 말이다. "칼"과 "갈", "기린"과 "내린"은 글자만으로 가를 수 없어,
+# 이름에 거의 없는 끝("는", "된")만 그대로 믿고 나머지는 흔한 것을 적는다. 여기 없는 것은 그 말까지 찾는다
+_MODIFIES = re.compile(r"""
+      .+(?:는|던|된|될|긴|낸|낼|힌|뀐|쁜|쁠) | 된|될|긴|던
+    | .*(?<!가)(?<!마)(?<!노)(?<!고)(?<!^)(?:은|을)
+    | .+(?<!북)(?<!남)(?<!대)(?<!기)(?<!제)(?<!권)(?<!무)(?<!상)(?<!시)(?<!극)(?<!원)(?<!소)(?<!신)한 | .*(?<!역)(?<!분)(?<!관)할
+    | .+(?<!장)(?<!재)(?<!가)(?<!피)(?<!고)(?<!비)(?<!수)(?<!도)난 | .*(?:만|끝|떠|어|타)날
+    | (?:.*[해어아여려겨워와가나녀라져러쳐내놔])?(?:간|온|본|준|둔|갈|올|볼) | (?:.*[해어려겨워와내])(?:줄|둘)
+    | (?:.*[어라해려겨여워아])(?:진|질)
+    | .*(?:열|걸|내|버|기다|(?<!바이)올|빌|들|달|돌|실|알|흘|잘|눌|풀|밀|팔|물|말|어|때|가|부)린 | .*(?:열|걸|내|버|기다|올|빌|달|돌|실|알|풀|어)릴
+    | .*(?:맡|숨|남|옮|넘|즐|생|벗)길 | .*(?:모|보|놓|쌓|쓰|붙|줄)[인일]
+    | .*(?:세|배|태|치|키|채|지|비|싸|까|추|더|두|매|벼|거|러|로|려|쉬|아|다|마)운 | .*(?:세|배|태|치|키|채|까|추|더|두|매|벼|무거|러|로|려|쉬)울 | .*(?:마|다|고|지|미|훔|마주|겹)친 | .*(?:마|다|고|훔|마주)칠 | .*(?:시|지)[킨킬]
+    | .*(?:만|잠|힘|모여|물)[든들] | .*(?:멈|맞|감|갖)[춘출] | .*(?:빠|다|푸|이|오|부|고|누|흐|바|자|들)른 | .*[이그저]런 | 어떤|모든|머물
+    | .*(?:아|고|슬|나)[픈플] | .*(?:계|하|가|오|되|주)[신실] | (?:비)?싼 | 산|탄|탈|판|쓴|쓸|살|쉴|놀|큰|클|먼
+""", re.VERBOSE)
 
 
 def query_words(text: str, stopwords: set[str], strip_particle, noun_endings: frozenset[str] = frozenset(),
@@ -89,6 +109,9 @@ def query_words(text: str, stopwords: set[str], strip_particle, noun_endings: fr
                      article=word == "a" and not name, bare=bare)
         if not entry.counts or entry not in out:
             out.append(entry)
+    if sum(word.counts for word in out) > 2 and pieces[-1].group() in ASKED and out[-1].forms[0] in ASKED \
+            and _MODIFIES.fullmatch(pieces[-2].group()):
+        out[-1] = replace(out[-1], counts=False, article=True)
     needed = [word.forms[0] for word in out if word.counts]
     if not needed or len(needed) == 1 and len(needed[0]) == 1 and not search_text.inflects(needed[0]):
         return []                 # "3"이나 "B"만으로는 무엇을 찾는지 알 수 없다

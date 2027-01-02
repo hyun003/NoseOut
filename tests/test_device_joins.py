@@ -3,6 +3,7 @@
 
 import ast
 import json
+import logging
 import os
 from pathlib import Path
 
@@ -10,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
+import requests  # noqa: E402
 
 pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
 from PySide6.QtWidgets import QApplication  # noqa: E402
@@ -477,3 +479,50 @@ def test_device_line_stays_one_line_of_the_status(first_run, pc):
     one.preferences.forget()
     assert line.text() == f"그래픽카드({RADEON.title})로 읽습니다." and one.preferences.stats_labels["ai"].text() == "지우는 중"
     one.preferences.hide()
+
+
+@pytest.mark.parametrize("card", [NVIDIA, RADEON])
+def test_log_of_the_device_choice_has_nothing_of_the_user(pc, tmp_path, monkeypatch, card):
+    """장치를 재고, 적고, 확인하고, CPU로 잇는 동안 나는 모든 오류에 사용자의 경로와 글을 섞어 본다. 기록에는 종류만 남는다."""
+    private = tmp_path / "사용자" / "비밀 폴더"
+    handler = logs.LogFile(tmp_path)
+    devices.log.addHandler(handler)
+    level = devices.log.level
+    devices.log.setLevel(logging.INFO)
+    lost = [OSError(13, "denied", str(private / "일기.txt")), RuntimeError(f"broke at {private}"), requests.ConnectionError(f"일기의 글 {private}")]
+    try:
+        for error in lost:
+            pc.cards, pc.broken, pc.wrong = [card], {card.device if card is RADEON else "": error}, set()
+            pc.mark = str(error)                                             # 새 드라이버
+            settled(tmp_path / "broken").launch(True).close()
+            pc.broken = {}
+            chooser = settled(tmp_path / "right")
+            pc.fails = lambda device, kind, content, error=error: requests.ConnectionError(str(error)) if device != "none" and content == "일기의 글" else None
+            with chooser.launch(True) as running:
+                running.embed_texts(["일기의 글"])
+            pc.broken = {"none": error}
+            with chooser.launch(True) as running, pytest.raises(requests.ConnectionError):
+                running.embed_texts(["일기의 글"])
+            pc.broken, pc.fails = {}, lambda device, kind, content: None
+        pc.wrong = {card.device if card is RADEON else ""}
+        pc.mark = "wrong"
+        with monkeypatch.context() as patch:
+            patch.setattr(devices.prefs, "atomic_write", lambda *_: (_ for _ in ()).throw(lost[0]))
+            settled(tmp_path / "unsaved")
+            patch.setattr(devices, "CHECK", private / "device_check.json")
+            settled(tmp_path / "unchecked")
+            (tmp_path / "damaged").mkdir()
+            (tmp_path / "damaged" / devices.FILE).write_text(json.dumps({"mark": str(private)}), encoding="utf-8")
+            Chooser(tmp_path / "damaged").changed()
+        told = Chooser(tmp_path / "told")
+        told.changed = lambda: (_ for _ in ()).throw(lost[1])
+        told.settle()
+    finally:
+        devices.log.removeHandler(handler)
+        devices.log.setLevel(level)
+        handler.close()
+    text = (tmp_path / logs.NAME).read_text(encoding="utf-8")
+    for event in ("did not work", "trying the CPU", "CPU engine did not start either", "could not be saved", "answers could not be read",
+                  "remembered device could not be read", "could not be told", "is not used", "device: "):
+        assert event in text, event
+    assert not any(word in text for word in ("사용자", "비밀", "일기", str(tmp_path), tmp_path.as_posix()))

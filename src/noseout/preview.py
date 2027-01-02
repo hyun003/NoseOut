@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import atexit
 import logging
-import os
 import sys
 import time
 
@@ -19,7 +18,7 @@ from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPixmap, QPoly
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QScrollArea,
                                QSizePolicy, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from . import look, rules, stats
+from . import look, pathkey, rules, stats
 from .controls import Button, Words
 from .loading import Answer, FrameReader, Job, Loader
 from .results import clock, find_words, held_enter, paint_strip, spans
@@ -57,13 +56,20 @@ def start_thread(owner: QWidget, loader: Loader | FrameReader) -> QThread:
     return thread
 
 
+def end_thread(thread: QThread, until: float) -> bool:
+    """스레드에 끝내라고 하고 `until`(time.monotonic)까지만 기다린다. 그때까지 끝나지 않으면 False."""
+    thread.quit()
+    return thread.wait(max(0, int((until - time.monotonic()) * 1000)))
+
+
 @atexit.register
 def _stop_threads() -> None:
     for thread, loader in _threads:
         loader.latest = sys.maxsize
         thread.quit()
+    until = time.monotonic() + 3
     for thread, _ in _threads:
-        thread.wait(3000)
+        end_thread(thread, until)
 
 
 class TimeBar(QWidget):
@@ -722,7 +728,7 @@ class Preview(QWidget):
 
     def _using(self, hit) -> bool:
         """사용자가 재생하거나 자리를 옮긴 파일이다."""
-        return self.media.used and os.path.normcase(self.media.path) == os.path.normcase(hit.path) \
+        return self.media.used and pathkey.key(self.media.path) == pathkey.key(hit.path) \
             and getattr(hit, "status", None) != "unavailable"
 
     def _show_place(self, pages: int = 0) -> None:
@@ -880,13 +886,14 @@ class Preview(QWidget):
         if event.type() == QEvent.Type.FontChange:
             self.path._fit()
 
-    def shutdown(self) -> None:
-        """앱을 끝낼 때: 읽던 것을 버리고 스레드를 끝낸다."""
+    def shutdown(self, until: float | None = None) -> bool:
+        """앱을 끝낼 때: 읽던 것을 버리고 스레드를 끝낸다. `until`(time.monotonic, 없으면 5초 뒤)까지 모두 끝나면 True."""
         self.clear("")
-        for thread in (self.thread_, self.media.thread_):
-            if thread is not None:
-                thread.quit()
-                thread.wait(5000)
+        threads = [thread for thread in (self.thread_, self.media.thread_) if thread is not None]
+        for thread in threads:
+            thread.quit()
+        until = time.monotonic() + 5 if until is None else until
+        return all([end_thread(thread, until) for thread in threads])
 
 
 def _moments(hit) -> list[Moment]:

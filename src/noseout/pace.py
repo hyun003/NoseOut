@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Iterable
 
-from . import parts, rules
+from . import parts, pathkey, rules
 
 # 드는 시간(초): (파일마다, 덩이마다). 덩이는 UNITS가 크기에서 어림한다. scripts/measure_pace.py로 잰 값이다: 글 하나(PROBE)에 걸린 시간이 FAST인
 # PC(GPU)와 SLOW인 PC(CPU만. GPU를 숨기고 쟀다)에서. 그 사이와 더 느린 PC는 글 하나에 걸린 시간에 비례한다고 본다.
@@ -106,7 +106,7 @@ class Tally:
     def plan(self, files: Iterable[tuple[str, str, int]]) -> None:
         """읽을 파일이 정해졌다: (경로, 종류, 크기). 여러 번 불린다."""
         for path, kind, size in files:
-            key = os.path.normcase(path)
+            key = pathkey.key(path)
             if key in self._files:
                 continue
             units = max(0.01, cost(kind, size, FAST if self.probe is None else self.probe))
@@ -122,7 +122,7 @@ class Tally:
 
     def step(self, path: str, result: str) -> Standing:
         """파일 하나를(긴 파일은 한 부분을) 읽었다."""
-        key, now = os.path.normcase(path), self.clock()
+        key, now = pathkey.key(path), self.clock()
         spent, self._last = max(0.0, now - (now if self._last is None else self._last)), now
         if key not in self._files:                   # 세어 두지 않은 파일
             if result.endswith(parts.NEEDED):        # 부품이 없어 읽지 않았다

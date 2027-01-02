@@ -4,18 +4,19 @@ Windows에서는 inode/device 자리에 NTFS file ID와 볼륨 번호(os.stat의
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from pathlib import Path
 
 import numpy as np
 
-from . import erase, search_text
+from . import erase, pathkey, scope, search_text, spelling
 
 SCHEMA_VERSION = 1
 DIM = 768
 TOKENIZER = "porter unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
-# 경로 조회는 모두 COLLATE NOCASE다. files.path의 UNIQUE 인덱스는 대소문자를 구분해 이 조회에 쓰이지 못하고 전체를 훑는다.
+# 경로 조회는 pathkey.same·under로 한다(거의 모두 COLLATE NOCASE). files.path의 UNIQUE 인덱스는 대소문자를 구분해 이 조회에 쓰이지 못하고 전체를 훑는다.
 PATH_INDEX = "CREATE INDEX IF NOT EXISTS files_path_nocase ON files(path COLLATE NOCASE)"
 # 영상·녹음에서 말한 문장 (transcripts.py). 받아쓰기를 처음 할 때 더한다: 받아쓰기 부품이 없으면 색인은 전과 똑같다.
 # segments·fts와 다른 표에 둔다. 같은 표에 넣으면 단어의 희귀한 정도(bm25)와 뜻 점수의 평균이 달라져 다른 파일의 순위가 바뀐다.
@@ -45,6 +46,10 @@ TRANSCRIPT_TABLES = (
     """CREATE TRIGGER IF NOT EXISTS lines_gone AFTER DELETE ON lines
        BEGIN DELETE FROM lines_fts WHERE rowid = old.id; END""",
 )
+# 받아쓰지 못하고 비운 구간. 나중에 그 구간만 다시 한다(transcripts.py). tries: 몇 번 해 보았는지, after: 이때가 지나면 다시 해 본다(1970년부터 센 초)
+SPEECH_GAPS = """CREATE TABLE IF NOT EXISTS speech_gaps(
+    file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    start REAL NOT NULL, stop REAL NOT NULL, tries INTEGER NOT NULL, after REAL NOT NULL, PRIMARY KEY(file, start))"""
 # 벡터가 아닌 행: 길이가 다르거나, 잘못 셈해 0이나 NaN이 적혔다. 지금은 적기 전에 거르지만(engine.Embedder._embed) 전의 색인에 있을 수 있다.
 # 불러오는 쪽은 이런 행만 빼고(하나 때문에 뜻으로 찾기가 모두 안 되면 안 된다), 쓰는 쪽은 그 파일을 다시 읽는다. 이런 행만 담는 인덱스라
 # 늘 비어 있다시피 하고, 색인할 때마다 찾아도 시간이 들지 않는다.
@@ -67,7 +72,8 @@ class IndexStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._transcripts = False
+        self._transcripts = self._gaps = False
+        self._keyed = pathkey.NONE
         self.erased = False       # 지운 것이 아직 -wal에 남아 있을 수 있다
         self.bulk = False         # 한꺼번에 많이 지우는 중: 낱말은 뒤이은 erase.wipe가 지운다
         self._fine = [0.0, 0]     # 낱말까지 바로 지운 것을 세기 시작한 때와 그 수
@@ -124,14 +130,129 @@ class IndexStore:
             CREATE VIRTUAL TABLE fts USING fts5({FTS_COLUMNS});
             PRAGMA user_version = {SCHEMA_VERSION};
         """)
+        pathkey.ensure(self.db, "files")
         erase.watch(self.db, fresh=True)
         self.db.commit()
 
     def ensure_path_index(self) -> None:
-        """이 인덱스가 생기기 전에 만든 색인에도 더한다(파일을 다시 읽지 않는다). 이미 있으면 아무것도 쓰지 않는다. 여는 것만으로
-        색인을 바꾸지 않도록 생성자가 아니라 쓰는 쪽(Indexer)이 버전을 확인한 뒤에 부른다."""
-        self.db.execute(PATH_INDEX)
-        self.db.commit()
+        """이 인덱스와 접은 경로(pathkey.py)가 생기기 전에 만든 색인에도 더한다(파일을 다시 읽지 않는다). 이미 있으면 아무것도 쓰지 않는다.
+        여는 것만으로 색인을 바꾸지 않도록 생성자가 아니라 쓰는 쪽(Indexer)이 버전을 확인한 뒤에 부른다."""
+        try:
+            self.db.execute(PATH_INDEX)
+            if pathkey.ensure(self.db, "files"):
+                self._join_doubles()
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def _join_doubles(self) -> None:
+        """표기만 다른 경로로 두 번 든 파일은 하나로 합친다. 다른 파일이거나(대소문자를 구별하는 폴더) 지금 확인할 수 없으면 그대로 둔다:
+        나중에 그 파일을 찾았을 때 Indexer가 다시 본다."""
+        odd = [(id_, path) for id_, path in self.db.execute("SELECT id, path FROM files WHERE path LIKE '%/%' OR path LIKE '\\\\?\\%'")
+               if pathkey.plain(path) != path]
+        for id_, path in odd:                # 정리하지 않고 적은 경로. 정리한 경로가 따로 들어 있으면 그것과 합친다
+            there = self.db.execute("SELECT id FROM files WHERE path = ?", (pathkey.plain(path),)).fetchone()
+            if there:
+                self.join([there[0], id_], pathkey.plain(path))
+            else:
+                self.respell(id_, path)
+        disk = spelling.Spelling()
+        for ids in pathkey.twice(self.db, "files"):
+            at = {path: id_ for id_, path in self.db.execute(f"SELECT id, path FROM files WHERE id IN ({','.join('?' * len(ids))})", ids)}
+            for paths in spelling.groups(list(at), disk):
+                if len(paths) > 1:
+                    self.join([at[path] for path in paths], spelling.living(paths))
+
+    # 내용 구간을 한 번에 읽는 단위와, files.info에서 그것을 말하는 것. 두 번 든 파일을 합칠 때 이 단위로 온전한 쪽을 통째로 남긴다
+    _READ_TOGETHER = {("page", "page_image"): ("pages", "scanned_pages", "ocr"), ("chunk",): ("chunks", "chars", "note"), ("image",): (),
+                      ("ocr",): ("ocr", "ocr_chars"), ("frame",): ("frames",), ("audio",): ("sound_windows",), ("lines", "cells"): ("lines", "cells")}
+
+    def join(self, ids: list[int], path: str) -> int:
+        """한 파일을 적은 여러 행을 하나로 합치고 그 번호를 준다(커밋은 부르는 쪽의 몫이다). 글, 장면, 소리, 글자 인식, 받아쓴 글마다 더 많이 읽은
+        쪽을 통째로 남긴다. 벡터가 잘못됐거나(ODD) 그래서 비워 둔 자리는 읽은 것으로 세지 않는다. 읽은 내용은 그것을 읽은 때의 파일(크기, 고친 때, 번호)이 같은 행끼리만 섞고, 그때가 다른데 지금 파일을 볼 수 없으면
+        합치지 않는다. 다 읽지 않은 행의 것이 더 많으면 어느 쪽이 온전한지 알 수 없으므로, 많은 쪽을 두고 지금 파일로 다시 읽게 한다.
+        옮기기만 하므로 벡터와 단어 색인은 바이트까지 그대로다."""
+        rows = self.db.execute(f"""SELECT id, size, mtime, inode, state, info, COALESCE(indexed_at, 0), path,
+                                   (SELECT COUNT(*) FROM segments WHERE file = files.id AND kind != 'name') AS content, detail
+                                   FROM files WHERE id IN ({','.join('?' * len(ids))})""", ids).fetchall()
+        try:
+            now = os.stat(scope.long_path(path), follow_symlinks=False)
+            now = now.st_size, now.st_mtime, signed64(now.st_ino)
+        except OSError:
+            now = None
+        versions = {row[1:4] for row in rows}
+        if now is None and len(versions) > 1:
+            return next((row[0] for row in rows if row[7] == pathkey.plain(path)), ids[0])
+        version = now if now in versions else max(versions, key=lambda v: max((row[8] > 0, row[6]) for row in rows if row[1:4] == v))
+
+        def worth(row) -> tuple:
+            """읽은 것이 많은 순서: 다 읽음, 읽는 중, 다시 읽으려고 둔 것, 실패·건너뜀, 아직."""
+            state, content = row[4], row[8]
+            order = {"done": 4, "partial": 3}.get(state, 2 if content else 0 if state == "pending" else 1)
+            return order, int(json.loads(row[5] or "{}").get("read_to", 0)), content, row[6], row[0]
+
+        same = sorted((row for row in rows if row[1:4] == version), key=worth, reverse=True)
+        keep, info, again = same[0][0], json.loads(same[0][5] or "{}"), False
+
+        def amount(row, kinds: tuple[str, ...]) -> tuple:
+            """그 종류를 얼마나 읽었나: 쓸 수 있는 벡터, 읽은 자리, 글자를 인식했는가(글자가 없던 그림도 인식한 것이다), 구간. 글자뿐이거나 낱말이
+            없는 자리는 온전해도 벡터가 없으므로, 벡터의 수가 같으면 자리를 본다."""
+            good, at, count = self.db.execute(
+                f"SELECT COUNT(CASE WHEN vec IS NOT NULL AND NOT ({ODD}) THEN 1 END), COUNT(DISTINCT CASE WHEN NOT ({ODD}) THEN loc END), COUNT(*) "
+                f"FROM segments WHERE file = ? AND kind IN ({','.join('?' * len(kinds))})", (row[0], *kinds)).fetchone()
+            told = json.loads(row[5] or "{}")
+            return good, at, "ocr" in self._READ_TOGETHER[kinds] and ("ocr_chars" in told or count > 0 and "ocr" not in told), count
+
+        for kinds, told in self._READ_TOGETHER.items():
+            best = max(same, key=lambda row: amount(row, kinds))          # 같으면 앞의 것
+            if best is same[0]:
+                continue
+            marks, theirs = ",".join("?" * len(kinds)), json.loads(best[5] or "{}")
+            self._erasing()
+            self.db.execute(f"DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file = ? AND kind IN ({marks}))", (keep, *kinds))
+            self.db.execute(f"DELETE FROM segments WHERE file = ? AND kind IN ({marks})", (keep, *kinds))
+            self.db.execute(f"UPDATE segments SET file = ? WHERE file = ? AND kind IN ({marks})", (keep, best[0], *kinds))
+            info = {name: value for name, value in info.items() if name not in told} | \
+                   {name: theirs[name] for name in (*told, "duration") if name in theirs}
+            again = again or not all(row[4] == "done" and row[9] is None for row in (same[0], best))       # detail: 읽다 그만둔 까닭
+        for other in same[1:]:
+            self._take_transcript(keep, other[0])
+        if info != json.loads(same[0][5] or "{}"):
+            self.db.execute("UPDATE files SET info = ? WHERE id = ?", (json.dumps(info, ensure_ascii=False), keep))
+        if again or self.db.execute(f"SELECT 1 FROM segments WHERE file = ? AND {ODD} LIMIT 1", (keep,)).fetchone():      # 어느 쪽도 온전하지 않았다
+            self.db.execute("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", (keep,))
+        for row in rows:
+            if row[0] != keep:
+                self.remove_file(row[0])
+        self.respell(keep, path)
+        return keep
+
+    def _take_transcript(self, keep: int, other: int) -> None:
+        """`other`의 받아쓴 글이 더 온전하면 `keep`으로 옮긴다."""
+        if not self.has_transcripts():
+            return
+
+        def worth(file: int) -> tuple:
+            """받아쓴 만큼(초, 비운 구간은 빼고)이 먼저다. 벡터가 잘못된 문장은 글로 다시 만들 수 있어 맨 나중에 본다."""
+            row = self.transcript(file)
+            if row is None:
+                return ()
+            odd, = self.db.execute(f"SELECT COUNT(*) FROM lines WHERE file = ? AND {ODD}", (file,)).fetchone()
+            left_out = sum(stop - start for start, stop, *_ in self.gaps(file)) if self.has_gaps() else 0
+            return row[1] - left_out, {"done": 3, "partial": 2, "failed": 1}.get(row[0], 0), len(self.lines(file)), -odd
+
+        if worth(other) > worth(keep):
+            self._erasing()
+            self.drop_transcript(keep)
+            for table in ("transcripts", "lines", *(["speech_gaps"] if self.has_gaps() else [])):
+                self.db.execute(f"UPDATE {table} SET file = ? WHERE file = ?", (keep, other))
+
+    def _filled(self) -> int:
+        """접은 경로를 적는 열이 채워졌는가(pathkey.filled). 다른 연결이 채울 수 있어, 다 채워졌다고 나올 때까지는 그때마다 다시 본다."""
+        if self._keyed != pathkey.ALL:
+            self._keyed = pathkey.filled(self.db, "files")
+        return self._keyed
 
     def ensure_odd_index(self) -> None:
         """벡터가 잘못된 행을 찾는 인덱스를 더한다. ensure_path_index와 같은 때에 부른다."""
@@ -209,45 +330,55 @@ class IndexStore:
     # files
 
     def files_under(self, root: str) -> dict[str, tuple[int, int, float, int]]:
-        """root 아래 파일: path → (id, size, mtime, inode)."""
-        # Windows 경로는 대소문자를 가리지 않는다: 폴더 이름의 대소문자만 바뀌어도 기존 행을 찾는다.
-        # '\'(0x5C) 다음 글자가 ']'(0x5D)라서 이 범위는 "C:\data\…"만 잡고 "C:\data2\…"는 잡지 않는다.
-        prefix = root.rstrip("\\/") + "\\"
-        rows = self.db.execute("""SELECT id, path, size, mtime, inode FROM files
-                                  WHERE path >= ? COLLATE NOCASE AND path < ? COLLATE NOCASE""",
-                               (prefix, prefix[:-1] + "]"))
+        """root 아래 파일: path → (id, size, mtime, inode). 대소문자가 다르게 적힌 것도 모두 준다: 폴더 이름의 대소문자만 바뀌었을 수 있다.
+        대소문자를 구별하는 폴더에서는 다른 폴더의 것도 섞이므로, 지우기 전에 확인한다(spelling.py)."""
+        where, which = pathkey.under(root, keyed=self._filled())
+        rows = self.db.execute(f"SELECT id, path, size, mtime, inode FROM files WHERE {where}", which)
         return {path: (id_, size, mtime, inode) for id_, path, size, mtime, inode in rows}
+
+    def files_at(self, path: str) -> dict[str, tuple[int, int, float, int]]:
+        """그 경로의 행들: path → (id, size, mtime, inode). 보통 하나이거나 없고, 준 그대로 적힌 것이 먼저다."""
+        where, which = pathkey.same(path, keyed=self._filled())
+        rows = self.db.execute(f"SELECT id, path, size, mtime, inode FROM files WHERE {where}", which).fetchall()
+        if len(rows) > 1:
+            rows.sort(key=lambda row: row[1] != pathkey.plain(path))
+        return {at: (id_, size, mtime, inode) for id_, at, size, mtime, inode in rows}
 
     def file_at(self, path: str) -> tuple[str, tuple[int, int, float, int]] | None:
         """경로 하나의 행: (저장된 경로, (id, size, mtime, inode)). 감시가 바뀐 파일 하나만 맞출 때 쓴다."""
-        row = self.db.execute("SELECT id, path, size, mtime, inode FROM files WHERE path = ? COLLATE NOCASE",
-                              (path,)).fetchone()
-        return (row[1], (row[0], row[2], row[3], row[4])) if row else None
+        return next(iter(self.files_at(path).items()), None)
 
-    def upsert_file(self, path: str, kind: str, size: int, mtime: float, inode: int, device: int) -> int:
-        """새 파일이거나 바뀐 파일: 대기 상태로 두고 이름 구간만 남긴다."""
-        inode, device = signed64(inode), signed64(device)
-        row = self.db.execute("SELECT id FROM files WHERE path = ? COLLATE NOCASE", (path,)).fetchone()
-        if row:
-            file_id = row[0]
-            self._delete_segments(file_id)
-            self.db.execute("""UPDATE files SET path=?, kind=?, size=?, mtime=?, inode=?, device=?, state='pending',
-                               detail=NULL, info=NULL, indexed_at=NULL WHERE id=?""",
-                            (path, kind, size, mtime, inode, device, file_id))
+    def upsert_file(self, path: str, kind: str, size: int, mtime: float, inode: int, device: int, old: int | None = -1) -> int:
+        """새 파일이거나 바뀐 파일: 대기 상태로 두고 이름 구간만 남긴다. `old`: 그 파일의 행. 새 파일이면 None, 주지 않으면 경로로 찾는다."""
+        path, inode, device = pathkey.plain(path), signed64(inode), signed64(device)
+        if old == -1:
+            there = self.file_at(path)
+            old = there[1][0] if there and (there[0] == path or spelling.Spelling().apart(there[0], path) is not True) else None
+        row = {"path": path, "kind": kind, "size": size, "mtime": mtime, "inode": inode, "device": device}
+        if self._filled():
+            row["path_key"] = pathkey.stored(path)
+        if old is not None:
+            self._delete_segments(old)
+            self.db.execute(f"""UPDATE files SET {', '.join(f'{name} = ?' for name in row)}, state = 'pending', detail = NULL,
+                                info = NULL, indexed_at = NULL WHERE id = ?""", (*row.values(), old))
+            file_id = old
         else:
-            file_id = self.db.execute("""INSERT INTO files(path, kind, size, mtime, inode, device)
-                                         VALUES(?, ?, ?, ?, ?, ?)""",
-                                      (path, kind, size, mtime, inode, device)).lastrowid
+            # OR FAIL: 이 표에는 방아쇠가 있어(pathkey.ensure), 그냥 INSERT면 행마다 되돌릴 자리를 만드느라 세 배 느리다. 한 행이라 결과는 같다
+            file_id = self.db.execute(f"INSERT OR FAIL INTO files({', '.join(row)}) VALUES({', '.join('?' * len(row))})",
+                                      list(row.values())).lastrowid
         self._add_name_row(file_id, path)
         return file_id
 
     def respell(self, file_id: int, path: str) -> None:
-        """이름의 대소문자만 바뀐 파일: 적힌 경로만 지금 표기로 고친다. 읽은 내용은 그대로 둔다."""
-        old, names = self.db.execute("SELECT path FROM files WHERE id = ?", (file_id,)).fetchone()[0], "file = ? AND kind = 'name'"
-        if old == path:
+        """이름의 대소문자만 바뀐 파일: 적힌 경로와 이름만 지금 표기로 고친다. 읽은 내용은 그대로 둔다. 바로 그 표기의 행이 따로 있으면(대소문자를
+        구별하는 폴더의 다른 파일) 아무것도 바꾸지 않는다."""
+        path, names = pathkey.plain(path), "file = ? AND kind = 'name'"
+        old = self.db.execute("SELECT path FROM files WHERE id = ?", (file_id,)).fetchone()[0]
+        if old == path or self.db.execute("SELECT 1 FROM files WHERE path = ?", (path,)).fetchone():
             return
+        keyed = ", path_key = ?" if self._filled() else ""
         self._erasing()
-        self.db.execute("UPDATE files SET path = ? WHERE id = ?", (path, file_id))
+        self.db.execute(f"UPDATE files SET path = ?{keyed} WHERE id = ?", (path, *([pathkey.stored(path)] if keyed else []), file_id))
         self.db.execute(f"DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE {names})", (file_id,))
         self.db.execute(f"DELETE FROM segments WHERE {names}", (file_id,))
         self._add_name_row(file_id, path)
@@ -337,6 +468,8 @@ class IndexStore:
         if self.has_transcripts():
             self.db.execute("DELETE FROM lines WHERE file = ?", (file_id,))      # lines_fts는 방아쇠가 지운다
             self.db.execute("DELETE FROM transcripts WHERE file = ?", (file_id,))
+        if self.has_gaps():
+            self.db.execute("DELETE FROM speech_gaps WHERE file = ?", (file_id,))
 
     def begin_transcript(self, file_id: int, model: str, duration: float) -> None:
         self.drop_transcript(file_id)
@@ -363,9 +496,9 @@ class IndexStore:
         return line
 
     def last_line(self, file_id: int) -> tuple[int, float, float, str, bool] | None:
-        """마지막에 넣은 문장 (번호, 시작, 끝, 글, 다음 조각의 말이 이어질 수 있는가). 이것을 적지 않던 버전의 색인이면 이어질 수 있다고 본다."""
+        """가장 뒤의 문장 (번호, 시작, 끝, 글, 다음 조각의 말이 이어질 수 있는가). 이것을 적지 않던 버전의 색인이면 이어질 수 있다고 본다."""
         return self.db.execute("""SELECT l.id, l.start, l.stop, l.text, t.detail IS NOT 'closed' FROM lines l
-                                  JOIN transcripts t ON t.file = l.file WHERE l.file = ? ORDER BY l.id DESC LIMIT 1""",
+                                  JOIN transcripts t ON t.file = l.file WHERE l.file = ? ORDER BY l.start DESC, l.id DESC LIMIT 1""",
                                (file_id,)).fetchone()
 
     def remove_line(self, line: int, lost: bool = False) -> None:
@@ -381,6 +514,23 @@ class IndexStore:
             return []
         return self.db.execute(f"""SELECT l.start, l.stop, l.text FROM {CURRENT_TRANSCRIPTS}
                                    JOIN lines l ON l.file = t.file WHERE t.file = ? ORDER BY l.start, l.id""", (file_id,)).fetchall()
+
+    def has_gaps(self) -> bool:
+        """비운 구간의 표가 있는가. 다른 연결이 더할 수 있어 없으면 그때마다 다시 본다."""
+        if not self._gaps:
+            self._gaps = self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'speech_gaps'").fetchone() is not None
+        return self._gaps
+
+    def gaps(self, file_id: int) -> list[tuple[float, float, int, float]]:
+        """받아쓰지 못하고 비운 구간 (시작, 끝, 해 본 횟수, 다시 할 때)."""
+        return self.db.execute("SELECT start, stop, tries, after FROM speech_gaps WHERE file = ? ORDER BY start", (file_id,)).fetchall()
+
+    def set_gap(self, file_id: int, start: float, stop: float, tries: int, after: float) -> None:
+        self.db.execute("INSERT OR REPLACE INTO speech_gaps(file, start, stop, tries, after) VALUES(?, ?, ?, ?, ?)",
+                        (file_id, start, stop, tries, after))
+
+    def drop_gap(self, file_id: int, start: float) -> None:
+        self.db.execute("DELETE FROM speech_gaps WHERE file = ? AND start = ?", (file_id, start))
 
     def commit(self) -> None:
         self.db.commit()

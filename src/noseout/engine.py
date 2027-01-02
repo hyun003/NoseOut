@@ -16,6 +16,7 @@ import ctypes
 import io
 import errno
 import os
+import secrets
 import socket
 import subprocess
 import threading
@@ -245,12 +246,21 @@ class Embedder:
         # 서버는 실행마다 무작위 media marker를 쓴다: 프롬프트에 넣을 수 있게 고정한다.
         own = {"LLAMA_MEDIA_MARKER": MEDIA_MARKER, **(device_env(self.config.device) if self.config.device else {})}
         try:
+            self._only_for_us(args, own)
             self.process, self._job = start(args, own, self._log or subprocess.DEVNULL, self._log or subprocess.DEVNULL)
             self.load_seconds = self._wait_ready(startup_timeout)
             self.eos = self._tokenize("")[-1]  # add_special=True면 <bos> … <eos>
         except BaseException:
             self.close()
             raise
+
+    def _only_for_us(self, args: list[str], env: dict[str, str]) -> None:
+        """이 엔진에는 이 앱만 접속하게 한다. 엔진을 어떻게 띄우든 여기를 지난다. 열쇠는 띄울 때마다 새로 만들고 환경 변수로만 준다:
+        명령줄은 다른 프로그램도 볼 수 있다. 기록에도 적지 않는다.
+        PC에 정해 둔 llama.cpp의 설정은 넘기지 않으므로(environment) 이것을 되돌리지 못한다."""
+        env["LLAMA_API_KEY"] = secrets.token_hex(32)
+        self.http.headers["Authorization"] = f"Bearer {env['LLAMA_API_KEY']}"
+        args += ["--alias", "embeddinggemma-2", "--no-slots", "--cors-origins", "", "--no-cors-credentials"]
 
     def _wait_ready(self, timeout: float) -> float:
         """모델을 다 올릴 때까지 기다린다. 바쁘거나 느린 PC에서는 2분을 넘기도 한다: CPU를 쓰며 나아가는 동안은 `timeout`까지 기다린다."""

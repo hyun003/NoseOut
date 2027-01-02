@@ -18,11 +18,17 @@ from collections.abc import Iterable
 from functools import cached_property
 from pathlib import Path
 
+from . import pathkey, spelling
 from .scope import key
 
 META = "roots"                                  # 색인의 meta에 적어 두는 것: 폴더(key) → 가리킨 곳들, 마지막 것이 가장 최근
 KEEP, ERASE, LATER = "keep", "erase", "later"
 DRIVE_REMOTE = 4
+
+
+def _plain(path) -> str:
+    """색인에 적히는 꼴의 절대 경로."""
+    return pathkey.plain(os.path.abspath(path))
 
 
 def _is_remote(drive: str) -> bool:
@@ -36,9 +42,9 @@ def _is_remote(drive: str) -> bool:
 def look(folder) -> str | None:
     """지금 가리키는 곳. 알 수 없으면 None: 드라이브가 끊겼거나, 네트워크 드라이브인데 주소가 풀리지 않거나, 물어보다가 오류가 났다.
     끊긴 네트워크 드라이브에서는 몇 초 걸릴 수 있으므로 화면 스레드에서 부르지 않는다."""
-    path = os.path.abspath(folder)
+    path = _plain(folder)
     try:
-        place = str(Path(path).resolve())
+        place = pathkey.plain(Path(path).resolve())
         if key(place) != key(path):
             return place
         drive = os.path.splitdrive(path)[0]
@@ -52,7 +58,7 @@ def load(db: sqlite3.Connection) -> dict[str, list[str]]:
     try:
         row = db.execute("SELECT value FROM meta WHERE key = ?", (META,)).fetchone()
         known = json.loads(row[0]) if row else {}
-        return {str(folder): [str(place) for place in ([places] if isinstance(places, str) else places)] for folder, places in known.items()}
+        return {pathkey.key(folder): [str(place) for place in ([places] if isinstance(places, str) else places)] for folder, places in known.items()}
     except (sqlite3.Error, ValueError, TypeError, AttributeError):
         return {}
 
@@ -78,10 +84,10 @@ def added(places: list[str], now: str | None) -> list[str]:
 def moved(path: str, folder: str, place: str) -> str | None:
     """folder가 place를 가리킬 때 path가 가리키는 곳. Z:\\문서가 \\\\서버\\공유\\문서이면 Z:\\문서\\비밀은 \\\\서버\\공유\\문서\\비밀이다.
     둘의 뒷부분이 같은 만큼 위로 올라가서 보므로 folder의 위쪽 폴더도 된다. 상관없는 경로면 None."""
-    path, folder, place = os.path.abspath(path), os.path.abspath(folder).rstrip("\\/"), os.path.abspath(place).rstrip("\\/")
-    while (name := os.path.basename(folder)) and os.path.normcase(name) == os.path.normcase(os.path.basename(place)):
+    path, folder, place = _plain(path), _plain(folder).rstrip("\\/"), _plain(place).rstrip("\\/")
+    while (name := os.path.basename(folder)) and pathkey.key(name) == pathkey.key(os.path.basename(place)):
         folder, place = os.path.dirname(folder).rstrip("\\/"), os.path.dirname(place).rstrip("\\/")
-    if key(path) != os.path.normcase(folder) and not os.path.normcase(path).startswith(os.path.normcase(folder) + os.sep):
+    if key(path) != pathkey.key(folder) and not pathkey.key(path).startswith(pathkey.key(folder) + os.sep):
         return None
     rest = path[len(folder):].rstrip("\\/")
     return place + rest if rest or place[-1:] != ":" else place + "\\"
@@ -126,7 +132,7 @@ class Range:
 
     def place(self, folder) -> str:
         """그 폴더의 것이 적히는 곳. 아는 것이 없으면 고른 그대로다."""
-        return (self.places.get(key(folder)) or [os.path.abspath(folder)])[-1]
+        return (self.places.get(key(folder)) or [_plain(folder)])[-1]
 
     def lost(self, folder) -> bool:
         """전에는 다른 곳을 가리켰는데 지금은 알 수 없다: 걷거나 읽지 않는다. 고른 글자 그대로 읽으면 같은 파일이 다른 경로로 한 번 더 들어간다."""
@@ -138,8 +144,8 @@ class Range:
         k = key(path)
         for folder in self.folders:
             if k == key(folder) or k.startswith(key(folder) + os.sep):
-                return moved(path, folder, self.place(folder)) or os.path.abspath(path)
-        return os.path.abspath(path)
+                return moved(path, folder, self.place(folder)) or _plain(path)
+        return _plain(path)
 
     # 제외한 폴더
 
@@ -150,7 +156,7 @@ class Range:
         sure, hidden, memory, unknown = [], [], {}, False
         for excluded in self.exclusions:
             k, found = key(excluded), False
-            sure.append(os.path.abspath(excluded))
+            sure.append(_plain(excluded))
             for folder in self.folders:
                 places = [place for p in self.places[key(folder)] if (place := moved(excluded, folder, p))]
                 if places:
@@ -167,8 +173,8 @@ class Range:
 
     @property
     def excluded_surely(self) -> list[str]:
-        """제외한 폴더의 지금 꼴들. 여기 든 것은 지운다."""
-        return list({key(p): p for p in self._excluded[0]}.values())
+        """제외한 폴더의 지금 꼴들. 여기 든 것은 지운다. 대소문자만 다른 두 폴더를 모두 제외했을 수 있어 표기가 다르면 모두 준다."""
+        return list(dict.fromkeys(self._excluded[0]))
 
     @property
     def excluded_forms(self) -> list[str]:
@@ -181,22 +187,32 @@ class Range:
         return list({key(p): p for f in self.folders for p in self.forms(f)}.values())
 
     def forms(self, folder) -> list[str]:
-        return [os.path.abspath(folder), *self.places.get(key(folder), [])]
+        return [_plain(folder), *self.places.get(key(folder), [])]
 
     @property
     def unsure(self) -> bool:
         """어디를 가리키는지 모르는 폴더가 있다: 나중에 다시 본다."""
         return any(not places for places in self.places.values()) or self._excluded[3]
 
-    def memory(self) -> dict[str, list[str]]:
-        """색인에 적어 둘 것(remember). 고른 폴더 안에서 따로 고른 파일도 적는다: 그 파일을 빼면 바깥 폴더의 규칙으로 다시 보아야 한다."""
-        return {**self._excluded[2], **{key(f): [os.path.abspath(f)] for f in self.files if self._bounds[0](key(f))}, **self.places}
+    def memory(self, left: bool = True) -> dict[str, list[str]]:
+        """색인에 적어 둘 것(remember). 고른 폴더 안에서 따로 고른 파일도 적는다: 그 파일을 빼면 바깥 폴더의 규칙으로 다시 보아야 한다.
+        `left`: 대소문자만 다른 두 파일 가운데 하나를 뺐으면 그것도 계속 적어 둔다. 지운 뒤에는 적지 않는다."""
+        files: dict[str, list[str]] = {}
+        for file in map(_plain, self.files):
+            if self._bounds[0](k := key(file)):
+                files.setdefault(k, self._unpicked(k) if left else []).append(file)
+        return {**self._excluded[2], **files, **self.places}
+
+    def _unpicked(self, k: str) -> list[str]:
+        """전에 골랐다가 뺀 파일 가운데, 지금 고른 것과 이름의 대소문자만 다른 것."""
+        return [p for p in self.known.get(k, []) if key(p) == k and not self.picked(p)]
 
     def left_inside(self) -> list[str]:
         """전에 골랐다가 뺐지만 지금 고른 폴더의 안에 있는 것. 그것을 고른 덕에 저장한 것은 바깥 폴더를 걸을 때는 보이지 않을 수 있다(건너뛰는 폴더의
         안이면 그렇다). 적어 둔 것과 견주므로 뺀 뒤에 앱이 꺼졌어도 안다."""
         now = {key(f) for f in self.folders} | self._picked
-        return [known[-1] for path, known in self.known.items() if path not in now and known and self._bounds[0](key(known[-1]))]
+        gone = [known[-1] for path, known in self.known.items() if path not in now and known]
+        return [path for path in gone + [p for k in self._picked for p in self._unpicked(k)] if self._bounds[0](key(path))]
 
     # 판정
 
@@ -206,7 +222,44 @@ class Range:
 
     def picked(self, path: str) -> bool:
         """하나씩 고른 파일인가."""
-        return key(path) in self._picked
+        return key(path) in self._picked and any(self._another(path, f) is not True for f in map(_plain, self.files) if key(f) == key(path))
+
+    @cached_property
+    def _disk(self) -> spelling.Spelling:
+        return spelling.Spelling()
+
+    def _another(self, path: str, folder: str) -> bool | None:
+        """고른 것을 볼 때: 키로는 folder이거나 그 안인 path가 실은 대소문자만 다른, 따로 있는 폴더나 파일의 것인가(대소문자를 구별하게 해 둔
+        폴더). 지금 알 수 없으면 None. 여기서 True면 고른 것이 아니어서 지우므로, 둘 다 있는 것을 보았을 때만 True다. 표기가 그대로면 디스크를
+        보지 않는다."""
+        there = path[:len(folder)]
+        if there == folder:
+            return False
+        apart = self._disk.apart(there, folder)
+        if apart is None and not os.path.lexists(there) and os.path.exists(os.path.splitdrive(there)[0] + "\\"):
+            return False                        # 드라이브는 있는데 그 표기의 것은 없다: 지킬 다른 폴더가 없다
+        return apart
+
+    def _not_excluded(self, path: str, folder: str) -> bool | None:
+        """뺀 것을 볼 때: 키로는 제외한 folder이거나 그 안인 path가 실은 대소문자만 다른 폴더의 것인가. 지금 알 수 없으면 None. 여기서 False면
+        지우므로, 적힌 표기의 것이 지금 디스크에 있으면 제외한 쪽이 없어도 True다(spelling.Spelling.another)."""
+        there = path[:len(folder)]
+        if there == folder:
+            return False
+        other = self._disk.another(there, folder)
+        return None if other is False and not self._standing(path) else other
+
+    def _standing(self, path: str) -> bool:
+        """path가 든 고른 폴더가 지금 있는가. 그 폴더째 보이지 않으면(드라이브가 끊겼거나 통째로 옮겼다) 안의 것이 없어졌는지 알 수 없다. 고른
+        폴더의 것이 아니면 기다릴 것이 없다."""
+        k = key(path) + os.sep
+        chosen = [form for form in self.folder_forms if k.startswith(key(form) + os.sep)]
+        return not chosen or any(map(os.path.isdir, chosen))
+
+    def _holds(self, path: str, folders: list[str], ask) -> list[bool | None]:
+        """키로 path가 든 folders마다, 대소문자만 다른 다른 폴더의 것인가. `ask`: _another | _not_excluded."""
+        k = key(path) + os.sep
+        return [ask(path, folder.rstrip("\\")) for folder in folders if k.startswith(key(folder) + os.sep)]
 
     @cached_property
     def _bounds(self) -> tuple[Within, Within, Within]:
@@ -215,7 +268,7 @@ class Range:
     def allows(self, path: str) -> bool:
         """찾기에 보이고, 읽어도 되는가. `path`: 저장된 절대 경로(고른 폴더의 꼴이어도 된다)."""
         k, (inside, hidden, _) = key(path), self._bounds
-        return k in self._picked or inside(k) and not hidden(k)
+        return inside(k) and not hidden(k) or k in self._picked and self.picked(path)
 
     def may_hold(self, path: str) -> bool:
         """어디를 가리키는지 모르는 폴더의 것일 수 있는가. 어디를 가리키든 폴더의 이름은 경로에 들어 있다."""
@@ -223,14 +276,17 @@ class Range:
         return any(f"{os.sep}{name}{os.sep}" in k if (name := os.path.basename(f)) else True for f, places in self.places.items() if not places)
 
     def verdict(self, path: str) -> str:
-        """저장된 것을 어떻게 할까: KEEP | ERASE(사용자가 뺀 것이 확실하다) | LATER(지금은 알 수 없다)."""
+        """저장된 것을 어떻게 할까: KEEP | ERASE(사용자가 뺀 것이 확실하다) | LATER(지금은 알 수 없다). 내용과 이름 모두, 지우는 것은 ERASE일
+        때뿐이다."""
         k, (inside, hidden, surely) = key(path), self._bounds
-        if k in self._picked:
+        if k in self._picked and self.picked(path):
             return KEEP
-        if surely(k):
+        # 대소문자만 다른 두 폴더가 따로 있으면 고르기와 제외는 둘을 하나로 본다. 지우는 것만은 사용자가 뺀 바로 그 폴더의 것이어야 한다:
+        # 제외한 것과 표기만 다른 폴더의 것은 함께 가려질 뿐 남고, 고른 것과 표기만 다른 폴더의 것은 고른 것이 아니다
+        if surely(k) and False in self._holds(path, self.excluded_surely, self._not_excluded):
             return ERASE
-        if hidden(k):
+        if hidden(k) and not all(self._holds(path, self.excluded_forms, self._not_excluded)):
             return LATER
-        if inside(k):
+        if inside(k) and not all(self._holds(path, self.folder_forms, self._another)):
             return KEEP
         return LATER if self.may_hold(path) else ERASE

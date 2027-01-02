@@ -10,6 +10,7 @@ import bisect
 import logging
 import os
 import threading
+import time
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -18,7 +19,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from . import crawler, look, media, pace, scope, start
+from . import crawler, look, media, pace, pathkey, scope, start
 from .controls import Button, Check, Flow, Page, fit_to_screen, heading, line, scrolling, tab_order, words
 from .when_line import OneLine
 
@@ -59,7 +60,7 @@ class Count:
 
 
 def _key(folder: str) -> str:
-    return os.path.normcase(os.path.realpath(folder))
+    return pathkey.key(os.path.realpath(folder))
 
 
 def _sorted_out(many: dict[str, tuple[int, int]], waiting: set[str], **rest) -> Count:
@@ -87,12 +88,12 @@ def count(folder: str, stop: threading.Event, tell=lambda count: None) -> Count:
         log.info("a folder could not be counted", exc_info=True)
         return Count(done=True, problem=CLOSED)
     root = _key(folder)
-    if not found.files and any(os.path.normcase(path) == root for path in found.unreadable):
+    if not found.files and any(pathkey.key(path) == root for path in found.unreadable):
         return Count(done=True, problem=CLOSED)
     places: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
     many: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     for file in found.files:
-        for tally in (places[os.path.normcase(os.path.dirname(file.path)), file.kind], many[file.kind]):
+        for tally in (places[pathkey.key(os.path.dirname(file.path)), file.kind], many[file.kind]):
             tally[0] += 1
             tally[1] += file.size
     return replace(_sorted_out({kind: tuple(tally) for kind, tally in many.items()}, waiting, done=True, closed=len(found.unreadable),
@@ -146,11 +147,12 @@ class Counting(QObject):
         return self._newest.get(folder) == number
 
     def close(self, wait: float = 0.5) -> None:
-        """모두 그만둔다. 답이 없는 드라이브에서 멈춰 있어도 잠깐만 기다린다."""
+        """모두 그만둔다. 답이 없는 드라이브에서 멈춰 있어도 모두 합쳐 `wait`초만 기다린다."""
         for folder in list(self._stops):
             self.stop(folder)
+        until = time.monotonic() + wait
         for thread in self._threads:
-            thread.join(wait)
+            thread.join(max(0.0, until - time.monotonic()))
 
 
 class FolderRow(QWidget):

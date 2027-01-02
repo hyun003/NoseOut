@@ -15,6 +15,7 @@ import threading
 from pathlib import Path
 from typing import Callable
 
+from . import pathkey
 from .store import signed64
 
 log = logging.getLogger("noseout")
@@ -40,13 +41,19 @@ def _inode_at(path: str) -> int | None:
         return None
 
 
+def _same(one: dict, other: dict) -> bool:
+    """쪽지의 두 줄이 같은 파일인가. 표기만 다르면 같다. 대소문자를 구별하는 폴더에 나란히 있는 두 파일은 `inode`가 가린다."""
+    inodes = one.get("inode"), other.get("inode")
+    return pathkey.key(one["path"]) == pathkey.key(other["path"]) and (None in inodes or inodes[0] == inodes[1])
+
+
 class ReadingNote:
     """색인 스레드가 적고 지운다. 정상 종료를 시작하면(hold) 화면 스레드가 지우고 더 적지 않게 한다."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._now: tuple[Path, dict] | None = None
-        self._ahead: dict[str, tuple[Path, dict]] = {}       # 차례가 오기 전에 미리 푸는 사진들 (ahead.py)
+        self._ahead: dict[str, tuple[Path, dict]] = {}       # 차례가 오기 전에 미리 푸는 사진들 (ahead.py). 받은 경로 그대로 적는다: 표기만 다른 두 파일일 수 있다
         self._held = False
 
     def begin(self, index: Path, path: str, size: int, mtime: float, inode: int | None = None) -> None:
@@ -96,7 +103,7 @@ class ReadingNote:
     def _reading(self) -> list[tuple[Path, dict]]:
         """지금 읽는 파일마다 한 번. 미리 풀던 사진의 차례가 왔으면 두 곳에 있다: 두 번 적으면 한 번 죽은 것이 두 번으로 세어진다."""
         now = [self._now] if self._now else []
-        return now + [one for path, one in self._ahead.items() if not now or path != now[0][1]["path"]]
+        return now + [one for one in self._ahead.values() if not now or not _same(one[1], now[0][1])]
 
     def _write(self) -> None:
         (file, body), *others = self._reading()

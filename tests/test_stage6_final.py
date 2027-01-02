@@ -1,11 +1,13 @@
 """6단계 최종 점검에서 고친 것: 검색 전 색인 버전 확인, 자동 갱신 실패 시 멈춤, 로그 크기 제한.
 합성 파일과 pytest 임시 폴더(.tmp)의 색인만 사용한다."""
 
+import json
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import hashlib  # noqa: E402
+import re  # noqa: E402
 import logging  # noqa: E402
 import shutil  # noqa: E402
 import sys  # noqa: E402
@@ -156,6 +158,37 @@ def test_log_file_is_size_limited(tmp_path, monkeypatch):
         for handler in [h for h in logger.handlers if h not in before]:
             logger.removeHandler(handler)
             handler.close()
+
+
+def test_the_log_does_not_tell_whose_pc_it_is(tmp_path, monkeypatch):
+    """오류에는 파일 경로가 섞여 나온다. 계정 이름도 파일 이름도 남지 않게 경로를 통째로 빼고(logs.py) 오류의 종류는 그대로 둔다."""
+    home = tmp_path / "김 철수"
+    local, roaming = home / "AppData" / "Local", home / "AppData" / "Roaming"
+    for folder in (local, roaming):
+        folder.mkdir(parents=True)
+    for name, folder in (("USERPROFILE", home), ("LOCALAPPDATA", local), ("APPDATA", roaming)):
+        monkeypatch.setenv(name, str(folder))
+    logger = logging.getLogger("noseout")
+    before = list(logger.handlers)
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    try:
+        app.setup_logging(tmp_path / "set")
+        lost = local / "없는 것.txt"
+        try:
+            lost.read_text()
+        except OSError:
+            logger.exception("could not read")
+        for path in (home / "사진" / "a.jpg", str(roaming).upper() + "\\x", home.as_posix() + "/b", "\\\\?\\" + str(home) + "\\c", (home / "글.txt").as_uri(),
+                     repr(str(home / "d")), json.dumps({"path": str(home)}, ensure_ascii=False)):
+            logger.warning("odd: %s", path)
+        logger.warning("other: %s", tmp_path / "김 철수네" / "a")
+    finally:
+        for handler in [h for h in logger.handlers if h not in before]:
+            logger.removeHandler(handler)
+            handler.close()
+    text = (tmp_path / "set" / "app.log").read_text(encoding="utf-8")
+    assert "FileNotFoundError (errno 2" in text and text.count("odd: ") == 7 and "other: …" in text, text
+    assert not re.search("김 철수|%EA%B9%80|없는 것|사진|글.txt|%EA%B8%80|AppData", text, re.I), text
 
 
 def test_missing_engine_folder_gets_a_specific_message(tmp_path):

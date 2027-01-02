@@ -6,13 +6,13 @@ import os
 import re
 from pathlib import Path
 
-from . import rules
+from . import pathkey, rules
 
 
 def key(path: str | Path) -> str:
     """고른 폴더, 제외한 폴더, 하나씩 고른 파일을 견줄 때 쓰는 꼴. 끝에 구분자를 붙였는지와 대소문자는 가리지 않는다. 폴더의 판정은 모두 이
     함수를 거친다: 무엇을 같은 이름으로 볼지 바꾸려면 여기만 고친다."""
-    return os.path.normcase(os.path.abspath(path)).rstrip("\\/")
+    return pathkey.key(os.path.abspath(path)).rstrip("\\/")
 
 
 def contains(folder: str | Path, path: str | Path) -> bool:
