@@ -6,6 +6,35 @@ PC에 있는 파일을 이름과 내용으로 찾아 주는 Windows 11용 프로
 
 처음이면 아래 [설치하기](#설치하기)를 1번부터 차례로 따라 하세요. 소스를 받아 직접 실행하거나 고칠 사람은 [소스에서 실행하기](#소스에서-실행하기)부터 보면 됩니다.
 
+## 이런 것을 찾습니다
+
+**영상 속 장면을 말로 찾고, 그 순간부터 봅니다.**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/scene-dark.webp">
+  <img src="docs/media/scene-light.webp" width="760" alt="검색 칸에 ‘연기를 뿜는 증기기관차’를 친 화면. ‘가을 나들이.mp4’가 나오고, 오른쪽 미리보기에 51초짜리 영상의 0:26, 숲길의 철로로 증기기관차가 들어오는 장면이 보인다. 시간 막대에는 찾은 곳이 노랗게 표시되어 있다.">
+</picture>
+
+**치고, 보고, 여러 가지를 한 번에 찾기까지 15초.** 실제 빠르기 그대로입니다. ([선명한 영상, mp4](docs/media/demo.mp4))
+
+[<img src="docs/media/demo.gif" width="760" alt="시연: ‘연기를 뿜는 증기기관차’를 치자 영상이 나오고, 고르면 그 순간부터 재생된다. 이어서 ‘바다, 강아지, 생일 케이크’를 치고 시간 막대에서 케이크, 바다, 강아지가 나오는 곳으로 차례로 옮긴다.">](docs/media/demo.mp4)
+
+**쉼표로 나누면 하나씩 따로 찾아, 언제 나오고 어디서 함께 나오는지 보입니다.**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/keywords-dark.webp">
+  <img src="docs/media/keywords-light.webp" width="760" alt="‘바다, 강아지, 생일 케이크’로 찾은 화면. ‘여름 휴가.mp4’에 ‘세 가지 모두 나옴’이라고 적혀 있다. 미리보기 아래에 키워드마다 시간 막대가 한 줄씩 있어 바다 2번, 강아지 1번, 생일 케이크 2번이 나온 때를 보이고, 그 아래에 두 가지가 함께 나오는 곳 0:32, 1:10, 1:22가 있다.">
+</picture>
+
+**녹음에서 한 말도 찾습니다.** (따로 받는 부품이 필요합니다)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/speech-dark.webp">
+  <img src="docs/media/speech-light.webp" width="760" alt="‘비가 오면 어디에서 하기로 했지’로 찾은 화면. 회의를 녹음한 파일이 첫째로 나오고, 오른쪽에 받아쓴 글이 시각과 함께 보인다. 0:48의 ‘비가 오면 행사를 실내 강당으로 옮기겠습니다’가 골라져 있다.">
+</picture>
+
+<sub>보기로 만든 파일을 실제로 읽고 찾은 화면입니다. [자료의 출처](docs/media/SOURCES.md) · [찍는 법](docs/readme-media.md)</sub>
+
 ## 설치하기
 
 ### 1. 내 PC에 설치할 수 있는지 보기
