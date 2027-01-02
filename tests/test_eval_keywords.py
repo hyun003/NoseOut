@@ -55,6 +55,18 @@ def test_what_is_missing_and_how_to_make_it(empty, monkeypatch, module, args, to
     assert not list(empty.rglob("*.sqlite*")) and not (empty / "results").exists()
 
 
+def test_one_missing_file_says_how_to_make_the_data(tmp_path):
+    """폴더는 있고 소리 하나만 없을 때: 소리는 받은 녹음으로 만들어 저장소에 없다."""
+    times = json.loads((ROOT / "evals" / "keywords-ways-times.json").read_text(encoding="utf-8"))
+    base = tmp_path / "test_data_keywords_ways"
+    for name in list(times)[1:]:
+        (base / name).parent.mkdir(parents=True, exist_ok=True)
+        (base / name).touch()
+    with pytest.raises(SystemExit) as stopped:
+        first.check({"queries": []}, times, base)
+    assert list(times)[0] in str(stopped.value) and "make_keywords_ways_data.py --sounds" in str(stopped.value)
+
+
 def test_every_index_says_how_it_is_made(empty, monkeypatch):
     """자료는 있고 앞 평가의 색인만 없을 때. 만들다 멈춘 것도 다 된 색인으로 쓰지 않는다."""
     monkeypatch.setattr(ways, "load", lambda name: ({"with": []}, {}, empty))

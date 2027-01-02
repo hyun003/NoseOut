@@ -839,7 +839,8 @@ def test_the_menu_opens_exactly_where_the_bar_points(window, tmp_path, used, mon
     media.used = True
     media.bar.set_position(media.bar.next_from(1))
     window.uses.menu_for(hit).actions()[0].trigger()
-    assert media.bar.position == there[1] and [one[3] for one in used] == [there[0], there[0], there[1]]
+    window.open_selected()                                          # 옮긴 뒤에는 Enter도 메뉴와 같은 시각이다
+    assert media.bar.position == there[1] and [one[3] for one in used] == [there[0], there[0], there[1], there[1]]
 
 
 # 글이 먼저인가, 파일이 먼저인가

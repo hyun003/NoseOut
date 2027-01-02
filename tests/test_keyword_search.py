@@ -2,6 +2,7 @@
 
 import os
 import threading
+from dataclasses import replace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -319,6 +320,20 @@ def test_a_row_says_the_moment_the_preview_starts_at(store):
     clip(store, "seen.mp4", [("frame", 10, 13, near(SEA, 30, .95)), ("frame", 13, 50, vector(31)), ("frame", 50, 53, near(SEA, 32, .6)), ("frame", 53, 56, near(DOG, 33, .6))])
     hit = next(hit for hit in find(store) if hit.path.endswith("seen.mp4"))
     assert searcher.look_at(hit, 100) == hit.loc == 51.5 and hit.segment == "frame" and not hit.excerpt
+
+
+def test_with_no_shared_place_it_starts_at_the_best_sentence_not_the_first():
+    """하나를 찾을 때와 같다: 뜻이 조금 비슷한 앞의 말("여보세요")이 아니라 가장 잘 맞은 말에서 연다."""
+    def said(score, loc, text, *starts):
+        moments = [searcher.Moment(start, start + 2, "speech", "여보세요" if start != loc else text) for start in starts]
+        return searcher.Hit("통화.m4a", "audio", score, None, None, None, "speech", 0, loc, text, {"duration": 100.0}, moments=moments)
+
+    deposit, moving = said(1.0, 12.0, "보증금은 바로 드려요", 3.0, 12.0), said(2.0, 34.0, "이사 날짜는 14일", 34.0)
+    hit = searcher.joined(["보증금", "이사 날짜"], [deposit, moving])
+    assert not hit.spots and (searcher.look_at(hit, 100), hit.loc, hit.excerpt) == (34.0, 34.0, "이사 날짜는 14일")
+    assert searcher.look_at(hit, 100) == searcher.look_at(moving, 100)
+    hit = searcher.joined(["보증금", "이사 날짜"], [replace(deposit, score=3.0), moving])
+    assert (searcher.look_at(hit, 100), hit.loc, hit.excerpt) == (12.0, 12.0, "보증금은 바로 드려요")
 
 
 def test_common_words_are_read_from_the_index_once_each(store):

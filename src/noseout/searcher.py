@@ -572,8 +572,9 @@ def joined(words: list[str], own: list[Hit | None]) -> Hit | None:
 
 
 def _start_there(hit: Hit, found: list[Hit], duration: float) -> None:
-    """목록의 시각과 글을 처음 보일 순간(look_at)의 것으로: 그때 하는 말이 있으면 그 문장, 없으면 그때의 장면이나 소리."""
-    at = look_at(replace(hit, segment=""), duration)
+    """목록의 시각과 글을 처음 보일 순간(look_at)의 것으로: 그때 하는 말이 있으면 그 문장, 없으면 그때의 장면이나 소리. 함께 나오는 곳이 없고 가장 잘 맞은
+    것이 말이면, 하나를 찾을 때처럼 가장 먼저가 아니라 가장 잘 맞은 문장이다."""
+    at = look_at(hit, duration)
     there = min(hit.moments, key=lambda m: (not m.start <= at < max(m.end, m.start + .01), m.kind != "speech", abs(shown_at(m, duration) - at)))
     marked = next((one.excerpt for one in found if one.segment == there.kind == "speech" and one.loc == there.start), None)
     hit.segment, hit.loc, hit.loc_end, hit.excerpt = there.kind, at, max(there.end, at), marked or there.text or None
