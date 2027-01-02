@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_right
 from dataclasses import dataclass
+from functools import lru_cache
+from itertools import islice
 from pathlib import Path
+from typing import Iterator
 
 from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QStyledItemDelegate
 
 from . import look, search_text
+from .search_text import CLOSE, OPEN
 from .searcher import Moment
 
 INDEX = Qt.ItemDataRole.UserRole           # 결과 번호(0부터), '더 보기' -1과 -3, 묶음 제목 -2
@@ -34,6 +39,7 @@ class Row:
     thumb: QPixmap | None = None
     at: str = ""                                   # 받아쓴 문장의 시각. 있으면 detail과 시간 막대를 함께 보인다
     held: str = ""                                 # 여러 키워드를 따로 찾았을 때 나온 것: "세 가지 모두 나옴", "바다, 강아지"
+    lead: int | None = None                        # 좁은 줄에서 보일 곳: 검색이 찾은 말의 시작. 없으면 marks의 처음
 
     @property
     def side(self) -> str:
@@ -49,8 +55,40 @@ def clock(seconds: float) -> str:
 
 
 def find_words(text: str, words: list[str]) -> list[tuple[int, int]]:
-    """text에서 검색어 단어가 있는 자리 (시작, 길이), 겹치지 않게. 영문은 단어의 앞부분만 맞춘다("art"가 "start"에 걸리지 않게).
+    """text에서 검색어 단어가 있는 자리 (시작, 길이). 서로 겹치면 하나로 잇는다. 영문은 단어의 앞부분만 맞춘다("art"가 "start"에 걸리지 않게).
     한글은 조사와 붙어 쓰므로 어디든 맞춘다. "2.10"은 "2.101"의 앞부분이 아니고, 그 조각인 "10"은 다른 수("12.10")의 안에서 찾지 않는다."""
+    return _scan(_patterns(tuple(words)), text)
+
+
+@dataclass(frozen=True)
+class _Patterns:
+    """단어들을 글에서 찾는 식."""
+    every: re.Pattern | None             # 아무 단어나
+    each: tuple[re.Pattern, ...]         # 단어마다, 받은 차례대로
+    crossing: bool                       # 한 단어의 끝과 다른 단어의 처음이 겹칠 수 있다
+
+
+def _scan(patterns: _Patterns, text: str) -> list[tuple[int, int]]:
+    """맞는 자리 모두. 앞의 것과 겹쳐 시작하는 것("가나다라"의 "가나"와 "나다라")도 찾아 잇는다."""
+    if patterns.every is None:
+        return []
+    if not patterns.crossing:            # 거의 모두 이쪽이고 두 배 빠르다
+        return [(start, end - start) for start, end in map(re.Match.span, patterns.every.finditer(text))]
+    out: list[tuple[int, int]] = []
+    match = patterns.every.search(text)
+    while match:
+        start, end = match.span()
+        if out and start < sum(out[-1]):
+            out[-1] = out[-1][0], max(end, sum(out[-1])) - out[-1][0]
+        else:
+            out.append((start, end - start))
+        match = patterns.every.search(text, start + 1)
+    return out
+
+
+@lru_cache(maxsize=64)
+def _patterns(words: tuple[str, ...]) -> _Patterns:
+    """같은 단어로 문장 수천 개에서 찾으므로 담아 둔다."""
     pieces = _pieces(words)
 
     def pattern(word: str) -> str:
@@ -59,14 +97,17 @@ def find_words(text: str, words: list[str]) -> list[tuple[int, int]]:
         begin = r"(?<![^\W_])" if word.isascii() and word[0].isalnum() else ""
         return begin + re.escape(word) + (r"(?=0*(?!\d))" if _NUMBER.fullmatch(word) else "")
 
-    parts = [pattern(word) for word in sorted(set(words), key=len, reverse=True) if word]
-    return [(m.start(), m.end() - m.start()) for m in re.finditer("|".join(parts), text, re.IGNORECASE)] if parts else []
+    each = {word: pattern(word) for word in words if word}
+    longest = "|".join(each[word] for word in sorted(each, key=len, reverse=True))        # 같은 자리에서는 긴 것
+    low = [word.lower() for word in each]
+    crossing = any(a[-size:] == b[:size] for a in low for b in low for size in range(1, min(len(a), len(b))))
+    return _Patterns(re.compile(longest, re.IGNORECASE) if each else None, tuple(re.compile(one, re.IGNORECASE) for one in each.values()), crossing)
 
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)+")
 
 
-def _pieces(words: list[str]) -> set[str]:
+def _pieces(words) -> set[str]:
     return {piece for word in words if _NUMBER.fullmatch(word) for piece in re.split("[.,]", word)}
 
 
@@ -89,14 +130,14 @@ def whole_numbers(text: str, marks: list[tuple[int, int]], words: list[str]) -> 
 
 
 def marked(excerpt: str) -> tuple[str, list[tuple[int, int]]]:
-    """FTS 발췌("초원의 «얼룩말» 무리")를 글과 표시할 자리로 나눈다."""
+    """FTS 발췌를 글과 표시할 자리로 나눈다. 찾은 단어는 search_text의 OPEN, CLOSE로 감싸여 있다."""
     text, marks = "", []
-    for part in re.split("(«[^»]*»)", re.sub(r"\s+", " ", excerpt).strip()):
-        if part.startswith("«") and part.endswith("»"):
+    for part in re.split(f"({OPEN}[^{CLOSE}]*{CLOSE})", re.sub(r"\s+", " ", excerpt).strip()):
+        if part.startswith(OPEN) and part.endswith(CLOSE):
             marks.append((len(text), len(part) - 2))
             part = part[1:-1]
         text += part
-    return text.replace("«", "").replace("»", ""), marks
+    return text, marks
 
 
 def joined_marks(marks: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -111,12 +152,23 @@ def joined_marks(marks: list[tuple[int, int]]) -> list[tuple[int, int]]:
 
 
 def _clings(text: str, at: int) -> bool:
-    """`at`의 글자가 앞의 글자와 한 글자로 그려진다: 조합형의 중성과 받침, 악센트, 이어 붙인 이모지. 이 앞에서 끊으면 글자가 깨진다."""
+    """`at`의 글자가 앞의 글자와 한 글자로 그려진다: 조합형의 중성과 받침, 악센트, 이어 붙인 이모지, 국기. 이 앞에서 끊으면 글자가 깨진다."""
     if not 0 < at < len(text):
         return False
     letter = text[at]
-    return letter > "\u02ff" and (unicodedata.category(letter)[0] == "M" or "\u1160" <= letter <= "\u11ff" or "\U0001f3fb" <= letter <= "\U0001f3ff"
-                                  or letter == "\u200d") or text[at - 1] == "\u200d"
+    if letter <= "\u02ff":
+        return text[at - 1] == "\u200d"
+    if _flag(letter):           # 국기는 글자 둘씩이다
+        before = at
+        while before and _flag(text[before - 1]):
+            before -= 1
+        return (at - before) % 2 == 1
+    return unicodedata.category(letter)[0] == "M" or "\u1160" <= letter <= "\u11ff" or "\U0001f3fb" <= letter <= "\U0001f3ff" \
+        or letter == "\u200d" or text[at - 1] == "\u200d" or "\U000e0020" <= letter <= "\U000e007f"
+
+
+def _flag(letter: str) -> bool:
+    return "\U0001f1e6" <= letter <= "\U0001f1ff"
 
 
 def whole_letters(text: str, marks: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -129,26 +181,99 @@ def whole_letters(text: str, marks: list[tuple[int, int]]) -> list[tuple[int, in
     return joined_marks(out)
 
 
-def find_written(text: str, words: list[str]) -> list[tuple[int, int]]:
-    """원문에서 find_words와 같은 규칙으로 찾은 자리. 색인은 글을 정규화해 담으므로(search_text.normalized) 조합형으로 쓴 "강아지"도 찾는다: 정규화한
-    글에서 찾고, 그 글자가 나온 원문의 자리로 되돌린다."""
-    found = find_words(text, words)
-    if search_text.is_normalized(text):
-        return found
-    letters, begins, ends, seen = [], [], [], {}
+@lru_cache(maxsize=4096)
+def _joins(letter: str) -> bool:
+    """정규화하면 앞의 글자와 합쳐질 수 있다: 결합 기호, 조합형의 중성과 받침, 그것으로 풀리는 글자(호환 자모 "ㅏ", 반각 탁점 "ﾞ")."""
+    first = unicodedata.normalize("NFKD", letter)[0]
+    return unicodedata.category(first)[0] == "M" or "\u1160" <= first <= "\u11ff" or first == "\U00016d67"       # 키라트 라이의 모음은 글자(Lo)다
+
+
+class Written:
+    """원문에서 find_words와 같은 규칙으로 찾는다. 색인은 글을 정규화해 담으므로(search_text.normalized) 원문이 조합형이거나 전각이면 정규화한 글에서만
+    찾고, 그 글자가 나온 원문의 자리로 되돌린다. 원문에서 따로 또 찾지 않는다: 숨은 글자로 이어진 "st\u00adart"에서 "art"가 따로 나온다."""
+
+    def __init__(self, text: str):
+        self.text = text
+        self._begins: list[int] | None = None
+        if not search_text.is_normalized(text):
+            self.text, self._begins, self._ends = _spread(text)
+
+    def find(self, words: list[str]) -> list[tuple[int, int]]:
+        return self._back(_scan(_patterns(_asked(tuple(words))), self.text))
+
+    def each(self, words: list[str], found: list[tuple[int, int]]) -> list[Iterator[int]]:
+        """단어마다, 그것이 든 자리가 `found`(차례대로)의 몇 번째인지. 한도까지만 쓰므로 그때그때 찾는다."""
+        starts = [start for start, _ in found]
+
+        def places(pattern: re.Pattern) -> Iterator[int]:
+            for match in pattern.finditer(self.text):
+                at = match.start() if self._begins is None else self._begins[match.start()]
+                number = bisect_right(starts, at) - 1
+                if number >= 0 and at < sum(found[number]):
+                    yield number
+
+        return [places(pattern) for pattern in _patterns(_asked(tuple(words))).each]
+
+    def _back(self, found: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        if self._begins is None:
+            return found
+        begins, ends = self._begins, self._ends
+        return joined_marks([(begins[start], ends[start + size - 1] - begins[start]) for start, size in found])
+
+
+@lru_cache(maxsize=64)
+def _asked(words: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(word for word in (search_text.normalized(word).strip() for word in words) if word)
+
+
+def _spread(text: str) -> tuple[str, list[int], list[int]]:
+    """(정규화한 글, 그 글자마다 나온 원문의 시작, 끝). 글자 하나씩이 아니라 서로 합쳐질 수 있는 덩어리로 정규화한다: "ㄱㅏ"는 둘이 모여 "가"다."""
+    out, begins, ends, seen = [], [], [], {}
     at = 0
-    while at < len(text):
-        end = at + 1
-        while _clings(text, end) and text[end - 1] != "\u200d":
-            end += 1
-        letter = text[at:end]
-        if letter not in seen:
-            seen[letter] = search_text.normalized(letter)
-        letters.append(seen[letter])
-        begins += [at] * len(seen[letter])
-        ends += [end] * len(seen[letter])
-        at = end
-    return joined_marks([*found, *((begins[start], ends[start + size - 1] - begins[start]) for start, size in find_words("".join(letters), words))])
+    for word in re.split("([ \n]+)", text):         # 빈칸 너머와는 합쳐지지 않는다. 바뀔 것이 없는 낱말은 통째로 넘어간다
+        if search_text.is_normalized(word):
+            out.append(word)
+            begins += range(at, at + len(word))
+            ends += range(at + 1, at + len(word) + 1)
+            at += len(word)
+            continue
+        stop = at + len(word)
+        while at < stop:
+            end = at + 1
+            while end < stop and text[end] > "\u02ff" and _joins(text[end]):
+                end += 1
+            piece = text[at:end]
+            if piece not in seen:
+                seen[piece] = search_text.normalized(piece)
+            out.append(seen[piece])
+            begins += [at] * len(seen[piece])
+            ends += [end] * len(seen[piece])
+            at = end
+    return "".join(out), begins, ends
+
+
+def find_written(text: str, words: list[str]) -> list[tuple[int, int]]:
+    return Written(text).find(words)
+
+
+def in_turn(each: list[Iterator[int]]) -> Iterator[int]:
+    """한도까지만 칠할 때의 차례: 단어마다 하나씩 돌아가며. 흔한 단어 하나가 한도를 다 써서 다른 단어가 통째로 빠지지 않는다."""
+    seen: set[int] = set()
+    while each:
+        left = []
+        for queue in each:
+            if (number := next((n for n in queue if n not in seen), None)) is not None:
+                seen.add(number)
+                left.append(queue)
+                yield number
+        each = left
+
+
+def some_of(written: Written, words: list[str], found: list[tuple[int, int]], limit: int) -> list[tuple[int, int]]:
+    """`found`에서 많아야 limit개, 글의 차례대로. 단어가 여럿이면 나눠 쓴다."""
+    if len(found) <= limit:
+        return found
+    return [found[number] for number in sorted(islice(in_turn(written.each(words, found)), limit))]
 
 
 def paint_strip(painter: QPainter, rect: QRect, moments: list[Moment], duration: float, colors: look.Look,
@@ -191,43 +316,64 @@ def cover(pixmap: QPixmap, size: QSize, ratio: float) -> QPixmap:
     return out
 
 
-def bring_in(text: str, marks: list[tuple[int, int]], plain: QFontMetrics, bold: QFontMetrics, width: int) -> tuple[str, list[tuple[int, int]]]:
-    """첫 일치가 width 밖이면 그 앞을 줄인다: 좁은 줄에서도 찾은 단어가 보인다."""
-    start, size = marks[0]
-    room = width - plain.horizontalAdvance("…") - bold.horizontalAdvance(text[start: start + size]) - 2 * BESIDE_FOUND
-    if plain.horizontalAdvance(text[:start]) <= room:
-        return text, marks
-    for before in (12, 6, 3, 0):
-        cut = max(0, start - before)
-        while cut < start and _clings(text, cut):
-            cut += 1
-        if plain.horizontalAdvance("…" + text[cut:start]) <= room:
-            break
-    return "…" + text[cut:], [(at - cut + 1, length) for at, length in marks]
+def fit(text: str, marks: list[tuple[int, int]], plain: QFontMetrics, bold: QFontMetrics, width: int, lead: int | None = None) -> list[tuple[str, bool, int]]:
+    """width에 들어가게 줄여 그릴 조각들 (글, 찾은 말인가, 폭). 찾은 말은 굵어 폭이 다르므로 조각마다 그릴 글꼴로 잰다. 폭의 합은 width를 넘지 않는다.
 
-
-def fit(text: str, marks: list[tuple[int, int]], plain: QFontMetrics, bold: QFontMetrics, width: int) -> list[tuple[str, bool, int]]:
-    """width에 들어가게 줄여 그릴 조각들 (글, 찾은 말인가, 폭). 찾은 말은 굵어 폭이 다르므로 조각마다 그릴 글꼴로 잰다."""
-    text, marks = bring_in(text, whole_letters(text, marks), plain, bold, width)
-    pieces, at = [], 0
-    for start, size in [*marks, (len(text), 0)]:
-        pieces += [(text[at:start], False), (text[start:start + size], True)]
-        at = start + size
+    다 들어가면 줄이지 않는다. 넘치면 `lead`(글의 자리, 없으면 첫 일치)에 있는 찾은 말이 보이게 앞을 줄이고, 그다음 뒤를 줄인다. 줄임표는 찾은 말이 아니다."""
+    marks = whole_letters(text, marks)
 
     def measured(piece: str, found: bool) -> tuple[str, bool, int]:
         return piece, found, bold.horizontalAdvance(piece) + 2 * BESIDE_FOUND if found else plain.horizontalAdvance(piece)
 
-    out = [measured(piece, found) for piece, found in pieces if piece]
-    if sum(size for _, _, size in out) <= width:
+    def pieces(begin: int, end: int) -> list[tuple[str, bool, int]]:
+        out, at = [], begin
+        for start, size in [*marks, (len(text), 0)]:
+            start, stop = min(max(start, begin), end), min(max(start + size, begin), end)
+            out += [(text[at:start], False), (text[start:stop], True)]
+            at = max(at, stop)
+        return [measured(piece, found) for piece, found in out if piece]
+
+    def wide(some: list[tuple[str, bool, int]]) -> int:
+        return sum(size for _, _, size in some)
+
+    out = pieces(0, len(text))
+    if wide(out) <= width:
         return out
-    x, dots = 0, plain.horizontalAdvance("…")
-    for number, (_, found, size) in enumerate(out):
-        if x + size + dots > width:            # 여기서 끊는다
-            rest = "".join(piece for piece, _, _ in out[number:])
-            cut = (bold if found else plain).elidedText(rest, Qt.TextElideMode.ElideRight, width - x - (2 * BESIDE_FOUND if found else 0))
-            return [*out[:number], measured(cut, found) if cut.strip("…") else measured("…", False)]       # 줄임표만 남았으면 찾은 말이 아니다
+    dots = measured("…", False)
+    if dots[2] > width:
+        return []
+    start, end = next(((at, at + size) for at, size in marks if lead is None or lead < at + size), (0, 0))
+    room = width - (dots[2] if end < len(text) else 0)           # 뒤가 남으면 그 줄임표까지
+    if wide(pieces(0, end)) > room:
+        cut = start
+        for before in (12, 6, 3, 0):
+            cut = max(0, start - before)
+            while cut < start and _clings(text, cut):
+                cut += 1
+            if cut and dots[2] + wide(pieces(cut, end)) <= room:
+                break
+        out = [dots, *pieces(cut, len(text))] if cut else out
+        if wide(out) <= width:
+            return out
+    x = 0
+    for number, (piece, found, size) in enumerate(out):
+        if x + size + dots[2] > width:            # 여기서 끊는다
+            count = _letters_in(piece, bold if found else plain, width - x - dots[2] - (2 * BESIDE_FOUND if found else 0))
+            kept = [*out[:number], *([measured(piece[:count], found)] if count else [])]
+            return [dots] if kept in ([], [dots]) else [*kept, dots]
         x += size
     return out
+
+
+def _letters_in(piece: str, metrics: QFontMetrics, room: int) -> int:
+    """room에 들어가는 앞부분의 글자 수. 글자의 가운데에서 끊지 않는다."""
+    low, high = 0, len(piece)
+    while low < high:
+        middle = (low + high + 1) // 2
+        low, high = (middle, high) if metrics.horizontalAdvance(piece[:middle]) <= room else (low, middle - 1)
+    while low and (_clings(piece, low) or metrics.horizontalAdvance(piece[:low]) > room):
+        low -= 1
+    return low
 
 
 def badge_font(text: str, width: int) -> QFont:
@@ -255,7 +401,7 @@ def _marked_line(painter: QPainter, rect: QRect, row: Row, color: str, colors: l
     bold = QFont(plain)
     bold.setBold(True)
     x, base = rect.x(), rect.center().y() + (metrics.ascent() - metrics.descent()) // 2 + 1
-    for piece, found, width in fit(row.detail, row.marks, metrics, QFontMetrics(bold), rect.width()):
+    for piece, found, width in fit(row.detail, row.marks, metrics, QFontMetrics(bold), rect.width(), row.lead):
         if found:
             box = QRect(x, rect.center().y() - metrics.height() // 2, width, metrics.height() + 1)
             painter.fillRect(box, QColor(found_ground))

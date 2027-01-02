@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import atexit
 import logging
+import re
 import sys
 import time
 
@@ -23,7 +24,7 @@ from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPl
 from . import keywords, look, pathkey, rules, stats
 from .controls import Button, Words, say_changed
 from .loading import Answer, FrameReader, Job, Loader
-from .results import clock, find_written, held_enter, paint_strip, pressed, spans, whole_letters
+from .results import Written, clock, held_enter, paint_strip, pressed, some_of, spans, whole_letters
 from .searcher import TIMED, Moment, Part, Spot, look_at, shown_at, terms
 from .sentences import SentenceList, utf16
 from .when_line import OneLine
@@ -31,6 +32,8 @@ from .when_line import OneLine
 log = logging.getLogger("noseout")
 
 DRAG_MS = 80              # 막대를 끄는 동안 재생 위치를 옮기는 사이. 움직일 때마다 옮기면 장면을 푸는 일이 밀려 화면이 늦게 따라온다
+MAX_MARKS = 500           # 본문과 코드에서 칠하는 곳. 넘으면 단어마다 나눠 쓴다
+_LINE_BREAKS = re.compile("[\r\u2028\u2029\ufdd0\ufdd1]")        # Qt가 "\n"과 함께 줄을 바꾸는 글자
 SETTLE_MS = 90            # 화살표를 누르고 있는 동안에는 파일을 열지 않는다
 PICTURE_MS, PICTURE_MS_AV1 = 6000, 2500      # 영상을 열고 이 안에 그림이 하나도 나오지 않으면 풀지 못하는 것으로 본다 (나중에 나오면 다시 보여 준다)
 AUTOMATIC = "자동으로 받아쓴 글이라 틀린 곳이 있을 수 있습니다."
@@ -1165,7 +1168,8 @@ class Preview(QWidget):
         self.code.setFont(look.code_font())
         self.text.setFont(look.font())
         if self.hit is not None and self.stack.currentWidget() in (self.text, self.code):
-            self._mark(self.stack.currentWidget())
+            view = self.stack.currentWidget()
+            self._mark(view, Written(view.toPlainText()))
 
     # 보여 주기
 
@@ -1309,7 +1313,7 @@ class Preview(QWidget):
         at = self.spot
         page = int(at.loc) if at.loc is not None and at.segment in ("page", "page_image") else 1
         self._jobs.emit(Job(self.number, what, hit.path, size, page, words=self.words, found=look.on_paper(self.colors),
-                            lined=bool(self.colors.found_line), index=self.index))
+                            lined=bool(self.colors.found_line), several=bool(getattr(hit, "parts", None)), index=self.index))
 
     def _loaded(self, answer: Answer) -> None:
         if answer.job.number != self.number or self.hit is None:
@@ -1348,42 +1352,49 @@ class Preview(QWidget):
         block = cursor.blockFormat()
         block.setLineHeight(150, block.LineHeightTypes.ProportionalHeight.value)
         cursor.setBlockFormat(block)
-        self._mark(self.text)
+        written = Written(self.text.toPlainText())         # 줄 끝 CRLF는 Qt가 한 글자로 바꾼다: 자리는 보이는 글에서 센다
+        found = self._mark(self.text, written)
         self.stack.setCurrentWidget(self.text)
-        self._reveal(self.text, find_written(body, list(first)) or find_written(body, self.words))
+        self._reveal(self.text, written.find(list(first)) or found)
 
     def _show_code(self, hit, body: str) -> None:
         numbered = hit.segment == "lines" and hit.loc is not None
         lines = body.split("\n")
+        if _LINE_BREAKS.search(body):            # 줄 안의 다른 줄바꿈 글자를 Qt가 줄로 나누면 번호가 어긋난다
+            lines = [_LINE_BREAKS.sub(" ", line.removesuffix("\r")) for line in lines]
         focus = getattr(hit, "focus", None)
         first = int(hit.loc) if numbered else 0
         at = int(focus if focus is not None else first) if numbered else 0
         self.code.setPlainText("\n".join(f"{'>' if first + i == at else ' '}{first + i:>5}  {line}" for i, line in enumerate(lines))
                                if numbered else body)
-        self._mark(self.code)
+        found = self._mark(self.code, Written(self.code.toPlainText()))
         self.stack.setCurrentWidget(self.code)
         if numbered:
             block = self.code.document().findBlockByNumber(max(0, at - first))
             self.code.setTextCursor(QTextCursor(block))
             self.code.centerCursor()
         else:
-            self._reveal(self.code, find_written(body, self.words))
+            self._reveal(self.code, found)
 
-    def _mark(self, view) -> None:
-        """일치한 단어를 노란색으로 굵게. 줄 번호는 빼고 찾는다."""
+    def _mark(self, view, written: Written) -> list[tuple[int, int]]:
+        """일치한 단어를 노란색으로 굵게, MAX_MARKS개까지. 줄 번호는 빼고 찾는다. 찾은 자리 모두를 돌려준다."""
         text = view.toPlainText()
         out = []
         prefix = 8 if view is self.code and self.hit.segment == "lines" else 0
-        found = [f for f in find_written(text, self.words)[:500]
-                 if not prefix or f[0] - (text.rfind("\n", 0, f[0]) + 1) >= prefix]
+        found = written.find(self.words)
+        if prefix and any(word[:1] == ">" or word[:1].isdigit() for word in self.words):
+            found = [(start, size) for start, size in found if start - text.rfind("\n", 0, start) > prefix]
         bold = QTextCharFormat()
         bold.setFontWeight(QFont.Weight.Bold)
         ranges: dict[int, list[QTextLayout.FormatRange]] = {}
-        for start, size in utf16(text, whole_letters(text, found)):
+        for start, size in utf16(text, whole_letters(text, some_of(written, self.words, found, MAX_MARKS))):
             block = view.document().findBlock(start)
-            part = QTextLayout.FormatRange()
-            part.start, part.length, part.format = start - block.position(), size, bold
-            ranges.setdefault(block.blockNumber(), []).append(part)
+            while block.isValid() and (at := block.position()) < start + size:          # 여러 줄에 걸친 것은 줄마다
+                part, begin = QTextLayout.FormatRange(), max(start, at)
+                part.start, part.length, part.format = begin - at, min(start + size - begin, at + block.length() - 1 - begin), bold
+                if part.length:
+                    ranges.setdefault(block.blockNumber(), []).append(part)
+                block = block.next()
             selection = QTextEdit.ExtraSelection()
             selection.cursor = QTextCursor(view.document())
             selection.cursor.setPosition(start)
@@ -1402,6 +1413,7 @@ class Preview(QWidget):
                 changed.append(block)
         if changed:          # 줄마다 부르면 그때마다 뒤를 모두 다시 놓는다: 처음부터 끝까지 한 번에
             view.document().markContentsDirty(changed[0].position(), changed[-1].position() + changed[-1].length() - changed[0].position())
+        return found
 
     @staticmethod
     def _reveal(view, found: list[tuple[int, int]]) -> None:

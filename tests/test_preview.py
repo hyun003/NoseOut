@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from noseout import app, extractors, loading, look, media, preview, results, rules, start  # noqa: E402
 from noseout.results import INDEX, MORE, ROW  # noqa: E402
 from noseout.searcher import Moment, shown_at  # noqa: E402
+from excerpts import told  # noqa: E402
 from test_ui import press, qt, wait_for  # noqa: E402,F401
 
 
@@ -65,7 +66,7 @@ def show(window, hits, text: str = "얼룩말") -> int:
 
 
 def texts(count: int, folder: str = "d") -> list[Found]:
-    return [Found(os.path.join(folder, f"{i}.txt"), "doc", "chunk", 1.0, f"«얼룩말» {i}", body=f"초원의 얼룩말 {i}") for i in range(count)]
+    return [Found(os.path.join(folder, f"{i}.txt"), "doc", "chunk", 1.0, told(f"«얼룩말» {i}"), body=f"초원의 얼룩말 {i}") for i in range(count)]
 
 
 def picture(path: Path, color: str, size=(80, 60)) -> str:
@@ -259,7 +260,7 @@ def test_a_file_found_by_name_stays_chosen_when_its_content_is_found(found_both,
     """고른 파일이 이름 칸에서 내용 칸으로 옮겨 간다: 새로 찾은 내용을 보여 준다."""
     window, names, contents, _view = found_both
     choose(window, names[5].path)
-    read = Found(names[5].path, "doc", "chunk", 1.0, "«얼룩말»이", body="이제 읽은 얼룩말")
+    read = Found(names[5].path, "doc", "chunk", 1.0, told("«얼룩말»이"), body="이제 읽은 얼룩말")
     window.engine_is_ready("찾을 수 있는 파일 37개")
     for which in order:
         answer(window, which, names if which == "이름" else [*contents, read])
@@ -569,7 +570,7 @@ def test_turned_photo_is_shown_upright(qt, tmp_path):  # noqa: F811
 
 def test_pdf_shows_the_found_page_with_the_words_marked(window, tmp_path):
     path = pdf(tmp_path / "a.pdf", ["first page", "striped zebra herd", "third page"])
-    show(window, [Found(path, "pdf", "page", 2.0, "striped «zebra» herd")], "zebra")
+    show(window, [Found(path, "pdf", "page", 2.0, told("striped «zebra» herd"))], "zebra")
     window.move_selection(1)
     assert wait_for(lambda: window.preview.stack.currentWidget() is window.preview.area, 10)
     assert window.preview.path.toPlainText() == path and window.preview.place.text() == "3쪽 중 2쪽"
@@ -593,7 +594,7 @@ def test_pdfium_is_used_by_one_thread_at_a_time(tmp_path):
 
 
 def test_text_and_code_mark_the_words(window):
-    note = Found(os.path.join("d", "a.md"), "doc", "chunk", 3.0, "🦓 «얼룩말»", body="🦓 머리말\n초원의 얼룩말은 줄무늬")
+    note = Found(os.path.join("d", "a.md"), "doc", "chunk", 3.0, told("🦓 «얼룩말»"), body="🦓 머리말\n초원의 얼룩말은 줄무늬")
     code = Found(os.path.join("d", "a.py"), "code", "lines", 10.0, "", body="import re\ndef zebra_count(10):\n    return 1")
     code.focus, code.context = 11, [(11, "def zebra_count(10):")]
     show(window, [note, code])
@@ -671,11 +672,9 @@ def test_found_word_stays_visible_in_a_narrow_line(qt):  # noqa: F811
     metrics = QFontMetrics(look.font())
     text = "초원에서 무리를 지어 사는 동물 가운데 얼룩말은 줄무늬가 있다"
     marks = results.find_words(text, ["얼룩말"])
-    assert results.bring_in(text, marks, metrics, metrics, 2000) == (text, marks)
+    assert "".join(piece for piece, _, _ in results.fit(text, marks, metrics, metrics, 2000)) == text
     for width in (metrics.horizontalAdvance("…얼룩말…") + 4, 90, 140, 200):
-        shown, [(start, size)] = results.bring_in(text, marks, metrics, metrics, width)
-        assert shown[start: start + size] == "얼룩말"
-        assert "얼룩말" in metrics.elidedText(shown, Qt.TextElideMode.ElideRight, width)
+        assert "얼룩말" in [piece for piece, found, _ in results.fit(text, marks, metrics, metrics, width) if found]
 
 
 def test_labels_are_ranges_for_sound_and_do_not_overlap(qt):  # noqa: F811
@@ -771,7 +770,7 @@ def test_playing_goes_on_when_the_file_is_found_by_content_too(window, tmp_path,
     opened, moved = [], []
     monkeypatch.setattr(view, "open", lambda *a: opened.append(a))
     monkeypatch.setattr(view, "go", moved.append)  # 재생 위치를 옮기는 길은 이것뿐이다
-    heard = Found(path, "audio", "speech", 12.0, "«얼룩말»이 온다", moments=[Moment(12, 14, "speech")], info={"duration": "20"})
+    heard = Found(path, "audio", "speech", 12.0, told("«얼룩말»이 온다"), moments=[Moment(12, 14, "speech")], info={"duration": "20"})
     window.engine_is_ready("찾을 수 있는 파일 4개")
     for which in order:
         before = position(window)
@@ -897,7 +896,7 @@ def test_words_are_found_where_the_search_finds_them():
     assert results.find_words("Start the art of zebra-art", ["art"]) == [(10, 3), (23, 3)]     # start의 art는 아니다
     assert results.find_words("흰얼룩말은 얼룩말이다", ["얼룩말"]) == [(1, 3), (6, 3)]              # 한글은 조사·접두어와 붙어도 찾는다
     assert results.find_words("a.b", ["."]) == [(1, 1)] and results.find_words("abc", []) == []
-    assert results.marked("초원의 «얼룩말»  무리 «둘»") == ("초원의 얼룩말 무리 둘", [(4, 3), (11, 1)])
+    assert results.marked(told("초원의 «얼룩말»  무리 «둘»")) == ("초원의 얼룩말 무리 둘", [(4, 3), (11, 1)])
     assert app.search_words("code: parse_csv()") == ["parse_csv"]
 
 

@@ -11,6 +11,9 @@ _ALEF = {0x0622, 0x0623, 0x0625, 0x0671}
 
 _CHANGED = re.compile("[" + "".join(map(chr, sorted(_DROP | _ALEF | {0x200B}))) + "]")
 
+# 색인이 발췌에서 찾은 단어를 감싸는 글자. normalized가 빼는 글자라 색인에 담긴 글에는 나올 수 없다: 글에 흔히 쓰는 «»로 감싸면 글쓴이가 쓴 것과 섞인다
+OPEN, CLOSE = "\u2063", "\u2064"
+
 _INDIC = (0x0900, 0x0DFF)
 _ARABIC = (0x0600, 0x06FF)
 _HANGUL = [(0xAC00, 0xD7A3), (0x1100, 0x11FF), (0x3130, 0x318F)]
@@ -35,6 +38,11 @@ def normalized(text: str) -> str:
 def is_normalized(text: str) -> bool:
     """normalized(text) == text. 글자마다 보지 않아 긴 본문에서도 빠르다."""
     return unicodedata.is_normalized("NFKC", text) and not _CHANGED.search(text)
+
+
+def unmarked(text: str | None) -> str | None:
+    """색인이 표시하지 않은 글(원문, 저장해 둔 발췌)을 발췌로 쓸 때: 글에 든 같은 글자를 표시로 읽지 않게 뺀다. 화면에서는 보이지 않는 글자다."""
+    return text.replace(OPEN, "").replace(CLOSE, "") if text else text
 
 
 def inflects(word: str) -> bool:
