@@ -3,6 +3,7 @@
 NoseOut이 이 PC에 저장하는 것은 아래가 전부다. 코드는 `erase.py`(지우기), `places.py`(무엇이 범위 밖인가), `logs.py`(기록),
 시험은 `tests/test_erase.py`, `tests/test_erase_app.py`, `tests/test_settle.py`, `tests/test_places.py`.
 모두 설정 폴더(`%LOCALAPPDATA%\NoseOut`, `NOSEOUT_HOME`으로 바꿀 수 있다)에 있고, 밖으로 보내지 않는다.
+명령줄(`python -m noseout`)에서 `--db`로 다른 색인을 정하면 그 색인과 `device.json`은 그 폴더에 생긴다.
 
 ## 무엇을 저장하나
 

@@ -445,7 +445,14 @@ class Chooser:
         finally:
             self.settling, self.looked = False, True
             self._lock.release()
+            self._tell()
+
+    def _tell(self) -> None:
+        """알리다 난 오류로, CPU가 이어받은 요청까지 실패하게 하지 않는다: 앱을 끄는 동안에는 받을 창이 이미 없을 수 있다."""
+        try:
             self.changed()
+        except Exception:  # noqa: BLE001
+            log.warning("the device change could not be told", exc_info=True)
 
     def _remember(self, found: Choice) -> None:
         try:
@@ -600,7 +607,7 @@ class Chooser:
         log.warning("%s gives wrong answers and is not used any more", title or "the graphics card")
         self._remember(self.choice)
         self.turn += 1
-        self.changed()
+        self._tell()
 
     def trouble(self, target: str, at_once: bool = False, doubt: bool = False) -> None:
         """그래픽카드에서 안 된 것이 CPU로는 됐다. 처음 한 번은 바로 다시 쓰고(드라이버 업데이트 등) 되풀이되면 쉬게 한다. 켜지지 않거나 답이
@@ -614,7 +621,7 @@ class Chooser:
         rest.until = time.monotonic() + (min(REST * 2 ** min(times - 1, 9), LONGEST_REST) if times else 0.0)
         if doubt and target == "cuda":
             self._confirmed = ""
-        self.changed()
+        self._tell()
 
     def worked(self, target: str, seconds: float) -> None:
         if target in self._rests:

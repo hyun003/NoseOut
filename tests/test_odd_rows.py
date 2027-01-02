@@ -76,6 +76,18 @@ def test_odd_rows_are_found_without_reading_every_row(odd_index):
         assert "segments_odd" in plan
 
 
+def test_odd_lines_are_found_without_reading_every_line(lab):
+    """받아쓰기를 시작할 때마다 묻는다."""
+    lab.record()
+    lab.run(Voices(said((3, "얼룩말은 아프리카에 산다."))))
+    asked = []
+    lab.store.db.set_trace_callback(asked.append)
+    lab.store.odd_lines()
+    lab.store.db.set_trace_callback(None)
+    asked, = (one for one in asked if "typeof(vec)" in one)
+    assert "lines_odd" in str(lab.store.db.execute(f"EXPLAIN QUERY PLAN {asked}").fetchall())
+
+
 @pytest.mark.parametrize("value", ODDS.values(), ids=ODDS)
 def test_odd_line_gets_its_vector_again(lab, value):
     """받아쓴 문장도 같다. 다시 받아쓰지 않고 글로 벡터만 만든다."""

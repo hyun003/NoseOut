@@ -213,6 +213,17 @@ def test_example_vectors_are_not_kept_from_a_card_that_got_stuck(pc, service, mo
 # 바뀐 파일, 뺀 폴더
 
 
+def test_trouble_with_telling_does_not_fail_the_request(pc, sailing):
+    """앱을 끄는 사이 그래픽카드가 죽었다: 알릴 창이 없어져 오류가 나도, CPU가 이어받은 요청은 그대로 끝난다."""
+    def gone():
+        raise RuntimeError("Signal source has been deleted")
+
+    engine.chooser.changed = gone
+    pc.fails = lambda device, kind, content: LOST if device == "Vulkan0" and content == "글" else None
+    with engine.launch(True) as running:
+        assert running.embed_texts(["글"]).shape == (1, 768) and not running.on_card
+
+
 @pytest.fixture
 def sailing(pc, tmp_path, monkeypatch):
     """Vulkan으로 읽는 PC와 글 하나."""
@@ -425,7 +436,13 @@ def test_erasing_everything_keeps_what_is_known_of_the_card(pc, tmp_path, monkey
     assert set(saved) == {"mark", "way", "title", "shared", "nth", "cpu_seconds", "cards"}
     assert not [word for word in ("비밀", "얼룩말", "chosen", str(tmp_path)[:12]) if word in json.dumps(saved, ensure_ascii=False)]
     left = tmp_path / f"{devices.FILE}.ab12cd_9.tmp"
-    assert not erase._STORED.fullmatch(devices.FILE) and erase._LITTER.fullmatch(left.name)
+    erase.begin(tmp_path, False)
+    outcome = erase.carry_out(tmp_path, 1, 0)
+    assert outcome.whole and not outcome.notes and not (tmp_path / "index.sqlite").exists()
+    assert json.loads((tmp_path / devices.FILE).read_text(encoding="utf-8")) == saved
+    left.write_text("{", encoding="utf-8")
+    erase.resume(tmp_path)                                               # 다음에 켤 때
+    assert not left.exists() and (tmp_path / devices.FILE).exists()
 
 
 def test_row_made_again_says_nothing_about_the_file(tmp_path, pc, monkeypatch):

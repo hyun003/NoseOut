@@ -158,8 +158,10 @@ class IndexStore:
 
     def odd_lines(self) -> list[tuple[int, str, str]]:
         """벡터를 다시 만들 문장 (번호, 글, 파일의 경로). 받아쓴 글은 그대로 쓴다."""
-        return self.db.execute(f"SELECT lines.id, text, path FROM lines JOIN files ON files.id = lines.file WHERE {ODD} ORDER BY lines.id").fetchall() \
-            if self.has_transcripts() else []
+        if not self.has_transcripts():
+            return []
+        # 차례는 여기서 맞춘다: SQL에 ORDER BY id를 쓰면 그런 행만 담은 인덱스(lines_odd)를 두고 모든 문장을 훑는다
+        return sorted(self.db.execute(f"SELECT lines.id, text, path FROM lines JOIN files ON files.id = lines.file WHERE {ODD}").fetchall())
 
     def set_line_vector(self, line: int, vector: np.ndarray | None) -> None:
         self.db.execute("UPDATE lines SET vec = ? WHERE id = ?", (None if vector is None else np.asarray(vector, np.float16).tobytes(), line))
