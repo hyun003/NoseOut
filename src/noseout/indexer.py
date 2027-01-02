@@ -286,6 +286,7 @@ class Unfolded(NamedTuple):
     """문서 하나에서 꺼낸 글: 색인할 조각들과 함께 적어 둘 것. 조각은 글이거나, 자리가 있는 문서면 office.Piece다."""
     pieces: list
     info: dict
+    around: list = []                       # 짧은 조각들의 묶음 (office.Reading.around)
 
 
 class Indexer:
@@ -998,7 +999,7 @@ class Indexer:
         ending, note = rules.extension(source.path), None
         if ending in rules.OFFICE_EXTENSIONS:
             found = self._unpack(source, office.read)
-            return Unfolded(found.pieces, {"chars": str(found.chars), "places": found.places} | ({"note": found.note} if found.note else {}))
+            return Unfolded(found.pieces, {"chars": str(found.chars), "places": found.places} | ({"note": found.note} if found.note else {}), found.around)
         if ending in rules.HANGUL_EXTENSIONS:
             text, note = self._unpack(source, hangul.read)
         elif ending == "docx":
@@ -1035,7 +1036,11 @@ class Indexer:
         worded = [i for i, piece in parts.items() if piece.spoken and search_text.has_words(piece.spoken)]
         vectors = self._embed_texts([prompts.document(parts[i].spoken, title) for i in worded])
         by_index = dict(zip(worded, vectors))
+        around = [group for group in unfolded.around if start < group[0] <= stop and search_text.has_words(group[2])]
+        together = self._embed_texts([prompts.document(text, title) for _, _, text in around])
         self._replace(file_id, start, stop, end)
+        for (first, last, _), vector in zip(around, together):
+            self.store.add_segment(file_id, "around", "text", loc=first, loc_end=last, vector=vector)
         for i, piece in parts.items():
             self.store.add_segment(file_id, "chunk", "text", loc=i + 1, text=piece.text, vector=by_index.get(i),
                                    excerpt=search_text.excerpt(office.own_text(piece.text) if "places" in info else piece.text))

@@ -42,6 +42,9 @@ TABLE_SIZE, TEXT_SIZE = 500, 900        # 시트의 조각과 슬라이드의 �
 # 뜻으로도 찾는 조각의 수. 나머지는 낱말로만 찾는다. 이미 나온 글과 숫자뿐인 조각("서울지점, 정상, 31")은 새 뜻이 없어 AGAIN개까지고, 모두 더해도
 # VECTORS개를 넘지 않는다
 VECTORS, AGAIN = 1000, 40
+# 짧은 조각은 말 한 마디만 비슷해도 점수가 높다. 이어진 조각을 이만큼씩 묶어 한 번 더 재고, 파일의 차례를 정할 때 그 점수도 함께 본다(searcher.AROUND).
+# 다른 문서의 조각 하나(extractors.CHUNK_SIZE)만큼이다. 묶음의 벡터도 VECTORS에 든다
+AROUND = 900
 # 줄의 차례. 한도에 닿으면 뒤의 것부터 버린다: 처음 나온 글, 처음 나온 번호(글 형식으로 적은 학번이나 전화번호), 이미 나온 글만 든 줄, 숫자만 있는 줄
 NEW, CODE, AGAIN_SAID, NUMBERS = range(4)
 _LETTER = re.compile(r"[^\W\d_]")
@@ -88,6 +91,7 @@ class Reading:
     places: list[tuple[int, str]]        # (첫 조각의 번호, 1부터, 자리)
     note: str | None                     # 다 읽지 못했으면 그 까닭
     chars: int
+    around: list[tuple[int, int, str]] = field(default_factory=list)         # 묶음: (첫 조각, 마지막 조각, 엔진에 보낼 글)
 
 
 def hold(file: BinaryIO) -> BinaryIO | None:
@@ -313,7 +317,9 @@ def cut(places: list[Place]) -> Reading:
     for at, place in enumerate(places):
         for inside, (head, lines) in enumerate(_split(place)):
             body = "\n".join(line.text for line in lines)
-            spoken = "\n".join(filter(None, (place.head, *map(_spoken, lines))))
+            # 숫자만 있는 줄은 글이 든 줄과 함께 보내지 않는다: 수천 줄 사이의 "정전으로 비상 발전기 가동" 한 줄이 묻힌다
+            said = [line for line in lines if line.rank != NUMBERS] or lines
+            spoken = "\n".join(filter(None, (place.head, *map(_spoken, said))))
             found.append((at, inside, Piece(f"{head}\n\n{body}" if head else body, spoken, min(line.rank for line in lines))))
     full = len(found) > MAX_CHUNKS
     if full:
@@ -330,9 +336,28 @@ def cut(places: list[Place]) -> Reading:
     new = [number for number in turn if found[number][2].rank == NEW][:VECTORS]
     # 글 형식의 번호만 있는 조각은 뜻이 없다: 글자로만 찾는다
     rest = [number for number in turn if (piece := found[number][2]).rank > CODE or piece.rank == CODE and _LETTER.search(own_text(piece.text))]
-    chosen = {*new, *rest[:min(AGAIN, VECTORS - len(new))]}
-    pieces = [piece if number in chosen else piece._replace(spoken=None) for number, (_, _, piece) in enumerate(found)]
-    return Reading(pieces, starts, CUT if full else None, sum(len(piece.text) for piece in pieces))
+    most, over = VECTORS, 1
+    while over > 0:
+        chosen = sorted((*new[:most], *rest[:max(0, min(AGAIN, most - len(new)))]))
+        around = _around([(number, found[number][2].spoken) for number in chosen])
+        over = len(chosen) + len(around) - VECTORS
+        most -= max(over, 0)
+    kept = set(chosen)
+    pieces = [piece if number in kept else piece._replace(spoken=None) for number, (_, _, piece) in enumerate(found)]
+    return Reading(pieces, starts, CUT if full else None, sum(len(piece.text) for piece in pieces), around)
+
+
+def _around(pieces: list[tuple[int, str]]) -> list[tuple[int, int, str]]:
+    """이어진 조각의 묶음. 조각 하나뿐인 묶음은 그 조각과 같으므로 만들지 않는다."""
+    groups: list[list[tuple[int, str]]] = []
+    size = AROUND
+    for number, spoken in pieces:
+        if size + len(spoken) > AROUND:
+            groups.append([])
+            size = 0
+        groups[-1].append((number, spoken))
+        size += len(spoken) + 1
+    return [(group[0][0] + 1, group[-1][0] + 1, "\n".join(spoken for _, spoken in group)) for group in groups if len(group) > 1]
 
 
 def _split(place: Place):

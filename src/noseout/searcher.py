@@ -35,6 +35,9 @@ Z_GATE = 2.0
 # 눈금(평균과 표준편차)을 구할 구간이 이보다 적으면 평범한 글로 채워서도 잰다(Searcher._meaning). 구간 n개에서 나올 수 있는 가장 큰 z는 √(n−1)이라
 # 네 개까지는 아무리 잘 맞아도 Z_GATE를 넘지 못하고, 몇십 개까지도 잘 맞는 것 자신이 눈금을 벌려 놓는다(results/small-index.json).
 ENOUGH = 60
+# 엑셀과 파워포인트의 짧은 조각(슬라이드 한 장)은 말 한 마디만 비슷해도 점수가 높아, 긴 글의 정답을 밀어낸다. 그런 조각은 이어진 조각들의 묶음
+# (office.AROUND)으로 잰 점수를 이 비율로 섞어 파일의 차례를 정한다. 보여 주는 자리는 조각의 점수로 고른다(docs/architecture.md 2.4.23)
+AROUND = .5
 ORDINARY = Path(__file__).parent / "assets" / "ordinary.npz"      # scripts/make_ordinary.py
 # 받아쓴 문장의 뜻 점수가 이 이상이어야 그 녹음을 찾은 것으로 본다. 한 시간 녹음이면 문장이 수백 개라 그중 가장 높은 값은 우연히도 커진다:
 # 두 시간 반 분량의 녹음을 함께 두고 문서를 찾는 질문 29개에서, 찾던 문서가 다섯 결과 밖으로 밀려나지 않는 가장 낮은 값(2027-01-01).
@@ -618,11 +621,12 @@ class Searcher:
         # 긴 파일의 뒷부분(첫 단계 뒤에 읽은 것)인지: 원본 Searcher.reload와 같은 판정
         self.row_sets_scale = np.array([
             not (seg_kind != "chunk" and (pages or 0) > BIG_PDF_PAGES and (loc or 0) > PDF_STEP
-                 if file_kind == "pdf" else seg_kind == "chunk" and (loc or 0) > DOC_STEP)
+                 if file_kind == "pdf" else seg_kind in ("chunk", "around") and (loc or 0) > DOC_STEP)
             for _, _, _, _, seg_kind, loc, file_kind, pages, _ in rows], dtype=bool)
         # 나온 자리 (영상·녹음은 초, 문서는 쪽이나 몇 번째 부분). 사진은 이름까지 통째로 한 곳이고, 나머지에서 이름은 자리가 아니다
         self.row_span = np.array([(r[5] or 0.0, r[8] or 0.0) for r in rows], np.float64).reshape(len(rows), 2)
         self.row_placed = np.array([r[4] != "name" or r[6] in WHOLE for r in rows], bool)
+        self._find_around(rows)
         self.row_scene, self.row_sound = np.array([[r[4] == "frame" for r in rows], [r[4] == "audio" for r in rows]], bool)
         self.matrix = np.empty((len(rows), DIM), np.float16)
         for i, r in enumerate(rows):
@@ -631,6 +635,30 @@ class Searcher:
         for file, kind, path in self.store.db.execute("SELECT id, kind, path FROM files"):
             self.file_kind[file], self.file_path[file] = kind, pathkey.key(path)
         self.spoken = Spoken(self.store)
+
+    def _find_around(self, rows: list[tuple]) -> None:
+        """짧은 조각의 행(short)과 그 조각이 든 묶음의 행(short_in). 눈금은 조각 대신 묶음으로 구한다: 다른 문서의 조각과 길이가 비슷하다."""
+        self.row_around = np.array([r[4] == "around" for r in rows], bool)
+        self.short = self.short_in = np.empty(0, np.int64)
+        if not self.row_around.any():
+            return
+        chunks = {(rows[row][1], rows[row][5]): row for row in np.flatnonzero(
+            np.isin(self.row_file, self.row_file[self.row_around]) & ~self.row_around).tolist()}
+        pairs = [(chunks[at], row) for row in np.flatnonzero(self.row_around).tolist()
+                 for loc in range(int(rows[row][5]), int(rows[row][8]) + 1) if (at := (rows[row][1], loc)) in chunks]
+        if pairs:
+            self.short, self.short_in = np.array(pairs, np.int64).T
+            self.row_sets_scale[self.short] = False
+            # 묶음이 든 파일의 모든 구간을 파일의 차례로: 파일마다 가장 높은 점수를 한 번에 구한다
+            mine = np.flatnonzero(np.isin(self.row_file, self.row_file[self.short]) & ~self.row_around)
+            self.short_rows = mine[np.argsort(self.row_file[mine], kind="stable")]
+            self.short_files, self.short_starts = np.unique(self.row_file[self.short_rows], return_index=True)
+
+    def _with_around(self, z: np.ndarray, around: np.ndarray) -> np.ndarray:
+        """short_files의 점수: 짧은 조각은 묶음의 점수와 섞되 제 점수보다 높아지지는 않는다."""
+        mixed = z.copy()
+        mixed[self.short] = np.minimum(z[self.short], (1 - AROUND) * z[self.short] + AROUND * around)
+        return np.maximum.reduceat(mixed[self.short_rows], self.short_starts)
 
     def _still_there(self, file: int, row: int | None) -> tuple[str, str, str | None] | None:
         """후보가 reload 때 본 그 파일·그 구간이면 (path, kind, info), 아니면 None. 색인은 다른 연결이 바꾸므로 메모리의 번호가
@@ -821,10 +849,15 @@ class Searcher:
         best: dict[int, tuple[float, float, int]] = {}   # file → (z, cosine, row)
         if query_vector is not None and len(self.row_file):
             scores, z, centre = self._meaning(np.asarray(query_vector, np.float32), scores)
+            around = z[self.short_in]
+            z[self.row_around] = -np.inf                     # 묶음은 찾은 곳이 아니다
             order = np.argsort(-z)
             files, first = np.unique(self.row_file[order], return_index=True)
             rows = order[first]
-            best = {file: found for file, *found in zip(files.tolist(), z[rows].tolist(), scores[rows].tolist(), rows.tolist()) if allowed(file)}
+            tops = z[rows]
+            if len(self.short):
+                tops[np.searchsorted(files, self.short_files)] = self._with_around(z, around)
+            best = {file: found for file, *found in zip(files.tolist(), tops.tolist(), scores[rows].tolist(), rows.tolist()) if allowed(file)}
 
         words = terms(text)
         name = code_files.identifier(text) if self.code else None

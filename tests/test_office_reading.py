@@ -166,6 +166,15 @@ def test_rows_of_numbers_are_read_while_there_is_room(tmp_path):
     assert "20265999\t5999" in reading.pieces[-1].text and reading.note is None and sum(piece.spoken is not None for piece in reading.pieces) == office.AGAIN
 
 
+def test_numbers_do_not_bury_the_one_line_of_words(tmp_path):
+    """숫자 수천 줄 사이의 글 한 줄도 뜻으로 찾는다: 엔진에는 글이 든 줄만 보낸다."""
+    rows = [["시각", "온도", "습도"]] + [[i, i + .5, 48.9] for i in range(3000)] + [[3000, 22.5, 48.9, "정전으로 비상 발전기 가동"]] + [[i, i + .5, 48.9] for i in range(3001, 4000)]
+    pieces = office.read(str(write_xlsx(tmp_path / "a.xlsx", Sheet("가", rows)))).pieces
+    piece = next(piece for piece in pieces if "발전기" in piece.text)
+    assert piece.spoken == "가\n시각: 3000, 온도: 22.5, 습도: 48.9, 정전으로 비상 발전기 가동" and "3001\t3001.5" in piece.text
+    assert pieces[0].spoken == "가\n시각 | 온도 | 습도"
+
+
 def test_what_is_left_out_first(tmp_path, monkeypatch):
     """자리가 모자라면 숫자만 있는 줄, 되풀이되는 줄, 번호의 차례로 버린다. 줄이 어느 시트에 있는지는 상관없다."""
     monkeypatch.setattr(sheets, "MAX_CHARS", 3000)
@@ -226,8 +235,21 @@ def test_vectors_have_one_limit_for_the_whole_file(tmp_path, monkeypatch):
     monkeypatch.setattr(office, "AGAIN", 10)
     for new, vectors in ((2000, 30), (430, 30), (150, 20)):
         rows = [[f"새로 적은 글 {i}", "설명을 길게 적은 칸이다"] for i in range(new)] + [["서울지점", "정상", "특이 사항 없음"]] * 2000
-        pieces = office.read(str(write_xlsx(tmp_path / "a.xlsx", Sheet("가", rows)))).pieces
-        assert abs(sum(piece.spoken is not None for piece in pieces) - vectors) <= (0 if vectors == 30 else 3)
+        reading = office.read(str(write_xlsx(tmp_path / "a.xlsx", Sheet("가", rows))))
+        count = sum(piece.spoken is not None for piece in reading.pieces) + len(reading.around)
+        assert vectors - (1 if vectors == 30 else 3) <= count <= 30, count
+
+
+def test_short_pieces_are_also_measured_together(tmp_path):
+    """이어진 짧은 조각은 AROUND자까지 묶어 한 번 더 잰다. 벡터를 받지 않는 조각(번호뿐)은 들지 않고, 혼자인 조각은 묶지 않는다."""
+    slides = [Slide([Box([f"제목 {i}"], "title"), Box([f"내용 {i} " + "가" * 300])]) for i in range(5)]
+    reading = office.read(str(write_pptx(tmp_path / "a.pptx", *slides)))
+    assert [(first, last) for first, last, _ in reading.around] == [(1, 2), (3, 4)]
+    assert all(text == "\n".join(piece.spoken for piece in reading.pieces[first - 1:last]) and len(text) <= office.AROUND for first, last, text in reading.around)
+    sheets_ = [Sheet("가", [["물의 온도"]]), Sheet("1", [[Inline("20240001")]]), Sheet("나", [["소의 몸무게"]])]
+    reading = office.read(str(write_xlsx(tmp_path / "a.xlsx", *sheets_)))
+    assert reading.around == [(1, 3, "가\n물의 온도\n나\n소의 몸무게")]
+    assert office.read(str(write_xlsx(tmp_path / "a.xlsx", sheets_[0]))).around == []
 
 
 def test_a_very_long_cell_says_it_was_cut(tmp_path):

@@ -2,6 +2,7 @@
 
 import ctypes
 import io
+import json
 import os
 from ctypes import wintypes
 from datetime import datetime
@@ -9,6 +10,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 from PySide6.QtGui import QTextCursor  # noqa: E402
 
@@ -18,7 +20,7 @@ from noseout.app import location  # noqa: E402
 from noseout.indexer import DOC_STEP, Indexer  # noqa: E402
 from noseout.names import NameIndex  # noqa: E402
 from noseout.searcher import Searcher  # noqa: E402
-from noseout.store import IndexStore  # noqa: E402
+from noseout.store import DIM, IndexStore  # noqa: E402
 from office_files import Box, Grid, Inline, Sheet, Slide, write_pptx, write_xlsx  # noqa: E402
 from test_preview import found_name, show, window  # noqa: E402,F401
 from test_review_fixes import FakeEmbedder  # noqa: E402
@@ -341,6 +343,114 @@ def test_a_file_open_in_excel_is_read(tmp_path, root):
         ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(handle))
 
 
+# 짧은 조각의 묶음과 순위
+
+
+def around(store: IndexStore) -> list[tuple]:
+    return store.db.execute("SELECT loc, loc_end, vec IS NOT NULL FROM segments WHERE kind = 'around' ORDER BY id").fetchall()
+
+
+def test_groups_are_kept_once_over_the_steps(tmp_path, root):
+    """여러 단계에 나누어 읽어도 묶음은 한 번씩 적히고, 사람에게 보이는 구간의 수에는 들지 않는다. 다시 읽으면 바뀐 것만 남는다."""
+    path = write_pptx(root / "긴 발표.pptx", *(Slide([Box([f"{i}번째 이야기 " + "가나다 " * 60])]) for i in range(100)))
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        indexer = Indexer(store, FakeEmbedder())
+        indexer.sync([root], finish_long=False)
+        assert 0 < len(around(store)) < 33
+        indexer.sync([root])
+        wanted = [(first, last, 1) for first, last, _ in office.read(str(path)).around]
+        assert around(store) == wanted and len(wanted) == 33 and any(first <= DOC_STEP < last for first, last, _ in wanted)
+        assert store.counts()["segments"] == store.counts()["vectors"] == 100
+        write_pptx(path, Slide([Box(["하나"])]), Slide([Box(["둘"])]))
+        Indexer(store, FakeEmbedder()).sync([root])
+        assert around(store) == [(1, 2, 1)]
+        write_pptx(path, Slide([Box(["하나"])]))
+        Indexer(store, FakeEmbedder()).sync([root])
+        assert around(store) == []
+
+
+def towards(closeness: float, at: int) -> np.ndarray:
+    """검색어(첫 축)와의 코사인이 closeness이고 나머지는 저마다 다른 쪽을 보는 벡터."""
+    vector = np.zeros(DIM, np.float32)
+    vector[0], vector[at] = closeness, (1 - closeness ** 2) ** .5
+    return vector
+
+
+def ranking(tmp_path, *, grouped: bool) -> IndexStore:
+    """발표의 한 장(0.50)이 긴 글(0.45)보다 조금 더 비슷하지만, 앞뒤와 함께 보면(0.20) 그렇지 않다."""
+    store = IndexStore(tmp_path / f"{grouped}.sqlite").__enter__()
+    number = iter(range(1, DIM))
+
+    def add(name: str, *pieces: float, together: float | None = None) -> None:
+        file = store.upsert_file(str(tmp_path / name), "doc", 1, 1.0, next(number), 1)
+        for loc, closeness in enumerate(pieces, 1):
+            store.add_segment(file, "chunk", "text", loc=loc, text=f"{name} {loc}", vector=towards(closeness, next(number)))
+        if together is not None:
+            store.add_segment(file, "around", "text", loc=1, loc_end=len(pieces), vector=towards(together, next(number)))
+        store.finish(file, "done")
+
+    add("발표.pptx", .1, .5, .1, together=.2 if grouped else None)
+    add("긴 글.txt", .45)
+    for i in range(80):
+        add(f"{i}.txt", .1 + i % 5 * .01)
+    store.db.commit()
+    return store
+
+
+def test_a_short_piece_is_ranked_with_what_is_around_it(tmp_path):
+    """말 한 마디가 비슷한 짧은 조각은 앞뒤와 함께 잰 점수만큼 내려간다. 보여 주는 자리는 그대로 그 조각이다."""
+    query = towards(1, 1)
+    for grouped, order in ((False, ["발표.pptx", "긴 글.txt"]), (True, ["긴 글.txt", "발표.pptx"])):
+        store = ranking(tmp_path, grouped=grouped)
+        try:
+            found = Searcher(store).search("", query)
+            assert [Path(hit.path).name for hit in found[:2]] == order
+            assert {hit.segment for hit in found} == {"chunk"} and next(hit for hit in found if hit.path.endswith("pptx")).loc == 2
+            each = Searcher(store).search_each(["가나", "다라"], [query, query])
+            assert [Path(hit.path).name for hit in each[:2]] == order and {part.hit.segment for hit in each for part in hit.parts if part.hit} == {"chunk"}
+        finally:
+            store.__exit__(None, None, None)
+
+
+def test_what_is_around_never_lifts_a_piece(tmp_path):
+    """앞뒤와 함께 본 점수가 더 높아도 조각의 점수보다 올라가지 않고, 묶음이 없는 파일의 점수는 그대로다."""
+    store = ranking(tmp_path, grouped=True)
+    try:
+        store.db.execute("UPDATE segments SET vec = ? WHERE kind = 'around'", (towards(.9, 700).astype(np.float16).tobytes(),))
+        searcher = Searcher(store)
+        rank = searcher._rank("", towards(1, 1), None, 2, False, None)
+        own = {file: max(rank.z[searcher.row_file == file]) for file in rank.best}
+        assert {file: z for file, (z, _, _) in rank.best.items()} == own
+    finally:
+        store.__exit__(None, None, None)
+
+
+TOGETHER = {("page", "page_image"): {"pages", "scanned_pages", "ocr"}, ("chunk", "around"): {"chunks", "chars", "note", "places"}, ("image",): set(),
+            ("ocr",): {"ocr", "ocr_chars"}, ("frame",): {"frames"}, ("audio",): {"sound_windows"}, ("lines", "cells"): {"lines", "cells"}}
+
+
+def test_every_kind_of_contents_is_checked():
+    assert TOGETHER.keys() == IndexStore._READ_TOGETHER.keys()
+
+
+@pytest.mark.parametrize("kinds, told", TOGETHER.items())
+def test_a_file_listed_twice_keeps_what_goes_with_its_contents(tmp_path, kinds, told):
+    """한 파일이 두 번 든 색인을 합칠 때, 내용과 그것을 말하는 정보(표와 발표의 자리 이름까지)가 함께 옮겨 간다."""
+    path = tmp_path / "가.xlsx"
+    path.write_bytes(b"1")
+    now = path.stat()
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        first, second = (store.upsert_file(name, "doc", now.st_size, now.st_mtime, now.st_ino, now.st_dev, old=None) for name in (str(path), str(tmp_path / "가 .xlsx")))
+        store.finish(first, "done", info={"kept": "1"} | dict.fromkeys(told, "옛것"))
+        for kind in kinds:
+            store.add_segment(second, kind, "text", loc=1.0, text=None if kind == "around" else "얼룩말", vector=towards(.5, 1))
+        store.finish(second, "partial", info=dict.fromkeys(told, "새것"))
+        kept = store.join([first, second], str(path))
+        info = json.loads(store.db.execute("SELECT info FROM files WHERE id = ?", (kept,)).fetchone()[0])
+        assert kept == first and info == {"kept": "1"} | dict.fromkeys(told, "새것")
+        assert {kind for (kind,) in store.db.execute("SELECT kind FROM segments WHERE file = ? AND kind != 'name'", (kept,))} == set(kinds)
+
+
 # 미리보기
 
 
@@ -373,8 +483,8 @@ def test_preview_goes_to_the_sheet(window, tmp_path, root):  # noqa: F811
     assert "시트 지출" in text and "얼룩말 사료" in text and "시트 급여 (숨김)" in text
     table = view.text.textCursor().document().rootFrame().childFrames()[0]
     assert table.columns() == 2 and table.cellAt(0, 0).firstCursorPosition().block().text() == "항목"
-    marked = {text[mark.cursor.selectionStart():mark.cursor.selectionEnd()] for mark in view.text.extraSelections()} or {"얼룩말", "사료"}
-    assert marked <= {"얼룩말", "사료"}
+    marked = {text[mark.cursor.selectionStart():mark.cursor.selectionEnd()] for mark in view.text.extraSelections()}
+    assert marked == {"얼룩말", "사료"}
     find = view.text.document().find("얼룩말 사료")
     assert view.text.viewport().rect().intersects(view.text.cursorRect(find))                 # 찾은 줄이 보인다
 
