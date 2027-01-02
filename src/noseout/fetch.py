@@ -21,6 +21,7 @@ from PySide6.QtNetwork import (QNetworkAccessManager, QNetworkProxy, QNetworkPro
                                QNetworkRequest, QSslSocket)
 
 from .parts import Stopped, Trouble
+from .sweep import delete_here
 
 log = logging.getLogger("noseout")
 
@@ -61,6 +62,13 @@ def fetch(url: str, target: BinaryIO, size: int, stop: Callable[[], object], pro
         QSslSocket.setActiveBackend("schannel")       # PATH에 있는 다른 OpenSSL이 아니라 Windows의 것을 쓴다
     manager = QNetworkAccessManager()
     manager.setAutoDeleteReplies(False)
+    try:
+        _keep_trying(manager, url, target, size, stop, progress, allowed)
+    finally:
+        delete_here(manager)           # 던진 예외가 이 함수의 변수를 붙들고 있다: 두면 나중에 다른 스레드가 지운다
+
+
+def _keep_trying(manager: QNetworkAccessManager, url: str, target: BinaryIO, size: int, stop, progress, allowed) -> None:
     failures = 0
     while True:
         before = _length(target)
@@ -137,7 +145,7 @@ class _Transfer:
             return self._ended()
         finally:
             self.reply.close()
-            self.reply.deleteLater()
+            delete_here(self.reply, watch, loop)
 
     def _status(self) -> int:
         return int(self.reply.attribute(_Attribute.HttpStatusCodeAttribute) or 0)

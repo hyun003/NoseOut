@@ -102,12 +102,13 @@ def count(folder: str, stop: threading.Event, tell=lambda count: None) -> Count:
 
 
 class Counting(QObject):
-    """폴더마다 스레드 하나로 센다: 아주 큰 폴더가 작은 폴더를 막지 않는다."""
+    """폴더마다 스레드 하나로 센다: 아주 큰 폴더가 작은 폴더를 막지 않는다. `parent`와 함께 지워진다: 창이 없어진 뒤까지 세던 스레드가 마지막으로 놓아도
+    그 스레드에서 지워지지 않는다."""
 
     counted = Signal(str, int, object)       # 폴더, 번호, Count
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, parent: QObject | None = None):
+        super().__init__(parent)
         self._stops: dict[str, threading.Event] = {}
         self._threads: list[threading.Thread] = []
         self._number = 0
@@ -220,7 +221,7 @@ class SetupDialog(QDialog):
         self.probe: float | None = None
         self.probing = True                  # 이 PC의 빠르기를 아직 재는 중이다
         self.rows: list[FolderRow] = []
-        self.counting = Counting()
+        self.counting = Counting(self)
         self.counting.counted.connect(self._counted)
         page = Page()
         layout = QVBoxLayout(page)

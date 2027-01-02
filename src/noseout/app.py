@@ -46,6 +46,7 @@ from .results import HEAD, INDEX, MORE, MORE_LISTED, ROW, ResultList, Row, badge
 from .searcher import doubtful, look_at, shown_at, terms
 from .services import (CaptureService, IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
                        check_folder, check_name_folder, said)
+from .sweep import Sweeper
 from .watcher import WatchService
 from . import pathkey, spelling
 from .engine import _pc_seconds
@@ -3463,6 +3464,7 @@ class App(QObject):
         """hotkey_backend: (RegisterHotKey, UnregisterHotKey) 대체(테스트). startup: prefs.Startup(테스트는 MemoryRun).
         `erasing`: 지난번에 모두 지우다가 꺼졌고 아직 남은 것이 있다. 앱은 켜되, 다 지울 때까지 새로 저장하지 않는다."""
         super().__init__()
+        self.sweeper = Sweeper(self)           # 스레드를 만들기 전에
         self.qt = qt_app
         self.base = base
         self.chooser: devices.Chooser | None = None      # 엔진을 어느 장치로 돌릴지 정하는 것 (start). 엔진을 받아서 쓰면 없다
