@@ -689,5 +689,27 @@
    "best_rank_of_changed": 2,
    "answer_lost": 0
   }
+ },
+ "after_merge": {
+  "date": "2027-01-02",
+  "note": "main(#16~#19)과 합친 뒤 진짜 엔진으로 다시 확인한 것. 빠르기와 메모리는 다시 재지 않았다(위의 값은 합치기 전에 잰 것).",
+  "vectors": {
+   "what": "글, 사진 50장, 짧은 영상, 녹음, 받아쓴 문장, 검색어",
+   "rows": 431,
+   "byte_equal_cuda_to_main": 431,
+   "byte_equal_cpu_to_main": 431,
+   "byte_equal_vulkan_to_before_merge": 431
+  },
+  "questions_index_x_query": "아홉 조합 모두 questions_index_x_query와 숫자까지 같다",
+  "index_21_files": {
+   "engine_killed_cuda": "21 done, 0 failed",
+   "engine_killed_vulkan": "21 done, 0 failed",
+   "zero_or_nan_vectors_cuda": "21 done, 0 failed",
+   "zero_or_nan_vectors_vulkan": "21 done, 0 failed"
+  },
+  "search_engine_wakes_seconds": [
+   1.6,
+   1.9
+  ]
  }
 }
