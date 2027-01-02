@@ -10,7 +10,7 @@ import pytest  # noqa: E402
 
 from noseout import prompts, searcher, services, when_what  # noqa: E402
 from noseout.keywords import Find  # noqa: E402
-from noseout.searcher import EACH_GATE, EACH_GROWS, Z_GATE, Moment, Searcher, Spot, each_gate, spots, together_gap  # noqa: E402
+from noseout.searcher import Moment, Searcher, Spot, each_gate, spots  # noqa: E402
 from noseout.store import IndexStore  # noqa: E402
 from ranking_data import near, vector  # noqa: E402
 from test_engine_rest import clock, slept  # noqa: E402, F401
@@ -131,7 +131,7 @@ def test_what_is_only_a_little_alike_is_not_counted_and_not_shown(store):
     fill(store, 100)
     media(store, "weak.mp4", "video", [("frame", 0, 3, near(SEA, 20, .2)), ("frame", 3, 6, at_z(store, DOG, 2.6, 50)), ("frame", 6, 9, at_z(store, SEA, 2.8, 51))])
     found = Searcher(store)
-    assert len(found.row_file) > EACH_GROWS[1]
+    assert len(found.row_file) > 150
     hit = found.search_each(("zsea", "zdog"), [SEA, DOG])[0]
     assert held(hit) == [True, False] and hit.parts[0].moments == [Moment(0, 3, "frame")] == hit.moments and not hit.spots
     alone = found.search("zdog", DOG, limit=200)
@@ -145,18 +145,19 @@ def test_an_uncounted_keyword_does_not_bring_places_together(store):
     for name, third in (("plain.pdf", ""), ("half.pdf", "zcake")):        # "zcake ztall zwide"의 하나뿐: 나온 것으로 세지 않는다
         doc(store, name, [(1, f"zsea {third}", vector(60)), (5, "zdog", vector(61))], "pdf", "page")
     found = Searcher(store)
-    each = [found._rank(word, v, None, 3.0, False, None, every=True) for word, v in (("zsea", SEA), ("zdog", DOG), ("zcake ztall zwide", CAKE))]
+    each = [found._rank(word, v, None, 3.0, False, None, None, {}) for word, v in (("zsea", SEA), ("zdog", DOG), ("zcake ztall zwide", CAKE))]
     files = [file for file, path in store.db.execute("SELECT id, path FROM files") if path.endswith(".pdf")]
     assert not any(file in each[2].scored for file in files)
-    assert set(found._near(files, each).values()) == {1}
+    assert {near for near, _, _ in found._together(files, each).values()} == {1}
 
 
 def test_the_measure_grows_with_the_index_without_a_step():
-    few, many = EACH_GROWS
+    """구간이 30개까지는 2.0, 150개부터는 3.0이고 그 사이는 고르게 오른다. 평가로 정한 수라 여기에도 그대로 적어 둔다."""
     gates = [each_gate(rows) for rows in range(0, 300)]
-    assert gates[0] == gates[few] == Z_GATE and gates[many] == gates[-1] == EACH_GATE
+    assert gates[0] == gates[30] == 2.0 and gates[150] == gates[-1] == 3.0
+    assert 2.0 < gates[31] < 2.01 and 2.99 < gates[149] < 3.0 and gates[90] == pytest.approx(2.5)
     steps = np.diff(gates)
-    assert (steps >= 0).all() and steps.max() <= 1 / (many - few) + 1e-9
+    assert (steps >= 0).all() and steps.max() <= 1 / 120 + 1e-9
 
 
 def test_a_clear_match_stays_first_while_the_index_grows(store):
@@ -171,30 +172,177 @@ def test_a_clear_match_stays_first_while_the_index_grows(store):
         else:
             media(store, f"n{i}.mp4", "video", [("frame", 0, 60, vector(1000 + i))])
         rows = len(found.row_file)
-        if rows < 20 or i % 3 and not 90 <= rows <= 105 and rows not in range(EACH_GROWS[0] - 3, EACH_GROWS[0] + 3):
+        if rows < 20 or i % 3 and not 90 <= rows <= 105 and rows not in range(27, 33):
             found.reload()
             continue
         found.reload()
         hits = found.search_each(("zsea", "zdog"), [SEA, DOG])
         seen.append((names(hits)[0], held(hits[0]), names(hits)[1]))
         sizes.append(len(found.row_file))
-    assert min(sizes) < EACH_GROWS[0] and max(sizes) > EACH_GROWS[1] and {99, 100, 101} & set(sizes)
+    assert min(sizes) < 30 and max(sizes) > 150 and {99, 100, 101} & set(sizes)
     assert set(map(str, seen)) == {str(("clear.mp4", [True, True], "half.mp4"))}
 
 
 # 함께 나오는 곳
 
 
-def test_places_within_the_gap_are_together():
-    assert [s.at for s in spots([[(10, 13)], [(20, 23)]], 12)] == [10] and not spots([[(10, 13)], [(26, 29)]], 12)
-    assert spots([[(10, 20)], [(15, 30)]], 12) == [Spot(15, 15, 20, (0, 1))]                     # 겹치면 겹친 때부터
-    three = spots([[(0, 3), (100, 103)], [(5, 8)], [(9, 12), (104, 107)]], 12)
-    assert [(s.at, s.words) for s in three] == [(0, (0, 1, 2)), (100, (0, 2))]                    # 이어진 곳에서는 가장 많이 모인 자리 하나
-    assert not spots([[(1, 2)], []], 12) and not spots([[(1, 2), (3, 4)]], 12)                   # 같은 키워드끼리는 아니다
+def scenes(*spans):
+    return [Moment(start, end, "frame") for start, end in spans]
 
 
-def test_the_gap_widens_only_for_long_videos():
-    assert together_gap(0) == together_gap(3600) == searcher.TOGETHER and together_gap(4 * 3600) == 24
+def sounds(*spans, kind="audio"):
+    return [Moment(start, end, kind) for start, end in spans]
+
+
+def test_places_within_twelve_seconds_are_together():
+    assert [s.words for s in spots([sounds((10, 13)), sounds((25, 28))], 60)] == [(0, 1)] and not spots([sounds((10, 13)), sounds((25.5, 28))], 60)
+    assert spots([sounds((10, 20)), sounds((15, 30))], 60) == [Spot(15, 15, 20, (0, 1))]                     # 겹치면 겹친 때부터
+    three = spots([sounds((0, 3), (100, 103)), sounds((5, 8)), sounds((9, 12), (104, 107))], 120)
+    assert [(s.at, s.words) for s in three] == [(5, (0, 1, 2)), (100, (0, 2))]                    # 이어진 곳에서는 가장 많이 모인 자리 하나
+    assert not spots([sounds((1, 2)), []], 60) and not spots([sounds((1, 2), (3, 4))], 60)                   # 같은 키워드끼리는 아니다
+
+
+def test_only_scenes_of_long_videos_are_together_from_further_away():
+    hour = 3600
+    assert searcher.scene_gap(0) == searcher.scene_gap(hour) == 12 and searcher.scene_gap(4 * hour) == 24
+    far = ((100, 112), (135, 147))                                                                  # 23초 떨어졌다
+    assert [s.words for s in spots([scenes(far[0]), scenes(far[1])], 4 * hour)] == [(0, 1)] and not spots([scenes(far[0]), scenes(far[1])], hour)
+    for one, two in ((sounds, sounds), (scenes, sounds), (sounds, scenes)):
+        assert not spots([one(far[0]), two(far[1])], 4 * hour)
+        assert not spots([one(far[0], kind="speech") if one is sounds else one(far[0]), two(far[1])], 4 * hour)
+    mixed = spots([scenes((100, 112)), scenes((135, 147)), sounds((150, 155)), sounds((140, 141))], 4 * hour)
+    assert [s.words for s in mixed] == [(1, 2, 3)]                                                   # 이어진 곳이면 많이 모인 쪽 하나만
+
+
+@pytest.mark.parametrize("found, at", [
+    ([sounds((0, 30)), scenes((39, 42))], 40.5),                # 소리가 5초 전까지 이어지지 않는다: 뒤의 장면부터
+    ([sounds((0, 37)), scenes((39, 42))], 34.0),
+    ([scenes((0, 80)), scenes((84, 86))], 79.0),                # 5초 앞에서 멈춘다
+    ([scenes((0, 80)), scenes((90, 92))], 91.0),
+    ([scenes((0, 80)), sounds((90, 92))], 90.0),
+    ([sounds((10, 13)), sounds((14, 17))], 10.0),
+    ([sounds((60, 79), kind="speech"), scenes((80, 83))], 60.0),        # 말하는 도중이 아니라 그 문장의 처음부터
+    ([sounds((10, 20), kind="speech"), scenes((15, 18))], 10.0),
+    ([sounds((3, 7), kind="speech"), sounds((16, 20), kind="speech")], 16.0),
+    ([sounds((3, 7), kind="speech"), sounds((9, 12), kind="speech")], 3.0),
+])
+def test_a_shared_place_starts_at_most_five_seconds_before_the_later_keyword(found, at):
+    for order in (found, found[::-1]):
+        spot, = spots(order, 100)
+        assert spot.at == at
+
+
+def clip(store, name, pieces, speech=(), duration=100, kind="video"):
+    """`speech`: (시작, 끝, 글)"""
+    file = media(store, name, kind, pieces)
+    store.finish(file, "done", info={"duration": duration})
+    if speech:
+        store.commit()
+        store.ensure_transcripts()
+        store.begin_transcript(file, "t", duration)
+        for start, end, text in speech:
+            store.add_line(file, start, end, text, None)
+        store.set_transcript(file, "done", duration)
+    store.commit()
+    return file
+
+
+def standing(store, words=("zsea", "zdog"), vectors=(SEA, DOG)) -> dict:
+    """순위가 쓰는 (함께 나온 키워드의 수, 그런 곳의 수)를 화면이 보이는 것 옆에."""
+    found = Searcher(store)
+    with found._one_moment():
+        each = [found._rank(word, v, None, each_gate(len(found.row_file)), False, None, None, {}) for word, v in zip(words, vectors)]
+        ranked = found._together(list(set().union(*(one.scored for one in each))), each)
+    path = dict(store.db.execute("SELECT id, path FROM files"))
+    shown = {hit.path: hit.spots for hit in find(store, words, vectors, limit=10_000)}
+    return {path[file].rsplit("\\", 1)[-1]: ((near, times), (max((len(spot.words) for spot in shown[path[file]]), default=1), len(shown[path[file]])))
+            for file, (near, times, _) in ranked.items() if path[file].endswith((".mp4", ".mp3"))}
+
+
+def test_the_order_counts_what_the_screen_shows(store):
+    """12초의 경계, 문장이 대신한 소리 창, 몇 시간짜리 녹음의 말: 순위와 화면이 다르게 보던 것들."""
+    fill(store)
+    clip(store, "at12.mp4", [("frame", 0, 3, near(SEA, 20, .9)), ("frame", 3, 15, vector(21)), ("frame", 15, 18, near(DOG, 22, .9))])
+    clip(store, "past12.mp4", [("frame", 0, 3, near(SEA, 23, .9)), ("frame", 3, 15.5, vector(24)), ("frame", 15.5, 18, near(DOG, 25, .9))])
+    clip(store, "replaced.mp4", [("audio", 0, 30, near(SEA, 26, .9))], [(1, 2, "zsea"), (41, 42, "zdog")])      # 소리 창은 30초까지지만 말은 2초에 끝났다
+    clip(store, "hours.mp3", [], [(10, 11, "zsea"), (28, 30, "zdog"), (50, 51, "zsea"), (60, 61, "zdog")], 3 * 3600, "audio")
+    clip(store, "scenes.mp4", [("frame", 100, 112, near(SEA, 27, .9)), ("frame", 112, 134, vector(28)), ("frame", 134, 146, near(DOG, 29, .9))], (), 4 * 3600)
+    seen = standing(store)
+    assert seen == {"at12.mp4": ((2, 1),) * 2, "past12.mp4": ((1, 0),) * 2, "replaced.mp4": ((1, 0),) * 2, "hours.mp3": ((2, 1),) * 2, "scenes.mp4": ((2, 1),) * 2}
+    order = names(find(store))
+    assert max(map(order.index, ("at12.mp4", "hours.mp3", "scenes.mp4"))) < min(map(order.index, ("past12.mp4", "replaced.mp4")))
+
+
+def test_the_order_and_the_screen_agree_on_anything(store):
+    """제멋대로 만든 영상 서른 개에서도."""
+    fill(store)
+    rng = np.random.default_rng(7)
+    for i in range(30):
+        cuts = np.cumsum(rng.integers(3, 15, 9)).tolist()
+        pictures = [("frame", a, b, near(SEA, 100 + i, .9) if rng.random() < .3 else near(DOG, 200 + i, .9) if rng.random() < .3 else vector(300 + 10 * i + j))
+                    for j, (a, b) in enumerate(zip(cuts, cuts[1:]))]
+        windows = [("audio", t, t + 30, near(SEA if rng.random() < .5 else DOG, 700 + i, .9) if rng.random() < .3 else vector(800 + 10 * i + t)) for t in (0, 25, 50, 75)]
+        lines = [(t, t + 2, str(rng.choice(["zsea", "zdog", "zother"]))) for t in np.cumsum(rng.integers(3, 30, 5)).tolist()]
+        clip(store, f"v{i}.mp4", pictures + windows, lines, int(rng.choice([150, 4 * 3600])))
+    seen = standing(store)
+    assert len(seen) > 20 and {near for (near, _), _ in seen.values()} == {1, 2} and {times for (_, times), _ in seen.values()} >= {0, 1, 2}
+    assert all(ranked == shown for ranked, shown in seen.values())
+
+
+def test_equal_scores_are_told_apart_by_a_rule_not_by_when_they_were_read(store):
+    """점수가 같으면 함께 나온 곳이 많은 것, 그다음 가까운 것이 먼저다. 어느 차례로 읽어도 같다."""
+    fill(store)
+    sea, dog, other = near(SEA, 20, .9), near(DOG, 21, .9), vector(22)
+    def add(run, name):
+        gap, twice = {"far": (9, False), "close": (4, False), "twice": (9, True)}[name]
+        pieces = [("frame", 0, 3, sea), ("frame", 3, 3 + gap, other), ("frame", 3 + gap, 6 + gap, dog)]
+        if twice:
+            pieces += [("frame", 6 + gap, 60, other), ("frame", 60, 63, sea), ("frame", 63, 72, other), ("frame", 72, 75, dog)]
+        else:
+            pieces += [("frame", 6 + gap, 60, other)]
+        clip(store, f"{run}-{name}.mp4", pieces)
+    for name in ("far", "close", "twice"):
+        add("a", name)
+    for name in ("twice", "close", "far"):
+        add("b", name)
+    hits = find(store)
+    assert len({round(hit.score, 3) for hit in hits[:6]}) == 1
+    assert [name.split("-")[1] for name in names(hits)[:6]] == ["twice.mp4"] * 2 + ["close.mp4"] * 2 + ["far.mp4"] * 2
+
+
+def test_a_row_says_the_moment_the_preview_starts_at(store):
+    """가장 잘 맞은 말이 90초에 있어도, 줄의 시각과 글은 미리보기가 처음 보일 함께 나오는 곳의 것이다."""
+    fill(store)
+    clip(store, "talk.mp4", [("frame", 40, 43, near(DOG, 20, .7))], [(38, 39.5, "zsea here"), (90, 91, "zsea zsea")])
+    hit = find(store)[0]
+    assert searcher.look_at(hit, 100) == hit.spots[0].at == hit.loc == 38 and (hit.segment, hit.excerpt.replace("«", "").replace("»", "")) == ("speech", "zsea here")
+    clip(store, "seen.mp4", [("frame", 10, 13, near(SEA, 30, .95)), ("frame", 13, 50, vector(31)), ("frame", 50, 53, near(SEA, 32, .6)), ("frame", 53, 56, near(DOG, 33, .6))])
+    hit = next(hit for hit in find(store) if hit.path.endswith("seen.mp4"))
+    assert searcher.look_at(hit, 100) == hit.loc == 51.5 and hit.segment == "frame" and not hit.excerpt
+
+
+def test_common_words_are_read_from_the_index_once_each(store):
+    """거의 모든 구간에 있는 말: 키워드마다 단어 색인을 한 번만 훑는다. 결과마다 다시 훑으면 10만 구간에서 십몇 초가 걸린다."""
+    for i in range(12):
+        doc(store, f"c{i}.txt", [(j, f"zsea zdog zcake n{i}", vector(1000 + 20 * i + j)) for j in range(1, 9)])
+    found, asked = Searcher(store), []
+    store.db.set_trace_callback(asked.append)
+    try:
+        hits = found.search_each(("zsea", "zdog", "zcake"), [SEA, DOG, CAKE], limit=10)
+    finally:
+        store.db.set_trace_callback(None)
+    whole = [sql for sql in asked if "fts MATCH" in sql and "rowid =" not in sql and "LIMIT 1" not in sql]
+    assert len(hits) == 10 and len(whole) == 3
+
+
+def test_a_newer_search_stops_the_remaining_keywords(store):
+    fill(store)
+    found, ranked = Searcher(store), []
+    real = found._rank
+    found._rank = lambda *a, **k: (ranked.append(a[0]), real(*a, **k))[1]
+    with pytest.raises(searcher.Superseded):
+        found.search_each(("zsea", "zdog", "zcake"), [SEA, DOG, CAKE], over=lambda: len(ranked) == 1)
+    assert ranked == ["zsea"] and not store.db.in_transaction
 
 
 def test_the_preview_starts_where_most_keywords_are(store):
@@ -282,6 +430,24 @@ def test_a_newer_search_is_not_covered_by_an_older_one(ready):
     assert ready.got == []
     ready.search(2, "zsea, zdog", find=Find(("zsea", "zdog")))
     assert [got[0] for got in ready.got] == [2]
+
+
+def test_a_search_given_up_half_way_sends_nothing(ready):
+    """키워드를 하나 찾는 사이 새로 입력했다: 남은 키워드는 찾지 않고, 아무것도 보내지 않는다."""
+    real, ranked = ready.searcher._rank, []
+
+    def rank(*a, **k):
+        ranked.append(a[0])
+        ready.latest = 2
+        return real(*a, **k)
+
+    ready.searcher._rank = rank
+    ready.search(1, "zsea, zdog", find=Find(("zsea", "zdog")))
+    assert ranked == ["zsea"] and ready.got == []
+    ready.latest = 3
+    ready._waking = True
+    ready._meanwhile(False, lambda: (_ for _ in ()).throw(searcher.Superseded()), 2, "zsea, zdog")
+    assert ready.got == []
 
 
 def test_dates_and_kinds_hold_for_every_keyword(ready, monkeypatch):

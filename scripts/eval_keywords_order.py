@@ -42,9 +42,9 @@ NEAR = 20.0                     # 정답에서 함께 나온 것으로 보는 �
 def ranked(find: searcher.Searcher, words: list[str], vectors: list[np.ndarray], gate: float = searcher.Z_GATE) -> tuple[dict, dict, dict]:
     """파일마다 (나온 수, 가까이 함께 나온 수, 점수의 합). Searcher.search_each와 같은 셈이다."""
     scores = find._scores(np.stack(vectors, axis=1))
-    each = [find._rank(word, vectors[i], None, gate, False, None, scores[:, i], every=True) for i, word in enumerate(words)]
+    each = [find._rank(word, vectors[i], None, gate, False, None, scores[:, i], {}) for i, word in enumerate(words)]
     count = Counter(file for found in each for file in found.scored)
-    near = {**dict.fromkeys(count, 1), **find._near([file for file, n in count.items() if n > 1], each)}
+    near = {**dict.fromkeys(count, 1), **{file: found[0] for file, found in find._together([file for file, n in count.items() if n > 1], each).items()}}
     return count, near, {file: sum(found.scored.get(file, 0.0) for found in each) for file in count}
 
 
@@ -70,6 +70,11 @@ def together(held: dict, words: list[str]) -> bool:
         if group == set(words):
             return True
     return False
+
+
+def ahead(place: dict[int, int], full: list[int], single: list[int]) -> int:
+    """모두 나온 파일이 하나만 나온 파일보다 위에 놓인 짝의 수. `place`: 보이는 결과의 순위. 모두 나온 파일이 결과에 없으면 진 것이다: 둘 다 없는 것도."""
+    return sum(a in place and place[a] < place.get(b, float("inf")) for a in full for b in single)
 
 
 def measure(db: Path, sets: list[tuple[dict, dict, Path]], ns: tuple, ks: tuple, gates: tuple = ()) -> dict:
@@ -106,7 +111,7 @@ def measure(db: Path, sets: list[tuple[dict, dict, Path]], ns: tuple, ks: tuple,
                 rank = min((place[file] for file in expect if file in place), default=None)
                 above = [file for file in order[:(rank or LIMIT + 1) - 1] if size[file] >= LONG and file not in expect]
                 row["ways"][label] = {"rank": rank, "long_above": len(above), "pairs": [
-                    sum(place.get(a, 99) < place.get(b, 100) for a in full for b in single), len(full) * len(single)],
+                    ahead(place, full, single), len(full) * len(single)],
                     "top": [Path(path[file]).name for file in order[:3]]}
             out["rows"].append(row)
     out["ways"] = {label: total(out["rows"], label) for label in out["rows"][0]["ways"]}

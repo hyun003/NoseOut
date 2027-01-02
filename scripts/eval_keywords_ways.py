@@ -30,7 +30,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
 from eval_keywords import best, check, grow, touches  # noqa: E402
-from eval_keywords_order import LONG, LONG_SECONDS, NEAR, together  # noqa: E402
+from eval_keywords_order import LONG, LONG_SECONDS, NEAR, ahead, together  # noqa: E402
 from eval_korean import LIMIT, ROOT, build, make  # noqa: E402
 
 from noseout import engine, prompts, searcher  # noqa: E402
@@ -83,12 +83,12 @@ class Even(searcher.Searcher):
         return scores, z, centre
 
     def near(self, files: list[int], each: list, counted: list[set[int]]) -> dict[int, int]:
-        """Searcher._near와 같되, 나온 것으로 센 키워드의 자리만 본다: 줄에 '없음'인 키워드가 함께 나온 수에 들어가지 않게."""
+        """Searcher._together와 같되, 나온 것으로 센 키워드의 자리만 본다: 줄에 '없음'인 키워드가 함께 나온 수에 들어가지 않게."""
         out: dict[tuple[int, ...], list[int]] = {}
         for file in files:
             inside = [n for n, held in enumerate(counted) if file in held]
             out.setdefault(tuple(inside), []).append(file)
-        return {file: number for inside, some in out.items() if len(inside) > 1 for file, number in self._near(some, [each[n] for n in inside]).items()}
+        return {file: number for inside, some in out.items() if len(inside) > 1 for file, (number, _, _) in self._together(some, [each[n] for n in inside]).items()}
 
 
 def hubs(matrix: np.ndarray, plain: np.ndarray, level: np.ndarray | None = None, top: int = 10) -> tuple[np.ndarray, np.ndarray]:
@@ -131,7 +131,7 @@ class One:
 
     def at(self, gate: float) -> list:
         if gate not in self.kept:
-            self.kept[gate] = [self.find._rank(word, self.vectors[i], None, gate, False, None, self.scores[:, i], every=True) for i, word in enumerate(self.words)]
+            self.kept[gate] = [self.find._rank(word, self.vectors[i], None, gate, False, None, self.scores[:, i], {}) for i, word in enumerate(self.words)]
         return self.kept[gate]
 
     def counted(self, way: str, value: float) -> list[set[int]]:
@@ -246,7 +246,7 @@ def measure(db: Path, names: tuple[str, ...]) -> dict:
                     rank = min((place[file] for file in expect if file in place), default=None)
                     above = [file for file in order[:(rank or LIMIT + 1) - 1] if size[file] >= LONG and file not in expect]
                     row = {"q": text, "tag": q["tag"], "rank": rank, "long": len(above),
-                           "pairs": sum(place.get(a, 99) < place.get(b, 100) for a in full for b in single), "of": len(full) * len(single)}
+                           "pairs": ahead(place, full, single), "of": len(full) * len(single)}
                     if counted is not None:
                         row["held"] = [0, 0, 0, 0]
                         for word, files in zip(words, counted):
@@ -436,6 +436,10 @@ def final(db: Path, name: str, ways: dict = FINAL) -> dict:
                     found[way if len(SHOWN[way]) == 1 else f"{way} 줄{show}"] = order, counted, parts
             first = found["가"]
             found["나"] = [*joined[:LIMIT], *(f for f in first[0] if second.get(f, LIMIT) >= LIMIT)], first[1], None
+            # 앱이 부르는 그대로: 차례, 같은 점수, 함께 나온 것, 보이는 순간까지 모두 제품의 것이다
+            find.hub, find.listen, find.apart = None, 0.0, False          # 앞의 방법이 바꾼 것을 되돌린다
+            hits = {byname[hit.path]: hit for hit in find.search_each(words, [vectors[word] for word in words], limit=10_000)}
+            found["앱"] = list(hits), [{file for file, hit in hits.items() if hit.parts[n].hit is not None} for n in range(len(words))], hits
             if "expect" not in q:
                 for way, (order, _, _) in found.items():
                     empty.setdefault(way, []).append(len(order))
@@ -448,7 +452,7 @@ def final(db: Path, name: str, ways: dict = FINAL) -> dict:
                 rank = min((place[file] for file in expect if file in place), default=None)
                 above = [file for file in order[:(rank or LIMIT + 1) - 1] if size[file] >= LONG and file not in expect]
                 row = {"q": text, "tag": q["tag"], "rank": rank, "long": len(above), "top": [Path(path[file]).name for file in order[:3]],
-                       "pairs": sum(place.get(a, 99) < place.get(b, 100) for a in full for b in single), "of": len(full) * len(single), "held": [0, 0, 0, 0],
+                       "pairs": ahead(place, full, single), "of": len(full) * len(single), "held": [0, 0, 0, 0],
                        "none": [[word, file] for word, files in zip(words, counted) for file in q["expect"] if word in times[file] and number[file] not in files],
                        "asked": sum(word in times[file] for word in words for file in q["expect"]),
                        "said": [[word, file] for word, files in zip(words, counted) for file in q["expect"] if word in q.get("missing", []) and number[file] in files]}

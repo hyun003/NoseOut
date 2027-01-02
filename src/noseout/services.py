@@ -35,7 +35,7 @@ from . import captures, crawler, engine, erase, keywords, media, names, narrowin
 from .crawler import root_problem, Stopped
 from .indexer import Chosen, CODE_COMPONENTS, disk_changed, EngineUnstable, IncompatibleIndex, Indexer, read_last, version_problem
 from .reading import forget, ReadingNote
-from .searcher import Searcher
+from .searcher import Searcher, Superseded
 from .store import IndexStore, SCHEMA_VERSION
 from .workdir import sweep
 from . import pathkey, spelling
@@ -363,6 +363,8 @@ class SearchService(QObject):
             self._waiting = (request, text, *rest)
         try:
             self.early.emit(request, text, find())
+        except Superseded:
+            return
         except Exception:  # noqa: BLE001
             log.exception("search without the engine failed")       # 켜진 뒤의 검색이 오류를 알린다
         if not self._waking and not self._stop.is_set():
@@ -547,7 +549,7 @@ class SearchService(QObject):
             return
 
         if self._asleep(asked, *self._prompts(text, reading, find)):
-            self._meanwhile(asked, lambda: self._hits(text, kinds, reading, {}, find), request, text, kinds, reading, True, find)
+            self._meanwhile(asked, lambda: self._hits(text, kinds, reading, {}, find, over=lambda: request < self.latest or self._stop.is_set()), request, text, kinds, reading, True, find)
             return
         try:
             wanted = self._prompts(text, reading, find)
@@ -557,7 +559,9 @@ class SearchService(QObject):
                     return
                 vectors.append(vector)
             if vectors is not None:
-                self.results.emit(request, text, self._hits(text, kinds, reading, dict(zip(wanted, vectors)), find))
+                self.results.emit(request, text, self._hits(text, kinds, reading, dict(zip(wanted, vectors)), find, over=lambda: request < self.latest or self._stop.is_set()))
+        except Superseded:
+            return
         except Exception as error:  # noqa: BLE001
             log.exception("search failed")
             self.failed.emit(request, friendly(error))
@@ -572,12 +576,12 @@ class SearchService(QObject):
         return list(dict.fromkeys(prompts.query(word) for word in asked))
 
     def _hits(self, text: str, kinds: set[str] | None, reading: when_what.Reading | None, vectors: dict, find: keywords.Find | None = None,
-              limit: int = 30) -> list:
-        """`vectors`: 프롬프트마다의 벡터 (_prompts). 비었으면 글자로만 찾는다."""
+              limit: int = 30, over: Callable[[], bool] = lambda: False) -> list:
+        """`vectors`: 프롬프트마다의 벡터 (_prompts). 비었으면 글자로만 찾는다. `over`: 여러 키워드를 찾는 사이 새 검색이 왔는가(searcher.Superseded)."""
         def look(words: tuple[str, ...], text: str, allowed: set[int] | None) -> list:
             if words:
                 return self.searcher.search_each(words, [vectors[prompts.query(word)] for word in words] if vectors else None, kinds=kinds, limit=limit,
-                                                 allowed_files=allowed)
+                                                 allowed_files=allowed, over=over)
             return self.searcher.search(text, vectors.get(prompts.query(text)), kinds=kinds, limit=limit, allowed_files=allowed)
 
         hits = look((), text, self.allowed_files) if find is None else look(find.plain, find.sentence, self.allowed_files)
@@ -629,6 +633,8 @@ class SearchService(QObject):
                 raise
             log.exception("narrowed search failed")
             return []
+        except Superseded:
+            raise
         except Exception:  # noqa: BLE001
             log.exception("narrowed search failed")
             return []
