@@ -40,6 +40,7 @@ RETRY_DELAYS = (1, 2, 4, 8, 15, 30)   # 잠긴·저장 중인 파일 다시 시�
 MAX_PATHS = 5000              # 모은 경로가 이보다 많으면 그 폴더 전체 다시 확인으로 바꾼다
 MAX_BATCH = 500               # 한 번에 넘기는 경로 수
 ENGINE_IDLE = 60.0            # 자동 갱신 뒤 색인 엔진을 이만큼 더 띄워 두어 다음 변경을 빨리 읽는다 (초)
+ENGINE_IDLE_MOST = 300.0      # 끄자마자 다시 띄우기를 되풀이하면 두 배씩 늘려 여기까지. 이보다 뜸한 변경은 그때마다 띄운다(한 시간에 많아야 열두 번)
 REOPEN_SECONDS = 2.0          # 열리지 않는 폴더를 다시 열어 보는 간격
 TICK_MS = 100
 WRITE_INTERVAL = 1.0          # 내용만 바뀐 파일을 이름 목록에 알리는 간격(초). 늘 쓰이는 기록 파일이 있어도 미뤄지지 않게 조용해지기를 기다리지 않는다
@@ -421,7 +422,8 @@ class WatchService(QObject):
         self.idle = QTimer(self)
         self.idle.setSingleShot(True)
         self.idle.setInterval(int(ENGINE_IDLE * 1000))
-        self.idle.timeout.connect(self.engine_idle)
+        self.idle.timeout.connect(self._rest_engine)
+        self._rested_at: float | None = None      # 색인 엔진을 놓은 때. 그 뒤로 아직 쓰지 않았다
 
     # 범위
 
@@ -771,7 +773,7 @@ class WatchService(QObject):
         auto = summary.get("auto", False)
         if auto:
             self.running_job = False
-            self.idle.start()
+            self._keep_engine(summary.get("engine", False))
         if summary.get("stopped"):
             self.held = True
         done = time.perf_counter()
@@ -785,6 +787,21 @@ class WatchService(QObject):
             else:
                 self.batcher.succeeded(path)
         self._update_state()
+
+    def _keep_engine(self, used: bool) -> None:
+        """자동 갱신이 끝났다. `used`: 색인 엔진을 썼다. 놓고 나서 얼마 안 되어 다시 띄웠으면 이번에는 더 오래 둔다: 몇 분마다 바뀌는 파일 하나가
+        엔진을 계속 껐다 켜게 하지 않는다. 쓰지 않았으면(손상된 사진, 글자 없는 파일, 지워진 파일) 꺼진 것은 꺼진 그대로, 켜진 것은 세던 대로 둔다."""
+        if not used:
+            return
+        if self._rested_at is not None:
+            soon = self.clock() - self._rested_at < ENGINE_IDLE_MOST
+            self.idle.setInterval(int(min(self.idle.interval() * 2, ENGINE_IDLE_MOST * 1000) if soon else ENGINE_IDLE * 1000))
+            self._rested_at = None
+        self.idle.start()
+
+    def _rest_engine(self) -> None:
+        self._rested_at = self.clock()
+        self.engine_idle.emit()
 
     def job_failed(self) -> None:
         self.running_job = False
