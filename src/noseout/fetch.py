@@ -11,9 +11,9 @@ Qt의 네트워크를 쓰는 까닭: Windows의 프록시 설정(자동 구성 �
 from __future__ import annotations
 
 import logging
+import os
 import re
 import time
-from pathlib import Path
 from typing import BinaryIO, Callable
 
 from PySide6.QtCore import QEventLoop, QTimer, QUrl
@@ -54,9 +54,9 @@ def system_proxy(url: QUrl) -> QNetworkProxy:
     return found[0] if found else QNetworkProxy(QNetworkProxy.ProxyType.NoProxy)
 
 
-def fetch(url: str, target: Path, size: int, stop: Callable[[], object], progress: Callable[[int], None],
+def fetch(url: str, target: BinaryIO, size: int, stop: Callable[[], object], progress: Callable[[int], None],
           allowed: Callable[[QUrl], bool] = is_secure) -> None:
-    """`url`을 `target`에 받는다. 받던 것이 있으면 이어 받는다. `allowed`는 테스트가 컴퓨터 안의 서버를 쓸 때만 바꾼다."""
+    """`url`을 열려 있는 `target`에 받는다(부른 쪽이 앱이 만든 파일인지 확인하고 연 것). 받던 것이 있으면 이어 받는다. `allowed`는 테스트가 컴퓨터 안의 서버를 쓸 때만 바꾼다."""
     if "schannel" in QSslSocket.availableBackends():
         QSslSocket.setActiveBackend("schannel")       # PATH에 있는 다른 OpenSSL이 아니라 Windows의 것을 쓴다
     manager = QNetworkAccessManager()
@@ -79,23 +79,20 @@ def fetch(url: str, target: Path, size: int, stop: Callable[[], object], progres
                 time.sleep(0.05)
 
 
-def _length(path: Path) -> int:
-    try:
-        return path.stat().st_size
-    except OSError:
-        return 0
+def _length(target: BinaryIO) -> int:
+    return target.seek(0, os.SEEK_END)
 
 
-def _attempt(manager: QNetworkAccessManager, url: QUrl, target: Path, size: int, stop, progress, allowed) -> None:
+def _attempt(manager: QNetworkAccessManager, url: QUrl, target: BinaryIO, size: int, stop, progress, allowed) -> None:
     if _length(target) >= size:            # 크기가 넘친 것은 틀린 것이다
-        target.unlink()
+        target.truncate(0)
     for _ in range(HOPS):
         if not allowed(url):
             log.warning("a download was sent to an address that is not https")
             raise Trouble("unsafe", "받는 곳이 안전하지 않은 주소로 넘겨서 멈췄습니다. 다른 인터넷에서 다시 해 보세요.")
         manager.setProxy(system_proxy(url))
-        with open(target, "ab") as out:
-            following = _Transfer(manager, url, out, size, stop, progress).run()
+        target.seek(0, os.SEEK_END)
+        following = _Transfer(manager, url, target, size, stop, progress).run()
         if following is None:
             return
         url = url.resolved(following)

@@ -53,7 +53,8 @@ class FakeApp : Form
             Application.Run();
             GC.KeepAlive(window);
         }
-        File.Delete(path);
+        // 그 순간 다른 프로그램이 읽고 있으면 못 지운다. QLockFile도 그때는 그대로 두고 끝난다.
+        try { File.Delete(path); } catch (IOException) { }
         if (Array.IndexOf(args, "--leave-engine") < 0) child.Kill();
         File.WriteAllText(Path.Combine(data, "closed-by-itself.txt"), "ok");
     }
