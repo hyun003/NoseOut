@@ -50,6 +50,11 @@ TRANSCRIPT_TABLES = (
 SPEECH_GAPS = """CREATE TABLE IF NOT EXISTS speech_gaps(
     file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
     start REAL NOT NULL, stop REAL NOT NULL, tries INTEGER NOT NULL, after REAL NOT NULL, PRIMARY KEY(file, start))"""
+# 벡터가 아닌 행: 길이가 다르거나, 잘못 셈해 0이나 NaN이 적혔다. 지금은 적기 전에 거르지만(engine.Embedder._embed) 전의 색인에 있을 수 있다.
+# 불러오는 쪽은 이런 행만 빼고(하나 때문에 뜻으로 찾기가 모두 안 되면 안 된다), 쓰는 쪽은 그 파일을 다시 읽는다. 이런 행만 담는 인덱스라
+# 늘 비어 있다시피 하고, 색인할 때마다 찾아도 시간이 들지 않는다.
+ODD = f"""vec IS NOT NULL AND (typeof(vec) != 'blob' OR length(vec) != {DIM * 2} OR vec = zeroblob({DIM * 2})
+          OR substr(vec, 1, 2) IN (x'007E', x'00FE'))"""
 CURRENT_TRANSCRIPTS = """transcripts t JOIN files f ON f.id = t.file AND f.size = t.size AND f.mtime = t.mtime
                          AND f.inode = t.inode"""
 FINE = 20        # 1분 동안 낱말까지 바로 지울 파일 수
@@ -165,7 +170,7 @@ class IndexStore:
 
     def join(self, ids: list[int], path: str) -> int:
         """한 파일을 적은 여러 행을 하나로 합치고 그 번호를 준다(커밋은 부르는 쪽의 몫이다). 글, 장면, 소리, 글자 인식, 받아쓴 글마다 더 많이 읽은
-        쪽을 통째로 남긴다. 읽은 내용은 그것을 읽은 때의 파일(크기, 고친 때, 번호)이 같은 행끼리만 섞고, 그때가 다른데 지금 파일을 볼 수 없으면
+        쪽을 통째로 남긴다. 벡터가 잘못됐거나(ODD) 그래서 비워 둔 자리는 읽은 것으로 세지 않는다. 읽은 내용은 그것을 읽은 때의 파일(크기, 고친 때, 번호)이 같은 행끼리만 섞고, 그때가 다른데 지금 파일을 볼 수 없으면
         합치지 않는다. 다 읽지 않은 행의 것이 더 많으면 어느 쪽이 온전한지 알 수 없으므로, 많은 쪽을 두고 지금 파일로 다시 읽게 한다.
         옮기기만 하므로 벡터와 단어 색인은 바이트까지 그대로다."""
         rows = self.db.execute(f"""SELECT id, size, mtime, inode, state, info, COALESCE(indexed_at, 0), path,
@@ -191,11 +196,13 @@ class IndexStore:
         keep, info, again = same[0][0], json.loads(same[0][5] or "{}"), False
 
         def amount(row, kinds: tuple[str, ...]) -> tuple:
-            """그 종류를 얼마나 읽었나: 읽은 자리, 글자를 인식했는가(글자가 없던 그림도 인식한 것이다), 구간."""
-            at, count = self.db.execute(f"SELECT COUNT(DISTINCT loc), COUNT(*) FROM segments WHERE file = ? AND kind IN ({','.join('?' * len(kinds))})",
-                                        (row[0], *kinds)).fetchone()
+            """그 종류를 얼마나 읽었나: 쓸 수 있는 벡터, 읽은 자리, 글자를 인식했는가(글자가 없던 그림도 인식한 것이다), 구간. 글자뿐이거나 낱말이
+            없는 자리는 온전해도 벡터가 없으므로, 벡터의 수가 같으면 자리를 본다."""
+            good, at, count = self.db.execute(
+                f"SELECT COUNT(CASE WHEN vec IS NOT NULL AND NOT ({ODD}) THEN 1 END), COUNT(DISTINCT CASE WHEN NOT ({ODD}) THEN loc END), COUNT(*) "
+                f"FROM segments WHERE file = ? AND kind IN ({','.join('?' * len(kinds))})", (row[0], *kinds)).fetchone()
             told = json.loads(row[5] or "{}")
-            return at, "ocr" in self._READ_TOGETHER[kinds] and ("ocr_chars" in told or count > 0 and "ocr" not in told), count
+            return good, at, "ocr" in self._READ_TOGETHER[kinds] and ("ocr_chars" in told or count > 0 and "ocr" not in told), count
 
         for kinds, told in self._READ_TOGETHER.items():
             best = max(same, key=lambda row: amount(row, kinds))          # 같으면 앞의 것
@@ -213,7 +220,7 @@ class IndexStore:
             self._take_transcript(keep, other[0])
         if info != json.loads(same[0][5] or "{}"):
             self.db.execute("UPDATE files SET info = ? WHERE id = ?", (json.dumps(info, ensure_ascii=False), keep))
-        if again:
+        if again or self.db.execute(f"SELECT 1 FROM segments WHERE file = ? AND {ODD} LIMIT 1", (keep,)).fetchone():      # 어느 쪽도 온전하지 않았다
             self.db.execute("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", (keep,))
         for row in rows:
             if row[0] != keep:
@@ -227,12 +234,13 @@ class IndexStore:
             return
 
         def worth(file: int) -> tuple:
-            """받아쓴 만큼(초, 비운 구간은 빼고)이 먼저다."""
+            """받아쓴 만큼(초, 비운 구간은 빼고)이 먼저다. 벡터가 잘못된 문장은 글로 다시 만들 수 있어 맨 나중에 본다."""
             row = self.transcript(file)
             if row is None:
                 return ()
+            odd, = self.db.execute(f"SELECT COUNT(*) FROM lines WHERE file = ? AND {ODD}", (file,)).fetchone()
             left_out = sum(stop - start for start, stop, *_ in self.gaps(file)) if self.has_gaps() else 0
-            return row[1] - left_out, {"done": 3, "partial": 2, "failed": 1}.get(row[0], 0), len(self.lines(file))
+            return row[1] - left_out, {"done": 3, "partial": 2, "failed": 1}.get(row[0], 0), len(self.lines(file)), -odd
 
         if worth(other) > worth(keep):
             self._erasing()
@@ -245,6 +253,43 @@ class IndexStore:
         if self._keyed != pathkey.ALL:
             self._keyed = pathkey.filled(self.db, "files")
         return self._keyed
+
+    def ensure_odd_index(self) -> None:
+        """벡터가 잘못된 행을 찾는 인덱스를 더한다. ensure_path_index와 같은 때에 부른다."""
+        for table in ("segments", *(("lines",) if self.has_transcripts() else ())):
+            self.db.execute(f"CREATE INDEX IF NOT EXISTS {table}_odd ON {table}(file) WHERE {ODD}")
+        self.db.commit()
+
+    def reread_odd(self) -> int:
+        """벡터가 잘못된 파일을 다시 읽을 것으로 남긴다. 그 행의 단어로는 다시 읽기 전에도 찾는다."""
+        files = self.db.execute(f"SELECT DISTINCT file FROM segments WHERE {ODD}").fetchall()
+        if files:
+            self.db.executemany("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", files)
+            self.db.execute(f"UPDATE segments SET vec = NULL, modality = 'none' WHERE {ODD}")
+            self.commit()
+        return len(files)
+
+    def files_with(self, vector: bytes) -> list[int]:
+        """이 벡터를 적은 파일들. 믿을 수 없게 된 벡터를 찾을 때만 쓴다(전체를 훑는다)."""
+        return [file for (file,) in self.db.execute("SELECT DISTINCT file FROM segments WHERE vec = ?", (vector,))]
+
+    def forget_vector(self, file_id: int, vector: bytes) -> None:
+        self.db.execute("UPDATE segments SET vec = NULL, modality = 'none' WHERE file = ? AND vec = ?", (file_id, vector))
+        self.db.execute("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", (file_id,))
+
+    def odd_lines(self) -> list[tuple[int, str, str]]:
+        """벡터를 다시 만들 문장 (번호, 글, 파일의 경로). 받아쓴 글은 그대로 쓴다."""
+        if not self.has_transcripts():
+            return []
+        # 차례는 여기서 맞춘다: SQL에 ORDER BY id를 쓰면 그런 행만 담은 인덱스(lines_odd)를 두고 모든 문장을 훑는다
+        return sorted(self.db.execute(f"SELECT lines.id, text, path FROM lines JOIN files ON files.id = lines.file WHERE {ODD}").fetchall())
+
+    def set_line_vector(self, line: int, vector: np.ndarray | None) -> None:
+        self.db.execute("UPDATE lines SET vec = ? WHERE id = ?", (None if vector is None else np.asarray(vector, np.float16).tobytes(), line))
+
+    def doubt_lines(self, vector: bytes) -> bool:
+        """이 벡터를 적은 문장들을 다시 만들 것으로 남긴다. 그런 문장이 있었으면 참."""
+        return self.db.execute("UPDATE lines SET vec = x'' WHERE vec = ?", (vector,)).rowcount > 0
 
     def ensure_erasing(self) -> None:
         """지우면 표시가 남게 한다(erase.watch). 이 버전 전에 만든 색인에도 더하고, ensure_path_index처럼 쓰는 쪽이 부른다."""

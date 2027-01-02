@@ -24,7 +24,7 @@ import time
 
 import pytest
 
-from noseout import parts, runtime_setup, stash, workdir
+from noseout import devices, logs, parts, runtime_setup, stash, workdir
 from setup_windows import BOX, CANCEL, NO, OK, QUESTION, REMOVING, WIZARD, WM_NULL, YES, Window, end_windows, wait_window
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,12 +79,13 @@ def test_removing_settings_covers_every_file_the_app_creates():
     names = set(re.findall(r'(?:base|home|home\(\)) / "([\w-]+\.[\w.-]+)"', source))
     assert {"index.sqlite", "code.sqlite", "names.sqlite", "settings.json", "app.log", "app.lock",
             "startup-error.log", "erase-all.json"} <= names
+    names.add(devices.FILE)
     names |= {f"{name}{end}" for name in names if name.endswith(".sqlite") for end in ("-wal", "-shm")}
     names |= {"index.sqlite.reading", "code.sqlite.reading", "index.sqlite.reading.new", "code.sqlite.reading.new", "app.log.1", "app.log.2", "settings.json.bad",
-              "settings.json.bad-2", "settings.json.ab12cd_9.tmp", "erase-all.json.ab12cd_9.tmp", "etilqs_aB3dE6gH9jK2mN5"}
+              "settings.json.bad-2", "settings.json.ab12cd_9.tmp", "erase-all.json.ab12cd_9.tmp", "device.json.ab12cd_9.tmp", "etilqs_aB3dE6gH9jK2mN5"}
     shapes = constant("DataFiles")
     assert {n for n in names if not fits(n, shapes)} == set()
-    for mine in ("settings.json.backup.tmp", "settings.json.bad-mine", "index.sqlite-backup", "index.sqlite.new", "names.sqlite.reading.new",
+    for mine in ("settings.json.backup.tmp", "device.json.backup.tmp", "settings.json.bad-mine", "index.sqlite-backup", "index.sqlite.new", "names.sqlite.reading.new",
                  "app.log.bak", "my.sqlite", "etilqs_mine"):
         assert not fits(mine, shapes), mine
 
@@ -96,6 +97,32 @@ def test_removing_settings_knows_every_setting():
     kinds = {"str": "S", "bool": "B", "int": "N", "float": "N", "list[str]": "[S", "list[int]": "[N"}
     known = dict(item.split("=") for item in constant("SettingKeys").strip("|").split("|"))
     assert known == {field.name: kinds[field.type] for field in dataclasses.fields(Settings)} | {"large_view": "S"}
+
+
+def test_removing_settings_knows_what_is_remembered_about_graphics_cards():
+    """잰 그래픽카드를 적은 파일은 항목과 값의 종류가 정해진 차례로 모두 맞을 때만 지운다."""
+    kinds = {"str": "S", "bool": "B", "int": "N", "float": "N"}
+    for shape, kind in (("ChoiceKeys", devices.Choice), ("SeenKeys", devices.Seen)):
+        known = [tuple(item.split("=")) for item in constant(shape).split("|")]
+        fields = [(field.name, "H" if field.name == "mark" else kinds.get(field.type)) for field in dataclasses.fields(kind)]
+        assert known == [field for field in fields if field[0] != "cards"]
+    assert [field.name for field in dataclasses.fields(devices.Choice)][-1] == "cards"
+
+
+def test_removing_settings_knows_the_log_by_its_first_line(tmp_path, monkeypatch):
+    """앱이 적는 글은 늘어난다. 제거 프로그램은 글의 목록이 아니라 첫 줄의 표지로 알아보므로, 어느 글을 적든 나눈 파일마다 첫 줄이 그것이어야 한다."""
+    assert all(f"Starts(Text, '{logs.HEADER}'{end})" in SCRIPT for end in ("#13", "#10"))
+    source = "\n".join(path.read_text(encoding="utf-8") for path in (ROOT / "src" / "noseout").glob("*.py"))
+    said = re.findall(r'\blog(?:ger)?\.(?:info|warning|error|exception)\(\s*"([^"]+)"', source)
+    assert len(said) > 50 and "device: %s" in said and "no device was chosen" in said
+    monkeypatch.setattr(logs, "SIZE", 3000)
+    file = logs.LogFile(tmp_path)
+    for text in said:
+        file.emit(logging.LogRecord("noseout", logging.INFO, "", 0, text.replace("%", "%%"), (), None))
+    file.close()
+    logs.failed_to_start(tmp_path, "x")
+    made = {path.name: path.read_bytes().splitlines()[0].decode() for path in tmp_path.iterdir()}
+    assert made == dict.fromkeys(("app.log", "app.log.1", "app.log.2", "startup-error.log"), logs.HEADER)
 
 
 def test_removing_settings_knows_the_working_folders():
@@ -325,6 +352,23 @@ def put(root: Path, *names: str) -> None:
         (root / name).write_text(name, encoding="utf-8")
 
 
+def remembered(folder: Path) -> list[bytes]:
+    """앱이 잰 그래픽카드를 적는 모양마다 하나씩: 없음, 하나, 여럿(내장, 같은 모델 둘, 재지 못한 것), 틀린 카드를 뺀 뒤."""
+    from noseout.devices import Choice, Seen
+
+    mark, whole = hashlib.sha256(b"x").hexdigest(), []
+    card, mine = "Radeon RX 7800 XT", '내장 "그래픽" \\ (TM)'
+    fast, slow = Seen(card, False, "right", 0, 0.123456789, 1e-05), Seen(mine, True, "slow", 2, 12.5, 3)
+    for choice in (Choice(mark, "cpu"),
+                   Choice(mark, "cuda", "GeForce RTX 4070 SUPER", cards={"cuda:0:own:GeForce RTX 4070 SUPER": Seen("GeForce RTX 4070 SUPER", False, "right", 0, 0.5, 0.1)}),
+                   Choice(mark, "vulkan", card, False, 1, 2.25, {f"vulkan:0:own:{card}": Seen(card, False, "room"), f"vulkan:1:own:{card}": fast,
+                                                                f"vulkan:0:shared:{mine}": slow, "vulkan:0:own:Arc": Seen("Arc", False, "gone", 3)}),
+                   Choice(mark, cards={"cuda:0:own:": Seen("", False, "wrong")})):
+        devices.Chooser(folder)._remember(choice)
+        whole.append((folder / devices.FILE).read_bytes())
+    return whole
+
+
 @functools.cache
 def made_by_the_app() -> dict[str, bytes]:
     """앱의 코드로 만든 설정 폴더의 파일. 제거 프로그램은 이름이 아니라 내용을 보고 앱의 것인지 안다."""
@@ -349,6 +393,7 @@ def made_by_the_app() -> dict[str, bytes]:
         note.begin(base / "index.sqlite", r"C:\문서\a.pdf", 1, 2.0, 3)
         note.begin_ahead(base / "index.sqlite", r"C:\사진\b.jpg", 4, 5.0, 6)
         erase.begin(base, False)
+        remembered(base)
         logs.failed_to_start(base, "runtime setup failed: x")
         log = logs.LogFile(base)
         log.emit(logging.LogRecord("noseout", logging.INFO, "", 0, "started", None, None))
@@ -364,7 +409,7 @@ def real(name: str) -> bytes:
     """앱이 설정 폴더와 numpy.libs에 그 이름으로 만드는 파일의 내용"""
     base = name.rsplit("/", 1)[-1]
     made = made_by_the_app()
-    for start in (base, *(start for start in ("settings.json", "erase-all.json", "app.log") if base.startswith(start))):
+    for start in (base, *(start for start in ("settings.json", "erase-all.json", "device.json", "app.log") if base.startswith(start))):
         if start in made:
             return made[start]
     if base.startswith("msvcp140-"):
@@ -418,7 +463,8 @@ class Kit:
         subprocess.run([str(csc), "/nologo", "/target:winexe", "/r:System.Windows.Forms.dll", f"/out:{self.exe}",
                         str(ROOT / "tests" / "installer_app.cs")], check=True)
         self.old = self.bundle("0.1.0", "_internal/only-in-old.dll", "licenses/old/notice.txt", "removed.txt", "models/old.gguf")
-        self.new = self.bundle("0.2.0", "_internal/only-in-new.dll", "added.txt", "사용법.txt")
+        self.new = self.bundle("0.2.0", "_internal/only-in-new.dll", "added.txt", "사용법.txt",
+                               "vendor/llama/vulkan/ggml-vulkan.dll")      # 0.2.0까지는 없던 하위 폴더
         # 받은 부품은 이름만 진짜이고 내용은 put이 적는 가짜다.
         self.parts = folder / "parts.txt"
         self.parts.write_text("".join(f"{len(name)}|{hashlib.sha256(name.encode()).hexdigest()}|{name}\n".replace("/", "\\")
@@ -1256,12 +1302,12 @@ def test_removing_everything_deletes_only_what_the_app_made(kit, place):
              "erase-all.json", "etilqs_aB3dE6gH9jK2mN5", "app.log", "app.log.1", "app.lock", f"runtime/msvcp140-{part}.dll", f"noseout-audio-abcd1234/{part}.wav",
              "noseout-audio-abcd1234/noseout-working", "noseout-pdf-abcd1234/page-1.png", "migrated-from-DigUpWin.json", "startup-error.log",
              "index.sqlite.reading", "index.sqlite.reading.new", "code.sqlite.reading.new", "index.sqlite-shm", "settings.json.ab12cd_9.tmp",
-             "erase-all.json.ab12cd_9.tmp")
+             "erase-all.json.ab12cd_9.tmp", "device.json", "device.json.ab12cd_9.tmp")
     # 이름이 비슷할 뿐인 사용자의 파일
     folder = next(name for name in DOWNLOADED if name.endswith("/ffmpeg.exe")).rsplit("/", 2)[0]
     mine_here = ["내 메모.txt", ".ffmpeg-download-mine/a.mp4", f".ffmpeg-download-{part}/내 영상.mp4", f"{folder}/bin/내 도구.exe", f"{folder}/doc/메모.html",
                  "vendor/ffmpeg/ffmpeg-mine/bin/ffmpeg.exe", "models/koasr-nano-mine.gguf", "_internal/numpy.libs/msvcp140-mine.dll"]
-    mine_there = ["내 메모.txt", "사진/a.jpg", "settings.json.backup.tmp", "index.sqlite-backup", "runtime/msvcp140-mine.dll",
+    mine_there = ["내 메모.txt", "사진/a.jpg", "settings.json.backup.tmp", "device.json.backup.tmp", "index.sqlite-backup", "runtime/msvcp140-mine.dll",
                   "noseout-pdf-wxyz1234/page-1.png", "noseout-pdf-wxyz1234/내 문서.pdf", "noseout-audio-내 녹음/a.wav"]
     put(place, *mine_here)
     put(DATA, *mine_there)
@@ -1964,7 +2010,8 @@ MINE = {"index.sqlite": b"SQLite format 3\0" + b"\0" * 100, "settings.json": b'{
         "app.log": b"my own notes", "names.sqlite": b"names", "app.lock": b"mine", "index.sqlite-wal": b"wal",
         "app.log.1": b"NoseOut log 2026", "startup-error.log": b"Traceback (most recent call last):\n  my.py", "index.sqlite.reading": b"my books",
         "index.sqlite.reading.new": b"my new books", "code.sqlite.reading.new": b'{"path": "my books"}',
-        "erase-all.json": b'{"mine": 1}', "erase-all.json.ab12cd_9.tmp": b"x", "etilqs_aB3dE6gH9jK2mN5": b"SQLite format 3\0mine",
+        "erase-all.json": b'{"mine": 1}', "erase-all.json.ab12cd_9.tmp": b"x", "device.json": b'{"device": "my phone"}', "device.json.ab12cd_9.tmp": b"y",
+        "etilqs_aB3dE6gH9jK2mN5": b"SQLite format 3\0mine",
         "noseout-pdf-ab12cd_9/page-1.png": b"my picture", "noseout-pdf-ab12cd_9/noseout-working": b"mine"}
 
 
@@ -2164,6 +2211,11 @@ def test_files_are_judged_by_everything_in_them(kit, place, tmp_path):
     ours += [{f"settings.json.bad-{end}": some[:end] + b"\0" * (end % 3) for end in range(begun, len(some) + 1)},
              {f"settings.json.{end:08}.tmp": some[:end] for end in range(begun, len(some) + 1, 7)},
              {f"erase-all.json.{kind}{end:07}.tmp": mark[:end] for kind, mark in enumerate(marks) for end in range(8, len(mark) + 1)}]
+    cards = remembered(made)                                        # 카드가 없는 것, 하나, 여럿, 틀린 카드를 뺀 것
+    first_key = cards[2].index(b'"mark": ') + 8
+    ours += [{"device.json": data, "device.json.ab12cd_9.tmp": data + b"\0" * 9} for data in cards]
+    ours += [{"device.json": cards[0].replace(b"\r\n", b"\n"), "device.json.ab12cd_9.tmp": b""}]
+    ours += [{f"device.json.{kind}{end:07}.tmp": data[:end] for kind, data in enumerate(cards) for end in range(first_key, len(data) + 1, 1 if kind == 2 else 9)}]
     # 사용자의 것
     line = f"{stamp}INFO startup entry moved to the current exe\r\n"
     other = {**first, "project": "sample"}
@@ -2182,6 +2234,12 @@ def test_files_are_judged_by_everything_in_them(kit, place, tmp_path):
                     b"\0" + line.encode(), f"{stamp}INFO open failed today".encode(), b"NoseOut log 2026\r\n"],
         "startup-error.log": [line.encode(), (trace + '  File "my.py", line 1\r\n').encode(), b"runtime setup failed: x\r\nmemo", b"runtime setup failed",
                               b"\0memo", (trace + "memo about run_app.py\r\n").encode()],
+        "device.json": [b'{"device": "my phone"}', json.dumps(json.loads(cards[1])).encode(), json.dumps(json.loads(cards[1]), indent=2).encode(),
+                        cards[2][:-1], cards[2][:-3], cards[2][:cards[2].index(b"  }") + 3], cards[2] + b"\r\nmemo", cards[2] + b"\0memo",
+                        cards[1].replace(b'"way"', b'"road"'), cards[1].replace(b'"nth": 0', b'"nth": "0"'), cards[1].replace(b'"tries"', b'"memo"'),
+                        cards[1].replace(b'"mark": "', b'"mark": "my '), cards[0].replace(b'"cards": {}', b'"cards": []'),
+                        cards[0].replace(b'"cards": {}', b'"cards": {},\r\n "mine": 1'), cards[1].replace(b' "nth": 0,\r\n', b"")],
+        "device.json.ab12cd_9.tmp": [b"memo", b'{"mark": "1', b'{\r\n "mark": 1', b'{\r\n "name": "my phone"', cards[2][:200] + b"\r\nmemo", b"\0memo"],
         "index.sqlite.reading": [b"\0paper", real("index.sqlite.reading") + b"\0" * 70000 + b"paper", b"\0" * 70000 + b"1"],
         "index.sqlite.reading.new": [b"\0paper"]}
     kit.install(kit.setup_new, folder=place)

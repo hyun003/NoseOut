@@ -75,6 +75,21 @@
       "file": "InnoSetup-7.1.1/license.txt",
       "url": "https://jrsoftware.org/files/is/license.txt",
       "sha256": "2e5346868c2a18434489824e11d65c3031620f792fefc415d05f19cd441abf5c"
+    },
+    {
+      "file": "Vulkan-SDK-1.4.357/Vulkan-Headers-LICENSE.md",
+      "url": "https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/vulkan-sdk-1.4.357.0/LICENSE.md",
+      "sha256": "95ad366d23fadf701d355bc45fb8b82ae2d700239471d35d41286ac3b08ff903"
+    },
+    {
+      "file": "Vulkan-SDK-1.4.357/Vulkan-Headers-MIT.txt",
+      "url": "https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/vulkan-sdk-1.4.357.0/LICENSES/MIT.txt",
+      "sha256": "1ca3502222d967f3be5751c55f6b7ee735b5383909c3b501495f54b216dbf227"
+    },
+    {
+      "file": "Vulkan-SDK-1.4.357/SPIRV-Headers-LICENSE",
+      "url": "https://raw.githubusercontent.com/KhronosGroup/SPIRV-Headers/vulkan-sdk-1.4.357.0/LICENSE",
+      "sha256": "ea43b1de38a6f90c488800d66dec1ed671e68cda530266bc96951fb5b6307613"
     }
   ],
   "cuda_provenance": "results/cuda-license-provenance-20261015.json",

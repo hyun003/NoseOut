@@ -6,14 +6,17 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import re
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import requests
 
 from conftest import requires_engine
-from noseout import engine, services
+from noseout import devices, engine, services
+from test_devices import RIGHT
 from test_settings import qt  # noqa: F401
 
 
@@ -157,10 +160,94 @@ def test_quitting_ends_an_engine_that_is_still_starting(road, monkeypatch, name)
     assert len(calls) == 1 and len(jobs) == 1 and jobs[0].closed
 
 
+class Process:
+    """가짜 엔진 프로그램. 목록을 물으면 그래픽카드 하나를 답한다."""
+    pid, returncode, _handle, stdout = 0, 0, 0, None
+
+    def __init__(self, args, env):
+        self.args, self.env, self.listing = args, env, "--list-devices" in args
+
+    def communicate(self, timeout=None):
+        return b"Available devices:\n  Vulkan0: AMD Radeon RX 9999 (16000 MiB, 15000 MiB free)\n", None
+
+    def poll(self):
+        return 0
+
+
+@pytest.fixture
+def card(launched, monkeypatch, tmp_path, qt):  # noqa: F811
+    """Vulkan 그래픽카드 하나가 있는 PC. 띄운 프로그램들과, 엔진에 보낸 요청마다의 (프로그램, 종류)를 모은다. 요청에는 늘 그 엔진의 것이 붙어야 한다."""
+    real, started, sent = engine.ServerConfig, [], []
+
+    def popen(args, **options):
+        started.append(Process(args, options["env"]))
+        return started[-1]
+
+    def post(self, path, body, limit):
+        assert self.http.headers["Authorization"] == f"Bearer {self.process.env['LLAMA_API_KEY']}"
+        content = body["content"]
+        kind = "text" if isinstance(content, list) else "picture" if content["multimodal_data"][0].startswith("iVBOR") else "sound"
+        sent.append((self.process, kind))
+        time.sleep(0.02 if self.config.device == "none" else 0.0)          # CPU가 느리다
+        if fails and not self.config.device == "none" and len(sent) > fails[0]:
+            raise requests.ConnectionError("the engine died")
+        vectors = RIGHT[kind] + [np.random.default_rng(abs(hash(str(one)))).normal(0, 1e-4, 768)
+                                 for one in (content if kind == "text" else [content])]
+        return [{"index": at, "embedding": vector.tolist()} for at, vector in enumerate(vectors)]
+
+    fails = []
+    for name, value in {"ServerConfig": lambda media_model=None, device="": real(
+            exe=tmp_path / "llama-server.exe", text_model=tmp_path / "text.gguf", media_model=media_model and tmp_path / "media.gguf", device=device),
+            "SERVER_EXE": tmp_path / "llama-server.exe"}.items():
+        monkeypatch.setattr(engine, name, value)
+    monkeypatch.setattr(engine.subprocess, "Popen", popen)
+    monkeypatch.setattr(engine.Embedder, "_post", post)
+    for name, value in {"fingerprint": lambda: "pc", "_free_memory": lambda: 16000, "nvidia_driver": lambda: False, "QUICK": 0.0}.items():
+        monkeypatch.setattr(devices, name, value)
+    monkeypatch.setattr(engine, "chooser", devices.Chooser(tmp_path))
+    jobs.clear()
+    return SimpleNamespace(started=started, sent=sent, fails=fails)
+
+
+def private(process) -> bool:
+    key = process.env["LLAMA_API_KEY"]
+    return len(key) >= 32 and not any(key in str(arg) for arg in process.args) and "--no-slots" in process.args \
+        and process.args[process.args.index("--cors-origins") + 1] == "" and process.args[process.args.index("--host") + 1] == "127.0.0.1"
+
+
+def test_measuring_checking_and_going_on_by_the_cpu_keep_others_out(card, tmp_path, caplog):
+    """장치를 재고, 답을 확인하고, 그래픽카드가 죽어 CPU로 잇는 동안에 잠깐 뜨는 엔진도 모두 같다."""
+    with caplog.at_level("INFO"):
+        running = services.IndexService(tmp_path / "index.sqlite")._engine()
+        used = [process.args[process.args.index("--device") + 1] for process in card.started if not process.listing]
+        assert engine.chooser.choice.way == "vulkan" and used == ["Vulkan0", "none", "Vulkan0"]        # 재기 둘, 그다음이 쓸 것
+        assert {kind for process, kind in card.sent if process is card.started[-1]} == {"text", "picture", "sound"}       # 쓰기 전에 확인했다
+        card.fails.append(len(card.sent))
+        assert len(running.embed_texts(["글"])) == 1 and not running.on_card
+        running.close()
+    engines = [process for process in card.started if not process.listing]
+    assert len(engines) == 4 and all(map(private, engines)) and len({process.env["LLAMA_API_KEY"] for process in engines}) == 4
+    lists = [process for process in card.started if process.listing]
+    assert lists and not any("LLAMA_API_KEY" in process.env or "--port" in process.args for process in lists)       # 접속을 받지 않는다
+    assert all(job.closed for job in jobs) and len(jobs) == len(card.started)
+    assert not any(process.env["LLAMA_API_KEY"] in caplog.text + (tmp_path / devices.FILE).read_text() for process in engines)
+
+
+@pytest.mark.parametrize("name", ROADS)
+def test_every_road_through_the_device_choice_keeps_others_out(card, tmp_path, name):
+    kind, start = ROADS[name]
+    running = start(kind(tmp_path / "index.sqlite"))
+    running.embed_texts(["글"])
+    running.close()
+    engines = [process for process in card.started if not process.listing]
+    assert engines and all(map(private, engines)) and all(job.closed for job in jobs)
+
+
 def test_the_app_starts_engines_only_in_one_place():
+    """위의 길은 모두 engine.launch를 지난다. 그 안에서 장치를 고르는 것(devices.py)도 같은 Embedder를 쓴다."""
     folder = Path(engine.__file__).parent
     found = {path.name for path in folder.glob("*.py") if re.search(r"\bEmbedder\((?!RuntimeError)", path.read_text(encoding="utf-8"))}
-    assert found == {"engine.py", "__main__.py"}        # __main__은 명령줄에서 직접 부르는 도구다
+    assert found == {"engine.py", "devices.py"}
 
 
 @requires_engine

@@ -3380,7 +3380,8 @@ const
     'erase-all.json|erase-all.json.<r8>.tmp|' +
     'index.sqlite|index.sqlite-wal|index.sqlite-shm|index.sqlite-journal|index.sqlite.reading|index.sqlite.reading.new|' +
     'code.sqlite|code.sqlite-wal|code.sqlite-shm|code.sqlite-journal|code.sqlite.reading|code.sqlite.reading.new|' +
-    'names.sqlite|names.sqlite-wal|names.sqlite-shm|names.sqlite-journal|etilqs_<a15>|' +
+    'names.sqlite|names.sqlite-wal|names.sqlite-shm|names.sqlite-journal|' +
+    'device.json|device.json.<r8>.tmp|etilqs_<a15>|' +
     'app.log|app.log.1|app.log.2|app.lock|startup-error.log|migrated-from-DigUpWin.json';
   WorkingFolders = 'noseout-audio-<r8>|noseout-video-<r8>|noseout-pdf-<r8>|noseout-check-<r8>';
   HalfMoved = '.migrating-<d1>-<h8>';      // 예전 이름의 폴더에서 옮겨 오다 꺼져 설정 폴더 옆에 남은 복사본(paths.py)
@@ -3535,7 +3536,8 @@ end;
 const
   SettingKeys = '|folders=[S|hotkey=S|exclusions=[S|watch=B|code_folders=[S|code_editor=S|name_folders=[S|extra_files=[S|' +
     'launch_at_login=B|start_in_tray=B|theme=S|large_view=S|result_view=S|window_small=[N|window_large=[N|name_method=S|transcribe=B|' +
-    'update_check=S|update_tried=N|update_checked=N|update_latest=S|update_skipped=S|update_asks=N|first_day=S|searches=N|parts_later=[S|';
+    'update_check=S|update_tried=N|update_checked=N|update_latest=S|update_skipped=S|update_asks=N|first_day=S|searches=N|parts_later=[S|' +
+    'device=S|';
 
 // 값 하나가 그 모양인가. Cut이면 적다가 끝난 것인가이다.
 function IsValue(const Kind, Value: String; const Cut: Boolean): Boolean;
@@ -3702,8 +3704,77 @@ begin
   Result := Result and Eat(Text, P, '}') and (P > Length(Text));
 end;
 
+// 잰 그래픽카드를 적은 파일(devices.py의 Choice와 그 안의 Seen)의 항목과 값의 모양. 늘 이 차례다. H는 16진수로 적은 해시, 나머지는 SettingKeys와 같다.
+const
+  ChoiceKeys = 'mark=H|way=S|title=S|shared=B|nth=N|cpu_seconds=N';
+  SeenKeys = 'title=S|shared=B|result=S|tries=N|seconds=N|text_seconds=N';
+
+// 줄을 바꾼 뒤 What인가
+function EatLine(const Text: AnsiString; var P: Integer; const What: String): Boolean;
+begin
+  if (P <= Length(Text)) and (Text[P] = #13) then
+    P := P + 1;
+  Result := Eat(Text, P, #10) and Eat(Text, P, What);
+end;
+
+// 값 하나. 여기의 글에는 영어 밖의 글자도 그대로 적힌다.
+function EatValue(const Text: AnsiString; var P: Integer; const Kind: String): Boolean;
+var
+  First: Integer;
+begin
+  First := P;
+  if Kind = 'B' then
+    Result := Eat(Text, P, 'true') or Eat(Text, P, 'false')
+  else if Kind = 'N' then begin
+    while (P <= Length(Text)) and (Pos(Copy(Text, P, 1), '0123456789+-.e') > 0) do
+      P := P + 1;
+    Result := (P > First) or (P > Length(Text));
+  end else begin
+    Result := Eat(Text, P, '"');
+    while Result and (P <= Length(Text)) and (Text[P] <> '"') do begin
+      Result := (Ord(Text[P]) >= 32) and ((Kind = 'S') or (Pos(Copy(Text, P, 1), '0123456789abcdef') > 0));
+      if Text[P] = '\' then
+        P := P + 1;
+      P := P + 1;
+    end;
+    Result := Result and Eat(Text, P, '"');
+  end;
+end;
+
+// 한 줄에 하나씩 적힌 항목들
+function EatKeys(const Text: AnsiString; var P: Integer; const Keys, Indent: String): Boolean;
+var
+  Items: TArrayOfString;
+  I, K: Integer;
+begin
+  Result := True;
+  Items := StringSplit(Keys, ['|'], stAll);
+  for I := 0 to GetArrayLength(Items) - 1 do begin
+    K := Pos('=', Items[I]);
+    Result := Result and ((I = 0) or Eat(Text, P, ',')) and EatLine(Text, P, Indent + '"' + Copy(Items[I], 1, K - 1) + '": ') and
+      EatValue(Text, P, Copy(Items[I], K + 1, 1));
+  end;
+end;
+
+// 그 파일인가(devices.py의 Chooser._remember). 그래픽카드는 없거나 여럿일 수 있다. 쓰다가 꺼져 중간에서 끝난 것도 맞다. 첫 항목은 있어야 한다.
+function IsChoice(const Text: AnsiString): Boolean;
+var
+  P: Integer;
+begin
+  P := 1;
+  Result := (Starts(Text, '{'#13#10' "mark": ') or Starts(Text, '{'#10' "mark": ')) and Eat(Text, P, '{') and EatKeys(Text, P, ChoiceKeys, ' ') and
+    Eat(Text, P, ',') and EatLine(Text, P, ' "cards": {');
+  if Result and not Eat(Text, P, '}') then begin
+    repeat
+      Result := EatLine(Text, P, '  ') and EatValue(Text, P, 'S') and Eat(Text, P, ': {') and EatKeys(Text, P, SeenKeys, '   ') and EatLine(Text, P, '  }');
+    until not Result or (P > Length(Text)) or not Eat(Text, P, ',');
+    Result := Result and EatLine(Text, P, ' }');
+  end;
+  Result := Result and EatLine(Text, P, '}') and (P > Length(Text));
+end;
+
 // 이름이 DataFiles와 맞는 파일을 정말 앱이 만들었는가. Certain은 이 폴더에 앱의 색인, 설정, 지우기 표시가 있다는 것이 이미 확인되었는가이다.
-// 비어 있는 파일은 그때만 앱의 것으로 본다. 설정, 표시, 기록, 쪽지는 끝까지 읽어 처음부터 끝까지 앱이 적는 모양일 때만 앱의 것이다.
+// 비어 있는 파일은 그때만 앱의 것으로 본다. 설정, 표시, 기록, 쪽지, 잰 그래픽카드는 끝까지 읽어 처음부터 끝까지 앱이 적는 모양일 때만 앱의 것이다.
 function IsMade(const Dir, Name: String; const Certain: Boolean): Boolean;
 var
   Head, Text: AnsiString;
@@ -3730,7 +3801,8 @@ begin
     else
       Result := ReadWhole(Dir + '\' + Name, Text) and IsNote(Text);
     end;
-  end else if (Pos('settings.json', Name) = 1) or (Pos('erase-all.json', Name) = 1) or (Pos('app.log', Name) = 1) or (Name = 'startup-error.log') then begin
+  end else if (Pos('settings.json', Name) = 1) or (Pos('erase-all.json', Name) = 1) or (Pos('device.json', Name) = 1) or
+     (Pos('app.log', Name) = 1) or (Name = 'startup-error.log') then begin
     Result := ReadWhole(Dir + '\' + Name, Text);
     if Text = '' then
       Result := Result and Certain and (Name <> 'settings.json')
@@ -3738,6 +3810,8 @@ begin
       Result := Result and IsSettings(Text, Name <> 'settings.json')        // 깨져서 따로 둔 것과 쓰다 만 것은 중간에서 끝날 수 있다
     else if Pos('erase-all.json', Name) = 1 then
       Result := Result and IsEraseMark(Text) and ((Name <> 'erase-all.json') or (Text[Length(Text)] = '}'))
+    else if Pos('device.json', Name) = 1 then
+      Result := Result and IsChoice(Text) and ((Name <> 'device.json') or (Copy(Text, Length(Text) - 1, 2) = #10'}'))      // 들여 쓰지 않은 }는 맨 끝뿐이다
     else if Starts(Text, 'NoseOut log 2'#13) or Starts(Text, 'NoseOut log 2'#10) then
       Result := True                                                       // 지금의 기록(logs.py)은 첫 줄의 표지로 안다
     else if Name = 'startup-error.log' then

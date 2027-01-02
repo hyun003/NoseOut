@@ -7,6 +7,8 @@
 """
 
 import json
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -92,9 +94,20 @@ def speech_names(folder=FIXTURES) -> list[str]:
     return there
 
 
+@pytest.fixture(scope="module")
+def recordings():
+    """읽은 음성의 이름들. 하나라도 없으면 Windows의 목소리로 먼저 만들어 본다."""
+    if not all((FIXTURES / f"{name}.wav").exists() for name in SPEECH_QUERIES):
+        try:
+            subprocess.run([sys.executable, str(FIXTURES.parents[1] / "scripts" / "make_fixtures.py"), "--speech"], timeout=120)
+        except subprocess.TimeoutExpired:
+            pass  # speech_names가 까닭을 알리고 건너뛴다
+    return speech_names()
+
+
 @pytest.mark.parametrize("lang", [0, 1], ids=["en", "ko"])
-def test_text_to_speech(embedder, record, lang):
-    names = speech_names()
+def test_text_to_speech(embedder, record, lang, recordings):
+    names = recordings
     audio = np.stack([embedder.embed_audio(str(FIXTURES / f"{n}.wav")) for n in names])
     queries = embedder.embed_texts([prompts.query(SPEECH_QUERIES[n][lang]) for n in names])
     result = evaluate(queries, audio)

@@ -125,6 +125,34 @@ def test_speech_parts_are_left_out_of_the_public_package(tmp_path, monkeypatch):
         assert part["url"].startswith("https://") and re.fullmatch(r"[0-9a-f]{64}", part["sha256"])
 
 
+def test_vulkan_engine_is_checked_and_copied(tmp_path, monkeypatch):
+    """공식 릴리스의 그 파일만 넣고, CUDA 엔진 옆이 아니라 앱이 찾는 하위 폴더에 둔다."""
+    import hashlib
+    import json
+
+    from noseout import engine
+
+    build = load("build_exe")
+    assert re.fullmatch(r"[0-9a-f]{64}", build.VULKAN_SHA256)
+    monkeypatch.setattr(build, "ROOT", tmp_path)
+    with pytest.raises(SystemExit, match="vulkan-x64.zip"):
+        build.copy_vulkan(tmp_path / "bundle")
+    path = tmp_path / engine.VULKAN_DLL.relative_to(engine.ROOT)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"another file")
+    with pytest.raises(SystemExit, match="해시가 다름"):
+        build.copy_vulkan(tmp_path / "bundle")
+    assert not (tmp_path / "bundle").exists()
+    monkeypatch.setattr(build, "VULKAN_SHA256", hashlib.sha256(b"another file").hexdigest())
+    build.copy_vulkan(tmp_path / "bundle")
+    assert (tmp_path / "bundle" / engine.VULKAN_DLL.relative_to(engine.ROOT)).read_bytes() == b"another file"
+    listed = {notice["file"]: notice["sha256"] for notice in
+              json.loads((ROOT / "licenses" / "PROVENANCE.json").read_text(encoding="utf-8"))["upstream_notices"]}
+    for name in ("Vulkan-Headers-LICENSE.md", "Vulkan-Headers-MIT.txt", "SPIRV-Headers-LICENSE"):
+        text = (ROOT / "licenses" / "Vulkan-SDK-1.4.357" / name).read_bytes().replace(b"\r\n", b"\n")
+        assert hashlib.sha256(text).hexdigest() == listed[f"Vulkan-SDK-1.4.357/{name}"]
+
+
 def test_source_snapshot_leaves_out_internal_documents():
     export = load("export_source")
     internal = {"AGENTS.md", "docs/progress.md", "docs/exe-license-review-20261015.md",

@@ -34,6 +34,9 @@ README의 개발 환경(모델, 엔진, `requirements-build.txt`)을 갖춘 Wind
 만드는 데 8분쯤 걸린다(GitHub의 Windows 러너). 가장 큰 덩어리는 NVIDIA 그래픽 카드에서만 쓰는 CUDA DLL 네 개로, 설치 뒤 696MB,
 받는 크기로는 550MB쯤이다.
 
+AMD·Intel 그래픽카드에 쓰는 `ggml-vulkan.dll`을 넣으면 설치 뒤 45MB(43MiB), 받는 크기로는 5MB쯤 늘어난다(그 파일만 LZMA로 줄여 본 값. 설치 파일을 새로
+만들어 재지는 않았다).
+
 ## 도구를 고른 이유
 
 | 도구 | 확인한 조건 | 판단 |
@@ -115,12 +118,13 @@ README의 개발 환경(모델, 엔진, `requirements-build.txt`)을 갖춘 Wind
 | `settings.json` | 앱이 저장하는 그대로 한 줄에 하나씩 적혀 있고, 앱이 쓰는 항목만 있고, 값의 종류가 맞고, `folders`, `hotkey`, `exclusions`가 모두 있다 |
 | `settings.json.bad…`, `settings.json.….tmp` | 위와 같거나, 그것을 쓰다가 중간에서 끝났다. 첫 항목(`folders`)까지는 있어야 한다. 손으로 고치다 깨진 것처럼 모양이 다르면 남는다 |
 | `erase-all.json`, `erase-all.json.….tmp` | 앱이 쓰는 두 항목(`old`는 참이나 거짓, `only`는 글의 목록)뿐이다. `.tmp`는 쓰다가 끝난 것도 된다 |
+| `device.json`, `device.json.….tmp` | 잰 그래픽카드를 앱이 저장하는 그대로 한 줄에 하나씩, 모든 항목이 정해진 차례와 값의 종류로 적혀 있다. 그래픽카드는 없거나 여럿일 수 있다. `.tmp`는 쓰다가 끝난 것도 된다. 첫 항목(`mark`)은 있어야 한다 |
 | `app.log…` | 첫 줄이 앱의 표지다. 표지가 없던 때의 것이면 줄마다 그때 앱이 적던 글이고, 오류에는 앱의 코드 경로가 있다 |
 | `startup-error.log` | 첫 줄이 앱의 표지다. 표지가 없던 때의 것이면 실행 준비에 실패한 까닭 한 줄이거나, 앱을 켜는 `run_app.py`에서 시작한 오류다 |
 | `….reading`, `….reading.new` | 읽던 파일을 적은 쪽지의 모양이다. 쓰다가 끝난 것도 된다 |
 
-비어 있는 파일은 그 폴더에 앱의 색인이나 설정이 있을 때만 지운다. 설정에 항목을 더하면 `installer/noseout.iss`의 `SettingKeys`에도 더한다
-(`tests/test_installer.py`가 확인한다). 앱의 파일과 글자 하나까지 같은 모양인 파일은 가릴 수 없다.
+비어 있는 파일은 그 폴더에 앱의 색인이나 설정이 있을 때만 지운다. 설정에 항목을 더하면 `installer/noseout.iss`의 `SettingKeys`에도, `device.json`에
+더하면 `ChoiceKeys`와 `SeenKeys`에도 더한다(`tests/test_installer.py`가 확인한다). 앱의 파일과 글자 하나까지 같은 모양인 파일은 가릴 수 없다.
 
 ## Microsoft Visual C++ 런타임
 

@@ -18,7 +18,7 @@ import requests
 
 from . import code as code_files
 from . import ahead, crawler, extractors, hangul, media, ocr, original, parts, places, prompts, reading, retries, rules, scope, search_text
-from .engine import BadAnswer, Embedder, InputRejected, control
+from .engine import BadAnswer, Embedder, InputRejected, control, doubts
 from .original import Original
 from .retries import DOUBT_REST, ENGINE_DOUBT, ENGINE_SILENT, ENGINE_STOPPED, EngineUnstable  # noqa: F401 (시험이 여기서 가져간다)
 from .store import IndexStore, signed64
@@ -312,6 +312,8 @@ class Indexer:
         self.code = code
         self.versions = check_versions(store, CODE_COMPONENTS if code else COMPONENTS)
         store.ensure_path_index()
+        store.ensure_odd_index()
+        self._doubted: set[bytes] = set()     # 이미 적었는데 믿을 수 없게 된 벡터 (engine.doubts)
         store.ensure_erasing()
         self._shared = job
         self.job = job or retries.Job()
@@ -460,6 +462,8 @@ class Indexer:
             self.job = retries.Job()
         self.job.parts.append((self, seen, report))
         self._take_note(report)
+        if odd := self.store.reread_odd():
+            log.warning("%d files have vectors that are not right; reading them again", odd)
         self._tools_came(seen)
         self._ocr_came(seen)
         # 이번에 고른 폴더에서 찾은 파일만 읽는다 (다른 폴더의 대기 파일은 그 폴더를 sync할 때)
@@ -611,16 +615,28 @@ class Indexer:
                 return True
             try:
                 result = self._index(file_id, path, kind, last)
+                if result is None:
+                    return False       # 색인하는 사이 사용자가 제외했거나 뺐다: 읽지 않고 그대로 남긴다
+                self.store.commit()
             except extractors.Stopped:
                 return True            # 읽다 만 파일은 되돌렸다: 적혀 있던 그대로 남아 다음에 읽는다
-            if result is None:
-                return False           # 색인하는 사이 사용자가 제외했거나 뺐다: 읽지 않고 그대로 남긴다
-            self.store.commit()
+            finally:
+                self._doubt()
             results[path] = result
             if progress:
                 progress(done, total, path, result)
             if not to_end or not result.startswith("partial"):
                 return False
+
+    def _doubt(self) -> None:
+        """엔진이 다른 입력에도 똑같은 벡터를 냈다: 그 벡터로 이미 적은 파일도 맨 끝에 다시 읽는다."""
+        if self._doubted:
+            self.store.db.rollback()       # 다 읽은 파일은 이미 커밋했다
+        for vector in self._doubted:
+            for file_id in self.store.files_with(vector):
+                self.store.forget_vector(file_id, vector)
+                retries.mark(self.store, file_id)
+        self._doubted.clear()
 
     def _has_content(self, file_id: int) -> bool:
         return self.store.db.execute("SELECT 1 FROM segments WHERE file = ? AND kind != 'name' LIMIT 1",
@@ -763,6 +779,8 @@ class Indexer:
             if self._cancelled():          # 기다리는 사이 앱을 끄며 엔진을 닫았다
                 raise extractors.Stopped from None
             raise
+        finally:
+            self._doubted.update(doubts(engine))
 
     def _tools_came(self, seen: set[str]) -> list[tuple]:
         """FFmpeg가 없어 읽지 못한 영상과 녹음은 FFmpeg가 생기면 처음 보는 파일처럼 읽는다. 이번에 찾은 것만이고, 이미 분석한 파일은 그대로다.

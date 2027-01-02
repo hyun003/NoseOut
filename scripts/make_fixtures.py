@@ -3,7 +3,7 @@
 - 이미지: Pillow로 그린 장면(도형, 차트, 텍스트가 든 문서·표지판)
 - 음성: Windows 내장 TTS(System.Speech)로 읽은 영어·한국어 문장, 16 kHz mono WAV
 
-usage: .venv\\Scripts\\python scripts\\make_fixtures.py
+usage: .venv\\Scripts\\python scripts\\make_fixtures.py [--speech]     (--speech: 음성만. 이미지는 저장소에 있다)
 """
 
 import json
@@ -108,7 +108,7 @@ $s.Dispose()
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    for name, draw in IMAGES.items():
+    for name, draw in IMAGES.items() if "--speech" not in sys.argv else ():
         draw().save(OUT / f"{name}.png")
     made = {}
     for name, (culture, text) in SPEECH.items():
@@ -120,7 +120,7 @@ def main():
         else:
             print(f"skip {name}: {result.stderr.strip()[:200]}")
     (OUT / "speech.json").write_text(json.dumps(made, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"images: {len(IMAGES)}, speech: {len(made)} -> {OUT}")
+    print(f"images: {len(IMAGES) if '--speech' not in sys.argv else 0}, speech: {len(made)} -> {OUT}")
 
 
 if __name__ == "__main__":
