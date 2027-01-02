@@ -1251,11 +1251,12 @@ class NameSearchService(QObject):
         self.latest = 0
         self.probing = -1                # SearchService.probing과 같다
 
-    @Slot(int, str, object, object)
-    def search(self, request: int, text: str, kinds: set[str] | None = None, reading: when_what.Reading | None = None) -> None:
-        """쓴 말이 그대로 이름에 든 것은 늘 전과 같다. `reading`이 있으면 그 날짜와 종류에 맞는 파일(NameHit.listed)을 뒤에 더한다."""
+    @Slot(int, str, object, object, str)
+    def search(self, request: int, text: str, kinds: set[str] | None = None, reading: when_what.Reading | None = None, words: str = "") -> None:
+        """쓴 말이 그대로 이름에 든 것은 늘 전과 같다. `reading`이 있으면 그 날짜와 종류에 맞는 파일(NameHit.listed)을 뒤에 더한다.
+        `words`가 있으면 `text` 대신 그 말로 찾는다: 쉼표를 썼어도 찾을 것이 하나뿐이면 쉼표 없이 쓴 것과 같다(keywords.Find.alone)."""
         if request >= self.latest:
-            self.results.emit(request, text, self._hits(text, kinds, reading))
+            self.results.emit(request, text, self._hits(words or text, kinds, reading))
 
     @Slot(int, str, object, object)
     def probe(self, number: int, text: str, kinds: set[str] | None = None, reading: when_what.Reading | None = None) -> None:

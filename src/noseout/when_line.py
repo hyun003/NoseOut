@@ -103,6 +103,12 @@ class WhenLine(QWidget):
         """지금 쉼표로 나눠(또는 한 문장으로 이어) 찾는 법. 쉼표로 나눌 것이 없으면 None."""
         return self._used(self.asked, self._text)[1]
 
+    @property
+    def divided(self) -> keywords.Find | None:
+        """나누고 잇는 것을 화면에 보일 때만. 찾을 것이 하나뿐이면("올해 영상, 바다") 쉼표 없이 찾을 때와 같은 화면이다."""
+        find = self.find
+        return None if find is None or find.alone else find
+
     def means(self, text: str):
         """지금 이 말로 찾으면 쓸 것 모두. 이것이 다르면 말이 같아도 다른 검색이다. 날이 바뀌면 "오늘"은 다른 날이다. 나눠 찾을 것이 없으면
         날짜와 종류뿐이다."""
@@ -138,13 +144,13 @@ class WhenLine(QWidget):
 
     def switch_join(self) -> None:
         """나눠 찾기와 한 문장으로 찾기를 오간다."""
-        if self.find is not None:
+        if self.divided is not None:
             self.joined = None if self.joined is not None else self._text
             self._show()
             self.switched.emit()
 
     def _show(self) -> None:
-        find = self.find
+        find = self.divided
         for widget in (self.label, self.button):
             widget.setVisible(self.heard is not None)
         for widget in (self.split, self.join):
@@ -158,7 +164,7 @@ class WhenLine(QWidget):
 
     def _fit(self) -> None:
         """자리가 모자라면 나눠 찾았다는 글부터 줄인다: 날짜와 종류를 무엇으로 알아들었는지가 먼저이고, 나눠 찾은 것은 옆의 단추로도 안다."""
-        find = self.find
+        find = self.divided
         if find is None:
             return
         words = (("따로 찾기", "따로") if find.sentence else ("한 문장으로 찾기", "한 문장"))

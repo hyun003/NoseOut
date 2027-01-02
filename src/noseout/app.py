@@ -3463,7 +3463,7 @@ class App(QObject):
     search_extra = Signal(list)                  # '내용 분석'으로 고른 파일 (검색 범위)
     run_files = Signal(list)                     # 그 파일만 분석
     name_apply = Signal(list, list)              # 이름 목록: 감시가 알려 준 변경만
-    name_request = Signal(int, str, object, object)
+    name_request = Signal(int, str, object, object, str)
     name_scope = Signal(list, list)
     stats_request = Signal(object)               # 설정의 '상태' 세기 (StatsService 스레드)
     name_scan_with = Signal(list, list, list, list, object)   # 이름 목록 맞추기 + 방식·UAC 허용·다시 등록
@@ -4587,7 +4587,9 @@ class App(QObject):
         if self.erasing:
             return
         self.name_search.latest = request
-        self.name_request.emit(request, text, self.window.kind_filter.currentData(), self.window.when.reading)
+        find = self.window.when.find
+        self.name_request.emit(request, text, self.window.kind_filter.currentData(), self.window.when.reading,
+                               find.sentence if find is not None and find.alone else "")
 
     def _names_changed(self) -> None:
         if not self._names_timer.isActive():
