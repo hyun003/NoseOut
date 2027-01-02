@@ -15,15 +15,15 @@ import sys
 import time
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import (QAccessible, QAccessibleAnnouncementEvent, QColor, QFontMetrics, QImage, QPainter, QPixmap, QPolygon,
-                           QTextCursor, QTextOption)
+from PySide6.QtGui import (QAccessible, QAccessibleAnnouncementEvent, QColor, QFont, QFontMetrics, QImage, QPainter, QPixmap, QPolygon,
+                           QTextCharFormat, QTextCursor, QTextLayout, QTextOption)
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QScrollArea,
                                QSizePolicy, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from . import keywords, look, pathkey, rules, stats
 from .controls import Button, Words, say_changed
 from .loading import Answer, FrameReader, Job, Loader
-from .results import clock, find_words, held_enter, paint_strip, pressed, spans
+from .results import clock, find_words, held_enter, paint_strip, pressed, spans, whole_letters
 from .searcher import TIMED, Moment, Part, Spot, look_at, shown_at, terms
 from .sentences import SentenceList, utf16
 from .when_line import OneLine
@@ -1370,13 +1370,20 @@ class Preview(QWidget):
             self._reveal(self.code, find_words(body, self.words))
 
     def _mark(self, view) -> None:
-        """일치한 단어에 노란색. 줄 번호는 빼고 찾는다."""
+        """일치한 단어를 노란색으로 굵게. 줄 번호는 빼고 찾는다."""
         text = view.toPlainText()
         out = []
         prefix = 8 if view is self.code and self.hit.segment == "lines" else 0
         found = [f for f in find_words(text, self.words)[:500]
                  if not prefix or f[0] - (text.rfind("\n", 0, f[0]) + 1) >= prefix]
-        for start, size in utf16(text, found):
+        bold = QTextCharFormat()
+        bold.setFontWeight(QFont.Weight.Bold)
+        ranges: dict[int, list[QTextLayout.FormatRange]] = {}
+        for start, size in utf16(text, whole_letters(text, found)):
+            block = view.document().findBlock(start)
+            part = QTextLayout.FormatRange()
+            part.start, part.length, part.format = start - block.position(), size, bold
+            ranges.setdefault(block.blockNumber(), []).append(part)
             selection = QTextEdit.ExtraSelection()
             selection.cursor = QTextCursor(view.document())
             selection.cursor.setPosition(start)
@@ -1386,6 +1393,15 @@ class Preview(QWidget):
             selection.format.setFontUnderline(bool(self.colors.found_line))
             out.append(selection)
         view.setExtraSelections(out)
+        # 겹쳐 칠하는 것(ExtraSelection)은 글의 자리를 다시 잡지 않아 굵은 글이 뒤의 글을 덮는다. 글의 서식을 바꾸면 복사한 글까지 굵어지므로 줄의 배치에만 넣는다
+        changed = []
+        for number, parts in ranges.items():
+            block = view.document().findBlockByNumber(number)
+            if block.layout().formats() != parts:
+                block.layout().setFormats(parts)
+                changed.append(block)
+        if changed:          # 줄마다 부르면 그때마다 뒤를 모두 다시 놓는다: 처음부터 끝까지 한 번에
+            view.document().markContentsDirty(changed[0].position(), changed[-1].position() + changed[-1].length() - changed[0].position())
 
     @staticmethod
     def _reveal(view, found: list[tuple[int, int]]) -> None:

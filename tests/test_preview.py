@@ -671,9 +671,9 @@ def test_found_word_stays_visible_in_a_narrow_line(qt):  # noqa: F811
     metrics = QFontMetrics(look.font())
     text = "초원에서 무리를 지어 사는 동물 가운데 얼룩말은 줄무늬가 있다"
     marks = results.find_words(text, ["얼룩말"])
-    assert results.bring_in(text, marks, metrics, 2000) == (text, marks)
-    for width in (metrics.horizontalAdvance("…얼룩말…") + 2, 90, 140, 200):
-        shown, [(start, size)] = results.bring_in(text, marks, metrics, width)
+    assert results.bring_in(text, marks, metrics, metrics, 2000) == (text, marks)
+    for width in (metrics.horizontalAdvance("…얼룩말…") + 4, 90, 140, 200):
+        shown, [(start, size)] = results.bring_in(text, marks, metrics, metrics, width)
         assert shown[start: start + size] == "얼룩말"
         assert "얼룩말" in metrics.elidedText(shown, Qt.TextElideMode.ElideRight, width)
 

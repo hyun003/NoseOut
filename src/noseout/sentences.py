@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QPainter, QTextCharFormat, QTextLayout, QTextOption
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QTextCharFormat, QTextLayout, QTextOption
 from PySide6.QtWidgets import QAbstractScrollArea, QFrame, QSizePolicy
 
 from . import look
-from .results import clock, find_words
+from .results import clock, find_words, whole_letters
 
 ABOVE, BELOW = 7, 8       # 줄의 위아래 여백 (아래는 선 1px 포함)
 SLICE = 150               # 한 번에 재는 줄 수 (약 10 ms)
@@ -56,7 +56,9 @@ class SentenceList(QAbstractScrollArea):
 
     def show_lines(self, lines: list[tuple[float, float, str]], words: list[str], at: float) -> None:
         if lines and list(lines) == self.lines:       # 같은 글: 읽던 자리를 그대로 둔다
-            self.words = list(words)
+            if self.words != list(words):             # 찾은 말은 굵어 폭이 다르다
+                self.words = list(words)
+                self._forget_sizes()
             self.set_position(at)
             self.viewport().update()
             return
@@ -107,19 +109,21 @@ class SentenceList(QAbstractScrollArea):
     def _text_width(self) -> int:
         return max(60, self.viewport().width() - 2 * look.PAD - self._time_width() - look.GAP)
 
-    def _layout(self, row: int, marked: bool = False, chosen: bool = False) -> QTextLayout:
+    def _layout(self, row: int, chosen: bool = False) -> QTextLayout:
+        """잴 때와 그릴 때가 같다: 찾은 말이 굵어 줄이 바뀌기도 한다."""
         text = self.lines[row][2]
         layout = QTextLayout(text, look.font())
         option = QTextOption()
         option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         layout.setTextOption(option)
-        if marked and (found := find_words(text, self.words)):
+        if found := whole_letters(text, find_words(text, self.words)):
             ground, ink = self.colors.found, self.colors.found_ink
             if chosen and ground == self.colors.chosen:        # 고대비: 고른 줄의 배경과 같은 색이라 뒤집는다
                 ground, ink = self.colors.chosen_ink, self.colors.chosen
             style = QTextCharFormat()
             style.setBackground(QColor(ground))
             style.setForeground(QColor(ink))
+            style.setFontWeight(QFont.Weight.Bold)
             style.setFontUnderline(bool(self.colors.found_line))
             ranges = []
             for start, size in utf16(text, found):
@@ -242,7 +246,7 @@ class SentenceList(QAbstractScrollArea):
             painter.drawText(QRect(look.PAD, rect.y() + ABOVE, times, line_height),
                              Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, clock(self.lines[row][0]))
             painter.setPen(QColor(colors.chosen_ink if now else colors.ink))
-            self._layout(row, marked=True, chosen=now).draw(
+            self._layout(row, chosen=now).draw(
                 painter, QPointF(look.PAD + times + look.GAP, rect.y() + ABOVE), [], QRectF())
 
     def resizeEvent(self, event):  # noqa: N802

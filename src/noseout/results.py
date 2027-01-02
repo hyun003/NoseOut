@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from .searcher import Moment
 INDEX = Qt.ItemDataRole.UserRole           # 결과 번호(0부터), '더 보기' -1과 -3, 묶음 제목 -2
 ROW = Qt.ItemDataRole.UserRole + 1         # Row
 MORE, HEAD, MORE_LISTED = -1, -2, -3       # 이름 일치 더 보기, 묶음 제목, 날짜와 종류가 맞는 것 더 보기
+BESIDE_FOUND = 2                           # 찾은 말의 바탕이 글자 양옆으로 더 나가는 px
 
 
 @dataclass
@@ -97,6 +99,36 @@ def marked(excerpt: str) -> tuple[str, list[tuple[int, int]]]:
     return text.replace("«", "").replace("»", ""), marks
 
 
+def joined_marks(marks: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """겹친 것을 하나로 이어, 시작하는 차례로."""
+    out: list[tuple[int, int]] = []
+    for start, size in sorted(marks):
+        if out and start < sum(out[-1]):
+            size = max(sum(out[-1]), start + size) - out[-1][0]
+            start = out.pop()[0]
+        out.append((start, size))
+    return out
+
+
+def _clings(text: str, at: int) -> bool:
+    """`at`의 글자가 앞의 글자와 한 글자로 그려진다: 조합형의 중성과 받침, 악센트, 이어 붙인 이모지. 이 앞에서 끊으면 글자가 깨진다."""
+    if not 0 < at < len(text):
+        return False
+    letter = text[at]
+    return letter > "\u02ff" and (unicodedata.category(letter)[0] == "M" or "\u1160" <= letter <= "\u11ff" or "\U0001f3fb" <= letter <= "\U0001f3ff"
+                                  or letter == "\u200d") or text[at - 1] == "\u200d"
+
+
+def whole_letters(text: str, marks: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """그릴 자리: 표시가 글자의 가운데에서 끝나면 그 글자까지 넣는다."""
+    out = []
+    for start, size in marks:
+        while _clings(text, start + size):
+            size += 1
+        out.append((start, size))
+    return joined_marks(out)
+
+
 def paint_strip(painter: QPainter, rect: QRect, moments: list[Moment], duration: float, colors: look.Look,
                 chosen: bool = False) -> None:
     """시간 막대: 나온 구간을 실제 길이로 칠하고, 짧은 구간도 보이게 최소 폭을 둔다."""
@@ -137,17 +169,43 @@ def cover(pixmap: QPixmap, size: QSize, ratio: float) -> QPixmap:
     return out
 
 
-def bring_in(text: str, marks: list[tuple[int, int]], metrics: QFontMetrics, width: int) -> tuple[str, list[tuple[int, int]]]:
+def bring_in(text: str, marks: list[tuple[int, int]], plain: QFontMetrics, bold: QFontMetrics, width: int) -> tuple[str, list[tuple[int, int]]]:
     """첫 일치가 width 밖이면 그 앞을 줄인다: 좁은 줄에서도 찾은 단어가 보인다."""
     start, size = marks[0]
-    room = width - metrics.horizontalAdvance("…")
-    if metrics.horizontalAdvance(text[: start + size]) <= room:
+    room = width - plain.horizontalAdvance("…") - bold.horizontalAdvance(text[start: start + size]) - 2 * BESIDE_FOUND
+    if plain.horizontalAdvance(text[:start]) <= room:
         return text, marks
     for before in (12, 6, 3, 0):
         cut = max(0, start - before)
-        if metrics.horizontalAdvance("…" + text[cut: start + size]) <= room:
+        while cut < start and _clings(text, cut):
+            cut += 1
+        if plain.horizontalAdvance("…" + text[cut:start]) <= room:
             break
     return "…" + text[cut:], [(at - cut + 1, length) for at, length in marks]
+
+
+def fit(text: str, marks: list[tuple[int, int]], plain: QFontMetrics, bold: QFontMetrics, width: int) -> list[tuple[str, bool, int]]:
+    """width에 들어가게 줄여 그릴 조각들 (글, 찾은 말인가, 폭). 찾은 말은 굵어 폭이 다르므로 조각마다 그릴 글꼴로 잰다."""
+    text, marks = bring_in(text, whole_letters(text, marks), plain, bold, width)
+    pieces, at = [], 0
+    for start, size in [*marks, (len(text), 0)]:
+        pieces += [(text[at:start], False), (text[start:start + size], True)]
+        at = start + size
+
+    def measured(piece: str, found: bool) -> tuple[str, bool, int]:
+        return piece, found, bold.horizontalAdvance(piece) + 2 * BESIDE_FOUND if found else plain.horizontalAdvance(piece)
+
+    out = [measured(piece, found) for piece, found in pieces if piece]
+    if sum(size for _, _, size in out) <= width:
+        return out
+    x, dots = 0, plain.horizontalAdvance("…")
+    for number, (_, found, size) in enumerate(out):
+        if x + size + dots > width:            # 여기서 끊는다
+            rest = "".join(piece for piece, _, _ in out[number:])
+            cut = (bold if found else plain).elidedText(rest, Qt.TextElideMode.ElideRight, width - x - (2 * BESIDE_FOUND if found else 0))
+            return [*out[:number], measured(cut, found) if cut.strip("…") else measured("…", False)]       # 줄임표만 남았으면 찾은 말이 아니다
+        x += size
+    return out
 
 
 def badge_font(text: str, width: int) -> QFont:
@@ -162,7 +220,8 @@ def _marked_line(painter: QPainter, rect: QRect, row: Row, color: str, colors: l
     found_ground, found_ink = colors.found, colors.found_ink
     if chosen and found_ground == colors.chosen:       # 고대비: 고른 줄의 배경과 같은 색이라 뒤집는다
         found_ground, found_ink = colors.chosen_ink, colors.chosen
-    metrics = QFontMetrics(painter.font())
+    plain = painter.font()
+    metrics = QFontMetrics(plain)
     if row.detail_is_path or not row.marks:
         painter.setPen(QColor(color))
         mode = Qt.TextElideMode.ElideMiddle if row.detail_is_path else Qt.TextElideMode.ElideRight
@@ -171,29 +230,20 @@ def _marked_line(painter: QPainter, rect: QRect, row: Row, color: str, colors: l
         return
     painter.save()
     painter.setClipRect(rect)
-    width = rect.width() - 4 * len(row.marks)
-    text, marks = bring_in(row.detail, row.marks, metrics, width)
-    shown = metrics.elidedText(text, Qt.TextElideMode.ElideRight, width)
-    x, at = rect.x(), 0
-    for start, size in [*marks, (len(shown), 0)]:
-        start, end = min(start, len(shown)), min(start + size, len(shown))
-        for piece, found in ((shown[at:start], False), (shown[start:end], True)):
-            if not piece:
-                continue
-            width = metrics.horizontalAdvance(piece)
-            found = found and piece != "…"           # 단어는 잘리고 줄임표만 남았다
-            base = rect.center().y() + (metrics.ascent() - metrics.descent()) // 2 + 1
-            if found:
-                box = QRect(x, rect.center().y() - metrics.height() // 2, width + 4, metrics.height() + 1)
-                painter.fillRect(box, QColor(found_ground))
-                x += 2
-                if colors.found_line:       # 고대비: 색만으로 구별하지 않는다. 글꼴의 밑줄은 바탕 밖으로 나가 고른 줄의 색에 묻히기도 해, 바탕 안에 직접 긋는다
-                    thick = look.px(1)
-                    painter.fillRect(QRect(x, min(base + 2, box.bottom() + 1 - thick), width, thick), QColor(found_ink))
-            painter.setPen(QColor(found_ink if found else color))
-            painter.drawText(x, base, piece)
-            x += width + (2 if found else 0)
-        at = max(at, end)
+    bold = QFont(plain)
+    bold.setBold(True)
+    x, base = rect.x(), rect.center().y() + (metrics.ascent() - metrics.descent()) // 2 + 1
+    for piece, found, width in fit(row.detail, row.marks, metrics, QFontMetrics(bold), rect.width()):
+        if found:
+            box = QRect(x, rect.center().y() - metrics.height() // 2, width, metrics.height() + 1)
+            painter.fillRect(box, QColor(found_ground))
+            if colors.found_line:       # 고대비에서는 밑줄도. 글꼴의 밑줄은 바탕 밖으로 나가 고른 줄의 색에 묻히기도 해, 바탕 안에 직접 긋는다
+                thick = look.px(1)
+                painter.fillRect(QRect(x + BESIDE_FOUND, min(base + 2, box.bottom() + 1 - thick), width - 2 * BESIDE_FOUND, thick), QColor(found_ink))
+        painter.setFont(bold if found else plain)
+        painter.setPen(QColor(found_ink if found else color))
+        painter.drawText(x + (BESIDE_FOUND if found else 0), base, piece)
+        x += width
     painter.restore()
 
 

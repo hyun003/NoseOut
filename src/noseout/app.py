@@ -42,7 +42,7 @@ from .examples import Examples
 from .loading import TOO_LONG, Job, Loader
 from .parts_panel import BUNDLES, PartsPanel, usable_ffmpeg
 from .preview import Preview, duration_of, end_thread, start_thread
-from .results import HEAD, INDEX, MORE, MORE_LISTED, ROW, ResultList, Row, badge, clock, find_words, held_enter, marked, numbers, whole_numbers
+from .results import HEAD, INDEX, MORE, MORE_LISTED, ROW, ResultList, Row, badge, clock, find_words, held_enter, joined_marks, marked, numbers, whole_numbers
 from .searcher import TIMED, doubtful, look_at, terms
 from .services import (CaptureService, IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
                        check_folder, check_name_folder, said)
@@ -865,6 +865,8 @@ def result_row(hit, both: bool, words: list[str]) -> Row:
     elif hit.excerpt:
         detail, marks = marked(hit.excerpt)
         marks = whole_numbers(detail, marks, words)
+    if getattr(hit, "parts", None):          # 발췌에는 그것을 찾은 키워드만 표시되어 있다: 나머지도 미리보기와 같은 법으로 찾는다
+        marks = joined_marks([*(marks or []), *find_words(detail, words)])
     return Row(path.name or hit.path, badge(hit.path, "folder" if getattr(hit, "is_dir", False) else hit.kind),
                " · ".join(t for t in ("이름" if getattr(hit, "named", False) else "이름·내용" if both else "", where, when_line.day(dated) if dated else "") if t), detail or str(path.parent), not detail,
                marks or find_words(detail, words), moments, duration_of(hit),
@@ -1677,7 +1679,7 @@ class SearchWindow(QWidget):
             if group.title:
                 self.list.add(Row(group.title), HEAD)
             for hit in group.hits:
-                row = result_row(hit, _key(hit) in both, self._words_for(hit))
+                row = result_row(hit, _key(hit) in both, self._preview_words(hit) if getattr(hit, "parts", None) else self._words_for(hit))
                 row.thumb = self._thumbs.get(thumb_key(hit))
                 tip = f"{hit.path}\n{kind_label(hit)}" + (f", {place(hit)}" if place(hit) else "") + (f"\n{row.held}" if row.held else "")
                 item = self.list.add(row, len(self.items), tip)
