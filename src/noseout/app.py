@@ -995,7 +995,8 @@ class SearchWindow(QWidget):
         tools_layout.setContentsMargins(look.PAD - 4, look.BESIDE, look.PAD - 4, look.BESIDE)
         tools_layout.setSpacing(4)
         tools_layout.addWidget(self.when, 1)
-        self.parts_button = FootButton("", "영상·녹음 읽기 부품 받기…")      # FFmpeg가 없어 영상을 찾지 못했다는 안내가 있을 때만 보인다
+        self.parts_button = FootButton("", "부품 받기…")      # FFmpeg가 없어 영상을 찾지 못했다는 안내가 있을 때만 보인다. 어느 부품인지는 그 안내에 있다
+        self.parts_button.setAccessibleName("영상·녹음 읽기 부품 받기")
         self.parts_button.hide()
         tools_layout.addWidget(self.parts_button, 0, Qt.AlignmentFlag.AlignTop)
         tools_layout.addStretch(0)

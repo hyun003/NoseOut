@@ -138,6 +138,21 @@ class WhenLine(QWidget):
         button.clicked.connect(self.switch)
         self.hide()
 
+    LEAST = 120                 # 알아들은 것의 글에 남길 자리. 이보다 좁아지면 단추의 단축키를 적지 않는다 (글자 크기를 적용하기 전의 px)
+
+    def _fit(self) -> None:
+        """자리가 모자라면 단추에 단축키를 적지 않는다. 단축키는 그대로 된다. 그래도 모자라면 알아들은 것의 글을 줄인다."""
+        said = [self.label] if self.label.isVisibleTo(self) else [part for part in self.parts.values() if part.isVisibleTo(self)]
+        tight = self.width() < min(sum(one.sizeHint().width() + 4 for one in said), look.px(self.LEAST)) + self.button.full_width()
+        if tight != self.button.tight:
+            self.button.tight = tight
+            self.button.updateGeometry()
+            self.button.update()
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self._fit()
+
     @property
     def reading(self) -> when_what.Reading | None:
         """지금 찾는 데 쓰는 것."""
@@ -210,6 +225,7 @@ class WhenLine(QWidget):
         self.button.updateGeometry()
         self.button.update()
         self.show()
+        self._fit()
 
     def nothing(self) -> str:
         """날짜와 종류만 말했는데 맞는 파일이 없을 때."""

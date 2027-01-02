@@ -7,8 +7,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
 from PySide6.QtCore import QPoint, QRect  # noqa: E402
+from PySide6.QtGui import QImage  # noqa: E402
 
 from noseout import app, look  # noqa: E402
+from noseout import captures  # noqa: E402
 from test_preview import Found, show, window  # noqa: E402,F401
 from test_ui import qt, wait_for  # noqa: E402,F401
 
@@ -108,3 +110,27 @@ def test_enter_says_what_it_does(window, monkeypatch):  # noqa: F811
     window.list.setCurrentRow(0)
     window.open_selected()
     assert shown[-1].endswith("계산기.exe")
+
+
+@pytest.mark.parametrize("small", SCREENS, indirect=True, ids=lambda s: f"{s[0]}x{s[1]}")
+def test_the_line_below_the_box_is_not_cut(small):
+    """조건을 빼는 단추는 글을 줄이더라도 모두 보이고, 나머지 단추의 글은 잘리지 않는다."""
+    window, _area = small  # noqa: F811
+
+    def whole(*buttons) -> None:
+        rest()
+        every = [*buttons, window.kind_filter, window.view_mode]
+        places = [on_page(window, button) for button in every]
+        assert all(button.isVisible() and window.geometry().contains(place) for button, place in zip(every, places))
+        assert not any(a.intersects(b) for i, a in enumerate(places) for b in places[i + 1:])
+        assert all(button.width() >= button.sizeHint().width() for button in every)
+
+    window.box.setText("작년 사진")
+    window._send()
+    whole(window.when.button)
+    for part in window.when.parts.values():
+        assert part.isVisible() and part.width() >= look.px(part.SIGN) + 14 and window.when.rect().contains(part.geometry())
+    window.set_capture(QImage(8, 8, QImage.Format.Format_RGB32))
+    window.show_capture_results(window.request, [], captures.NO_FFMPEG, True)
+    whole(window.parts_button)
+    assert "영상·녹음 읽기" in window.parts_button.accessibleName()
