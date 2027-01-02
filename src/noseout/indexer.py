@@ -1000,9 +1000,9 @@ class Indexer:
                 held = office.hold(file)
                 found = None if held else office.read(file, self._should_stop)
             self._unfolded = source, found or office.read(held, self._should_stop)
-        found, name = self._unfolded[1], Path(source.path).stem
+        found, title = self._unfolded[1], Path(source.path).stem
         info = {"chars": str(found.chars), "places": found.places} | ({"note": found.note} if found.note else {})
-        result = self._pieces(file_id, step, [(piece.text, prompts.document(piece.spoken, f"{name} · {piece.title}" if piece.title else name)
+        result = self._pieces(file_id, step, [(piece.text, prompts.document(piece.spoken, title)
                                                if piece.spoken and search_text.has_words(piece.spoken) else None, office.own_text(piece.text)) for piece in found.pieces], info)
         if not result.startswith("partial"):
             self._unfolded = None, None

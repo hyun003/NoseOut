@@ -16,13 +16,15 @@ from typing import NamedTuple
 
 from . import formats, office
 from .extractors import MAX_CHUNKS, MAX_TABLE_CHARS, Budget, ExtractError, Full
-from .office import Line, Package, Place, local
+from .office import MAX_PIECE, MAX_XML_DEPTH, Line, Package, Place, Said, local
 
 MAX_CHARS = MAX_CHUNKS * office.TABLE_SIZE        # 한 파일에서 들고 있을 글. 색인하는 조각의 수(다른 문서와 같은 5,000)를 채우는 만큼이다
 NUMBER_ROWS = 1000                          # 시트마다 읽는, 숫자만 있는 줄
 MAX_NUMBERS = 100                           # 한 줄에서 읽는 숫자 칸. 글이 든 칸은 모두 읽는다
 MAX_COLUMNS = 200                           # 글이 있는 열이 이보다 많으면 빈 칸을 적지 않는다
-MAX_CELL = 32_767                           # Excel이 칸 하나에 받는 글자 수
+MAX_ROW = 16_384                            # 한 줄의 칸. Excel의 열은 이만큼까지다
+MAX_ROW_CHARS = 1 << 20                     # 줄 하나에서 모으는 글
+MAX_STYLES = 1 << 16                        # 칸의 서식. Excel은 65,490개까지다
 MAX_FILLED = 1 << 18                        # 세로로 합친 이름을 되풀이하는 칸의 수
 MAX_HEAD = 300                              # 이보다 긴 머리글은 조각마다 되풀이하지 않는다
 LABEL = 60                                  # 이보다 짧은 칸만 항목 이름으로 본다 (hangul.LABEL)
@@ -128,16 +130,16 @@ class _Book:
             tag = local(tag)
             if tag in ("numFmts", "cellXfs", "cellStyleXfs", "dxfs"):
                 inside = tag
-            elif tag == "numFmt" and inside == "numFmts":
-                self.codes[_number(attributes.get("numFmtId"))] = attributes.get("formatCode", "")
-            elif tag == "xf" and inside == "cellXfs":
+            elif tag == "numFmt" and inside == "numFmts" and len(self.codes) < MAX_STYLES:
+                self.codes[_number(attributes.get("numFmtId"))] = attributes.get("formatCode", "")[:formats.MAX_CODE + 1]
+            elif tag == "xf" and inside == "cellXfs" and len(self.styles) < MAX_STYLES:
                 self.styles.append(_number(attributes.get("numFmtId")))
 
         self.damaged = not self.package.xml(part, start) or self.damaged
 
     def _read_strings(self, part: str) -> None:
         """공유 문자열: 여러 칸이 함께 쓰는 글. 예산의 절반까지만 쓴다. 그래야 글이 아주 많은 문서에서도 칸을 읽을 몫이 남는다."""
-        strings, pieces, budget = self.strings, [], Budget(office.MAX_WORK // 2, self.package.budget.cancelled)
+        strings, said, budget = self.strings, Said(), Budget(office.MAX_WORK // 2, self.package.budget.cancelled)
         inside, hidden, left, spend = False, False, MAX_TABLE_CHARS, budget.spend
 
         def start(tag: str, _attributes: dict[str, str]) -> None:
@@ -148,8 +150,6 @@ class _Book:
                 inside = not hidden
             elif tag == "rPh":                         # 일본어 읽는 법
                 hidden = True
-            elif tag == "si":
-                pieces.clear()
 
         def end(tag: str) -> None:
             nonlocal inside, hidden, left
@@ -159,15 +159,15 @@ class _Book:
             elif tag == "rPh":
                 hidden = False
             elif tag == "si":
-                said = _plain("".join(pieces)[:MAX_CELL])
-                left -= len(said) + 8
+                whole = _plain(said.take())
+                left -= len(whole) + 16
                 if left < 0:
                     raise Full
-                strings.append(said)
+                strings.append(whole)
 
         def text(data: str) -> None:
             if inside:
-                pieces.append(data)
+                said.add(data)
 
         try:
             self.damaged = not self.package.xml(part, start, end, text, budget) or self.damaged
@@ -209,8 +209,9 @@ class _Reader:
         self.new: list[Row] = []
         self.again: list[Row] = []
         self.numbers: list[Row] = []
-        self.size = self.again_size = 0
-        self.row = self.column = 0
+        self.size = self.again_size = self.numbers_size = 0
+        self.depth = self.row = self.column = 0
+        self.left = MAX_ROW_CHARS
         self.cells: list[tuple[int, str, str, str]] = []      # 열, 종류, 서식, 글
         self.kind = self.style = ""
         self.value: list[str] | None = None
@@ -223,18 +224,21 @@ class _Reader:
         """읽은 줄을 시트에 담고 그 글자 수를 돌려준다."""
         full = False
         try:
-            self.book.damaged = not self.book.package.xml(self.sheet.part, self._start, self._end, self._text) or self.book.damaged
+            self.book.damaged = not self.book.package.xml(self.sheet.part, self._start, self._end, self._text, counted=True) or self.book.damaged
         except Full:
             full = self.book.cut = True
         rows = sorted(self.new + self.again + self.numbers, key=lambda row: row.number)
         self.sheet.rows = rows
-        size = self.size + self.again_size + sum(row.size for row in self.numbers)
+        size = self.size + self.again_size + self.numbers_size
         if self.merged and not full:
             size += self._fill(rows)
         return size
 
     def _start(self, tag: str, attributes: dict[str, str]) -> None:
         self.spend()
+        self.depth += 1
+        if self.depth > MAX_XML_DEPTH:
+            raise Full
         name = self.names.get(tag) or self.names.setdefault(tag, local(tag))
         if name == "c":
             at = attributes.get("r")
@@ -244,7 +248,7 @@ class _Reader:
             self.take = self.value is not None and not self.phonetic
         elif name == "row":
             self.row = _number(attributes.get("r")) or self.row + 1
-            self.column, self.cells = 0, []
+            self.column, self.cells, self.left = 0, [], MAX_ROW_CHARS
         elif name == "rPh":
             self.phonetic = True
         elif name == "mergeCell":
@@ -253,10 +257,14 @@ class _Reader:
             self.sheet.frozen = _number(attributes.get("ySplit", "").partition(".")[0])
 
     def _end(self, tag: str) -> None:
+        self.depth -= 1
         name = self.names[tag]
         if name == "c":
             if self.value:
-                self.cells.append((self.column, self.kind, self.style, "".join(self.value)))
+                if len(self.cells) < MAX_ROW:
+                    self.cells.append((self.column, self.kind, self.style, "".join(self.value)))
+                else:
+                    self.book.cut = True
             self.value = None
         elif name in ("v", "t"):
             self.take = False
@@ -269,7 +277,11 @@ class _Reader:
 
     def _text(self, data: str) -> None:
         if self.take:
-            self.value.append(data)
+            self.left -= len(data)
+            if self.left > 0:
+                self.value.append(data)
+            else:
+                self.book.cut = True
 
     def _keep(self) -> None:
         """줄 하나를 다 읽었다. 챙길 것인지 정한 다음에 숫자를 모양대로 바꾼다: 버릴 줄에는 일을 들이지 않는다."""
@@ -293,7 +305,7 @@ class _Reader:
         if not worded and len(self.numbers) >= NUMBER_ROWS:
             book.many = True
             return
-        if worded and not new and self.size + self.again_size >= self.room:
+        if not new and self.size + self.again_size + self.numbers_size >= self.room:
             book.cut = True
             return
         row = self._row(new)
@@ -301,6 +313,7 @@ class _Reader:
             return
         if not worded:
             self.numbers.append(row)
+            self.numbers_size += row.size
         elif new:
             self.new.append(row)
             self.size += row.size
@@ -322,7 +335,7 @@ class _Reader:
                 text = " ".join(book.strings[at].split()) if 0 <= at < len(book.strings) else ""
                 number = not _LETTER.search(text)
             elif kind in ("str", "inlineStr"):
-                text = " ".join(_plain(value[:MAX_CELL]).split())
+                text = " ".join(_plain(value[:MAX_PIECE]).split())
                 number = not _LETTER.search(text)
             elif kind == "b":
                 text = "TRUE" if value.strip() == "1" else "FALSE"
@@ -341,6 +354,10 @@ class _Reader:
                     continue
             cells.append(Cell(column, text, number))
             size += len(text) + 1
+            if size > self.room:                      # 짧은 줄 하나가 아주 긴 글을 수천 번 가리킬 수 있다
+                book.cut = True
+                break
+        cells.sort(key=lambda cell: cell.column)
         return Row(self.row, cells, new, size)
 
     def _merge(self, where: str) -> None:
@@ -352,19 +369,26 @@ class _Reader:
     def _fill(self, rows: list[Row]) -> int:
         """세로로 합친 항목 이름("영업부")은 걸친 줄마다 되풀이해, 조각이 나뉘어도 값과 떨어지지 않게 한다."""
         numbers, filled, size = [row.number for row in rows], 0, 0
+        cells: dict[int, dict[int, Cell]] = {}                   # 합친 칸이 걸친 줄: 열 → 칸
+
+        def of(at: int) -> dict[int, Cell]:
+            return cells.get(at) or cells.setdefault(at, {cell.column: cell for cell in rows[at].cells})
+
         for column, top, bottom in self.merged:
             at = bisect_left(numbers, top)
-            cell = next((cell for cell in rows[at].cells if cell.column == column), None) if at < len(rows) and numbers[at] == top else None
+            cell = of(at).get(column) if at < len(rows) and numbers[at] == top else None
             if cell is None or cell.number or len(cell.text) > LABEL:
                 continue
-            for row in rows[at + 1:bisect_right(numbers, bottom)]:
+            for other in range(at + 1, bisect_right(numbers, bottom)):
                 filled += 1
                 if filled > MAX_FILLED:
-                    return size
-                if all(other.column != column for other in row.cells):
-                    row.cells.append(cell)
-                    row.cells.sort(key=lambda cell: cell.column)
+                    break
+                if column not in of(other):
+                    of(other)[column] = cell
                     size += len(cell.text) + 1
+        for at, own in cells.items():
+            if len(own) > len(rows[at].cells):
+                rows[at].cells = [own[column] for column in sorted(own)]
         return size
 
 
@@ -374,7 +398,7 @@ def _notes(book: _Book, sheet: Sheet, left: int) -> int:
     threads = [part for kind, part in relations if kind == "threadedComment"]
     size = 0
     for part in [part for kind, part in relations if kind == "comments"] + threads:
-        at, pieces, inside, hidden = "", [], False, False
+        at, pieces, inside, hidden = "", Said(), False, False
 
         def start(tag: str, attributes: dict[str, str]) -> None:
             nonlocal at, inside, hidden
@@ -382,7 +406,6 @@ def _notes(book: _Book, sheet: Sheet, left: int) -> int:
             tag = local(tag)
             if tag in ("comment", "threadedComment"):
                 at = attributes.get("ref", "")[:10]
-                pieces.clear()
             elif tag == "rPh":
                 hidden = True
             inside = tag in ("t", "text") and not hidden
@@ -391,7 +414,7 @@ def _notes(book: _Book, sheet: Sheet, left: int) -> int:
             nonlocal inside, hidden, size
             tag = local(tag)
             if tag in ("comment", "threadedComment"):
-                said = " ".join(_plain("".join(pieces)[:MAX_CELL]).split())
+                said = " ".join(_plain(pieces.take()).split())
                 if said and not (threads and said.startswith(_COPIED)):
                     sheet.notes.append(f"{at}: {said}")
                     size += len(sheet.notes[-1])
@@ -403,7 +426,7 @@ def _notes(book: _Book, sheet: Sheet, left: int) -> int:
 
         def text(data: str) -> None:
             if inside:
-                pieces.append(data)
+                pieces.add(data)
 
         book.damaged = not book.package.xml(part, start, end, text) or book.damaged
     return size
@@ -413,14 +436,12 @@ def _places(book: _Book, sheet: Sheet) -> list[Place]:
     named = bool(sheet.name) and not _PLAIN_NAME.fullmatch(sheet.name)
     label = office.named("시트", sheet.name, sheet.hidden)
     found = []
-    if sheet.rows or sheet.notes or named:
-        lines = _lines(book, sheet)
-        # 빈 시트도 이름으로는 찾는다
-        found.append(Place(label, sheet.name, lines, sheet.name if named else "", office.TABLE_SIZE) if lines else Place(label, "", [Line(sheet.name, new=False)]))
-        if not lines and not named:
-            found.clear()
+    if sheet.rows:
+        found.append(Place(label, _lines(book, sheet), sheet.name if named else "", office.TABLE_SIZE))
+    elif named:
+        found.append(Place(label, [Line(sheet.name, new=False)]))       # 빈 시트도 이름으로는 찾는다
     if sheet.notes:
-        found.append(Place(office.named("시트", sheet.name, sheet.hidden, notes=True), sheet.name, [Line(note) for note in sheet.notes]))
+        found.append(Place(office.named("시트", sheet.name, sheet.hidden, notes=True), [Line(note) for note in sheet.notes]))
     return found
 
 

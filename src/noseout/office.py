@@ -33,6 +33,8 @@ MAX_LISTING = 4 << 20           # 압축에 든 항목의 목록. 슬라이드�
 MAX_XML_DEPTH = 1000
 SECTION = 50                    # 부분 하나를 여는 일
 MAX_RELATIONS = 20_000          # 부분 하나가 가리키는 것
+MAX_TARGET = 1000               # 그 이름의 길이
+MAX_PIECE = 32_767              # 칸이나 문단 하나의 글자 수. Excel이 칸 하나에 받는 만큼이다
 # 이보다 작은 파일은 통째로 메모리에 올리고 바로 닫는다. 열어 둔 동안에는 다른 파일로 통째로 바꾸는 저장(Excel의 방식)이 막힐 수 있다(original.py)
 HELD = 64 << 20
 TABLE_SIZE, TEXT_SIZE = 500, 900        # 시트의 조각과 슬라이드의 조각 하나의 글자 수 (docs/architecture.md 2.4.23에서 견주었다)
@@ -63,7 +65,6 @@ class Line(NamedTuple):
 class Place:
     """결과에 보일 자리 하나: 슬라이드, 시트, 그 메모."""
     label: str
-    title: str                  # 조각의 뜻을 잴 때 함께 알려 줄 제목: 시트 이름, 슬라이드 제목
     lines: list[Line] = field(default_factory=list)
     head: str = ""              # 조각마다 맨 앞에 되풀이할 글: 시트 이름
     size: int = TEXT_SIZE       # 조각 하나의 글자 수
@@ -71,7 +72,6 @@ class Place:
 
 class Piece(NamedTuple):
     text: str                   # 색인에 담고 미리보기에 보이는 글
-    title: str
     spoken: str | None          # 엔진에 보낼 글. 없으면 낱말로만 찾는다
     new: bool = True            # 이 문서에서 처음 나오는 글이 들었다
 
@@ -168,9 +168,12 @@ class Package:
         return part.file_size if part is not None else 0
 
     def xml(self, name: str, start: Callable, end: Callable = lambda name: None, text: Callable = lambda text: None,
-            budget: Budget | None = None) -> bool:
-        """부분 하나를 흘려 읽는다. 없거나 중간에 깨졌으면 False."""
+            budget: Budget | None = None, counted: bool = False) -> bool:
+        """부분 하나를 흘려 읽는다. 없거나 중간에 깨졌으면 False. 해석기는 닫히지 않은 태그를 모두 쥐고 있으므로 깊이에 끝을 둔다.
+        `counted`: 태그가 수천만 개일 수 있어 읽는 쪽이 깊이를 직접 센다."""
         budget = budget or self.budget
+        if not counted:
+            start, end = _shallow(start, end)
         budget.spend(SECTION)
         if (found := self.parts.get(name)) is None:
             return False
@@ -201,11 +204,13 @@ class Package:
         found: dict[str, tuple[str, str]] = {}
 
         def start(tag: str, attributes: dict[str, str]) -> None:
-            if local(tag) != "Relationship" or attributes.get("TargetMode", "").lower() == "external" or len(found) >= MAX_RELATIONS:
-                return
+            self.budget.spend()
             target = attributes.get("Target", "").replace("\\", "/")
+            if local(tag) != "Relationship" or attributes.get("TargetMode", "").lower() == "external" or len(target) > MAX_TARGET \
+                    or len(found) >= MAX_RELATIONS:
+                return
             path = posixpath.normpath(posixpath.join("/", folder, target)).lstrip("/").lower()
-            found.setdefault(attributes.get("Id", ""), (attributes.get("Type", "").rpartition("/")[2], path))
+            found.setdefault(attributes.get("Id", "")[:MAX_TARGET], (attributes.get("Type", "").rpartition("/")[2][:MAX_TARGET], path))
 
         listing = f"{folder}/_rels/{own}.rels".lstrip("/")
         if listing in self.parts and not self.xml(listing, start):
@@ -215,6 +220,43 @@ class Package:
 
 class _Enough(Exception):
     """볼 것을 다 보았다."""
+
+
+def _shallow(start: Callable, end: Callable) -> tuple[Callable, Callable]:
+    depth = 0
+
+    def entered(tag: str, attributes: dict[str, str]) -> None:
+        nonlocal depth
+        depth += 1
+        if depth > MAX_XML_DEPTH:
+            raise Full
+        start(tag, attributes)
+
+    def closed(tag: str) -> None:
+        nonlocal depth
+        depth -= 1
+        end(tag)
+
+    return entered, closed
+
+
+class Said:
+    """태그 사이로 나뉘어 오는 글을 모은다. 한 칸이나 문단에 몇백 MB가 들어 있어도 앞부분만 든다."""
+
+    def __init__(self):
+        self.pieces: list[str] = []
+        self.left = MAX_PIECE
+
+    def add(self, data: str) -> None:
+        if self.left > 0:
+            self.pieces.append(data[:self.left])
+            self.left -= len(data)
+
+    def take(self) -> str:
+        """모은 글. 다시 처음부터 모은다."""
+        text = "".join(self.pieces)
+        self.__init__()
+        return text
 
 
 def local(name: str) -> str:
@@ -252,7 +294,7 @@ def cut(places: list[Place]) -> Reading:
                 break
             body = "\n".join(line.text for line in lines)
             spoken = "\n".join(filter(None, (place.head, *map(_spoken, lines))))
-            found.append((len(found) - first, Piece(f"{head}\n\n{body}" if head else body, place.title, spoken, any(line.new for line in lines))))
+            found.append((len(found) - first, Piece(f"{head}\n\n{body}" if head else body, spoken, any(line.new for line in lines))))
         if len(found) > first:
             starts.append((first + 1, place.label))
     # 자리마다 앞의 조각부터 고루 고른다: 큰 시트 하나가 나머지의 몫을 다 쓰지 않는다

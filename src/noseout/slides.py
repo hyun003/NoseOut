@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from . import office
 from .extractors import MAX_CHUNKS, ExtractError, Full, tidy_lines
-from .office import Line, Package, Place, local
+from .office import Line, Package, Place, Said, local
 
 MAX_CHARS = MAX_CHUNKS * office.TEXT_SIZE
 MAX_POINTS = 200                    # 차트 하나에서 읽는 항목 이름
@@ -94,10 +94,9 @@ class _Slide:
         # 제목을 먼저 적는다: 파일에는 그린 차례로 들어 있다
         shapes = sorted((shape for shape in self.shapes if shape.role not in FURNITURE and shape.lines), key=lambda shape: shape.role not in TITLES)
         lines = [line for shape in shapes if not (len(shape.lines) == 1 and shape.lines[0].rstrip(".") in GUIDES) for line in shape.lines]
-        title = office.label(next((line for shape in shapes if shape.role in TITLES for line in shape.lines), lines[0] if lines else ""))
-        found = [Place(office.named("슬라이드", str(number), self.hidden), title, [Line(line) for line in lines])] if lines else []
+        found = [Place(office.named("슬라이드", str(number), self.hidden), [Line(line) for line in lines])] if lines else []
         if self.notes:
-            found.append(Place(office.named("슬라이드", str(number), self.hidden, notes=True), title, [Line(line) for line in self.notes]))
+            found.append(Place(office.named("슬라이드", str(number), self.hidden, notes=True), [Line(line) for line in self.notes]))
         return found
 
 
@@ -111,14 +110,14 @@ class _Text:
         self.depth = 0
         self.skip = 0                       # 이 깊이 안은 버린다
         self.open: list[tuple[int, _Shape]] = []
-        self.words: list[str] | None = None        # 지금 문단
+        self.words: Said | None = None             # 지금 문단
         self.take = False
         self.cells: list[str] | None = None        # 지금 표의 줄
         self.cell: list[str] | None = None         # 지금 칸의 문단들
         self.seen: set[str] = set()                # 읽은 차트와 SmartArt
 
     def read(self, part: str) -> bool:
-        return self.slide.package.xml(part, self._start, self._end, self._said)
+        return self.slide.package.xml(part, self._start, self._end, self._said, counted=True)
 
     def _start(self, tag: str, attributes: dict[str, str]) -> None:
         self.slide.package.budget.spend()
@@ -131,10 +130,10 @@ class _Text:
         if name == "t":
             self.take = self.words is not None
         elif name == "p" and not tag.startswith("p:"):
-            self.words = []
+            self.words = Said()
         elif name in ("br", "tab"):
             if self.words is not None:
-                self.words.append(" ")
+                self.words.add(" ")
         elif name in ("sp", "graphicFrame", "cxnSp", "pic"):
             shape = _Shape()
             self.shapes.append(shape)
@@ -170,7 +169,7 @@ class _Text:
         if name == "t":
             self.take = False
         elif name == "p" and self.words is not None:
-            line, self.words = " ".join("".join(self.words).split()), None
+            line, self.words = " ".join(self.words.take().split()), None
             if line:
                 self._line(line)
         elif name == "tc":
@@ -184,11 +183,13 @@ class _Text:
             if cells and self.open:
                 self.open[-1][1].lines.append("\t".join(cells))
         elif self.open and self.open[-1][0] == depth:
-            self.open.pop()
+            shape = self.open.pop()[1]
+            if not shape.lines and self.shapes and self.shapes[-1] is shape:       # 글이 없는 도형이 수백만 개일 수 있다
+                self.shapes.pop()
 
     def _said(self, data: str) -> None:
         if self.take and not self.skip:
-            self.words.append(data)
+            self.words.add(data)
 
     def _line(self, line: str) -> None:
         self.slide.add(len(line) + 1)
@@ -201,9 +202,7 @@ class _Text:
         kind, part = self.relations.get(reference, ("", ""))
         if kind in ("chart", "chartEx") and part not in self.seen and self.open:
             self.seen.add(part)
-            for line in _chart(self.slide.package, part):
-                self.slide.add(len(line) + 1)
-                self.open[-1][1].lines.append(line)
+            self.open[-1][1].lines += _chart(self.slide, part)
 
     def _diagram(self, reference: str) -> None:
         kind, part = self.relations.get(reference, ("", ""))
@@ -216,40 +215,38 @@ class _Text:
             self.open[-1][1].lines += shape.lines
 
 
-def _chart(package: Package, part: str) -> list[str]:
+def _chart(slide: _Slide, part: str) -> list[str]:
     """차트의 제목과 축 제목, 계열과 항목의 이름. 값은 읽지 않는다. 이름은 차트에 저장된 사본에서 읽고, 안에 든 엑셀 문서는 열지 않는다."""
     titles: list[str] = []
     series: dict[str, None] = {}
     names: dict[str, None] = {}
     path: list[str] = []
-    pieces: list[str] = []
+    pieces = Said()
 
     def start(tag: str, _attributes: dict[str, str]) -> None:
-        package.budget.spend()
+        slide.package.budget.spend()
         path.append(local(tag))
-        if len(path) > office.MAX_XML_DEPTH:
-            raise Full
 
     def end(tag: str) -> None:
         name = local(tag)
         path.pop()
         if name not in ("p", "v", "pt"):
             return
-        said = tidy_lines(" ".join("".join(pieces).split()))
-        pieces.clear()
+        said = tidy_lines(" ".join(pieces.take().split()))
         if not said:
             return
         if "title" in path:
             titles.append(said)
-        elif "cat" in path or "strDim" in path:
-            if len(names) < MAX_POINTS:
-                names[said] = None
-        elif "tx" in path and ("ser" in path or "series" in path) and len(series) < MAX_POINTS:
-            series[said] = None
+            slide.add(len(said) + 1)
+            return
+        found = names if "cat" in path or "strDim" in path else series if "tx" in path and ("ser" in path or "series" in path) else None
+        if found is not None and said not in found and len(found) < MAX_POINTS:
+            found[said] = None
+            slide.add(len(said) + 1)
 
     def text(data: str) -> None:
         if path and path[-1] in ("t", "v", "pt"):
-            pieces.append(data)
+            pieces.add(data)
 
-    package.xml(part, start, end, text)
+    slide.package.xml(part, start, end, text)
     return [*titles, *(", ".join(found) for found in (series, names) if found)]

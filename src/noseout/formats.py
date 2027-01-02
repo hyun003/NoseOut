@@ -59,10 +59,6 @@ def shower(code: str, date1904: bool = False) -> Callable[[float], str]:
     return show
 
 
-def is_date(code: str) -> bool:
-    return bool(code) and len(code) <= MAX_CODE and any(part.dated for part in _sections(code)[:1])
-
-
 class _Section:
     """서식 코드에서 ;로 나눈 한 도막."""
 
