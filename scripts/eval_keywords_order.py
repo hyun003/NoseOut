@@ -6,7 +6,9 @@
 - 라: 가와 같되 긴 파일(구간과 받아쓴 문장이 N개 넘거나 10분 이상)은 가까이 함께 나온 수를 나온 수로 본다
 제품의 검색 코드는 바꾸지 않는다. 순서를 정하는 셈은 여기에만 있다.
 
-usage: .venv\\Scripts\\python scripts\\eval_keywords_order.py --tune | --judge | --speed  [--out results\\keywords-order.json]
+`--look`는 까닭을 살피는 것이다: 가에서 뜻으로 나온 것으로 세는 기준(z)만 높여 본다. 두 질문 묶음을 모두 본 뒤에 해 본 것이라 판단에는 쓰지 않는다.
+
+usage: .venv\\Scripts\\python scripts\\eval_keywords_order.py --tune | --judge | --speed | --look  [--out results\\keywords-order.json]
 """
 
 from __future__ import annotations
@@ -33,13 +35,14 @@ WAYS = ("가", "나", "다", "라")
 LONG = 30                       # 긴 파일: 구간과 받아쓴 문장을 더해 이만큼 이상이거나 LONG_SECONDS 이상 (채점에 쓰는 정의. 라의 N과 다를 수 있다)
 LONG_SECONDS = 600.0
 TRY_N, TRY_K = (12, 20, 30, 40), (10, 60)
+GATES = (2.0, 2.5, 3.0, 3.5, 4.0)
 NEAR = 20.0                     # 정답에서 함께 나온 것으로 보는 사이 (초)
 
 
-def ranked(find: searcher.Searcher, words: list[str], vectors: list[np.ndarray], need_all: bool = True) -> tuple[dict, dict, dict]:
-    """파일마다 (나온 수, 가까이 함께 나온 수, 점수의 합). Searcher.search_each와 같은 셈이다. 라는 하나만 나온 파일의 가까움은 보지 않아도 된다."""
+def ranked(find: searcher.Searcher, words: list[str], vectors: list[np.ndarray], gate: float = searcher.Z_GATE) -> tuple[dict, dict, dict]:
+    """파일마다 (나온 수, 가까이 함께 나온 수, 점수의 합). Searcher.search_each와 같은 셈이다."""
     scores = find._scores(np.stack(vectors, axis=1))
-    each = [find._rank(word, vectors[i], None, searcher.Z_GATE, False, None, scores[:, i], every=True) for i, word in enumerate(words)]
+    each = [find._rank(word, vectors[i], None, gate, False, None, scores[:, i], every=True) for i, word in enumerate(words)]
     count = Counter(file for found in each for file in found.scored)
     near = {**dict.fromkeys(count, 1), **find._near([file for file, n in count.items() if n > 1], each)}
     return count, near, {file: sum(found.scored.get(file, 0.0) for found in each) for file in count}
@@ -69,7 +72,7 @@ def together(held: dict, words: list[str]) -> bool:
     return False
 
 
-def measure(db: Path, sets: list[tuple[dict, dict, Path]], ns: tuple, ks: tuple) -> dict:
+def measure(db: Path, sets: list[tuple[dict, dict, Path]], ns: tuple, ks: tuple, gates: tuple = ()) -> dict:
     out: dict = {"rows": []}
     with IndexStore(db) as store, engine.Embedder(engine.ServerConfig(media_model=None)) as embedder:
         find = searcher.Searcher(store)
@@ -93,16 +96,18 @@ def measure(db: Path, sets: list[tuple[dict, dict, Path]], ns: tuple, ks: tuple)
             full = [number[name] for name, held in clips.items() if all(word in held for word in real) and together(held, real)]
             single = [number[name] for name, held in clips.items() if sum(word in held or word + "?" in held for word in real) == 1]
             row = {"q": ", ".join(words), "tag": q["tag"], "ways": {}}
-            for n in ns:
-                for k in ks:
-                    for way, order in orders(find, words, [vectors[word] for word in words], joined, size, n, k).items():
-                        label = f"라{n}" if way == "라" else f"다{k}" if way == "다" else way
-                        place = {file: i + 1 for i, file in enumerate(order[:LIMIT])}
-                        rank = min((place[file] for file in expect if file in place), default=None)
-                        above = [file for file in order[:(rank or LIMIT + 1) - 1] if size[file] >= LONG and file not in expect]
-                        row["ways"][label] = {"rank": rank, "long_above": len(above), "pairs": [
-                            sum(place.get(a, 99) < place.get(b, 100) for a in full for b in single), len(full) * len(single)],
-                            "top": [Path(path[file]).name for file in order[:3]]}
+            found = {f"라{n}" if way == "라" else f"다{k}" if way == "다" else way: order for n in ns for k in ks
+                     for way, order in orders(find, words, [vectors[word] for word in words], joined, size, n, k).items()}
+            for gate in gates:
+                count, near, score = ranked(find, words, [vectors[word] for word in words], gate)
+                found[f"z{gate}"] = sorted(count, key=lambda f: (-count[f], -near[f], -score[f], f))
+            for label, order in found.items():
+                place = {file: i + 1 for i, file in enumerate(order[:LIMIT])}
+                rank = min((place[file] for file in expect if file in place), default=None)
+                above = [file for file in order[:(rank or LIMIT + 1) - 1] if size[file] >= LONG and file not in expect]
+                row["ways"][label] = {"rank": rank, "long_above": len(above), "pairs": [
+                    sum(place.get(a, 99) < place.get(b, 100) for a in full for b in single), len(full) * len(single)],
+                    "top": [Path(path[file]).name for file in order[:3]]}
             out["rows"].append(row)
     out["ways"] = {label: total(out["rows"], label) for label in out["rows"][0]["ways"]}
     out["by_tag"] = {tag: {label: total([r for r in out["rows"] if tag in r["tag"]], label, short=True) for label in out["ways"]}
@@ -154,6 +159,7 @@ def main() -> int:
     parser.add_argument("--tune", action="store_true")
     parser.add_argument("--judge", action="store_true")
     parser.add_argument("--speed", action="store_true")
+    parser.add_argument("--look", action="store_true")
     parser.add_argument("--out", type=Path, default=ROOT / "results" / "keywords-order.json")
     args = parser.parse_args()
 
@@ -170,7 +176,11 @@ def main() -> int:
     else:
         evals, times, base = load("keywords-order.json")
         n, k, db = evals["chosen"]["N"], evals["chosen"]["K"], ROOT / ".index" / "keywords-order.sqlite"
-        if args.speed:
+        if args.look:
+            label = "look"
+            result = {"ways": {f"{name}: {way}": each for name, one in (("39개", load("keywords.json")), ("46개", (evals, times, base)))
+                               for way, each in measure(db, [one], (), (), GATES)["ways"].items()}}
+        elif args.speed:
             label, result = "speed-100k", speed(old, 100_000, evals["queries"], n, k)
         else:
             if not db.exists():
