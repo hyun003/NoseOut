@@ -65,6 +65,19 @@ def test_fastest_of_those_better_than_the_cpu(pc, tmp_path, own, shared, cpu, ch
     assert chooser.choice.title == chosen and chooser.choice.way == ("vulkan" if chosen else "cpu")
 
 
+def test_old_nvidia_card_stays_with_what_was_chosen(pc, tmp_path):
+    """NVIDIA 드라이버는 있지만 CUDA로 켜지지 않는 오래된 카드: CPU로 정했으면 켤 때마다 CUDA를 다시 켜 보지 않는다."""
+    pc.cards, pc.broken = [NVIDIA], {"": RuntimeError("llama-server exited with 1")}
+    chooser = settled(tmp_path)
+    assert chooser.choice.way == "cpu" and results(chooser) == {NVIDIA.title: "failed"}
+    engines = len(pc.engines)
+    for pictures in (True, False):
+        with chooser.launch(pictures) as running:
+            running.embed_texts(["file"])
+            assert not running.on_card
+    assert [device for device, _ in pc.started()[engines:]] == ["none", "none"]
+
+
 @pytest.mark.parametrize("broken", [RuntimeError("llama-server exited with 1"), None])
 def test_choice_without_the_cpu_is_for_this_time(pc, tmp_path, broken):
     """CPU를 재지 못했다(켜지지 않거나 답이 틀리다): 쓰기는 하지만 기억하지 않는다."""
