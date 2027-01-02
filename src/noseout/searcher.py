@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import functools
 import json
+from collections import Counter
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -40,6 +42,8 @@ ORDINARY = Path(__file__).parent / "assets" / "ordinary.npz"      # scripts/make
 SPEECH_GATE = 4.0
 # 이미 찾은 녹음에서 순간으로 보여 줄 문장. 순위에는 쓰지 않는다. 소리 창의 기준(Z_GATE)과 비슷한 수의 순간이 나오는 값이다.
 SPEECH_MOMENT_GATE = 3.0
+# 따로 찾은 키워드 둘이 이만큼(초)까지 떨어져 나오면 함께 나온 것으로 본다 (together_gap)
+TOGETHER = 12.0
 BLOCK_ROWS = 16384
 
 STOPWORDS = {
@@ -96,6 +100,28 @@ class Hit:
     named: bool = False                              # 파일 이름만 맞았다: 내용은 맞지 않았거나, 읽지 못했거나 아직 읽지 않았다
     sure: bool = True                                # 캡처로 찾기: 거짓이면 비슷할 뿐 같은 장면인지 확실하지 않다
     listed: bool = False                             # 알아들은 날짜와 종류에 맞는 파일 안에서 찾았다 (NameHit.listed)
+    parts: list[Part] = field(default_factory=list)  # 여러 가지를 따로 찾았을 때: 키워드마다 찾은 것, 입력한 차례로 (search_each)
+    spots: list[Spot] = field(default_factory=list)  # 그 가운데 둘 이상이 함께 나오는 곳 (시각 순)
+
+
+@dataclass
+class Part:
+    """따로 찾은 키워드 하나와, 이 파일에서 그것만으로 찾은 결과. 나오지 않았으면 hit이 없다."""
+    word: str
+    hit: Hit | None = None
+
+    @property
+    def moments(self) -> list[Moment]:
+        return self.hit.moments if self.hit is not None else []
+
+
+@dataclass
+class Spot:
+    """둘 이상의 키워드가 함께 나오는 곳."""
+    at: float                 # 미리보기가 이동할 시각
+    start: float
+    end: float
+    words: tuple[int, ...]    # 함께 나온 키워드의 번호
 
 
 # 한국어 검색어 끝의 조사. 문서 쪽은 접두어 검색("청구서*" → "청구서를")으로 맞추지만, 검색어에 조사가 붙으면
@@ -395,6 +421,89 @@ def shown_at(moment: Moment, duration: float) -> float:
     return moment.start + min(step, moment.end - moment.start) / 2
 
 
+@dataclass
+class _Ranked:
+    """한 가지를 찾은 파일들과 그 점수, 결과 줄을 만들 때 다시 볼 것 (Searcher._rank)."""
+    text: str
+    query: str                # FTS로 찾은 말. 비었으면 찾을 단어가 없다
+    words: list[str]
+    name: list[str] | None    # 코드의 이름
+    z: np.ndarray | None
+    z_gate: float
+    best: dict[int, tuple[float, float, int]]
+    keyword: dict[int, int]
+    heard: dict[int, _Heard]
+    written: dict[int, float]
+    scored: dict[int, float]
+    attached: dict[int, float]
+    spoken_pats: list[str]
+
+    def order(self) -> list[int]:
+        return [f for f, _ in sorted(self.scored.items(), key=lambda kv: (-kv[1], -self.attached.get(kv[0], 0), kv[0]))]
+
+
+TIMED = frozenset({"audio", "video"})
+WHOLE = frozenset({"image", "screenshot"})
+
+
+def together_gap(duration: float) -> float:
+    """두 키워드가 이만큼(초)까지 떨어져 있으면 함께 나온 것으로 본다. 긴 영상은 장면을 드문드문 보므로 그 간격의 두 배까지 넓힌다."""
+    return max(TOGETHER, 2 * max(FRAME_INTERVAL, duration / MAX_FRAMES))
+
+
+def spots(places: Sequence[Sequence[tuple[float, float]]], gap: float) -> list[Spot]:
+    """키워드마다 나온 구간들 → 둘 이상이 `gap` 안에 함께 나오는 곳. 이어진 곳에서는 가장 많은 키워드가 모인 자리 하나만 고른다."""
+    half, events = gap / 2, []
+    for number, spans in enumerate(places):
+        for start, end in spans:
+            events += [(start - half, 0, number, start, end), (end + half, 1, number, start, end)]
+    events.sort(key=lambda e: (e[0], e[1]))
+    out: list[Spot] = []
+    here: dict[int, list[tuple[float, float]]] = {}
+    top: Spot | None = None
+    for at, closes, number, start, end in events:
+        if not closes:
+            here.setdefault(number, []).append((start, end))
+            if len(here) > 1 and (top is None or len(here) > len(top.words)):
+                top = _spot(here, at)
+            continue
+        here[number].remove((start, end))
+        if not here[number]:
+            del here[number]
+        if len(here) < 2 and top is not None:
+            out.append(top)
+            top = None
+    return out
+
+
+def _spot(here: dict[int, list[tuple[float, float]]], at: float) -> Spot:
+    """모두 함께 나오는 때가 있으면 그때부터, 없으면 먼저 나온 것부터 본다."""
+    last = [max(spans, key=lambda s: (s[1], s[0])) for spans in here.values()]
+    start, end = max(s for s, _ in last), min(e for _, e in last)
+    begins = start if start <= end else max(min(s for s, _ in last), 0.0)
+    return Spot(begins, min(start, end), max(start, end), tuple(sorted(here)))
+
+
+def joined(words: list[str], own: list[Hit | None]) -> Hit | None:
+    """한 파일에서 키워드마다 찾은 결과를 하나로. 줄에 보일 것은 가장 잘 맞은 키워드의 것이고, 순간은 모두 모은다."""
+    found = [hit for hit in own if hit is not None]
+    if not found:
+        return None
+    first = max(found, key=lambda hit: hit.score)
+    moments = sorted((moment for hit in found for moment in hit.moments), key=lambda m: (m.start, m.kind))
+    length = _number((first.info or {}).get("duration"))
+    places = [[(shown_at(m, length), max(m.end, shown_at(m, length))) for m in hit.moments] if hit is not None else [] for hit in own]
+    return replace(first, score=sum(hit.score for hit in found), moments=moments, named=all(hit.named for hit in found),
+                   parts=[Part(word, hit) for word, hit in zip(words, own)], spots=spots(places, together_gap(length)))
+
+
+def _number(value) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 class Searcher:
     def __init__(self, store: IndexStore, code: bool = False):
         self.store = store
@@ -404,7 +513,7 @@ class Searcher:
     def reload(self) -> None:
         rows = self.store.db.execute(
             """SELECT s.id, s.file, s.modality, s.vec, s.kind, s.loc, f.kind,
-                      CAST(json_extract(f.info, '$.pages') AS INTEGER)
+                      CAST(json_extract(f.info, '$.pages') AS INTEGER), coalesce(s.loc_end, s.loc)
                FROM segments s JOIN files f ON f.id = s.file WHERE s.vec IS NOT NULL AND NOT (""" + ODD + ") ORDER BY s.id").fetchall()
         self.row_segment = np.array([r[0] for r in rows], dtype=np.int64)
         self.row_file = np.array([r[1] for r in rows], dtype=np.int64)
@@ -413,7 +522,10 @@ class Searcher:
         self.row_sets_scale = np.array([
             not (seg_kind != "chunk" and (pages or 0) > BIG_PDF_PAGES and (loc or 0) > PDF_STEP
                  if file_kind == "pdf" else seg_kind == "chunk" and (loc or 0) > DOC_STEP)
-            for _, _, _, _, seg_kind, loc, file_kind, pages in rows], dtype=bool)
+            for _, _, _, _, seg_kind, loc, file_kind, pages, _ in rows], dtype=bool)
+        # 나온 자리 (영상·녹음은 초, 문서는 쪽이나 몇 번째 부분). 사진은 이름까지 통째로 한 곳이고, 나머지에서 이름은 자리가 아니다
+        self.row_span = np.array([(r[5] or 0.0, r[8] or 0.0) for r in rows], np.float64).reshape(len(rows), 2)
+        self.row_placed = np.array([r[4] != "name" or r[6] in WHOLE for r in rows], bool)
         self.matrix = np.empty((len(rows), DIM), np.float16)
         for i, r in enumerate(rows):
             self.matrix[i] = np.frombuffer(r[3], dtype=np.float16)
@@ -438,17 +550,89 @@ class Searcher:
 
     def search(self, text: str, query_vector: np.ndarray | None, kinds: set[str] | None = None, limit: int = 20,
                z_gate: float = Z_GATE, prefix_last: bool = False, allowed_files: set[int] | None = None) -> list[Hit]:
+        with self._one_moment():
+            found = self._rank(text, query_vector, kinds, z_gate, prefix_last, allowed_files)
+            hits: list[Hit] = []
+            for file in found.order():
+                if len(hits) >= limit:
+                    break
+                hit = self._hit(found, file, len(hits))
+                if hit is not None:
+                    hits.append(hit)
+            return hits
+
+    @contextmanager
+    def _one_moment(self) -> Iterator[None]:
         """검색 한 번의 DB 읽기를 한 읽기 트랜잭션으로 묶는다: 도중에 색인이 커밋해도 모든 조회가 같은 시점을 본다."""
         if self.store.db.in_transaction:
-            return self._search(text, query_vector, kinds, limit, z_gate, prefix_last, allowed_files)
+            yield
+            return
         self.store.db.execute("BEGIN")
         try:
-            return self._search(text, query_vector, kinds, limit, z_gate, prefix_last, allowed_files)
+            yield
         finally:
             self.store.db.rollback()      # 읽기만 했다
 
-    def _search(self, text: str, query_vector: np.ndarray | None, kinds: set[str] | None, limit: int, z_gate: float,
-                prefix_last: bool, allowed_files: set[int] | None) -> list[Hit]:
+    def search_each(self, words: Sequence[str], vectors: Sequence[np.ndarray] | None, kinds: set[str] | None = None, limit: int = 20,
+                    allowed_files: set[int] | None = None) -> list[Hit]:
+        """`words`를 하나씩 따로 찾아 파일마다 모은다. 무엇이 나온 것인지는 하나를 찾을 때(search)와 같은 기준으로 정한다.
+        차례: 나온 키워드의 수, 그 가운데 가까이 함께 나온 수, 점수의 합."""
+        with self._one_moment():
+            scores = self._scores(np.stack([np.asarray(v, np.float32) for v in vectors], axis=1)) if vectors is not None and len(self.row_file) else None
+            each = [self._rank(word, None if scores is None else vectors[i], kinds, Z_GATE, False, allowed_files,
+                               None if scores is None else scores[:, i], every=True) for i, word in enumerate(words)]
+            return self._gather(list(words), each, limit)
+
+    def _gather(self, words: list[str], each: list[_Ranked], limit: int) -> list[Hit]:
+        levels: dict[int, list[int]] = {}
+        for file, count in Counter(file for found in each for file in found.scored).items():
+            levels.setdefault(count, []).append(file)
+        hits: list[Hit] = []
+        for count in sorted(levels, reverse=True):
+            files = levels[count]
+            near = self._near(files, each) if count > 1 else {}
+
+            def place(file: int) -> tuple:
+                return -near.get(file, 1), -sum(found.scored.get(file, 0.0) for found in each), file
+
+            for file in sorted(files, key=place):
+                if len(hits) >= limit:
+                    return hits
+                own = [self._hit(found, file, len(hits)) if file in found.scored else None for found in each]
+                hit = joined(words, own)
+                if hit is not None:
+                    hits.append(hit)
+        return hits
+
+    def _near(self, files: list[int], each: list[_Ranked]) -> dict[int, int]:
+        """파일마다 가까이 함께 나온 키워드의 수. 영상과 녹음은 시각으로, 문서는 같은 쪽이나 같은 부분인지로, 사진은 통째로 한 곳으로 본다."""
+        wanted = np.array(sorted(files), np.int64)
+        timed = {file for file in files if self.file_kind.get(file) in TIMED}
+        gaps = dict.fromkeys(files, 0.0)
+        for start in range(0, len(wanted), 500):
+            part = [file for file in wanted[start:start + 500].tolist() if file in timed]
+            for file, length in self.store.db.execute(
+                    f"SELECT id, CAST(json_extract(info, '$.duration') AS REAL) FROM files WHERE id IN ({','.join('?' * len(part))})", part):
+                gaps[file] = together_gap(length or 0.0)
+        places: dict[int, list[list[tuple[float, float]]]] = {file: [[] for _ in each] for file in files}
+        for number, found in enumerate(each):
+            if found.z is not None:
+                rows = np.flatnonzero((found.z >= found.z_gate) & np.isin(self.row_file, wanted) & self.row_placed)
+                for file, start, end in zip(self.row_file[rows].tolist(), self.row_span[rows, 0].tolist(), self.row_span[rows, 1].tolist()):
+                    places[file][number].append((start, end))
+            for file, heard in found.heard.items():
+                if file in places:
+                    places[file][number] += [tuple(self.spoken.span[row].tolist()) for row, _ in heard.rows]
+            if found.query:
+                for file, loc, kind in self.store.db.execute(
+                        "SELECT s.file, s.loc, s.kind FROM fts JOIN segments s ON s.id = fts.rowid WHERE fts MATCH ?", (found.query,)):
+                    if file in places and file not in timed and (kind != "name" or self.file_kind.get(file) in WHOLE):
+                        places[file][number].append((loc or 0.0, loc or 0.0))
+        return {file: max((len(spot.words) for spot in spots(found, gaps[file])), default=1) for file, found in places.items()}
+
+    def _rank(self, text: str, query_vector: np.ndarray | None, kinds: set[str] | None, z_gate: float, prefix_last: bool,
+              allowed_files: set[int] | None, scores: np.ndarray | None = None, every: bool = False) -> _Ranked:
+        """이 말로 찾은 파일과 점수. `scores`: 미리 셈한 코사인. `every`: 단어로 찾은 것도 순위로 자르지 않고 모두 본다."""
         def allowed(file):
             return ((kinds is None or self.file_kind.get(file) in kinds)
                     and (allowed_files is None or file in allowed_files))
@@ -460,11 +644,11 @@ class Searcher:
         z, centre = None, None
         best: dict[int, tuple[float, float, int]] = {}   # file → (z, cosine, row)
         if query_vector is not None and len(self.row_file):
-            scores, z, centre = self._meaning(np.asarray(query_vector, np.float32))
-            for row in np.argsort(-z):
-                file = int(self.row_file[row])
-                if file not in best and allowed(file):
-                    best[file] = (float(z[row]), float(scores[row]), int(row))
+            scores, z, centre = self._meaning(np.asarray(query_vector, np.float32), scores)
+            order = np.argsort(-z)
+            files, first = np.unique(self.row_file[order], return_index=True)
+            rows = order[first]
+            best = {file: found for file, *found in zip(files.tolist(), z[rows].tolist(), scores[rows].tolist(), rows.tolist()) if allowed(file)}
 
         words = terms(text)
         name = code_files.identifier(text) if self.code else None
@@ -475,7 +659,7 @@ class Searcher:
         for i, w in enumerate(words if not name else []):  # 어디에도 없는 단어는 더 긴 단어의 앞부분으로 (원본과 같음)
             if len(w) >= 3 and not pats[i].endswith("*") and not self._indexed(pats[i]):
                 pats[i] += "*"
-        keyword: dict[int, tuple[int, int, str | None]] = {}   # file → (rank, segment, snippet)
+        keyword: dict[int, int] = {}          # file → rank
         coverage: dict[int, float] = {}
         ways = [[(pattern, 1.0)] for pattern in pats]       # 낱말마다 찾는 꼴과 그 몫
         for i, w in enumerate(words):
@@ -483,6 +667,7 @@ class Searcher:
                 ways[i] = [(f'"{doubt[w]}"*', 1.0)]
                 if doubt[w] not in nouns:
                     ways[i] += [(" OR ".join([f'"{w}{end}"' for end in ENDINGS] + [f'"{w}{end}"*' for end in saying.OPEN_COPULA]), BARE), (f'"{w}"*', LONGER)]
+        query = ""
         if pats:
             query = " OR ".join(pattern for way in ways for pattern, share in way if share != BARE)      # 홀로 쓰인 꼴은 LONGER가 덮는다
             # 파일마다 가장 잘 맞는 구간 하나로 순위를 매긴다. 구간 단위로 상위 N개를 자르면 페이지가 많은 PDF 하나가
@@ -498,23 +683,18 @@ class Searcher:
                 f"""WITH m AS MATERIALIZED (SELECT rowid AS id, bm25(fts, 3.0, 1.0) AS r FROM fts WHERE fts MATCH ?)
                     SELECT s.file, MIN(m.r) AS rank FROM m
                     JOIN segments s ON s.id = m.id JOIN files f ON f.id = s.file
-                    WHERE 1{kind_filter} GROUP BY s.file ORDER BY rank, s.file LIMIT 100""",
+                    WHERE 1{kind_filter} GROUP BY s.file ORDER BY rank, s.file LIMIT {-1 if every else 100}""",
                 params).fetchall()
-            for file, _ in ranked:
-                segment, snippet = self.store.db.execute(
-                    """SELECT s.id, snippet(fts, 1, '«', '»', '…', 12) FROM fts JOIN segments s ON s.id = fts.rowid
-                       WHERE fts MATCH ? AND s.file = ? ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1""",
-                    (query, file)).fetchone()
-                keyword[file] = (len(keyword) + 1, segment, snippet)
+            keyword = {file: rank for rank, (file, _) in enumerate(ranked, 1)}
             if keyword:
-                ids = ",".join(str(f) for f in keyword)
+                only = "" if every else f" AND s.file IN ({','.join(str(f) for f in keyword)})"
                 for way in ways:
                     found: dict[int, float] = {}
                     for p, share in way:
                         for (file,) in self.store.db.execute(
-                                f"""SELECT DISTINCT s.file FROM fts JOIN segments s ON s.id = fts.rowid
-                                    WHERE fts MATCH ? AND s.file IN ({ids})""", (p,)):
-                            found[file] = max(found.get(file, 0), share)
+                                f"SELECT DISTINCT s.file FROM fts JOIN segments s ON s.id = fts.rowid WHERE fts MATCH ?{only}", (p,)):
+                            if file in keyword:
+                                found[file] = max(found.get(file, 0), share)
                     for file, share in found.items():
                         coverage[file] = coverage.get(file, 0) + share / len(ways)
 
@@ -562,54 +742,61 @@ class Searcher:
                     scored[f] = max(own, min(spoken, limit_to))
             attached = {f: heard[f].score for f in said[1]}        # 같은 자리까지 내려온 것끼리는 제 점수의 순서를 지킨다
 
-        hits = []
-        for f, score in sorted(scored.items(), key=lambda kv: (-kv[1], -attached.get(kv[0], 0), kv[0])):
-            if len(hits) >= limit:
-                break
-            semantic = best.get(f)
-            voice = heard.get(f)
-            current = self._still_there(f, semantic[2] if semantic else None)
-            if current is None:
-                continue      # 그 사이 지워졌거나 다시 색인됐다: 이 결과만 뺀다(다음 reload 뒤에 나온다)
-            path, kind, info = current
-            kw = keyword.get(f)
-            if semantic is None and kw is None:      # 뜻 없이 단어로만 검색해 받아쓴 문장에서만 찾은 녹음
-                hit = Hit(path, kind, score, None, None, None, "speech", 0, None, None, json.loads(info) if info else {})
-                if self._place_speech(hit, voice, float("-inf"), [], spoken_pats):
-                    hits.append(hit)
-                continue
-            use_meaning = semantic is not None and (semantic[0] >= z_gate or kw is None)
-            segment_id = int(self.row_segment[semantic[2]]) if use_meaning else kw[1]
-            focus = None
-            if self.code:
-                # 이름의 정의는 상위 10개에서만 찾는다: 큰 저장소에서 흔한 이름은 수백 묶음에 있다 (원본과 같음)
-                segment_id, focus = self._code_place(f, segment_id, name if len(hits) < 10 else None, text, words,
-                                                     (kw is not None and kw[1] == segment_id) or name is not None)
-            seg_kind, loc, loc_end, stored = self.store.db.execute(
-                "SELECT kind, loc, loc_end, excerpt FROM segments WHERE id = ?", (segment_id,)).fetchone()
-            # 단어 발췌는 가리키는 구간에서 나온 것일 때만 (5쪽을 가리키며 2쪽 문장을 보이지 않게)
-            snippet = kw[2] if kw and kw[1] == segment_id and kw[2] and "«" in kw[2] else None
-            hit = Hit(path, kind, score, semantic[0] if semantic else None, semantic[1] if semantic else None,
-                      kw[0] if kw else None, seg_kind, segment_id, loc, snippet or stored,
-                      json.loads(info) if info else {}, loc_end)
-            if seg_kind == "name":       # 이름이 가장 잘 맞았다. 내용도 맞았는가
-                hit.named = f not in heard and self.store.db.execute(
-                    """SELECT 1 FROM fts JOIN segments s ON s.id = fts.rowid
-                       WHERE fts MATCH ? AND s.file = ? AND s.kind != 'name' LIMIT 1""", (query, f)).fetchone() is None
-            if kind in ("audio", "video"):
-                pieces = self._pieces(f, z, z_gate) if z is not None else []
-                hit.moments = join_moments(pieces)
-                if voice is not None and not self._place_speech(hit, voice, written.get(f, float("-inf")), pieces, spoken_pats) \
-                        and f not in written:
-                    continue      # 문장으로만 찾았는데 그 문장이 그 사이 없어졌다
-            if seg_kind in ("chunk", "lines", "cells"):
-                hit.body = self.segment_text(segment_id)
-            if self.code:
-                hit.focus = focus
-                if hit.body is not None and loc is not None:
-                    hit.context = code_files.context(hit.body, int(loc), focus)
-            hits.append(hit)
-        return hits
+        return _Ranked(text, query, words, name, z, z_gate, best, keyword, heard, written, scored, attached, spoken_pats)
+
+    def _word_place(self, found: _Ranked, file: int) -> tuple[int, int, str | None] | None:
+        """단어로 찾은 파일의 (차례, 가장 잘 맞은 구간, 발췌)."""
+        if file not in found.keyword:
+            return None
+        segment, snippet = self.store.db.execute(
+            """SELECT s.id, snippet(fts, 1, '«', '»', '…', 12) FROM fts JOIN segments s ON s.id = fts.rowid
+               WHERE fts MATCH ? AND s.file = ? ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1""", (found.query, file)).fetchone()
+        return found.keyword[file], segment, snippet
+
+    def _hit(self, found: _Ranked, f: int, above: int) -> Hit | None:
+        """찾은 파일 하나를 결과로. `above`: 이 위에 놓인 결과의 수."""
+        score, z, z_gate, name, words = found.scored[f], found.z, found.z_gate, found.name, found.words
+        semantic = found.best.get(f)
+        voice = found.heard.get(f)
+        current = self._still_there(f, semantic[2] if semantic else None)
+        if current is None:
+            return None      # 그 사이 지워졌거나 다시 색인됐다: 이 결과만 뺀다(다음 reload 뒤에 나온다)
+        path, kind, info = current
+        kw = self._word_place(found, f)
+        if semantic is None and kw is None:      # 뜻 없이 단어로만 검색해 받아쓴 문장에서만 찾은 녹음
+            hit = Hit(path, kind, score, None, None, None, "speech", 0, None, None, json.loads(info) if info else {})
+            return hit if self._place_speech(hit, voice, float("-inf"), [], found.spoken_pats) else None
+        use_meaning = semantic is not None and (semantic[0] >= z_gate or kw is None)
+        segment_id = int(self.row_segment[semantic[2]]) if use_meaning else kw[1]
+        focus = None
+        if self.code:
+            # 이름의 정의는 상위 10개에서만 찾는다: 큰 저장소에서 흔한 이름은 수백 묶음에 있다 (원본과 같음)
+            segment_id, focus = self._code_place(f, segment_id, name if above < 10 else None, found.text, words,
+                                                 (kw is not None and kw[1] == segment_id) or name is not None)
+        seg_kind, loc, loc_end, stored = self.store.db.execute(
+            "SELECT kind, loc, loc_end, excerpt FROM segments WHERE id = ?", (segment_id,)).fetchone()
+        # 단어 발췌는 가리키는 구간에서 나온 것일 때만 (5쪽을 가리키며 2쪽 문장을 보이지 않게)
+        snippet = kw[2] if kw and kw[1] == segment_id and kw[2] and "«" in kw[2] else None
+        hit = Hit(path, kind, score, semantic[0] if semantic else None, semantic[1] if semantic else None,
+                  kw[0] if kw else None, seg_kind, segment_id, loc, snippet or stored,
+                  json.loads(info) if info else {}, loc_end)
+        if seg_kind == "name":       # 이름이 가장 잘 맞았다. 내용도 맞았는가
+            hit.named = f not in found.heard and self.store.db.execute(
+                """SELECT 1 FROM fts JOIN segments s ON s.id = fts.rowid
+                   WHERE fts MATCH ? AND s.file = ? AND s.kind != 'name' LIMIT 1""", (found.query, f)).fetchone() is None
+        if kind in TIMED:
+            pieces = self._pieces(f, z, z_gate) if z is not None else []
+            hit.moments = join_moments(pieces)
+            if voice is not None and not self._place_speech(hit, voice, found.written.get(f, float("-inf")), pieces, found.spoken_pats) \
+                    and f not in found.written:
+                return None      # 문장으로만 찾았는데 그 문장이 그 사이 없어졌다
+        if seg_kind in ("chunk", "lines", "cells"):
+            hit.body = self.segment_text(segment_id)
+        if self.code:
+            hit.focus = focus
+            if hit.body is not None and loc is not None:
+                hit.context = code_files.context(hit.body, int(loc), focus)
+        return hit
 
     def _pieces(self, file: int, z: np.ndarray, gate: float) -> list[tuple[str, float, float]]:
         """이 파일에서 기준을 넘은 장면·소리 조각 모두 (종류, 시작, 끝). 점수와 순위에는 쓰지 않는다. 그 사이 다시 색인된 조각은 뺀다
@@ -679,10 +866,10 @@ class Searcher:
             return segment, None
         return segment, code_files.first_line([typed.lower()] if name else words, body, int(loc[0]))
 
-    def _meaning(self, query: np.ndarray) -> tuple[np.ndarray, np.ndarray, tuple[float, float]]:
+    def _meaning(self, query: np.ndarray, scores: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, tuple[float, float]]:
         """모든 벡터의 (코사인, z, 눈금). 눈금을 구할 구간이 ENOUGH개가 안 되면 평범한 글로 채운 눈금으로도 재어 높은 쪽을 쓴다:
         전에 나오던 것은 모두 나오고, ENOUGH개부터는 점수가 그대로다."""
-        scores = self._scores(query)
+        scores = self._scores(query) if scores is None else scores
         centered, mean, deviation = spread(scores, self.row_modality, self.row_sets_scale)
         z, scale = (centered - mean) / deviation, (float(mean), deviation)
         lacking = max(0, ENOUGH - int(self.row_sets_scale.sum()))
@@ -695,8 +882,8 @@ class Searcher:
 
     def _scores(self, query: np.ndarray) -> np.ndarray:
         """모든 벡터와의 코사인(모두 단위 길이). 원본처럼 블록씩 float32로 바꿔 곱한다: 10만 구간에서도 검색마다
-        전체 float32 사본(300 MB)을 만들지 않는다."""
-        scores = np.empty(len(self.matrix), np.float32)
+        전체 float32 사본(300 MB)을 만들지 않는다. 검색어가 여럿이면(열마다 하나) 그렇게 바꾼 것을 함께 쓴다."""
+        scores = np.empty((len(self.matrix), *query.shape[1:]), np.float32)
         for start in range(0, len(self.matrix), BLOCK_ROWS):
             block = self.matrix[start:start + BLOCK_ROWS].astype(np.float32)
             scores[start:start + len(block)] = block @ query
