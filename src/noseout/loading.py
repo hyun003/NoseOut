@@ -7,12 +7,14 @@ import logging
 import os
 import threading
 from dataclasses import dataclass, field
+from itertools import chain
 from typing import Callable
 
 from PySide6.QtCore import QByteArray, QIODevice, QObject, QRect, QRectF, QSize, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QGradient, QImage, QImageIOHandler, QImageReader, QPainter
 
 from . import extractors, look, media, rules, scope, stats, transcripts
+from .results import Written, in_turn
 
 log = logging.getLogger("noseout")
 
@@ -26,6 +28,7 @@ GONE = "파일이 더 이상 없습니다. 옮겨졌거나 지워졌습니다."
 CLOUD = ("이 파일의 내용은 클라우드에만 있고 이 PC에는 없습니다. 내려받지 않도록 미리보기를 열지 않았습니다. "
          "열기를 누르면 연결된 프로그램이 파일을 내려받아 엽니다.")
 UNREADABLE = "이 파일을 읽을 수 없습니다. 손상됐거나 지원하지 않는 형식일 수 있습니다."
+MAX_BOXES = 200           # PDF 한 쪽에 칠하는 네모
 STILL_SECONDS = 20.0      # 영상의 한 장면을 꺼내는 데 이보다 오래 진행이 없으면 그만둔다
 
 
@@ -77,8 +80,19 @@ def _qimage(source) -> QImage:
     return QImage(data, source.width, source.height, source.width * 4, QImage.Format.Format_RGBA8888).copy()
 
 
-def pdf_page(path: str, number: int, width: int, words: list[str], found: str, lined: bool = False) -> tuple[QImage, int, float | None]:
-    """(그 쪽의 그림, 전체 쪽 수, 첫 일치의 세로 위치 0~1). 일치한 단어에 노란색을 겹친다. `lined`: 아래에 검은 선도 긋는다(고대비)."""
+def _letters(page) -> str:
+    """그 쪽의 글. PDFium이 칠할 자리를 셀 때 쓰는 번호와 글자가 하나씩 맞는다: 한 번에 꺼낸 글은 줄 끝의 붙임표 같은 글자가 빠져 어긋난다.
+    PDFium에 찾게 하면 낱말의 가운데("start"의 "art")도 나와 목록, 본문과 달라지므로 글만 받아 같은 규칙으로 찾는다."""
+    import pypdfium2.raw as raw
+
+    codes = (raw.FPDFText_GetUnicode(page, number) for number in range(page.count_chars()))
+    return "".join(chr(code) if code != 2 or raw.FPDFText_IsHyphen(page, number) != 1 else "\u00ad"          # 줄 끝의 붙임표는 없는 것으로 본다
+                   for number, code in enumerate(codes))
+
+
+def pdf_page(path: str, number: int, width: int, words: list[str], found: str, lined: bool = False, several: bool = True) -> tuple[QImage, int, float | None]:
+    """(그 쪽의 그림, 전체 쪽 수, 첫 일치의 세로 위치 0~1). 일치한 단어에 노란색을 겹친다. `lined`: 아래에 검은 선도 긋는다(고대비).
+    네모는 MAX_BOXES개까지다. `several`: 키워드가 여럿이라 단어마다 나눠 쓴다. 아니면 앞의 단어부터 쓴다."""
     import pypdfium2 as pdfium
     import pypdfium2.raw as raw
 
@@ -97,20 +111,22 @@ def pdf_page(path: str, number: int, width: int, words: list[str], found: str, l
             bitmap.close()
             text = page.get_textpage()
             boxes = []
-            for word in words:
-                search = text.search(word)
-                while len(boxes) < 200 and (hit := search.get_next()) is not None:
-                    for n in range(text.count_rects(*hit)):
-                        left, bottom, right, top = text.get_rect(n)
-                        corners = []
-                        for x, y in ((left, top), (right, bottom)):       # 돌아간 쪽도 맞게 PDFium이 바꿔 준다
-                            to_x, to_y = ctypes.c_int(), ctypes.c_int()
-                            raw.FPDF_PageToDevice(page, 0, 0, image.width(), image.height(), 0, x, y,
-                                                  ctypes.byref(to_x), ctypes.byref(to_y))
-                            corners += [to_x.value, to_y.value]
-                        x0, y0, x1, y1 = corners
-                        boxes.append(QRectF(min(x0, x1) - 1, min(y0, y1) - 1, abs(x1 - x0) + 2, abs(y1 - y0) + 2))
-                search.close()
+            written = Written(_letters(text) if words else "")
+            marks = written.find(words)
+            each = written.each(words, marks)
+            for number in in_turn(each) if several else dict.fromkeys(chain.from_iterable(each)):
+                if len(boxes) >= MAX_BOXES:
+                    break
+                for n in range(text.count_rects(*marks[number])):
+                    left, bottom, right, top = text.get_rect(n)
+                    corners = []
+                    for x, y in ((left, top), (right, bottom)):       # 돌아간 쪽도 맞게 PDFium이 바꿔 준다
+                        to_x, to_y = ctypes.c_int(), ctypes.c_int()
+                        raw.FPDF_PageToDevice(page, 0, 0, image.width(), image.height(), 0, x, y,
+                                              ctypes.byref(to_x), ctypes.byref(to_y))
+                        corners += [to_x.value, to_y.value]
+                    x0, y0, x1, y1 = corners
+                    boxes.append(QRectF(min(x0, x1) - 1, min(y0, y1) - 1, abs(x1 - x0) + 2, abs(y1 - y0) + 2))
             text.close()
             page.close()
         except pdfium.PdfiumError as error:
@@ -166,6 +182,7 @@ class Job:
     words: list[str] = field(default_factory=list)
     found: str = look.LIGHT.found
     lined: bool = False         # PDF: 일치한 단어에 밑줄도
+    several: bool = True        # PDF: 쉼표로 나눠 찾은 것이라 칠하는 한도를 단어마다 나눠 쓴다
     key: object = None          # 부른 쪽이 돌려받는 표시
     index: object = None        # 받아쓴 문장과 읽지 못한 까닭이 든 색인
 
@@ -206,7 +223,7 @@ class Loader(QObject):
                 elif job.what == "picture":
                     answer.image = picture(job.path, job.size)
                 elif job.what == "pdf":
-                    answer.image, answer.pages, answer.at = pdf_page(job.path, job.page, job.size.width(), job.words, job.found, job.lined)
+                    answer.image, answer.pages, answer.at = pdf_page(job.path, job.page, job.size.width(), job.words, job.found, job.lined, job.several)
                 elif job.what == "still":
                     answer.image = video_still(job.path, job.second, job.size, lambda: job.number < self.latest)
         except CannotShow as error:

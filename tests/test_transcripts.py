@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 import requests
 
+from excerpts import seen
 from noseout import media, prompts, rules, saying, speech, transcripts
 from noseout.engine import InputRejected
 from noseout.extractors import Stopped
@@ -695,7 +696,7 @@ def test_found_by_meaning_and_by_exact_words(library):
     assert hit.moments[0] == Moment(12.5, 16.0, "speech", "초원에 사는 줄무늬 동물")
     # 조사가 붙어 있어도 찾고, 찾은 단어를 표시한다
     hit = next(h for h in finder.search("프로젝터 고장", vector(6)) if h.path.endswith("clip_01.audio"))
-    assert (hit.loc, hit.excerpt) == (61.0, "«프로젝터가» «고장» 나서 회의를 미뤘습니다.")
+    assert (hit.loc, seen(hit.excerpt)) == (61.0, "«프로젝터가» «고장» 나서 회의를 미뤘습니다.")
     assert finder.search("프로젝터 고장", None)[0].loc == 61.0           # 뜻 없이 단어만으로도
     # 단어가 한 문장에 모두 있어야 한다: 흔한 단어 하나로 긴 녹음이 끼어들지 않는다
     assert finder.search("프로젝터 구매 영수증", None) == []

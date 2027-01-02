@@ -17,7 +17,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import devices, engine, paths, prompts
+from . import devices, engine, paths, prompts, search_text
 from .indexer import IncompatibleIndex, Indexer
 from .searcher import Searcher, strong_count
 from .store import IndexStore
@@ -25,6 +25,11 @@ from .store import IndexStore
 
 def default_db() -> Path:
     return paths.home() / "index.sqlite"
+
+
+def _seen(excerpt: str | None) -> str | None:
+    """발췌의 표시를 눈에 보이는 «»로."""
+    return excerpt and excerpt.replace(search_text.OPEN, "«").replace(search_text.CLOSE, "»")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -87,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
             vector = embedder.embed_texts([prompts.query(args.query)])[0]
             hits = Searcher(store).search(args.query, vector, limit=args.limit)
         if args.json:
-            print(json.dumps([h.__dict__ for h in hits], ensure_ascii=False, indent=2))
+            print(json.dumps([h.__dict__ | {"excerpt": _seen(h.excerpt)} for h in hits], ensure_ascii=False, indent=2))
             return 0
         strong = strong_count(hits)
         for rank, h in enumerate(hits, 1):
@@ -97,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
             fold = "" if rank <= strong else "  (weaker)"
             print(f"{rank:2}. {h.score:5.2f} [{h.kind}{where}] {h.path}{fold}")
             if h.excerpt:
-                print(f"      {h.excerpt[:160]}")
+                print(f"      {_seen(h.excerpt)[:160]}")
         return 0
 
     with IndexStore(db) as store:

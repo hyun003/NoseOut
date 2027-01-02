@@ -9,6 +9,7 @@ from noseout import app
 from noseout.results import ROW, find_words
 from noseout.searcher import Searcher
 from noseout.store import DIM, IndexStore
+from excerpts import told
 from test_names_app import name_hit
 from test_ui import FakeHit, qt  # noqa: F401
 
@@ -35,9 +36,9 @@ def test_a_file_that_could_not_be_read_is_marked_as_a_name_match(qt, tmp_path): 
 
 
 @pytest.mark.parametrize("query, excerpt, marked", [
-    ("합계 218.7", "«합계» «218».7 만원", ["합계", "218.7"]), ("6,252,000", "합계 «6»,«252»,«000»", ["6,252,000"]),
-    ("218", "«218».7 만원", ["218"]), ("합계 218.7", "«합계» 218", ["합계"]), ("218.7", "a «218» b", ["218"]),
-    ("2.10", "«2».101 12.«10» 2.«10»", ["2.10"]), ("2.10", "«2».101 12.«10»", []), ("2.10", "«10»월 «2».«10»", ["10", "2.10"]),
+    ("합계 218.7", told("«합계» «218».7 만원"), ["합계", "218.7"]), ("6,252,000", told("합계 «6»,«252»,«000»"), ["6,252,000"]),
+    ("218", told("«218».7 만원"), ["218"]), ("합계 218.7", told("«합계» 218"), ["합계"]), ("218.7", told("a «218» b"), ["218"]),
+    ("2.10", told("«2».101 12.«10» 2.«10»"), ["2.10"]), ("2.10", told("«2».101 12.«10»"), []), ("2.10", told("«10»월 «2».«10»"), ["10", "2.10"]),
 ])
 def test_a_decimal_is_marked_as_one_number(query, excerpt, marked):
     row = app.result_row(FakeHit(r"C:\d\a.txt", "doc", "chunk", 1.0, excerpt), False, app.search_words(query))

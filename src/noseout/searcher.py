@@ -373,15 +373,15 @@ class Spoken:
         return maybe, sure
 
     def text(self, row: int, query: str) -> str | None:
-        """찾은 단어를 «»로 감싼 문장. 그 사이 지워졌거나 다른 문장이 되었으면 None (Searcher._still_there와 같은 이유)."""
+        """찾은 단어를 search_text의 OPEN, CLOSE로 감싼 문장. 그 사이 지워졌거나 다른 문장이 되었으면 None (Searcher._still_there와 같은 이유)."""
         found = self.store.db.execute("SELECT file, start, vec, text FROM lines WHERE id = ?", (int(self.line[row]),)).fetchone()
         vec = self.matrix[row].tobytes() if self.voiced[row] else None
         if found is None or found[:3] != (int(self.file[row]), self.span[row, 0], vec):
             return None
         marked = self.store.db.execute(
-            "SELECT highlight(lines_fts, 0, '«', '»') FROM lines_fts WHERE lines_fts MATCH ? AND rowid = ?",
-            (query, int(self.line[row]))).fetchone() if query else None
-        return marked[0] if marked else found[3]
+            "SELECT highlight(lines_fts, 0, ?, ?) FROM lines_fts WHERE lines_fts MATCH ? AND rowid = ?",
+            (search_text.OPEN, search_text.CLOSE, query, int(self.line[row]))).fetchone() if query else None
+        return marked[0] if marked else search_text.unmarked(found[3])
 
     def moments(self, rows: list[int]) -> list[Moment]:
         out = []
@@ -577,7 +577,7 @@ def _start_there(hit: Hit, found: list[Hit], duration: float) -> None:
     at = look_at(hit, duration)
     there = min(hit.moments, key=lambda m: (not m.start <= at < max(m.end, m.start + .01), m.kind != "speech", abs(shown_at(m, duration) - at)))
     marked = next((one.excerpt for one in found if one.segment == there.kind == "speech" and one.loc == there.start), None)
-    hit.segment, hit.loc, hit.loc_end, hit.excerpt = there.kind, at, max(there.end, at), marked or there.text or None
+    hit.segment, hit.loc, hit.loc_end, hit.excerpt = there.kind, at, max(there.end, at), marked or search_text.unmarked(there.text) or None
 
 
 def _number(value) -> float:
@@ -949,10 +949,12 @@ class Searcher:
             rows = np.flatnonzero(found.written_in.file == file)
             segment = int(found.written_in.segment[rows[np.lexsort((found.written_in.segment[rows], found.written_in.rank[rows]))[0]]])
             return found.keyword[file], segment, self.store.db.execute(
-                "SELECT snippet(fts, 1, '«', '»', '…', 12) FROM fts WHERE fts MATCH ? AND rowid = ?", (found.query, segment)).fetchone()[0]
+                "SELECT snippet(fts, 1, ?, ?, '…', 12) FROM fts WHERE fts MATCH ? AND rowid = ?",
+                (search_text.OPEN, search_text.CLOSE, found.query, segment)).fetchone()[0]
         segment, snippet = self.store.db.execute(
-            """SELECT s.id, snippet(fts, 1, '«', '»', '…', 12) FROM fts JOIN segments s ON s.id = fts.rowid
-               WHERE fts MATCH ? AND s.file = ? ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1""", (found.query, file)).fetchone()
+            """SELECT s.id, snippet(fts, 1, ?, ?, '…', 12) FROM fts JOIN segments s ON s.id = fts.rowid
+               WHERE fts MATCH ? AND s.file = ? ORDER BY bm25(fts, 3.0, 1.0) LIMIT 1""",
+            (search_text.OPEN, search_text.CLOSE, found.query, file)).fetchone()
         return found.keyword[file], segment, snippet
 
     def _hit(self, found: _Ranked, f: int, above: int) -> Hit | None:
@@ -978,9 +980,9 @@ class Searcher:
         seg_kind, loc, loc_end, stored = self.store.db.execute(
             "SELECT kind, loc, loc_end, excerpt FROM segments WHERE id = ?", (segment_id,)).fetchone()
         # 단어 발췌는 가리키는 구간에서 나온 것일 때만 (5쪽을 가리키며 2쪽 문장을 보이지 않게)
-        snippet = kw[2] if kw and kw[1] == segment_id and kw[2] and "«" in kw[2] else None
+        snippet = kw[2] if kw and kw[1] == segment_id and kw[2] and search_text.OPEN in kw[2] else None
         hit = Hit(path, kind, score, semantic[0] if semantic else None, semantic[1] if semantic else None,
-                  kw[0] if kw else None, seg_kind, segment_id, loc, snippet or stored,
+                  kw[0] if kw else None, seg_kind, segment_id, loc, snippet or search_text.unmarked(stored),
                   json.loads(info) if info else {}, loc_end)
         if seg_kind == "name":       # 이름이 가장 잘 맞았다. 내용도 맞았는가
             hit.named = f not in found.heard and not (~found.written_in.name & (found.written_in.file == f)).any() if found.written_in is not None \

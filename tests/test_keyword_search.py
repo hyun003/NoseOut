@@ -11,6 +11,7 @@ import pytest  # noqa: E402
 
 from noseout import prompts, searcher, services, when_what  # noqa: E402
 from noseout.keywords import Find  # noqa: E402
+from noseout.search_text import unmarked  # noqa: E402
 from noseout.searcher import Moment, Searcher, Spot, each_gate, spots  # noqa: E402
 from noseout.store import IndexStore  # noqa: E402
 from ranking_data import near, vector  # noqa: E402
@@ -316,7 +317,7 @@ def test_a_row_says_the_moment_the_preview_starts_at(store):
     fill(store)
     clip(store, "talk.mp4", [("frame", 40, 43, near(DOG, 20, .7))], [(38, 39.5, "zsea here"), (90, 91, "zsea zsea")])
     hit = find(store)[0]
-    assert searcher.look_at(hit, 100) == hit.spots[0].at == hit.loc == 38 and (hit.segment, hit.excerpt.replace("«", "").replace("»", "")) == ("speech", "zsea here")
+    assert searcher.look_at(hit, 100) == hit.spots[0].at == hit.loc == 38 and (hit.segment, unmarked(hit.excerpt)) == ("speech", "zsea here")
     clip(store, "seen.mp4", [("frame", 10, 13, near(SEA, 30, .95)), ("frame", 13, 50, vector(31)), ("frame", 50, 53, near(SEA, 32, .6)), ("frame", 53, 56, near(DOG, 33, .6))])
     hit = next(hit for hit in find(store) if hit.path.endswith("seen.mp4"))
     assert searcher.look_at(hit, 100) == hit.loc == 51.5 and hit.segment == "frame" and not hit.excerpt
