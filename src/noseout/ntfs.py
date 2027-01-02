@@ -31,7 +31,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable, Iterable, Iterator, NamedTuple
 
-from . import scope
+from . import logs, scope
 
 log = logging.getLogger("noseout")
 
@@ -428,11 +428,9 @@ class NtfsNames:
         return self.volumes[root]
 
     def groups(self, method: str) -> tuple[dict[str, list[str]], list[str]]:
-        from .names import outer_roots
-
         groups: dict[str, list[str]] = {}
         walk: list[str] = []
-        for root in outer_roots(self.index.roots):
+        for root in self.index.outer:
             volume, reason = (None, "폴더를 하나씩 걸어 모으기로 고름") if method == "walk" else self.volume_of(root)
             if volume is None:
                 walk.append(root)
@@ -475,7 +473,7 @@ class NtfsNames:
                 elif not state["complete"]:
                     detail = "지난번에 다 모으지 못함: 다시 모음"
                 else:
-                    registered = set(state["roots"])
+                    registered = set(state["roots"]) - self.index.closed()      # 열 수 없던 폴더는 위치가 앞서가 있다: 다시 걷는다
             keys = {os.path.normcase(r): r for r in roots}
             missing = [r for k, r in keys.items() if k not in registered]
             # 범위별 등록 방법·안내: 이미 등록한 범위는 저장한 값을 그대로, 이번에 등록하는 범위만 새로 정한다
@@ -531,7 +529,7 @@ class NtfsNames:
             except HelperDenied as error:
                 note = f"{error} 폴더를 하나씩 훑어 모았습니다."
             except (HelperFailed, OSError) as error:
-                log.warning("MFT registration failed: %s", error)
+                log.warning("MFT registration failed: %s", logs.describe(error))
                 note = f"{error} 폴더를 하나씩 훑어 모았습니다."
             for root in roots:
                 self.statuses[root] = VolumeStatus("usn", note, "walk")
@@ -652,7 +650,7 @@ class NtfsNames:
                 self.index.mark_incomplete(state["root"], f"{gap}: 다시 모음")
                 lost.append(state["root"])
             except (Unsupported, OSError) as error:
-                log.warning("USN poll failed for %s: %s", state["root"], error)
+                log.warning("USN poll failed: %s", logs.describe(error))
                 self.volumes.pop(state["root"], None)
         return lost
 

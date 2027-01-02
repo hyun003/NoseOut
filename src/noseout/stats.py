@@ -1,8 +1,8 @@
-"""색인 현황(설정 > 상태, 검색 창 아래 줄): 이름 목록·AI 색인·코드 색인을 읽기만 해서 센다(2026-10-14).
+"""상태(설정 > 상태, 검색 창 아래 줄): 이름 목록·AI 색인·코드 색인을 읽기만 해서 센다(2026-10-14).
 
 - 색인 파일을 만들거나 바꾸지 않는다: 파일이 없으면 '아직 없음'(exists False). 읽는 연결은 query_only이고 저널 모드를 건드리지
   않는다(names.NameIndex의 읽는 쪽과 같은 이유).
-- 개수는 지금 검색 범위 기준이다: 폴더를 빼거나 제외해도 색인은 보존되지만(검색에서만 숨김) 여기서는 세지 않는다.
+- 개수는 지금 검색 범위 기준이다: 폴더를 빼거나 제외한 것은 곧 색인에서 지워진다(erase.py). 아직 지우기 전이어도 세지 않는다.
 - 화면 스레드에서 부르지 않는다(StatsService 스레드). 10만 파일이면 범위 판정에 수백 ms가 걸릴 수 있다.
 """
 
@@ -16,17 +16,9 @@ from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import parts
+from . import parts, places
 
 FAILURE_LIMIT = 200
-
-
-def _key(path: str) -> str:
-    return os.path.normcase(os.path.abspath(path)).rstrip("\\/")
-
-
-def _under(folder_key: str, path_key: str) -> bool:
-    return path_key == folder_key or path_key.startswith(folder_key + os.sep)
 
 
 def _wal_ready(path: Path) -> bool:
@@ -93,8 +85,10 @@ def _names(path: Path, scope: tuple[list[str], list[str]] | None = None) -> dict
             else:
                 from . import names
 
-                files, folders, trouble = names.count_inside(db, *scope)
-                clauses, params = names.inside(*scope)
+                here = places.Range(*scope, known=places.load(db), ask=False)
+                bounds = here.folder_forms, here.excluded_forms
+                files, folders, trouble = names.count_inside(db, *bounds)
+                clauses, params = names.inside(*bounds)
                 where = f" AND {' AND '.join(clauses)}"
             kinds = dict(db.execute(f"SELECT kind, MAX(mtime) FROM entries e WHERE is_dir = 0 AND mtime IS NOT NULL{where} GROUP BY kind", params))
         except sqlite3.OperationalError as error:
@@ -104,23 +98,19 @@ def _names(path: Path, scope: tuple[list[str], list[str]] | None = None) -> dict
     return {"exists": True, "files": files, "folders": folders, "checked_at": checked, "trouble": trouble, "kinds": kinds}
 
 
-def _speech(db: sqlite3.Connection, roots: list[str], exclusions: list[str], extra: set[str]) -> dict:
+def _speech(db: sqlite3.Connection, allowed) -> dict:
     """영상·녹음의 받아쓰기: 끝난 파일, 남은 파일, 받아쓰지 못한 파일."""
     from . import transcripts
-
-    def allowed(path: str) -> bool:
-        key = os.path.normcase(path)
-        return key in extra or any(_under(r, key) for r in roots) and not any(_under(e, key) for e in exclusions)
 
     found = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'transcripts'").fetchone()
     return transcripts.counts(SimpleNamespace(db=db, has_transcripts=lambda: found is not None), allowed)
 
 
-def _left(db: sqlite3.Connection, roots: list[str], exclusions: list[str], extra: list[str]) -> list:
+def _left(db: sqlite3.Connection, allowed) -> list:
     """다 읽지 못하고 남은 파일. 색인 작업이 끝나며 알리는 것과 같은 함수로 센다."""
-    from . import indexer, retries
+    from . import retries
 
-    return retries.left(SimpleNamespace(db=db), indexer.Chosen(roots, exclusions, extra).allows)
+    return retries.left(SimpleNamespace(db=db), allowed)
 
 
 def _ai(path: Path, roots: list[str], exclusions: list[str], extra: list[str], failures: bool) -> dict:
@@ -134,26 +124,24 @@ def _ai(path: Path, roots: list[str], exclusions: list[str], extra: list[str], f
     if not _wal_ready(path):
         out.update(busy=True, left=None)
         return out
-    extra_keys = {_key(f) for f in extra}
-    root_keys = [_key(r) for r in roots]
-    excluded_keys = [_key(e) for e in exclusions]
     seen_roots: set[int] = set()
     with closing(_connect(path)) as db:
         try:
             rows = db.execute("SELECT path, state, detail, indexed_at, kind, mtime FROM files").fetchall()
-            out["speech"] = _speech(db, root_keys, excluded_keys, extra_keys)
-            out["left"] = _left(db, roots, exclusions, extra)
+            here = places.Range(roots, exclusions, extra, known=places.load(db), ask=False)
+            out["speech"] = _speech(db, here.allows)
+            out["left"] = _left(db, here.allows)
         except sqlite3.OperationalError as error:
             if "no such table" in str(error):
                 out["exists"] = False
                 out["unchecked_roots"] = len(roots)
                 return out
             raise
+    each = [places.Within(here.forms(root)) for root in roots]
     for path_text, state, detail, indexed_at, kind, mtime in rows:
-        key = os.path.normcase(path_text)      # 색인의 경로는 이미 절대 경로(scope.contains와 같은 판정)
-        inside = [i for i, root in enumerate(root_keys) if _under(root, key)]
-        seen_roots.update(inside)
-        if not (inside and not any(_under(e, key) for e in excluded_keys)) and key not in extra_keys:
+        key = os.path.normcase(path_text)      # 색인의 경로는 이미 절대 경로다
+        seen_roots.update(i for i, within in enumerate(each) if within(key))
+        if not here.allows(path_text):
             continue
         if state in ("done", "partial", "pending", "failed", "skipped"):
             out[state] += 1

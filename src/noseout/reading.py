@@ -13,6 +13,7 @@ import logging
 import os
 import threading
 from pathlib import Path
+from typing import Callable
 
 from .store import signed64
 
@@ -118,6 +119,22 @@ class ReadingNote:
             file.unlink(missing_ok=True)
         except OSError:       # 백신 등이 잡고 있음: 읽기가 끝난 파일이면 다음 색인이 쪽지를 무시한다
             log.warning("could not remove the reading note", exc_info=True)
+
+
+def forget(index: Path, gone: Callable[[str], bool]) -> None:
+    """앞 실행이 남긴 쪽지에서 `gone`인 파일을 뺀다. 미리 풀던 사진도 본다. 남는 것이 없으면 쪽지를 지운다."""
+    file = location(index)
+    ReadingNote._remove(_draft(file))
+    try:
+        body = json.loads(file.read_text(encoding="utf-8"))
+        ones = [body, *body.pop("ahead", ())]
+        kept = [one for one in ones if not gone(str(one["path"]))]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):      # 없거나 반쯤 적혔다: 다음 색인이 치운다
+        return
+    if not kept:
+        file.unlink(missing_ok=True)
+    elif len(kept) < len(ones):
+        file.write_text(json.dumps(kept[0] | ({"ahead": kept[1:]} if kept[1:] else {})), encoding="utf-8")
 
 
 def take(index: Path) -> dict | None:
