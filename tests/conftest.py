@@ -1,4 +1,5 @@
 import gc
+import importlib.util
 import json
 import os
 import sys
@@ -14,12 +15,12 @@ os.environ.pop("DIGUPWIN_HOME", None)
 # pytest.ini의 --basetemp(.tmp/pytest)는 상위 폴더를 만들지 않는다: 새로 받은 저장소에는 .tmp가 없어 tmp_path가 모두 실패했다.
 (ROOT / ".tmp").mkdir(exist_ok=True)
 
-try:
+# PySide6가 아예 없을 때만 화면의 보호를 건너뛴다. 있는데도 불러오지 못하는 것이 있으면 그 자리에서 실패한다: 보호가 걸리지 않은 채로 돌지 않게.
+HAS_QT = importlib.util.find_spec("PySide6") is not None
+if HAS_QT:
     # winrt(Windows OCR)를 PySide6보다 먼저 불러오면 PySide6를 불러올 때 프로세스가 죽는다(access violation, 2026-10-13
     # 확인). 앱은 app.py가 PySide6를 먼저 불러오므로 안전하다. 테스트도 같은 순서가 되게 여기서 먼저 불러 둔다.
     import PySide6.QtCore  # noqa: E402,F401
-except ImportError:
-    pass
 
 from noseout import engine  # noqa: E402
 
@@ -49,10 +50,10 @@ def no_real_startup_entries(monkeypatch):
 @pytest.fixture(autouse=True)
 def no_real_clipboard(monkeypatch):
     """어떤 시험도 쓰는 사람의 클립보드를 바꾸지 않는다. 넣은 것은 이 목록에 남는다. 진짜로 넣는 시험(test_real_clipboard.py)은 러너에서만 돈다."""
-    try:
-        from noseout import uses
-    except ImportError:
+    if not HAS_QT:
         return None
+    from noseout import uses
+
     copied = []
     monkeypatch.setattr(uses, "put", lambda contents, owner=0: copied.append(contents) or True)
     return copied
@@ -61,10 +62,10 @@ def no_real_clipboard(monkeypatch):
 @pytest.fixture(autouse=True)
 def no_real_transcription(monkeypatch):
     """앱을 띄우는 테스트가 이 PC에 받아 둔 받아쓰기 엔진을 돌리지 않는다. 받아쓰기 테스트는 가짜 엔진을 주고 되돌린다."""
-    try:
-        from noseout.app import App
-    except ImportError:
+    if not HAS_QT:
         return
+    from noseout.app import App
+
     monkeypatch.setattr(App, "speech_missing", staticmethod(lambda: ["받아쓰기 엔진"]))
 
 
@@ -72,20 +73,20 @@ def no_real_transcription(monkeypatch):
 def no_device_choice(monkeypatch):
     """앱을 띄우는 테스트가 이 PC의 그래픽카드를 재지 않는다. 장치 고르기의 테스트(test_devices.py)는 가짜 그래픽카드를 주고 되돌린다."""
     monkeypatch.setattr(engine, "chooser", None)
-    try:
-        from noseout.app import App
-    except ImportError:
+    if not HAS_QT:
         return
+    from noseout.app import App
+
     monkeypatch.setattr(App, "choose_device", False)
 
 
 @pytest.fixture(autouse=True)
 def no_real_update_check(monkeypatch):
     """어떤 테스트도 진짜 GitHub에 새 버전을 묻지 않는다. 새 버전 테스트는 컴퓨터 안의 서버로 바꿔 쓴다. 코드에 적힌 진짜 주소를 준다."""
-    try:
-        from noseout import updates
-    except ImportError:
+    if not HAS_QT:
         return None
+    from noseout import updates
+
     real = updates.ADDRESS
     monkeypatch.setattr(updates, "ADDRESS", "https://127.0.0.1:9/")
     return real
@@ -94,20 +95,36 @@ def no_real_update_check(monkeypatch):
 @pytest.fixture(autouse=True)
 def no_real_folders_or_text_size(monkeypatch):
     """첫 실행 창이 이 PC의 문서와 사진 폴더를 보지 않고, 크기 시험이 이 PC의 텍스트 크기에 따라 달라지지 않게 한다. 쓰는 테스트는 자기 값을 준다."""
-    try:
-        from noseout import app, look
-    except ImportError:
+    if not HAS_QT:
         return
+    from noseout import app, look
+
     monkeypatch.setattr(app, "known_folder", lambda guid: None)
     monkeypatch.setattr(look, "read_text_scale", lambda: 1.0)
     monkeypatch.setattr(look, "_scale", None)
 
 
-@pytest.fixture
-def swept():
-    """앞의 시험이 버린 Qt 창을 본 스레드에서 먼저 치운다. 첫 실행 창이 폴더를 세는 스레드에서 파이썬의 쓰레기 수집이 돌면 그 창들이 거기서 지워지고,
-    Qt의 창은 본 스레드에서만 지울 수 있어 프로세스가 가끔 죽었다(access violation, 2027-01-02)."""
+@pytest.fixture(scope="session", autouse=True)
+def no_collecting_by_chance():
+    """시험이 버린 창과 타이머를 뒤쪽 스레드가 치우다 프로세스가 가끔 죽었다(access violation, 2027-01-02, docs/architecture.md 2.4.22). 앱처럼 저절로
+    치우지 않게 하고 본 스레드가 치운다: 시험 하나가 끝날 때마다 쌓였으면 새것만, 파일 하나가 끝나면 모두. 저절로 치우게 둔 채로는 test_sweep.py가
+    자식 프로세스에서 본다."""
+    gc.disable()
+    yield
+    gc.enable()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def swept_after_the_file(no_collecting_by_chance):
+    yield
     gc.collect()
+
+
+@pytest.fixture(autouse=True)
+def swept_here(no_collecting_by_chance):
+    yield
+    if gc.get_count()[0] >= 2000:
+        gc.collect(0)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -116,11 +133,11 @@ def delete_leftover_widgets():
     단계까지 남으면 QApplication보다 늦게 정리되며 모든 테스트가 통과한 뒤에도 프로세스가 간헐적으로 죽었다
     (0xC0000005/0xC0000409, Git Bash에서는 127·139로 보임; 2026-10-14 재현, docs/progress.md)."""
     yield
-    try:
-        from PySide6.QtCore import QCoreApplication, QEvent
-        from PySide6.QtWidgets import QApplication
-    except ImportError:
+    if not HAS_QT:
         return
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QApplication
+
     application = QApplication.instance()
     if application is None:
         return
