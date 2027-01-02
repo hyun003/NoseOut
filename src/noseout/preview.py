@@ -269,6 +269,7 @@ class MediaView(QWidget):
     """재생 화면(영상), 재생·멈춤, 시각, 시간 막대, 받아쓴 문장. 재생기는 처음 쓸 때 만든다."""
 
     trouble = Signal(str)     # 재생할 수 없는 이유, ""이면 풀렸다
+    _emptied = Signal(int)    # 앞 영상을 닫았다 (_clear_way)
 
     def __init__(self):
         super().__init__()
@@ -285,6 +286,9 @@ class MediaView(QWidget):
         self._pictures = 0
         self._tired = False           # 그림을 기다리다 나오지 않는다고 알렸다: 나오면 거둔다
         self._frame = None            # 마지막 장면: 창 크기가 바뀌면 다시 그린다
+        self._mine = False            # 지금 오는 그림은 연 영상의 것이다
+        self._broken = False          # 재생할 수 없다고 이미 말했다
+        self._emptied.connect(self._clear_way, Qt.ConnectionType.QueuedConnection)
         self.duration = 0.0
         self.play_button = PlayButton()
         self.time = QLabel()
@@ -380,7 +384,13 @@ class MediaView(QWidget):
         self.screen.setVisible(video)
         self._fit()
         self._spare(video)
+        self._emptied.emit(self._number)
         self.player.setSource(QUrl.fromLocalFile(path))
+
+    def _clear_way(self, number: int) -> None:
+        """앞 영상의 그림은 모두 지나갔다. 그림은 재생기의 스레드에서 줄을 서서 오고 앞 영상은 이 신호를 보내기 전에 닫았으므로, 그 줄에 남아 있던 앞 영상의
+        그림은 모두 이 신호보다 먼저 온다."""
+        self._mine = number == self._number
 
     def _show_moments(self, moments: list[Moment], duration: float) -> None:
         self.bar.show_moments(moments, duration)
@@ -398,6 +408,7 @@ class MediaView(QWidget):
         """재생을 멈추고 원본을 놓는다."""
         self.waiting.stop()
         self.path, self._ready, self.used, self._pictures, self._tired, self._frame = "", False, False, 0, False, None
+        self._mine = self._broken = False
         self._number += 1
         if self.reader is not None:
             self.reader.latest = self._number
@@ -426,12 +437,12 @@ class MediaView(QWidget):
             self.go(self.start)
             self.used = False
         elif status == QMediaPlayer.MediaStatus.InvalidMedia:
-            self.trouble.emit(BROKEN)
+            self._cannot()
 
     def _picture(self, frame) -> None:
-        """그림은 재생기의 스레드에서 줄을 서서 온다. 화면 처리가 늦으면 앞 영상의 마지막 그림이 새 영상을 연 뒤에 도착하므로, 새 영상을 읽어 들이기
-        전에 온 것은 버린다. 몇 번째 그림인지로 안내를 정하지 않는다: 그림이 오면 기다리기를 멈추고, 이미 알렸으면 거둔다."""
-        if not self._ready or not frame.isValid():
+        """화면 처리가 늦으면 앞 영상의 마지막 그림이 새 영상을 연 뒤에 도착한다. 그것은 버린다(_clear_way): 새 영상에서 그림이 나온 것으로 치면 나오지 않는
+        영상이 아무 말 없이 빈칸으로 남는다. 그림이 오면 기다리기를 멈추고, 이미 알렸으면 거둔다."""
+        if not self._mine or not self._ready or not frame.isValid():
             return
         self._pictures += 1
         self._frame = frame
@@ -476,7 +487,13 @@ class MediaView(QWidget):
     def _error(self, error, text: str) -> None:
         if self.path:
             log.warning("media player: %s", error)       # text에는 파일 경로가 들 수 있다
-            self.waiting.stop()
+            self._cannot()
+
+    def _cannot(self) -> None:
+        """깨진 파일은 재생기가 상태와 오류로 두 번 알린다. 사용자에게는 한 번만 말한다."""
+        self.waiting.stop()
+        if not self._broken:
+            self._broken = True
             self.trouble.emit(BROKEN)
 
     def _length(self, milliseconds: int) -> None:
