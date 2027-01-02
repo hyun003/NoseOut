@@ -16,6 +16,7 @@ from noseout.results import ROW  # noqa: E402
 from noseout.searcher import Moment  # noqa: E402
 from noseout.sentences import SentenceList  # noqa: E402
 from noseout.store import IndexStore  # noqa: E402
+from excerpts import told  # noqa: E402
 from test_preview import Found, position, same_color, show, tone, window  # noqa: E402,F401
 from test_ui import qt, wait_for  # noqa: E402,F401
 
@@ -24,7 +25,7 @@ LINES = [(0.0, 1.5, "오늘은 얼룩말 이야기를 합니다."), (2.0, 3.5, "
 
 def said(path="d/강의.m4a", at=2, **more):
     moments = [Moment(a, b, "speech", text) for a, b, text in LINES if "얼룩말" in text]
-    return Found(path, "audio", "speech", LINES[at][0], "«얼룩말»로 돌아옵니다.", moments=moments, info={"duration": "6"}, **more)
+    return Found(path, "audio", "speech", LINES[at][0], told("«얼룩말»로 돌아옵니다."), moments=moments, info={"duration": "6"}, **more)
 
 
 def index(path, media, lines=LINES, state="done", read_to=6.0):

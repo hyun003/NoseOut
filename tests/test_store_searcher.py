@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from noseout import indexer, searcher
+from noseout.search_text import OPEN
 from noseout.searcher import ENOUGH, ORDINARY, Searcher, meaning, ordinary, spread, strong_count
 from noseout.store import DIM, IndexStore
 
@@ -85,7 +86,7 @@ def test_search_by_meaning_keyword_and_kind(store):
 
     hits = s.search("INV-4821", None)
     assert hits[0].path.endswith("invoice.docx") and hits[0].keyword_rank == 1
-    assert "«" in hits[0].excerpt
+    assert OPEN in hits[0].excerpt
 
     hits = s.search("청구서", None)          # 한국어는 접두어로: "청구서를"을 찾는다
     assert hits and hits[0].path.endswith("메모.txt")
