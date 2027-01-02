@@ -260,7 +260,7 @@ def test_every_part_cut_short_missing_or_wrong(tmp_path, kind):
 
 
 def test_missing_strings_are_not_guessed(tmp_path):
-    sheet = Sheet("가", xml='<row><c t="s"><v>0</v></c><c t="s"><v>99</v></c><c t="s"><v>-1</v></c><c t="s"><v>١</v></c><c s="77"><v>5</v></c><c><v>nan</v></c><c><v>1e999</v></c></row>')
+    sheet = Sheet("가", xml='<row><c t="s"><v>0 </v></c><c t="s"><v>99</v></c><c t="s"><v>-1</v></c><c t="s"><v>١</v></c><c s="77"><v>5</v></c><c><v>nan</v></c><c><v>1e999</v></c></row>')
     parts = workbook([sheet])
     parts["xl/sharedStrings.xml"] = "<sst><si><t>있는 글</t></si></sst>"
     assert found(pack(tmp_path / "a.xlsx", parts)) == {"시트 가": "있는 글\t5"}

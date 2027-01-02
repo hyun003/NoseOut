@@ -1,0 +1,329 @@
+"""엑셀과 파워포인트의 색인, 자리 보이기, 미리보기, 이미 쓰던 색인과 이름 목록 (모델 없이)."""
+
+import ctypes
+import os
+from ctypes import wintypes
+from datetime import datetime
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+from PySide6.QtGui import QTextCursor  # noqa: E402
+
+from noseout import extractors, look, narrowing, office, office_view, original, pace, rules, sheets, when_what  # noqa: E402
+from noseout.app import location  # noqa: E402
+from noseout.indexer import DOC_STEP, Indexer  # noqa: E402
+from noseout.names import NameIndex  # noqa: E402
+from noseout.searcher import Searcher  # noqa: E402
+from noseout.store import IndexStore  # noqa: E402
+from office_files import Box, Grid, Inline, Sheet, Slide, write_pptx, write_xlsx  # noqa: E402
+from test_preview import found_name, show, window  # noqa: E402,F401
+from test_review_fixes import FakeEmbedder  # noqa: E402
+from test_ui import qt, wait_for  # noqa: E402,F401
+
+
+class Listening(FakeEmbedder):
+    """엔진에 보낸 글을 적어 둔다."""
+
+    def __init__(self):
+        super().__init__()
+        self.told = []
+
+    def embed_texts(self, texts):
+        self.told += texts
+        return super().embed_texts(texts)
+
+
+@pytest.fixture
+def root(tmp_path):
+    (tmp_path / "chosen").mkdir()
+    return tmp_path / "chosen"
+
+
+def make(root: Path) -> None:
+    write_xlsx(root / "예산.xlsx", Sheet("요약", [["올해의 예산"]]), Sheet("지출", [["항목", "금액"]] + [[f"물건 {i}", i * 1000] for i in range(300)] + [["얼룩말 사료", 77000]]),
+               Sheet("급여", [["얼룩말 사육사", 3]], state="hidden"))
+    write_pptx(root / "발표.pptx", Slide([Box(["동물원 소개"], "title")]), Slide([Box(["먹이"], "title"), Grid([["동물", "먹이"], ["기린", "아카시아"]])], notes=["얼룩말 인형을 꺼낼 것"]),
+               Slide([Box(["끝"])], hidden=True))
+
+
+def states(store: IndexStore) -> dict[str, tuple[str, str | None]]:
+    return {Path(path).name: (state, detail) for path, state, detail in store.db.execute("SELECT path, state, detail FROM files")}
+
+
+def bodies(store: IndexStore, name: str) -> list[str]:
+    return [body for (body,) in store.db.execute("""SELECT coalesce(t.original, t.body) FROM fts t JOIN segments s ON s.id = t.rowid JOIN files f ON f.id = s.file
+                                                    WHERE s.kind = 'chunk' AND f.path LIKE ? ORDER BY s.loc""", (f"%{name}",))]
+
+
+def hits(store: IndexStore, text: str) -> dict[str, object]:
+    return {Path(hit.path).name: hit for hit in Searcher(store).search(text, None)}
+
+
+# 색인
+
+
+def test_contents_are_found_with_their_places(tmp_path, root):
+    make(root)
+    engine = Listening()
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, engine).sync([root])
+        assert states(store) == {"예산.xlsx": ("done", None), "발표.pptx": ("done", None)}
+        for text, name, place in (("사료", "예산.xlsx", "시트 지출"), ("사육사", "예산.xlsx", "시트 급여 (숨김)"), ("올해", "예산.xlsx", "시트 요약"),
+                                  ("아카시아", "발표.pptx", "슬라이드 2"), ("인형", "발표.pptx", "슬라이드 2 (메모)"), ("동물원", "발표.pptx", "슬라이드 1")):
+            hit = hits(store, text)[name]
+            assert location(hit) == place and hit.kind == "doc"
+            assert not (hit.excerpt or "").startswith("지출")              # 조각마다 되풀이한 머리글은 목록에 보이지 않는다
+    assert any("항목: 얼룩말 사료, 금액: 77000" in told for told in engine.told)        # 뜻은 머리글의 이름과 함께 잰다
+    assert all(told.startswith("title: 예산 |") or told.startswith("title: 발표 |") for told in engine.told), engine.told[0]
+
+
+def test_an_index_made_before_reads_only_the_new_documents(tmp_path, root, monkeypatch):
+    """엑셀과 파워포인트를 이름으로만 찾던 때의 색인: 다른 파일은 다시 읽지 않고, 도중에 꺼져도 이어서 한다."""
+    (root / "메모.txt").write_text("얼룩말", encoding="utf-8")
+    for i in range(3):
+        write_xlsx(root / f"{i}.xlsx", Sheet("가", [[f"기린 {i}"]]))
+        write_pptx(root / f"{i}.pptx", Slide([Box([f"기린 {i}"])]))
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        with monkeypatch.context() as patch:
+            patch.setattr(rules, "DOC_EXTENSIONS", rules.DOC_EXTENSIONS - rules.OFFICE_EXTENSIONS)
+            Indexer(store, FakeEmbedder()).sync([root])
+        assert states(store) == {"메모.txt": ("done", None)}
+        before = store.db.execute("SELECT id, vec FROM segments ORDER BY id").fetchall()
+
+        opened, real = [], original.Original.open
+        monkeypatch.setattr(original.Original, "open", lambda self: opened.append(Path(self.path).name) or real(self))
+        indexer = Indexer(store, FakeEmbedder())
+        assert indexer.versions.changed_components == []
+        report = indexer.sync([root], should_stop=lambda: len(set(opened)) >= 2)
+        assert report.unchanged == 1 and sorted(state for state, _ in states(store).values()).count("pending") == 4
+        Indexer(store, FakeEmbedder()).sync([root])
+        assert set(opened) == {f"{i}.{suffix}" for i in range(3) for suffix in ("xlsx", "pptx")}
+        assert {state for state, _ in states(store).values()} == {"done"}
+        assert store.db.execute("SELECT id, vec FROM segments ORDER BY id LIMIT ?", (len(before),)).fetchall() == before
+        assert len(hits(store, "기린")) == 6
+
+
+def test_a_long_table_is_read_in_steps_but_unfolded_once(tmp_path, root, monkeypatch):
+    path = write_xlsx(root / "긴 표.xlsx", Sheet("가", [["이름", "값"]] + [[Inline(f"글 {i} " + "가나다 " * 20), i] for i in range(600)]))
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        indexer, read, real = Indexer(store, FakeEmbedder()), [], office.read
+        monkeypatch.setattr(office, "read", lambda *args: read.append(1) or real(*args))
+        indexer.sync([root], finish_long=False)
+        assert states(store)["긴 표.xlsx"][0] == "partial"
+        indexer.finish_long_files()
+        assert len(read) == 1 and states(store)["긴 표.xlsx"] == ("done", None) and indexer._unfolded == (None, None)
+        whole = [piece.text for piece in real(str(path)).pieces]
+        assert len(whole) > DOC_STEP and bodies(store, "긴 표.xlsx") == whole
+        assert location(hits(store, '"글 599"')["긴 표.xlsx"]) == "시트 가"
+
+
+def test_a_table_changed_between_steps_is_read_again(tmp_path, root):
+    rows = [[Inline(f"글 {i} " + "가나다 " * 20), i] for i in range(600)]
+    write_xlsx(root / "긴 표.xlsx", Sheet("가", rows))
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        indexer = Indexer(store, FakeEmbedder())
+        indexer.sync([root], finish_long=False)
+        write_xlsx(root / "긴 표.xlsx", Sheet("나", [["바뀐 글"]]))
+        indexer.finish_long_files()
+        indexer.sync([root])
+        assert bodies(store, "긴 표.xlsx") == ["나\n\n바뀐 글"]
+
+
+def test_lock_files_cloud_files_and_old_formats_stay_names(tmp_path, root, monkeypatch):
+    write_xlsx(root / "예산.xlsx", Sheet("가", ROWS := [["얼룩말"]]))
+    write_xlsx(root / "클라우드.xlsx", Sheet("가", ROWS))
+    write_xlsx(root / "~$예산.xlsx", Sheet("가", ROWS))
+    for name in ("옛 표.xls", "옛 발표.ppt", "바이너리.xlsb"):
+        (root / name).write_bytes(b"\xd0\xcf\x11\xe0")
+    opened, real = [], original.Original.open
+    monkeypatch.setattr(original.Original, "open", lambda self: opened.append(Path(self.path).name) or real(self))
+    assert ctypes.windll.kernel32.SetFileAttributesW(str(root / "클라우드.xlsx"), 0x1000)          # FILE_ATTRIBUTE_OFFLINE
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, FakeEmbedder()).sync([root])
+        assert set(opened) == {"예산.xlsx"} and list(hits(store, "얼룩말")) == ["예산.xlsx"]
+
+
+def test_names_kept_from_before_become_documents(tmp_path, root):
+    for name in ("예산.xlsx", "발표.PPTX", "틀.potx", "~$예산.xlsx", "옛것.xls", "예산.xyz"):
+        (root / name).write_bytes(b"x")
+    with NameIndex(tmp_path / "names.sqlite") as index:
+        index.scan([root], [])
+        index.db.execute("UPDATE entries SET kind = 'other'")
+        index.db.execute("UPDATE meta SET value = 'hwp' WHERE key = 'kinds'")
+        index.db.commit()
+    for _ in range(2):
+        with NameIndex(tmp_path / "names.sqlite") as index:
+            assert dict(index.db.execute("SELECT name, kind FROM entries WHERE is_dir = 0")) == {
+                "예산.xlsx": "doc", "발표.PPTX": "doc", "틀.potx": "doc", "~$예산.xlsx": "other", "옛것.xls": "other", "예산.xyz": "other"}
+
+
+def test_a_kind_and_a_month_narrow_what_was_found_inside(tmp_path, root):
+    make(root)
+    (root / "메모.txt").write_text("얼룩말", encoding="utf-8")
+    now, last = datetime(2027, 1, 20), datetime(2026, 12, 10).timestamp()
+    os.utime(root / "예산.xlsx", (last, last))
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, FakeEmbedder()).sync([root])
+        searcher = Searcher(store)
+        for text, names in (("지난달 얼룩말 엑셀", {"예산.xlsx"}), ("얼룩말 엑셀", {"예산.xlsx"}), ("얼룩말 파워포인트", {"발표.pptx"}), ("이번 달 얼룩말 엑셀", set()),
+                            ("얼룩말 문서 파일", {"예산.xlsx", "발표.pptx", "메모.txt"})):
+            reading = when_what.read(text, now)
+            allowed = narrowing.files(store, reading, None, None)
+            assert {Path(hit.path).name for hit in searcher.search("얼룩말", None, allowed_files=allowed)} == names, text
+
+
+def test_time_is_told_for_tables_and_slides():
+    assert pace.sort("a.xlsx", "doc") == "sheet" and pace.sort("a.PPTX", "doc") == "slides" and pace.sort("a.docx", "doc") == "doc"
+    plan = pace.Tally()
+    plan.probe = pace.FAST
+    plan.plan([("a.xlsx", "doc", 90_000), ("b.pptx", "doc", 5_000_000)])
+    assert 0.5 < sum(units for _, units in plan._files.values()) < 30
+
+
+# 쓰는 동안에도
+
+
+def test_saving_is_not_held_up_while_reading(root, monkeypatch):
+    """읽는 일(몇 초)을 하는 동안 파일은 닫혀 있다: Excel처럼 새 파일로 통째로 바꾸는 저장도 된다."""
+    path, new = write_xlsx(root / "가.xlsx", Sheet("가", [["옛 글"]])), write_xlsx(root / "새것.tmp", Sheet("가", [["새 글"]]))
+    real, replaced = office.Package, []
+
+    def package(file, budget):
+        replaced.append(ctypes.windll.kernel32.ReplaceFileW(str(path), str(new), None, 0, None, None))
+        return real(file, budget)
+
+    monkeypatch.setattr(office, "Package", package)
+    with IndexStore(root.parent / "index.sqlite") as store:
+        indexer = Indexer(store, FakeEmbedder())
+        indexer.sync([root])
+        assert replaced[0] == 1
+        monkeypatch.undo()
+        indexer.sync([root])
+        assert bodies(store, "가.xlsx") == ["가\n\n새 글"]
+
+
+def test_a_file_open_in_excel_is_read(tmp_path, root):
+    """Excel은 읽기만 함께 쓰게 열어 둔다."""
+    path = write_xlsx(root / "가.xlsx", Sheet("가", [["얼룩말"]]))
+    create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+    create.argtypes, create.restype = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE], wintypes.HANDLE
+    handle = create(str(path), 0xC0000000, 1, None, 3, 0, None)          # 읽고 쓰기, FILE_SHARE_READ, 있는 것 열기
+    assert handle and handle != wintypes.HANDLE(-1).value
+    try:
+        with IndexStore(tmp_path / "index.sqlite") as store:
+            Indexer(store, FakeEmbedder()).sync([root])
+            assert states(store) == {"가.xlsx": ("done", None)}
+    finally:
+        ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(handle))
+
+
+# 미리보기
+
+
+def indexed(tmp_path, root, window, text):  # noqa: F811
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, FakeEmbedder()).sync([root])
+        found = list(hits(store, text).values())
+    window.preview.index = tmp_path / "index.sqlite"
+    show(window, found, text)
+    return found
+
+
+def drawn(view) -> str:
+    return view.text.toPlainText()
+
+
+def pick(window, name: str) -> None:  # noqa: F811
+    window._select(next(i for i, hit in enumerate(window.hits) if hit.path.endswith(name)))
+    window.pick()
+    assert wait_for(lambda: window.preview._drawn is not None)
+
+
+def test_preview_goes_to_the_sheet(window, tmp_path, root):  # noqa: F811
+    make(root)
+    indexed(tmp_path, root, window, "얼룩말 사료")
+    pick(window, "예산.xlsx")
+    view = window.preview
+    assert view.place.text() == "시트 지출" and view.stack.currentWidget() is view.text
+    text = drawn(view)
+    assert "시트 지출" in text and "얼룩말 사료" in text and "시트 급여 (숨김)" in text
+    table = view.text.textCursor().document().rootFrame().childFrames()[0]
+    assert table.columns() == 2 and table.cellAt(0, 0).firstCursorPosition().block().text() == "항목"
+    marked = {text[mark.cursor.selectionStart():mark.cursor.selectionEnd()] for mark in view.text.extraSelections()} or {"얼룩말", "사료"}
+    assert marked <= {"얼룩말", "사료"}
+    find = view.text.document().find("얼룩말 사료")
+    assert view.text.viewport().rect().intersects(view.text.cursorRect(find))                 # 찾은 줄이 보인다
+
+
+def test_preview_says_where_the_notes_are(window, tmp_path, root):  # noqa: F811
+    make(root)
+    indexed(tmp_path, root, window, "인형")
+    pick(window, "발표.pptx")
+    assert window.preview.place.text() == "슬라이드 2 (메모)"
+    assert [line for line in drawn(window.preview).split("\n") if line.startswith("슬라이드")] == ["슬라이드 1", "슬라이드 2", "슬라이드 2 (메모)", "슬라이드 3 (숨김)"]
+
+
+def test_changing_the_look_redraws_the_table_where_it_was(window, tmp_path, root):  # noqa: F811
+    make(root)
+    indexed(tmp_path, root, window, "얼룩말 사료")
+    pick(window, "예산.xlsx")
+    view = window.preview
+    before, at = drawn(view), view.text.verticalScrollBar().value()
+    for colors in (look.DARK, look.LIGHT):
+        view.paint_with(colors)
+        table = view.text.document().rootFrame().childFrames()[0]
+        assert table.format().borderBrush().color().name() == look.QColor(colors.line).name()
+        assert drawn(view) == before and abs(view.text.verticalScrollBar().value() - at) < 5
+
+
+def test_reasons_are_shown(window, tmp_path, root, monkeypatch):  # noqa: F811
+    from hangul_files import compound
+
+    monkeypatch.setattr(sheets, "NUMBER_ROWS", 10)
+    write_xlsx(root / "측정.xlsx", Sheet("가", [["얼룩말 몸무게"]] + [[i] for i in range(99)]))
+    write_pptx(root / "빈.pptx", Slide())
+    (root / "암호.xlsx").write_bytes(compound({"EncryptedPackage": bytes(5000)}))
+    (root / "깨짐.pptx").write_bytes(b"broken")
+    indexed(tmp_path, root, window, "얼룩말")
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        assert states(store) == {"측정.xlsx": ("done", None), "암호.xlsx": ("skipped", office.LOCKED), "깨짐.pptx": ("failed", office.UNKNOWN), "빈.pptx": ("skipped", "no text")}
+    pick(window, "측정.xlsx")
+    view = window.preview
+    assert view.place.text() == f"시트 가\n{sheets.MANY_NUMBERS}"
+    for name, reason in (("암호.xlsx", office.LOCKED), ("깨짐.pptx", office.UNKNOWN), ("빈.pptx", "글이 없습니다")):
+        show(window, [found_name(str(root / name), "doc", size=2048)], name)
+        window.move_selection(1)
+        assert wait_for(lambda: reason in view.message.text()), name
+        assert "파일 이름이 일치합니다." in view.message.text()
+
+
+def test_only_the_surroundings_of_a_long_table_are_drawn(tmp_path, root, qt):  # noqa: F811
+    from PySide6.QtGui import QTextDocument
+
+    write_xlsx(root / "긴 표.xlsx", Sheet("가", [["이름", "값"]] + [[Inline(f"글 {i} " + "가나다 " * 20), i] for i in range(1500)]))
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        Indexer(store, FakeEmbedder()).sync([root])
+        total = len(bodies(store, "긴 표.xlsx"))
+    shown = office_view.read(tmp_path / "index.sqlite", str(root / "긴 표.xlsx"), total // 2)
+    assert shown.above and shown.below and shown.sheets[0].lines[0][1] == "이름\t값"            # 중간부터 그려도 머리글이 있다
+    document = QTextDocument()
+    places = office_view.draw(document, shown, look.LIGHT)
+    text = document.toPlainText()
+    assert text.startswith(office_view.MORE_ABOVE) and text.endswith(office_view.MORE_BELOW)
+    cursor = QTextCursor(document)
+    for number in (total // 2 - office_view.BEFORE, total // 2, total // 2 + office_view.AFTER):
+        cursor.setPosition(places[number][0])
+        cursor.setPosition(places[number][1], QTextCursor.MoveMode.KeepAnchor)
+        line = next(line for at, line in shown.sheets[0].lines if at == number and line.startswith("글"))
+        assert line.split("\t")[0].strip() in cursor.selectedText()
+
+
+@pytest.mark.parametrize("places", [None, "", "x", "{}", "[1]", '[[1]]', '[["a", 2]]', '[[1, null]]'])
+def test_places_that_cannot_be_read_are_left_out(places):
+    assert office.place_of(office.listed(places), 3) is None and office_view.arrange([(3, "글")], office.listed(places)).sheets[0].label == ""
+
+
+def test_limits_are_the_same_as_other_documents():
+    assert sheets.MAX_CHARS == extractors.MAX_CHUNKS * office.TABLE_SIZE

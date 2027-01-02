@@ -262,7 +262,8 @@ class _Reader:
         if name == "c":
             if self.value:
                 if len(self.cells) < MAX_ROW:
-                    self.cells.append((self.column, self.kind, self.style, "".join(self.value)))
+                    value = "".join(self.value)
+                    self.cells.append((self.column, self.kind, self.style, value.strip() if self.kind == "s" else value))
                 else:
                     self.book.cut = True
             self.value = None
