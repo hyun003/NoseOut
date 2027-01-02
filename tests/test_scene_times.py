@@ -138,6 +138,7 @@ def test_pictures_without_a_written_time_are_not_lost(tmp_path):
     assert stamp(drawn(loading.video_still(str(tmp_path / "old.avi"), 0, QSize(320, 180), lambda: False))) == 0
 
 
+@requires_ffmpeg
 @pytest.mark.parametrize("kind", ["그대로", "크기", "드문 그림과 크기"])
 def test_the_small_picture_and_the_preview_show_the_same_moment(qt, window, tmp_path, kind):  # noqa: F811
     """목록의 작은 그림, 미리보기가 처음 보이는 그림, 색인이 본 그림이 모두 같은 때의 것이다. 드문 그림이 든 WebM과 MKV에서는 재생기가 다음 그림부터
