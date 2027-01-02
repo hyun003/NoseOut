@@ -7,6 +7,8 @@
 """
 
 import json
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -81,12 +83,29 @@ def test_text_to_image(embedder, image_vectors, record, lang):
     assert result["top1_item_to_query"] >= 5 / 7
 
 
+@pytest.fixture(scope="module")
+def speech_names():
+    """읽은 음성의 이름들. 음성은 저장소에 없으므로 없으면 Windows의 목소리로 만든다."""
+    def made():
+        try:
+            known = json.loads((FIXTURES / "speech.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
+        return [name for name in SPEECH_QUERIES if name in known and (FIXTURES / f"{name}.wav").exists()]
+
+    if len(made()) < len(SPEECH_QUERIES):
+        try:
+            subprocess.run([sys.executable, str(FIXTURES.parents[1] / "scripts" / "make_fixtures.py"), "--speech"], timeout=120)
+        except subprocess.TimeoutExpired:
+            pass  # 아래에서 까닭을 알리고 건너뛴다
+    if len(made()) < 2:
+        pytest.skip("음성 자료를 만들지 못했다: 이 PC에 Windows의 영어나 한국어 목소리가 없다 (scripts/make_fixtures.py)")
+    return made()
+
+
 @pytest.mark.parametrize("lang", [0, 1], ids=["en", "ko"])
-def test_text_to_speech(embedder, record, lang):
-    meta = json.loads((FIXTURES / "speech.json").read_text(encoding="utf-8"))
-    names = [n for n in SPEECH_QUERIES if n in meta]
-    if len(names) < 2:
-        pytest.skip("TTS fixtures missing: run scripts/make_fixtures.py")
+def test_text_to_speech(embedder, record, lang, speech_names):
+    names = speech_names
     audio = np.stack([embedder.embed_audio(str(FIXTURES / f"{n}.wav")) for n in names])
     queries = embedder.embed_texts([prompts.query(SPEECH_QUERIES[n][lang]) for n in names])
     result = evaluate(queries, audio)
