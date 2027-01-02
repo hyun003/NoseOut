@@ -832,6 +832,7 @@ def copy(image=None, text=None) -> None:
     QGuiApplication.clipboard().setMimeData(mime)
 
 
+# 목록에는 미리보기와 Enter가 여는 시각이 보인다: 바뀌는 순간(32:10)보다 1초 안쪽
 def film(loc=1930.0, sure=True, count=1) -> Hit:
     return Hit(r"d\3주차.mp4", "video", .9, None, None, None, "capture", 0, loc, None, {"duration": 3000.0},
                moments=[Moment(loc + 100 * n, loc + 100 * n + 20, "capture") for n in range(count)], sure=sure)
@@ -901,7 +902,7 @@ def test_results_arrive_in_steps_and_say_where(window):
     assert window.status.text() == "영상에서 시각을 찾는 중… 지금까지 1개"
     window.show_capture_results(window.request, [film(count=2), page()], "", True)
     rows = [window.list.item(i).data(app.ROW) for i in range(window.list.count())]
-    assert [(row.title, row.right) for row in rows] == [("3주차.mp4", "32:10 외 1곳"), ("3주차.pdf", "18쪽")]
+    assert [(row.title, row.right) for row in rows] == [("3주차.mp4", "32:11 외 1곳"), ("3주차.pdf", "18쪽")]
     assert app.open_target(window.hits[0]) == (None, 1931.0) and app.open_target(window.hits[1]) == (18, None)
     window.show_capture_results(window.request - 1, [], "", True)                  # 앞선 찾기의 늦은 대답
     assert len(window.hits) == 2
@@ -912,7 +913,7 @@ def test_alike_and_missing_results_are_said(window):
     window.show_capture(window.request, small())
     window.show_capture_results(window.request, [film(sure=False), page(sure=False)], "", True)
     rows = [window.list.item(i).data(app.ROW) for i in range(window.list.count())]
-    assert [row.right for row in rows] == ["비슷한 장면 · 32:10", "비슷한 쪽 · 18쪽"]
+    assert [row.right for row in rows] == ["비슷한 장면 · 32:11", "비슷한 쪽 · 18쪽"]
     read = [window.list.item(i).data(Qt.ItemDataRole.AccessibleTextRole) for i in range(2)]       # 화면 읽기 프로그램에도
     assert all(row.right in text for row, text in zip(rows, read))
     assert window.status.text().startswith("비슷한 것 2개를 찾았습니다.")

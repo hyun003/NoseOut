@@ -279,6 +279,8 @@ def main() -> None:
     parser.add_argument("--sounds", type=Path, required=True)
     parser.add_argument("--times", action="store_true", help="정답 시각을 evals/keywords-times.json에 적는다")
     args = parser.parse_args()
+    if not (args.sounds / "truth.json").is_file():
+        raise SystemExit(f"소리 폴더가 아닙니다(truth.json이 없습니다): {args.sounds}\n먼저 scripts/eval_transcripts.py sounds로 만드세요. 받을 것은 그 파일의 첫머리에 있습니다")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtGui import QFontDatabase, QGuiApplication
 

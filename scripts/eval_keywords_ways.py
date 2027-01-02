@@ -29,7 +29,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from eval_keywords import best, check, grow, touches  # noqa: E402
+from eval_keywords import best, check, copied, grow, need, need_engine, touches  # noqa: E402
 from eval_keywords_order import LONG, LONG_SECONDS, NEAR, ahead, together  # noqa: E402
 from eval_korean import LIMIT, ROOT, build, make  # noqa: E402
 
@@ -109,6 +109,7 @@ def embed(texts: list[str]) -> dict[str, np.ndarray]:
             have = dict(zip(saved["texts"].tolist(), saved["vectors"]))
     lacking = [text for text in dict.fromkeys(texts) if text not in have]
     if lacking:
+        need_engine()
         with engine.Embedder(engine.ServerConfig(media_model=None)) as embedder:
             have |= dict(zip(lacking, (np.asarray(v, np.float32) for v in embedder.embed_texts([prompts.query(text) for text in lacking]))))
         np.savez(kept, texts=np.array(list(have)), vectors=np.stack(list(have.values())))
@@ -546,19 +547,29 @@ def total(rows: list[dict]) -> dict:
 
 def index(name: str) -> Path:
     if name != LAST:
-        return ROOT / ".index" / "keywords-order.sqlite"
+        return need(ROOT / ".index" / "keywords-order.sqlite")
     db = ROOT / ".index" / "keywords-ways.sqlite"
     if not db.exists():
-        with sqlite3.connect(ROOT / ".index" / "keywords-order.sqlite") as old, sqlite3.connect(db) as new:
-            old.backup(new)
         evals, _, base = load(name)
-        print(build(db, [base, *(make(folder).resolve() for folder in evals["with"])]))
+        need_engine()
+        half = db.with_name("keywords-ways-part.sqlite")      # 다 읽은 뒤에만 쓴다: 읽다 멈춘 색인으로 재지 않게
+        copied(ROOT / ".index" / "keywords-order.sqlite", half)
+        print(build(half, [base, *(make(folder).resolve() for folder in evals["with"])]))
+        half.replace(db)
     return db
+
+
+def laid(value, depth: int = 0) -> str:
+    """한 방법의 수는 한 줄에: 다시 잰 것을 전의 것과 나란히 볼 수 있다."""
+    if not isinstance(value, dict) or not value or not all(isinstance(one, (dict, list)) for one in value.values()):
+        return json.dumps(value, ensure_ascii=False)
+    body = ",\n".join(f"{' ' * (depth + 1)}{json.dumps(key, ensure_ascii=False)}: {laid(one, depth + 1)}" for key, one in value.items())
+    return f"{{\n{body}\n{' ' * depth}}}"
 
 
 def keep(out: Path, label: str, result: dict) -> None:
     kept = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
-    out.write_text(json.dumps({**kept, label: result}, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    out.write_text(laid({**kept, label: result}) + "\n", encoding="utf-8")
 
 
 def main() -> int:

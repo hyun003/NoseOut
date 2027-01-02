@@ -16,6 +16,7 @@ import sqlite3
 import statistics
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +30,37 @@ from noseout.store import IndexStore  # noqa: E402
 GAPS = (3, 6, 9, 12, 15, 20, 25, 30)
 WIDER = {"frame": 1.5, "capture": 1.5, "speech": .5, "audio": 0.0}      # 정답 구간을 앞뒤로 넓히는 초
 Spans = list[list[float]]
+_RUN = r"  .venv\Scripts\python scripts" + "\\"
+# 평가에 필요한 것과 그것을 만드는 명령. 앞의 것이 있어야 뒤의 것을 만든다
+_SOUNDS = "(폴더는 scripts/eval_transcripts.py sounds로 만든 소리 폴더. 받을 것은 그 파일의 첫머리에)"
+HOW = {
+    "test_data_keywords": f"{_RUN}make_keywords_data.py --sounds <폴더>   {_SOUNDS}",
+    "test_data_keywords_order": f"{_RUN}make_keywords_order_data.py --sounds <폴더>   {_SOUNDS}",
+    "test_data_keywords_ways": f"{_RUN}make_keywords_ways_data.py --sounds <폴더>   {_SOUNDS}",
+    "keywords.sqlite": f"{_RUN}eval_keywords.py   (실제 엔진으로 자료를 읽는다)",
+    "keywords-order.sqlite": f"{_RUN}eval_keywords_order.py --judge   (실제 엔진으로 자료를 읽는다)",
+}
+
+
+def need(path: Path) -> Path:
+    """있어야 하는 폴더나 색인. 없으면 무엇을 어떤 명령으로 만드는지 알리고 끝낸다 (sqlite3.connect는 없는 색인을 빈 것으로 만들어 버린다)."""
+    if not path.exists():
+        raise SystemExit(f"{'색인이' if path.suffix else '자료 폴더가'} 없습니다: {path.name}\n먼저 이것으로 만드세요:\n{HOW.get(path.name, '  (직접 준 파일입니다. 경로를 확인하세요)')}")
+    return path
+
+
+def need_engine() -> None:
+    """실제 엔진으로 재기 전에: 없으면 몇 분을 읽다가가 아니라 처음에 알린다."""
+    for path in (engine.SERVER_EXE, engine.TEXT_MODEL):
+        if not Path(path).is_file():
+            raise SystemExit(f"엔진 파일이 없습니다: {Path(path).name}\nvendor 폴더는 scripts\\prepare_runtime.ps1로 준비하고, 모델은 README의 '모델'을 보고 models 폴더에 둡니다")
+
+
+def copied(source: Path, out: Path) -> None:
+    """앞의 평가가 읽어 둔 색인의 사본."""
+    out.parent.mkdir(exist_ok=True)
+    with closing(sqlite3.connect(need(source))) as old, closing(sqlite3.connect(out)) as new:
+        old.backup(new)
 
 
 def touches(moment, spans: Spans | None) -> bool:
@@ -38,9 +70,10 @@ def touches(moment, spans: Spans | None) -> bool:
 
 def check(evals: dict, times: dict, base: Path) -> None:
     """정답이 자료와 맞는지, 키워드가 파일 이름에 나오지 않는지."""
+    need(base)
     for name in times:
         if not (base / name).is_file():
-            raise SystemExit(f"파일이 없습니다: {name}")
+            raise SystemExit(f"자료에 파일이 없습니다: {name}\n자료를 다시 만드세요:\n{HOW.get(base.name, '')}")
     for q in evals["queries"]:
         wanted = [word for word in q["words"] if word not in q.get("missing", [])]
         full = {name for name, held in times.items() if all(word in held for word in wanted)}
@@ -201,8 +234,10 @@ def pace(find, embedder, queries: list[dict], vectors: dict) -> dict:
 
 def grow(source: Path, out: Path, rows: int) -> None:
     """실제 색인의 파일을 벡터만 조금씩 흔들어 여러 번 복사한 색인."""
-    shutil.copyfile(source, out)
-    db = sqlite3.connect(out)
+    out.parent.mkdir(exist_ok=True)
+    half = out.with_name(out.name + ".part")                  # 만들다 멈춘 것을 다 된 색인으로 쓰지 않게
+    shutil.copyfile(need(source), half)
+    db = sqlite3.connect(half)
     db.execute("PRAGMA synchronous = OFF")
     rng, have = np.random.default_rng(7), db.execute("SELECT count(*) FROM segments WHERE vec IS NOT NULL").fetchone()[0]
     columns = [row[1] for row in db.execute("PRAGMA table_info(files)")]
@@ -224,12 +259,12 @@ def grow(source: Path, out: Path, rows: int) -> None:
         db.executemany("INSERT INTO fts(rowid, name, body, original) VALUES (?,?,?,?)", [(rowid + n * step_row, *rest) for rowid, rest in written.items()])
     db.commit()
     db.close()
+    half.replace(out)
 
 
 def speed(source: Path, rows: int, evals: dict) -> dict:
     """합성 색인에서 찾는 시간. 벡터는 실제 색인의 구간에서 고른 것이라 아무 데나 맞지 않는다."""
     out = ROOT / ".tmp" / f"keywords-{rows}.sqlite"
-    out.parent.mkdir(exist_ok=True)
     if not out.exists():
         grow(source, out, rows)
     with IndexStore(out) as store:
@@ -267,13 +302,10 @@ def main() -> int:
         result = speed(args.db, args.rows, evals)
         print(json.dumps(result, ensure_ascii=False, indent=1))
     else:
-        if not base.exists():
-            raise SystemExit("먼저 scripts/make_keywords_data.py로 자료를 만드세요")
         check(evals, times, base)
+        need_engine()
         if not args.db.exists() and (ROOT / ".index" / "korean.sqlite").exists():
-            args.db.parent.mkdir(exist_ok=True)
-            with sqlite3.connect(ROOT / ".index" / "korean.sqlite") as old, sqlite3.connect(args.db) as new:
-                old.backup(new)
+            copied(ROOT / ".index" / "korean.sqlite", args.db)
         built = build(args.db, [base, *(make(folder).resolve() for folder in evals["with"])])
         print({key: value for key, value in built.items() if key != "problems"}, built["problems"])
         result = {"index": built, **measure(args.db, evals, times, base)}

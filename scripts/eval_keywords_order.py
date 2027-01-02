@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from eval_keywords import check, grow  # noqa: E402
+from eval_keywords import check, copied, grow, need, need_engine  # noqa: E402
 from eval_korean import LIMIT, ROOT, build, make  # noqa: E402
 
 from noseout import engine, prompts, searcher  # noqa: E402
@@ -176,21 +176,22 @@ def main() -> int:
         return evals, times, (ROOT / evals["base"]).resolve()
 
     old = ROOT / ".index" / "keywords.sqlite"
+    if not args.speed:
+        need_engine()
     if args.tune:
-        label, result = "tune", measure(old, [load("keywords.json")], TRY_N, TRY_K)
+        label, result = "tune", measure(need(old), [load("keywords.json")], TRY_N, TRY_K)
     else:
         evals, times, base = load("keywords-order.json")
         n, k, db = evals["chosen"]["N"], evals["chosen"]["K"], ROOT / ".index" / "keywords-order.sqlite"
         if args.look:
             label = "look"
             result = {"ways": {f"{name}: {way}": each for name, one in (("39개", load("keywords.json")), ("46개", (evals, times, base)))
-                               for way, each in measure(db, [one], (), (), GATES)["ways"].items()}}
+                               for way, each in measure(need(db), [one], (), (), GATES)["ways"].items()}}
         elif args.speed:
             label, result = "speed-100k", speed(old, 100_000, evals["queries"], n, k)
         else:
             if not db.exists():
-                with sqlite3.connect(old) as source, sqlite3.connect(db) as new:
-                    source.backup(new)
+                copied(old, db)
             built = build(db, [base, *(make(folder).resolve() for folder in evals["with"])])
             label, result = "judge", {"index": built, **measure(db, [(evals, times, base)], (n,), (k,))}
     for way, each in result.get("ways", result).items():
