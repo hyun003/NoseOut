@@ -166,7 +166,7 @@ class IndexStore:
 
     # 내용 구간을 한 번에 읽는 단위와, files.info에서 그것을 말하는 것. 두 번 든 파일을 합칠 때 이 단위로 온전한 쪽을 통째로 남긴다
     _READ_TOGETHER = {("page", "page_image"): ("pages", "scanned_pages", "ocr"), ("chunk",): ("chunks", "chars", "note"), ("image",): (),
-                      ("ocr",): ("ocr", "ocr_chars"), ("frame",): ("frames",), ("audio",): ("sound_windows",), ("lines", "cells"): ("lines", "cells")}
+                      ("ocr",): ("ocr", "ocr_chars"), ("frame",): ("frames", "timed", "canvas"), ("audio",): ("sound_windows",), ("lines", "cells"): ("lines", "cells")}
 
     def join(self, ids: list[int], path: str) -> int:
         """한 파일을 적은 여러 행을 하나로 합치고 그 번호를 준다(커밋은 부르는 쪽의 몫이다). 글, 장면, 소리, 글자 인식, 받아쓴 글마다 더 많이 읽은
@@ -497,7 +497,7 @@ class IndexStore:
 
     def last_line(self, file_id: int) -> tuple[int, float, float, str, bool] | None:
         """가장 뒤의 문장 (번호, 시작, 끝, 글, 다음 조각의 말이 이어질 수 있는가). 이것을 적지 않던 버전의 색인이면 이어질 수 있다고 본다."""
-        return self.db.execute("""SELECT l.id, l.start, l.stop, l.text, t.detail IS NOT 'closed' FROM lines l
+        return self.db.execute("""SELECT l.id, l.start, l.stop, l.text, coalesce(t.detail, '') NOT LIKE 'closed%' FROM lines l
                                   JOIN transcripts t ON t.file = l.file WHERE l.file = ? ORDER BY l.start DESC, l.id DESC LIMIT 1""",
                                (file_id,)).fetchone()
 

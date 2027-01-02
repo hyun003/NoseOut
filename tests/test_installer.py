@@ -131,7 +131,8 @@ def test_removing_settings_knows_the_working_folders():
     shapes = re.findall(r"'([^']+)'", re.search(r"Shapes := \[(.+)\];", SCRIPT)[1])
     assert kinds == list(workdir.FILES) and len(shapes) == len(kinds)
     assert f"'{workdir.MARK}|'" in SCRIPT and f"'{workdir.MARK_TEXT.decode().strip()}'#10" in SCRIPT
-    names = ["0" * 32 + ".wav", f"frame-{'0' * 32}-000100.jpg", f"frame-{'0' * 32}-1234567.jpg", "page-1.png", "page-120.png",
+    names = ["0" * 32 + ".wav", f"frame-{'0' * 32}-000100.jpg", f"frame-{'0' * 32}-1234567.jpg",
+             *(f"{kind}-{'0' * 32}-{mark}000100.jpg" for kind in ("frame", "end-frame", "late-frame") for mark in ("", "whole-", "half-")), "page-1.png", "page-120.png",
              "control.png", "control.wav", "0" * 31 + ".wav", "0" * 33 + ".wav", f"frame-{'0' * 32}-100.jpg", "page-x.png", "a.wav"]
     for kind, shape in zip(kinds, shapes):
         for name in names:

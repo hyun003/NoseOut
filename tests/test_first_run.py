@@ -707,6 +707,8 @@ def asked(home, shop, monkeypatch):  # noqa: F811
     """영상이 든 폴더를 고른 뒤. FFmpeg는 가짜 가게에서 받는다."""
     monkeypatch.setattr(media, "ROOT", shop.root)
     monkeypatch.setattr(media.programs, "find", lambda tool: None)
+    monkeypatch.delenv("NOSEOUT_FFMPEG", raising=False)
+    monkeypatch.delenv("DIGUPWIN_FFMPEG", raising=False)
     monkeypatch.setattr(app, "usable_ffmpeg", parts_panel.usable_ffmpeg)
     monkeypatch.setattr(media, "_takes_open_files", lambda tool: True)
     fill(home.places["사진"], 1)

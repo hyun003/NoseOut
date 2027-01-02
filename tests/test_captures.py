@@ -594,7 +594,7 @@ def test_a_real_video_is_read_without_writing_anything(tmp_path):
                     "-r", "10", "-g", "100", str(film)], check=True)
     before = sorted(tmp_path.rglob("*"))
     every = list(media.scan(str(film), 0.0, 24.0, 1.0, 800, False))
-    assert [round(at) for at, *_ in every] == list(range(24)) and every[0][1].shape == (450, 800) and every[0][2].shape == (113, 200, 3)
+    assert [round(at, 1) for at, *_ in every] == [0, *(n + .5 for n in range(24))] and every[0][1].shape == (450, 800) and every[0][2].shape == (113, 200, 3)
     part = list(media.scan(str(film), 9.0, 2.0, 1.0, 800, False))
     assert part[0][0] == 9.0 and not matching.changed(matching.Picture(*part[0][1:]), matching.Picture(*every[9][1:]))
     keys = list(media.scan(str(film), 0.0, 24.0, 2.0, 800, True))

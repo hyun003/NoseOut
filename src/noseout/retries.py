@@ -195,6 +195,7 @@ def mark(store: IndexStore, file_id: int, tries: int = 0, crashes: int = 0) -> i
     before = now_at(store, file_id) or Place(FIRST)
     counted = {"tries": before.tries + tries, "crashes": before.crashes + crashes}
     info = {**without_marks(store.info(file_id)), "cut": time.time(), **{key: count for key, count in counted.items() if count}}
+    info.pop("rereads", None)           # 파일 탓으로 센 것(Indexer._once_more). 이제 끊긴 파일의 차례를 따른다
     store.db.execute("UPDATE files SET info = ? WHERE id = ?", (json.dumps(info, ensure_ascii=False), file_id))
     store.commit()
     return counted["crashes"]

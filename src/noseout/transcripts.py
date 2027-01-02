@@ -32,6 +32,7 @@ log = logging.getLogger("noseout")
 
 SHORT = 4                 # 글자가 이보다 적은 문장("네.")은 뜻 벡터를 만들지 않는다. 어떤 검색어와도 비슷하게 나온다
 SKIPS = 3                 # 한 파일에서 엔진을 거듭 멈추게 한 조각이 이만큼이면 그 파일은 그만둔다
+TRIES = 3                 # 도구가 나아가지 못한 채 이만큼 실패하면 받아쓰지 못하는 파일로 적는다
 KEPT_STOPPING = "the speech engine kept stopping on this file"
 AGAIN = (600.0, 3600.0, 21600.0)     # 비운 구간을 이만큼(초) 지나 다시 해 본다. 그래도 안 되면 그 구간은 정말 받아쓸 수 없는 것으로 본다
 LATER = 10 * 86400.0      # 다시 할 때가 이보다 멀면 PC의 시계가 바뀐 것이다: 기다리지 않는다
@@ -266,14 +267,16 @@ class Transcriber:
             known = self.store.transcript(file.id)
             duration, has_audio, _ = media.probe(file.source, self._stop)      # 이어서 할 때도: 어떤 형식으로 열지 여기서 정해진다
             if known:
-                file.read_to, file.duration = known[1:]
+                file.read_to, file.duration = known[1], known[2] or duration
+                if file.duration != known[2]:             # 길이를 읽기 전에 도구가 그쳐 0으로 적혀 있었다
+                    self.store.db.execute("UPDATE transcripts SET duration = ? WHERE file = ?", (duration, file.id))
                 self._recall(file)
             else:
                 self.store.begin_transcript(file.id, speech.MODEL_NAME, duration)
                 file.duration = duration
-                if not has_audio:
-                    return self._finish(file, "skipped", "no sound")
-                self.store.commit()
+            if not has_audio and not file.read_to:
+                return self._finish(file, "skipped", "no sound")
+            self.store.commit()
             self._progress(Progress(number, total, file.path, file.read_to, file.duration))
             if known and known[0] != "partial":           # 비운 구간만 다시 한다
                 done = self._fill(file)
@@ -299,13 +302,37 @@ class Transcriber:
             self.store.db.rollback()
             if str(error).endswith(parts.NEEDED):       # 녹음 탓이 아니다: 실패로 적으면 FFmpeg를 다시 받아도 받아쓰지 않는다
                 raise speech.BadParts(str(error)) from error
-            return self._finish(file, "failed", str(error)[:300])
+            return self._cut_off(file, str(error)[:300])
         except (Stopped, requests.RequestException):     # RequestException은 OSError의 하위 클래스라 먼저 가린다
             raise
         except OSError:
             self.store.db.rollback()
             log.warning("a recording could not be opened for transcription", exc_info=False)
             return "later"
+
+    def _cut_off(self, file: _File, problem: str) -> str:
+        """도구가 이 파일에서 실패했다. 색인이 이미 읽은 파일이라 도구의 탓일 수 있으므로 다음에 이어서 다시 하고, 조금도 나아가지 못한 채 TRIES번이면 실패로
+        적는다. 다 받아쓴 파일의 비운 구간을 다시 하던 것이면 받아쓴 글은 그대로 두고 그 구간만 미룬다."""
+        if not self._unchanged(file):
+            return "later"
+        known = self.store.transcript(file.id)
+        if known and known[0] != "partial":
+            for start, stop, tries, after in self.store.gaps(file.id):
+                if tries <= len(AGAIN) and not time.time() < after <= time.time() + LATER:
+                    self._leave(file, start, stop - start, tries + 1)
+            self.store.commit()
+            return "later"
+        if known is None:
+            self.store.begin_transcript(file.id, speech.MODEL_NAME, file.duration)
+        file.read_to = known[1] if known else 0.0
+        # partial의 detail: "open"이나 "closed"(_chunk), 그 뒤에 나아가지 못한 횟수. 한 조각이라도 받아쓰면 횟수는 지워진다
+        detail, = self.store.db.execute("SELECT detail FROM transcripts WHERE file = ?", (file.id,)).fetchone()
+        ends, _, tried = (detail or "open").partition(" ")
+        if int(tried or 0) + 1 >= TRIES:
+            return self._finish(file, "failed", problem)
+        self.store.set_transcript(file.id, "partial", file.read_to, f"{ends} {int(tried or 0) + 1}")
+        self.store.commit()
+        return "later"
 
     def _left_out(self, file: _File) -> str | None:
         count = len(self.store.gaps(file.id))

@@ -60,6 +60,14 @@ class Doing:
 
 def reading(standing: pace.Standing | None, state: str, left: pace.Left, auto: bool = False) -> Doing:
     """지금 읽는 작업. `state`: running | paused."""
+    if standing is not None and standing.looking[1]:
+        number, total = standing.looking
+        count = f"전에 읽은 영상 {total:,}개 중 {number:,}번째를 살피"
+        if state == "paused":
+            return Doing(f"{count}다가 멈췄습니다", "resume")
+        again = standing.total - standing.done
+        if not auto or total >= SMALL_JOB:
+            return Doing(f"{count}는 중입니다" + (f" · 다시 읽을 것 {again:,}개" if again else ""), "pause")
     if standing is None or not standing.total:
         if state == "paused":
             return Doing("읽기를 멈췄습니다", "resume")

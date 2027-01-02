@@ -81,6 +81,7 @@ class Standing:
     total: int
     seconds: float | None        # 남은 시간. 아직 모르면 None
     kinds: frozenset[str] = frozenset()
+    looking: tuple[int, int] = (0, 0)        # 전에 읽은 영상을 살피는 중이면 (몇 번째, 모두). 읽을 파일로 세지 않는다
 
 
 @dataclass
@@ -95,6 +96,7 @@ class Tally:
     """작업 하나(색인 시작 한 번)의 진행. 폴더가 몇 개든, 몇 번에 나눠 읽든 하나로 센다. 색인 스레드에서만 부른다."""
     probe: float | None = None                       # 이 PC의 빠르기. 모르면 None
     clock: Callable[[], float] = time.monotonic
+    looking: tuple[int, int] = (0, 0)
     _files: dict[str, tuple[str, float]] = field(default_factory=dict)      # 경로 → (종류, 어림)
     _read: dict[str, float] = field(default_factory=dict)                   # 경로 → 읽은 몫(0~1)
     _kinds: dict[str, _Kind] = field(default_factory=dict)
@@ -120,6 +122,12 @@ class Tally:
         if self._last is not None:
             self._last += seconds
 
+    def look(self, number: int, total: int) -> None:
+        """전에 읽은 영상을 살핀다: `total`개 가운데 `number`번째. 다 살폈으면 (0, 0). 여기 쓴 시간은 읽는 시간이 아니다."""
+        self.looking = number, total
+        if self._last is not None:
+            self._last = self.clock()
+
     def step(self, path: str, result: str) -> Standing:
         """파일 하나를(긴 파일은 한 부분을) 읽었다."""
         key, now = pathkey.key(path), self.clock()
@@ -144,7 +152,7 @@ class Tally:
         return self.now()
 
     def now(self) -> Standing:
-        return Standing(len(self._done), len(self._files), self._left(), frozenset(self._kinds))
+        return Standing(len(self._done), len(self._files), self._left(), frozenset(self._kinds), self.looking)
 
     def _left(self) -> float | None:
         spent, read = (sum(getattr(one, name) for one in self._kinds.values()) for name in ("spent", "read"))

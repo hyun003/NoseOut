@@ -32,6 +32,8 @@ new = b"LEMON" in data
 if "-show_entries" in args:
     print("codec_type=audio\\nduration=9" + ("\\ncodec_type=video" if b"video" in data else ""))
 elif args[-1] == "-":
+    sys.stderr.write("@0 144000\\n")       # 진짜처럼 소리의 자리를 먼저 알린다
+    sys.stderr.flush()
     sys.stdout.buffer.write((b"\\x00\\x40" if new else b"\\x00\\x10") * 16000 * 9)
 else:
     from PIL import Image
@@ -166,7 +168,7 @@ def test_what_is_read_is_what_was_checked(tmp_path, tools, kind, how):
 @pytest.mark.parametrize("kind", ["recording", "video"])
 def test_recording_that_changes_between_two_looks_at_it(tmp_path, tools, monkeypatch, kind, how):
     """길이를 잰 뒤 소리를 풀기 전: 프로그램을 띄울 때마다 새로 확인한다."""
-    file, changed, real = tmp_path / "chosen" / "sub" / f"plain{KINDS[kind]}", [], media.probe
+    file, changed, real = tmp_path / "chosen" / "sub" / f"plain{KINDS[kind]}", [], media._shape
     write(file, kind, "ORANGE")
 
     def probe(*args, **options):
@@ -175,7 +177,7 @@ def test_recording_that_changes_between_two_looks_at_it(tmp_path, tools, monkeyp
             changed.append(change(file, kind, how))
         return answer
 
-    monkeypatch.setattr(media, "probe", probe)
+    monkeypatch.setattr(media, "_shape", probe)
     engine = Engine()
     with IndexStore(tmp_path / "index.sqlite") as store:
         Indexer(store, engine).sync([tmp_path / "chosen"])

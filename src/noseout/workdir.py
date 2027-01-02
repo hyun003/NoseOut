@@ -25,8 +25,9 @@ log = logging.getLogger("noseout")
 
 MARK, MARK_TEXT = "noseout-working", b"NoseOut working folder\n"
 _SOUND = r"[0-9a-f]{32}\.wav"
-FILES = {"audio": _SOUND, "video": rf"{_SOUND}|frame-[0-9a-f]{{32}}-\d{{6,}}\.jpg", "pdf": r"page-\d+\.png",
-         "check": r"control\.(?:png|wav)"}
+# 장면(media.keyframes): 3초마다의 것과 끝의 촘촘한 것(end-), 각각을 눌리지 않게 다시 뽑은 것(whole-), 그 뒤에도 그림이 있는지 본 것(late-)
+_SCENE = r"(?:(?:end-)?frame-[0-9a-f]{32}-(?:whole-)?|late-frame-[0-9a-f]{32}-)\d{6,}\.jpg"
+FILES = {"audio": _SOUND, "video": rf"{_SOUND}|{_SCENE}", "pdf": r"page-\d+\.png", "check": r"control\.(?:png|wav)"}
 NAME = re.compile(rf"noseout-({'|'.join(FILES)})-[a-z0-9_]{{8}}")     # tempfile.mkdtemp의 이름
 OLD = 24 * 3600.0
 REPARSE = 0x400           # 링크, 정션, 클라우드 자리표시자

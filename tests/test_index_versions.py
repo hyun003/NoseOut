@@ -23,7 +23,7 @@ from test_review_fixes import LONG, FakeEmbedder, write_text_pdf
 from make_test_data import wrap  # noqa: E402  (test_review_fixes가 scripts/를 sys.path에 넣는다)
 
 
-ADDED = ["pdf.short_text", "doc.html.head", "doc.docx", "audio.short", "video.short", "video.cover"]     # 형식 2와 그 뒤에 새로 생긴 구성요소: 옛 표에는 없다
+ADDED = ["pdf.short_text", "doc.html.head", "doc.docx", "audio.short", "video.short", "video.cover", "video.steady"]     # 형식 2와 그 뒤에 새로 생긴 구성요소: 옛 표에는 없다
 
 
 class CountingEmbedder(FakeEmbedder):
@@ -143,7 +143,7 @@ def test_stage2_3_index_rereads_only_what_changed(folder, tmp_path):
         assert indexer.versions.migrated_from == "stage2-3"
         assert sorted(indexer.versions.changed_components) == [
             "audio.short", "audio.vectors", "doc.docx", "doc.html", "doc.html.head", "pdf.ocr", "pdf.short_text", "screenshot.ocr",
-            "video.cover", "video.short", "video.vectors"]
+            "video.cover", "video.short", "video.steady", "video.vectors"]
         pending = sorted(Path(p).name for (p,) in store.db.execute("SELECT path FROM files WHERE state = 'pending'"))
         assert pending == ["Screenshot 2026-10-01 093000.png", "kickoff_meeting.html", "엘리베이터_점검_안내.pdf"]
         # 다시 읽기 전에도 이전 구간은 그대로 있어 검색된다

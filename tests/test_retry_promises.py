@@ -41,7 +41,7 @@ MOST = 10                                                   # 작업 하나에�
 # 색인에 적힌 파일 하나. pieces: 색인에 든 조각 수, at: indexed_at
 Row = namedtuple("Row", "state detail pieces info at")
 # 어떤 버전이든 남길 수 있는 (state, detail, pieces)
-SHAPES = [("pending", None, 0), ("pending", None, ALL), ("partial", "read to 2 of 3", 2), ("done", None, ALL), ("skipped", "no text", 0),
+SHAPES = [("pending", None, 0), ("pending", None, 2), ("pending", None, ALL), ("partial", "read to 2 of 3", 2), ("done", None, ALL), ("skipped", "no text", 0),
           *(("failed", why, 0) for why in (STOPPED, SILENT, REFUSED, WRONG, CLOSED, OWN)),
           *(("done", f"read to 2, not after: {why}", 2) for why in (STOPPED, REFUSED, CLOSED, OWN)),
           *(("done", f"kept previous index, re-reading failed: {why}", pieces) for why in (STOPPED, CLOSED, OWN) for pieces in (2, ALL)),
@@ -76,6 +76,11 @@ def over(row: Row) -> bool:
     cut = set(row.info) & {"cut", "tries", "crashes", "suspect", "lost"} or any(
         why in (row.detail or "") for why in (STOPPED, SILENT, REFUSED, WRONG, CLOSED))
     return row.state == "done" and row.detail is None or row.state in ("done", "skipped", "failed") and not cut
+
+
+def once_more(row: Row) -> bool:
+    """바뀌지 않은 파일을 다시 읽다가 파일 탓으로 안 되어 전의 내용을 두었다. 세 번까지 다시 해 본다. 그동안에도 전의 내용이 온전하므로 남은 파일로 알리지 않는다."""
+    return over(row) and (row.detail or "").startswith("kept previous index") and 0 < row.info.get("rereads", 0) < 3
 
 
 def deadly(row: Row, now: float) -> bool:
@@ -336,7 +341,7 @@ def test_whatever_happens_in_whatever_order_the_promises_hold(tmp_path, clock, m
             continue
         seen.append(given)
         shape = (given.state, given.detail, given.pieces)
-        assert shape in SHAPES and set(given.info) <= {*MARKS, "chunks", "chars", "read_to", "read_end"}, f"표에 없는 줄: {given}"
+        assert shape in SHAPES and set(given.info) <= {*MARKS, "chunks", "chars", "read_to", "read_end", "rereads"}, f"표에 없는 줄: {given}"
         for event, happen in events.items():
             start(given)
             world.summary = world.error = None
@@ -350,7 +355,9 @@ def test_whatever_happens_in_whatever_order_the_promises_hold(tmp_path, clock, m
                 world.work(auto=True)
                 found = world.get()[path]
                 assert whole(found), f"때가 지나도 읽지 않는다: {given}"
-            if event in ("멀쩡함", "자동, 멀쩡함") and over(given):
+            if event in ("멀쩡함", "자동, 멀쩡함") and once_more(given):
+                assert whole(found) and "rereads" not in found.info, f"전의 내용을 둔 파일을 다시 해 보지 않는다: {given}"
+            elif event in ("멀쩡함", "자동, 멀쩡함") and over(given):
                 assert found == given and "x" not in world.sent, f"끝난 파일을 다시 읽었다: {given}"
             if world.summary and not world.summary["stopped"]:
                 assert (path in world.left()) == (not over(found)), f"{event}: 남은 파일을 잘못 알린다: {found}"

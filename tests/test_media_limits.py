@@ -19,7 +19,7 @@ from test_speech_helper import alive, gone
 
 HANG = "import time; time.sleep(60)"
 PROBED = "print('codec_type=audio'); print('codec_type=video'); print('duration=9')"
-SOUND = "import sys; sys.stdout.buffer.write(bytes([0, 40]) * 16000 * 9)"
+SOUND = "import sys; sys.stderr.write('@0 144000\\n'); sys.stderr.flush(); sys.stdout.buffer.write(bytes([0, 40]) * 16000 * 9)"
 
 
 @pytest.fixture
@@ -46,7 +46,7 @@ def jpegs(count: int, pause: float, tail: str = "") -> str:
     """장면을 `pause`초마다 하나씩 쓰는 가짜 ffmpeg."""
     return ("import sys, time\nfrom PIL import Image\n"
             f"for i in range({count}):\n    time.sleep({pause})\n"
-            "    Image.effect_noise((64, 48), 90).convert('RGB').save(sys.argv[-1] % (i + 1))\n" + tail)
+            "    Image.effect_noise((64, 48), 90).convert('RGB').save(sys.argv[-1] % i)\n" + tail)
 
 
 def test_hung_probe_ends(tools, tmp_path, monkeypatch):
@@ -71,7 +71,8 @@ def test_waiting_for_the_reader_is_not_a_hang(tools, tmp_path, monkeypatch):
     """길이를 모르는 파일은 이어서 푼다. 받은 쪽이 오래 걸려 ffmpeg가 기다리는 것은 멈춘 것이 아니다."""
     monkeypatch.setattr(media, "STALL_SECONDS", 0.6)
     monkeypatch.setattr(media, "SECTION", 1.0)
-    tools["ffmpeg"] = "import sys; sys.stdout.buffer.write(bytes(32000 * 8))"
+    monkeypatch.setattr(media, "_last_at", lambda *_: 7.9)         # 소리가 거기까지다
+    tools["ffmpeg"] = "import sys; sys.stderr.write('@0 128000\\n'); sys.stderr.flush(); sys.stdout.buffer.write(bytes(32000 * 8))"
     seconds = 0
     for section in media.sound("x.mp4", 0.0):
         time.sleep(0.3)
@@ -95,15 +96,17 @@ def test_long_video_is_given_more_time_between_frames(tools, tmp_path, monkeypat
     real = media._Tool.__init__
 
     def spy(self, args, limit, *rest, **options):
-        limits.append(limit)
+        if args[0] == "ffmpeg":
+            limits.append(limit)
         real(self, args, limit, *rest, **options)
 
     monkeypatch.setattr(media._Tool, "__init__", spy)
+    monkeypatch.setattr(media, "_last_at", lambda *_: None)        # 그림이 일찍 끝난 영상이다
     tools["ffmpeg"] = jpegs(1, 0)
     media.keyframes("x.mp4", tmp_path)
     tools["ffprobe"] = PROBED.replace("duration=9", "duration=36000")
     media.keyframes("x.mp4", tmp_path)
-    assert limits == [120, 360, 120, 3600]
+    assert limits == [360, 3600]
 
 
 @pytest.mark.parametrize("which", ["probe", "sound", "frames"])
@@ -159,7 +162,7 @@ def test_stop_during_a_video_leaves_it_for_next_time(tools, tmp_path):
         report = Indexer(store, FakeEmbedder()).sync([root], should_stop=stop.is_set)
         assert report.stopped and states(store) == {"a.txt": "done", "b.mp4": "pending"}
         assert not list(tmp_path.glob("noseout-video-*"))
-        tools["ffmpeg"] = jpegs(1, 0)
+        tools["ffmpeg"] = jpegs(3, 0)
         tools["ffprobe"] = PROBED.replace("print('codec_type=audio'); ", "")
         Indexer(store, FakeEmbedder()).sync([root])
         assert states(store)["b.mp4"] == "done"

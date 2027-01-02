@@ -431,7 +431,8 @@ def test_nothing_said_or_named_is_logged(home, caplog):
     with caplog.at_level(logging.DEBUG):
         home.voices.kills = lambda second: second > 0
         application = home.start()
-        assert wait_for(lambda: len(home.ask("SELECT * FROM transcripts WHERE state != 'partial'")) == 2
+        # 열지 못한 녹음은 다음에 다시 해 보려고 남는다
+        assert wait_for(lambda: home.ask("SELECT state, detail FROM transcripts ORDER BY file")[1:] == [("partial", "open 1")]
                         and not application.speech_active)
     assert "speech engine stopped" in caplog.text
     assert not any(word in caplog.text for word in ("얼룩말", "예산", "비밀회의", "강의"))
