@@ -564,7 +564,7 @@ def test_what_was_thrown_away_is_swept_before_a_folder_is_erased(home, monkeypat
 
 
 def test_quitting_stops_everything_first_and_then_sweeps(home, monkeypatch):  # noqa: F811
-    """치우는 동안 엔진에 더 보내지 않게 멈추라는 신호가 먼저이고, 스레드들이 끝나며 파일을 지우기 전에 치운다."""
+    """치우는 동안 엔진에 더 보내지 않게 멈추라는 신호가 먼저이고, 스레드를 기다리기 전에 치운다."""
     made = home.start(("keep", "go"))
     home.index(made)
     alive, seen = holding(home.base), []

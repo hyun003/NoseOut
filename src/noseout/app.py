@@ -5767,7 +5767,7 @@ class App(QObject):
         for timer in (self._stats_timer, self._erase_timer, self._refresh_timer, self._rest_timer, self._speech_refresh, self._speech_look, self._names_timer,
                       self._poll_timer):
             timer.stop()
-        # 멈추라는 신호를 모두 보낸 뒤에 치운다: 먼저 하면 그동안 엔진에 더 보낸다. 스레드들이 끝나며 임시 파일을 지우기 전이다
+        # 멈추라는 신호를 모두 보낸 뒤에 치운다: 먼저 하면 그동안 엔진에 더 보낸다. 스레드를 기다리기 전이다
         self.sweeper.stop()
         self.sweeper.everything()
         # 먼저 모두에게 끝내라고 한 다음 기다린다. 서비스는 제 스레드가 끝날 때 스스로 닫는다(App.__init__의 thread.finished)
