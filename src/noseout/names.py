@@ -83,6 +83,23 @@ def inside(roots: list[str], exclusions: list[str]) -> tuple[list[str], list[str
     return clauses, params
 
 
+def _counted(table: str, roots: list[str], exclusions: list[str]) -> tuple[str, list[str]]:
+    """`table` e에서 범위 안의 줄만 (FROM 절, 값들). trouble에는 고른 폴더 자신도 있을 수 있다."""
+    clauses, params = inside(roots, exclusions)
+    if table == "trouble" and roots:
+        outer = outer_roots(roots)
+        clauses[0], params = f"({clauses[0]} OR e.path IN ({','.join('?' * len(outer))}))", [*params[:2 * len(outer)], *outer, *params[2 * len(outer):]]
+    return f"FROM {table} e WHERE {' AND '.join(clauses)}", params
+
+
+def count_inside(db: sqlite3.Connection, roots: list[str], exclusions: list[str]) -> tuple[int, int, int]:
+    """범위 안의 (파일, 폴더, 열지 못한 곳)의 수."""
+    source, params = _counted("entries", roots, exclusions)
+    files, folders = db.execute(f"SELECT COALESCE(SUM(is_dir = 0), 0), COALESCE(SUM(is_dir = 1), 0) {source}", params).fetchone()
+    source, params = _counted("trouble", roots, exclusions)
+    return files, folders, db.execute(f"SELECT COUNT(*) {source}", params).fetchone()[0]
+
+
 def _resolved(root: str | Path) -> str:
     try:
         return str(Path(root).resolve())
@@ -144,6 +161,7 @@ class NameIndex:
         self.readonly = readonly
         self.db: sqlite3.Connection | None = None
         self.roots: list[str] = []
+        self.held: list[str] = []            # 뺐지만 되돌릴 수 있는 범위: 지우지 않고 더 모으지도 않는다 (set_scope)
         self.exclusions: list[str] = []
         self._dirty = 0
         self._last_commit = time.perf_counter()
@@ -270,34 +288,36 @@ class NameIndex:
     # 범위
 
     def set_scope(self, roots: list[str | Path], exclusions: list[str | Path],
-                  code_roots: list[str | Path] = (), name_roots: list[str | Path] = ()) -> None:
+                  code_roots: list[str | Path] = (), name_roots: list[str | Path] = (), held: list[str | Path] = ()) -> None:
         """고른 폴더·제외 폴더를 바꾼다. 범위 밖이 된 행은 지운다(이름은 다시 걸으면 되므로 AI 색인처럼 보존하지 않는다).
         사라진 폴더·열 수 없는 폴더는 범위 안이면 지우지 않는다. `code_roots`: 코드 폴더도 이름 목록에 넣는다(코드 프로젝트의
         안전한 이름). 검색 폴더 밖인 코드 폴더 부분에는 코드 색인의 폴더 제외(vendor·build·dist·서브모듈)도 지킨다.
-        `name_roots`: 이름 검색만 하는 범위(드라이브 루트 가능, rules.name_root_problem). AI 분석 범위와 무관하다."""
+        `name_roots`: 이름 검색만 하는 범위(드라이브 루트 가능, rules.name_root_problem). AI 분석 범위와 무관하다.
+        `held`: 뺐지만 아직 되돌릴 수 있는 범위. 모아 둔 행은 지우지 않되 범위가 아니므로 새 이름을 더 모으지 않고 수에도 넣지 않는다."""
+        self.held = [_resolved(r) for r in held]
         self.search_roots = [_resolved(r) for r in roots]
         self.code_roots = [_resolved(r) for r in code_roots]
         self.name_roots = [_resolved(r) for r in name_roots]
         self.roots = self.search_roots + self.code_roots + self.name_roots
         self._drive_roots = {os.path.normcase(r) for r in self.roots if rules.is_drive_root(r)}
         self.exclusions = [os.path.abspath(e) for e in exclusions]
-        outer = outer_roots(self.roots)
+        outer, stored = outer_roots(self.roots), outer_roots(self.roots + self.held)
         clauses, params = [], []
-        for root in outer:
+        for root in stored:
             low, high = _prefix_range(root)
             clauses.append("(path >= ? AND path < ?)")
             params += [low, high]
         keep = " OR ".join(clauses) or "0"
         self.db.execute(f"DELETE FROM entries WHERE NOT ({keep})", params)
-        self.db.execute(f"DELETE FROM trouble WHERE NOT ({keep} OR path IN ({','.join('?' * len(outer)) or 'NULL'}))",
-                        params + outer)
+        self.db.execute(f"DELETE FROM trouble WHERE NOT ({keep} OR path IN ({','.join('?' * len(stored)) or 'NULL'}))",
+                        params + stored)
         for excluded in self.exclusions:
             self._delete_under(excluded, include_self=True)
         # 제외해서 목록에 없는 폴더를 적어 둔다. 제외를 풀면 USN에는 그 폴더의 기록이 없으므로 이 목록을 보고 걷는다(reveal).
         self._set_gaps(self._gaps() + self.exclusions)
         known = [r for (r,) in self.db.execute("SELECT path FROM roots")]
         for root in known:
-            if not any(os.path.normcase(root) == os.path.normcase(o) for o in outer):
+            if not any(os.path.normcase(root) == os.path.normcase(o) for o in outer + self.held):
                 self.db.execute("DELETE FROM roots WHERE path = ?", (root,))
         if self._meta("outer_roots") != json.dumps(sorted(os.path.normcase(o) for o in outer)):
             self._refold_dirs(outer)
@@ -334,7 +354,7 @@ class NameIndex:
         return json.loads(self._meta("gaps") or "[]")
 
     def _set_gaps(self, folders: list[str]) -> None:
-        kept = {os.path.normcase(f): f for f in folders if any(scope.contains(r, f) for r in self.roots)}
+        kept = {os.path.normcase(f): f for f in folders if any(scope.contains(r, f) for r in self.roots + self.held)}
         self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('gaps', ?)",
                         (json.dumps(sorted(kept.values())),))
 
@@ -373,7 +393,7 @@ class NameIndex:
                 continue     # 목록을 읽지 못했다: 다음에 다시 해 본다
             self._filled(folder)
         self._commit(force=True)
-        report.trouble = self.db.execute("SELECT COUNT(*) FROM trouble").fetchone()[0]
+        report.trouble = self.counts()["trouble"]
 
     # 쓰기
 
@@ -381,13 +401,13 @@ class NameIndex:
              should_stop: Callable[[], bool] | None = None,
              progress: Callable[[int, str], None] | None = None,
              code_roots: list[str | Path] = (), name_roots: list[str | Path] = (),
-             only: list[str] | None = None, report: ScanReport | None = None) -> ScanReport:
+             only: list[str] | None = None, report: ScanReport | None = None, held: list[str | Path] = ()) -> ScanReport:
         """고른 폴더 전체를 걸어 맞춘다(처음 등록, 앱 시작 때 놓친 변경 확인, '색인 시작'). 검색·코드 폴더를 먼저 걷고
         이름만 검색하는 범위(드라이브 전체 등)를 나중에 걷는다: 드라이브를 걷는 동안에도 고른 폴더의 이름은 먼저 찾을 수 있다.
         이미 걸은 폴더는 드라이브를 걸을 때 다시 들어가지 않는다. `should_stop`이 막고 있으면(일시정지) 폴더 경계에서 기다린다."""
         started = time.perf_counter()
         report = report or ScanReport()
-        self.set_scope(roots, exclusions, code_roots, name_roots)
+        self.set_scope(roots, exclusions, code_roots, name_roots, held)
         walked: list[str] = []
         # only: 이 범위만 걷는다(나머지는 USN으로 맞췄다). 걷지 않는 범위도 '걸은 것'으로 두어 바깥 범위를 걸을 때 들어가지 않는다.
         wanted = None if only is None else {os.path.normcase(_resolved(r)) for r in only}
@@ -409,7 +429,7 @@ class NameIndex:
             self._set_root(root, "ok")
             self._filled(root)
         self._commit(force=True)
-        report.trouble = self.db.execute("SELECT COUNT(*) FROM trouble").fetchone()[0]
+        report.trouble = self.counts()["trouble"]
         report.seconds = time.perf_counter() - started
         return report
 
@@ -858,7 +878,8 @@ class NameIndex:
     def undated(self) -> list[str]:
         """날짜를 모르는 파일이 있는 폴더들. MFT로 등록한 목록은 이름만 있고, 이 기능이 없던 때의 목록에는 만들어진 날이 없다."""
         return [folder for (folder,) in self.db.execute(
-            "SELECT DISTINCT parent FROM entries WHERE is_dir = 0 AND (mtime IS NULL OR created IS NULL)")]
+            "SELECT DISTINCT parent FROM entries WHERE is_dir = 0 AND (mtime IS NULL OR created IS NULL)")
+            if not self.held or self._owner(folder) is not None]
 
     def fill_dates(self, folders: list[str] | None = None) -> None:
         """그 폴더들의 직접 목록만 다시 읽어 날짜를 채운다. 파일은 열지 않는다."""
@@ -918,10 +939,14 @@ class NameIndex:
     def counts(self) -> dict:
         if self.db is None and not self.ready():
             return {"files": 0, "folders": 0, "roots": {}, "trouble": 0}
-        files, folders = self.db.execute(
-            "SELECT COALESCE(SUM(is_dir = 0), 0), COALESCE(SUM(is_dir = 1), 0) FROM entries").fetchone()
         roots = {path: state for path, state in self.db.execute("SELECT path, state FROM roots")}
-        trouble = self.db.execute("SELECT COUNT(*) FROM trouble").fetchone()[0]
+        if self.held:            # 뺀 범위의 행이 아직 남아 있다
+            files, folders, trouble = count_inside(self.db, self.roots, self.exclusions)
+            live = {os.path.normcase(r) for r in self.roots}
+            roots = {path: state for path, state in roots.items() if os.path.normcase(path) in live}
+        else:
+            files, folders = self.db.execute("SELECT COALESCE(SUM(is_dir = 0), 0), COALESCE(SUM(is_dir = 1), 0) FROM entries").fetchone()
+            trouble = self.db.execute("SELECT COUNT(*) FROM trouble").fetchone()[0]
         return {"files": files, "folders": folders, "roots": roots, "trouble": trouble}
 
     def search(self, text: str, kinds: set[str] | None = None, limit: int = DEFAULT_LIMIT,

@@ -38,9 +38,11 @@ MISSING, DAMAGED, READY = "missing", "damaged", "ready"
 # 색인에 적히는 실패 이유의 끝부분(media._tool). 이것으로 끝나는 까닭(없음, 오래됨)으로 읽지 못한 파일은 쓸 수 있는 FFmpeg가 생기면 다시 읽는다(indexer).
 NEEDED = "(audio and video need it)"
 NO_TOOL = f"isn't installed {NEEDED}"
-NO_TOOL_SAID = "FFmpeg가 없어 분석하지 못했습니다. 설정 > 영상·녹음에서 받을 수 있습니다."
+NO_TOOL_SAID = "FFmpeg가 없어 읽지 못했습니다."
+BUSY_TOOL = f"is in use by another program {NEEDED}"
+BUSY_TOOL_SAID = "다른 프로그램이 FFmpeg를 쓰고 있어 읽지 못했습니다. 잠시 뒤에 다시 읽습니다."
 OLD_TOOL = f"is older than version 6 {NEEDED}"
-OLD_TOOL_SAID = "FFmpeg가 6.0보다 오래되어 분석하지 못했습니다. 설정 > 영상·녹음에서 새것을 받을 수 있습니다."
+OLD_TOOL_SAID = "FFmpeg가 6.0보다 오래되어 읽지 못했습니다."
 
 
 class Stopped(Exception):
@@ -191,6 +193,18 @@ def program(tool: str, root: Path) -> Path | None:
 
 _held: dict[str, BinaryIO] = {}         # 경로 → 확인하고 열어 둔 파일
 _held_lock = threading.Lock()
+_taken: set[str] = set()              # 다른 프로그램이 쓰고 있어 열지 못한 파일. 없거나 틀린 것이 아니다
+listeners: list[Callable[[], None]] = []    # 실행하기 전의 확인에서 상태가 바뀌었다: 열려 있는 화면이 바로 고쳐 보인다. 아무 스레드에서나 부른다
+
+
+def _tell() -> None:
+    for listener in list(listeners):
+        listener()
+
+
+def busy(part: Part, root: Path | None = None) -> bool:
+    """받은 파일은 그대로인데 다른 프로그램이 쓰고 있어 마지막에 열지 못했다. 잠시 뒤 다시 하면 된다."""
+    return any(os.path.normcase(part.home(root or ROOT) / file.name) in _taken for file in part.files)
 
 
 def trusted(path: str | Path, root: Path) -> bool:
@@ -214,9 +228,14 @@ def _hold(path: Path, file: File) -> bool:
         _held.pop(key).close()
     try:
         source = open(path, "rb", opener=_open_unchangeable)
-    except OSError:
+    except OSError as error:
         log.warning("a received program could not be opened for checking")
+        if getattr(error, "winerror", None) in (32, 33) and key not in _taken:      # 공유 위반, 잠금 위반
+            _taken.add(key)
+            _tell()
         return False
+    freed = key in _taken
+    _taken.discard(key)
     try:
         right, stamp = hashlib.file_digest(source, "sha256").hexdigest() == file.sha256, _stamp(path)
     except OSError:
@@ -229,6 +248,8 @@ def _hold(path: Path, file: File) -> bool:
         _held[key] = source
     else:
         source.close()
+    if freed or not right:
+        _tell()                                  # 설정 창이 열려 있으면 '손상됨'이 바로 보인다
     return right
 
 

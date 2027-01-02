@@ -20,7 +20,9 @@ from test_review_fixes import LONG
 from test_settings import qt, wait_for  # noqa: F401
 
 DAY = 24 * 3600.0
-COUNTS = re.compile(r"다 읽지 못한 파일이? ([\d,]+)개|남은 분석 ([\d,]+)개|남은 ([\d,]+)개는|다 읽지 못함 ([\d,]+)")
+COUNTS = re.compile(r"다 읽지 못한 파일이? ([\d,]+)개|다 읽지 않은 파일이 ([\d,]+)개|남은 파일 ([\d,]+)개|남은 ([\d,]+)개는|다 읽지 못함 ([\d,]+)")
+
+STOPPED, FAILED = "읽기를 그만두었습니다. 남은 파일은 이어서 읽을 수 있습니다", "파일을 읽다가 멈췄습니다"
 
 
 class Desk:
@@ -68,7 +70,7 @@ class Desk:
         return count
 
     def texts(self) -> dict[str, str]:
-        return {"색인 창": self.app.folders.state.text(), "작업 줄": self.app.window.jobs.text(), "색인 현황": self.app.preferences.stats_labels["ai"].text(),
+        return {"지금 하는 일": self.app.folders.state.text(), "검색 창 아래": self.app.window.jobs.text.text(), "상태": self.app.preferences.stats_labels["ai"].text(),
                 "결과 없음": app.content_note(self.app.window.index_info)}
 
     def said(self) -> dict[str, set[int]]:
@@ -85,9 +87,11 @@ class Desk:
         assert wait_for(calm, 30)
         count, said = self.truth(), self.said()
         assert all(numbers <= {count} for numbers in said.values()), f"남은 파일은 {count}개인데: {self.texts()}"
-        assert said["작업 줄"] == said["색인 현황"] == {count}
+        assert said["상태"] == {count}
+        below = self.texts()["검색 창 아래"]         # 남은 것이 없으면 아무 말도 하지 않는다. 그만두었거나 멈췄으면 수 대신 그것을 말한다
+        assert said["검색 창 아래"] == ({count} if count and below not in (STOPPED, FAILED) else set()), self.texts()
         if not count:
-            assert "다 읽지 못한" not in "".join(self.texts().values()) and "되풀이해서" not in self.texts()["색인 창"], self.texts()
+            assert "다 읽지 못한" not in "".join(self.texts().values()) and "되풀이해서" not in self.texts()["지금 하는 일"], self.texts()
         return count
 
     def index(self) -> int:
@@ -97,7 +101,7 @@ class Desk:
         assert len(self.told) <= 1
         if self.told and self.app.ai_job["state"] == "done":
             assert [int("".join(found)) for found in COUNTS.findall(self.told[0])] == ([count] if count else []), (count, self.told)
-            assert self.said()["색인 창"] == ({count} if count else set()), self.texts()
+            assert self.said()["지금 하는 일"] == ({count} if count else set()), self.texts()
         return count
 
     def update(self) -> int:
@@ -117,14 +121,14 @@ def test_notices_follow_the_files_left(desk):
     desk.write(desk.docs, "good.txt"), desk.write(desk.docs, "bad.txt")
     assert desk.index() == 1
     desk.app.preferences.hide()                              # 창이 보이면 트레이로 알리지 않는다
-    assert desk.index() == 1 and desk.told == ["색인을 마쳤지만 다 읽지 못한 파일이 있습니다: 읽음 0, 실패 1, 다 읽지 못함 1"]
+    assert desk.index() == 1 and desk.told == ["읽기를 마쳤지만 다 읽지 못한 파일이 있습니다: 읽음 0, 읽지 못함 1, 다 읽지 못함 1"]
     desk.app.show_settings("status")
     assert desk.update() == 1                                # 쉬는 중이다
     desk.bad, desk.ahead = False, DAY + 60
     assert desk.update() == 0                                # 자동 갱신이 마저 읽었다
-    text, log = desk.texts()["색인 창"], desk.app.folders.log.toPlainText()
-    assert text == "자동 반영 완료: 남아 있던 파일 1개를 읽었습니다." and log.splitlines()[-1] == "다 읽음: bad.txt"
-    assert desk.update() == 0 and desk.texts()["색인 창"] == text        # 할 일이 없던 자동 갱신은 안내를 그대로 둔다
+    text, log = desk.texts()["지금 하는 일"], desk.app.folders.log.toPlainText()
+    assert text == "남아 있던 파일 1개를 읽었습니다." and log.splitlines()[-1] == "다 읽음: bad.txt"
+    assert desk.update() == 0 and desk.texts()["지금 하는 일"] == text        # 할 일이 없던 자동 갱신은 안내를 그대로 둔다
 
 
 @pytest.mark.parametrize("how", ["excluded", "dropped", "deleted", "unpicked"])
@@ -133,7 +137,7 @@ def test_notice_goes_away_when_the_file_is_no_longer_wanted(desk, how):
     bad = desk.write(desk.more if how == "unpicked" else desk.docs / "sub", "bad.txt")
     if how == "unpicked":
         desk.app.analyze_file(str(bad))
-        assert desk.settle() == 1 and "다 읽지 못한 파일이 1개" in desk.texts()["색인 창"]
+        assert desk.settle() == 1 and "다 읽지 못한 파일이 1개" in desk.texts()["지금 하는 일"]
         desk.app._save_extra([])
     else:
         assert desk.index() == 1
@@ -145,16 +149,16 @@ def test_notice_goes_away_when_the_file_is_no_longer_wanted(desk, how):
             bad.unlink()
             assert desk.update() == 0
     assert desk.settle(job=False) == 0
-    assert desk.texts()["색인 창"] == ("자동 반영 완료: 새 파일 0, 바뀐 파일 0, 지운 파일 1" if how == "deleted" else "다 읽지 못했던 파일이 이제 없습니다.")
+    assert desk.texts()["지금 하는 일"] == ("바뀐 파일을 읽었습니다. 새 파일 0, 바뀐 파일 0, 지운 파일 1" if how == "deleted" else "다 읽지 못했던 파일이 이제 없습니다.")
 
 
 def test_a_failed_index_leaves_no_old_message(desk):
     for n in range(6):
         desk.write(desk.docs, f"bad{n}.txt")
     desk.app.start_indexing([str(desk.docs)])
-    assert desk.settle() == 6 and "되풀이해서 멈춰" in desk.texts()["색인 창"]
+    assert desk.settle() == 6 and "되풀이해서 멈춰" in desk.texts()["지금 하는 일"]
     desk.bad = False
-    assert desk.update() == 0 and desk.texts()["색인 창"] == "자동 반영 완료: 남아 있던 파일 6개를 읽었습니다."
+    assert desk.update() == 0 and desk.texts()["지금 하는 일"] == "남아 있던 파일 6개를 읽었습니다."
 
 
 def test_files_left_in_the_other_index_are_counted_too(desk):
@@ -166,7 +170,7 @@ def test_files_left_in_the_other_index_are_counted_too(desk):
     desk.app.analyze_file(str(desk.write(desk.more, "good.txt")))
     assert wait_for(lambda: not desk.app.index_active)
     desk.app.show_settings("status")
-    assert desk.settle() == 1 and "다 읽지 못함 1" in desk.told[0] and "다 읽지 못한 파일이 1개" in desk.texts()["색인 창"]
+    assert desk.settle() == 1 and "다 읽지 못함 1" in desk.told[0] and "다 읽지 못한 파일이 1개" in desk.texts()["지금 하는 일"]
 
 
 @pytest.mark.parametrize("seed", range(12))

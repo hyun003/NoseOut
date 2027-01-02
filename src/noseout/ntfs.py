@@ -172,20 +172,20 @@ def volume_of(path: str) -> tuple[str | None, str]:
         return None, "Windows가 아님"
     path = os.path.abspath(path)
     if path.startswith("\\\\"):
-        return None, "네트워크 경로"
+        return None, "네트워크에 있는 폴더"
     k = _kernel32()
     buf = ctypes.create_unicode_buffer(1024)
     if not k.GetVolumePathNameW(path, buf, 1024):
-        return None, "볼륨을 확인하지 못함"
+        return None, "어느 드라이브인지 확인하지 못함"
     mount = buf.value
     if len(mount) != 3 or mount[1:] != ":\\":
-        return None, "폴더에 연결한 볼륨"
+        return None, "폴더에 연결한 드라이브"
     kind = k.GetDriveTypeW(mount)
     if kind not in (2, 3):                    # DRIVE_REMOVABLE, DRIVE_FIXED
-        return None, "네트워크·광학 드라이브"
+        return None, "네트워크나 CD·DVD 드라이브"
     fs = ctypes.create_unicode_buffer(64)
     if not k.GetVolumeInformationW(mount, None, 0, None, None, None, fs, 64):
-        return None, "볼륨 정보를 읽지 못함"
+        return None, "드라이브 정보를 읽지 못함"
     if fs.value.upper() != "NTFS":
         return None, f"{fs.value or '알 수 없는'} 파일 시스템"
     return mount.upper(), ""
@@ -199,7 +199,7 @@ class Volume:
         self.k = _kernel32()
         self.handle = self.k.CreateFileW(root, 0, SHARE_ALL, None, 3, BACKUP_SEMANTICS, None)
         if self.handle == INVALID_HANDLE:
-            raise Unsupported(f"{root} 루트를 열지 못함 (오류 {ctypes.get_last_error()})")
+            raise Unsupported(f"{root} 드라이브를 열지 못함 (오류 {ctypes.get_last_error()})")
 
     def close(self) -> None:
         if self.handle not in (None, INVALID_HANDLE):
@@ -223,7 +223,7 @@ class Volume:
     def query(self) -> JournalInfo:
         ok, err, out = self._ioctl(FSCTL_QUERY_USN_JOURNAL, None, 80)
         if not ok:
-            raise Unsupported("변경 기록(USN 저널)이 꺼져 있음" if err == ERROR_JOURNAL_NOT_ACTIVE
+            raise Unsupported("이 드라이브의 변경 기록이 꺼져 있음" if err == ERROR_JOURNAL_NOT_ACTIVE
                               else f"변경 기록을 조회하지 못함 (오류 {err})")
         journal_id, first, nxt = struct.unpack_from("<QqQ", out, 0)
         return JournalInfo(journal_id, first, nxt)
@@ -433,7 +433,7 @@ class NtfsNames:
         groups: dict[str, list[str]] = {}
         walk: list[str] = []
         for root in outer_roots(self.index.roots):
-            volume, reason = (None, "폴더 순회 선택") if method == "walk" else self.volume_of(root)
+            volume, reason = (None, "폴더를 하나씩 걸어 모으기로 고름") if method == "walk" else self.volume_of(root)
             if volume is None:
                 walk.append(root)
                 self.statuses[root] = VolumeStatus("walk", reason)
@@ -467,13 +467,13 @@ class NtfsNames:
             registered: set[str] = set()
             if state and not force:
                 if (state["guid"], state["serial"]) != (guid, serial):
-                    detail = "볼륨이 바뀜(교체·드라이브 문자 변경): 다시 등록"
+                    detail = "드라이브가 바뀜(교체, 드라이브 문자 변경): 다시 모음"
                 elif state["journal_id"] != info.journal_id:
-                    detail = "변경 기록이 초기화됨: 다시 등록"
+                    detail = "변경 기록이 초기화됨: 다시 모음"
                 elif state["usn"] < info.first_usn:
-                    detail = "앱이 꺼진 동안의 변경 기록이 지워짐: 다시 등록"
+                    detail = "앱이 꺼진 동안의 변경 기록이 지워짐: 다시 모음"
                 elif not state["complete"]:
-                    detail = "지난 등록이 끝나지 않음: 다시 등록"
+                    detail = "지난번에 다 모으지 못함: 다시 모음"
                 else:
                     registered = set(state["roots"])
             keys = {os.path.normcase(r): r for r in roots}
@@ -486,7 +486,7 @@ class NtfsNames:
                 try:
                     usn = self.catch_up(volume_root, info.journal_id, usn, report, should_stop)
                 except JournalGap as gap:
-                    detail, registered, missing, usn = f"{gap}: 다시 등록", set(), list(keys.values()), None
+                    detail, registered, missing, usn = f"{gap}: 다시 모음", set(), list(keys.values()), None
                     info_map = {}
             if report.stopped:
                 break
@@ -504,13 +504,13 @@ class NtfsNames:
                     note = self.statuses[root].detail if root in self.statuses else ""
                     info_map[os.path.normcase(root)] = {"by": by, "note": note or detail}
                 if report.stopped:
-                    self.statuses.update({r: VolumeStatus("usn", "등록 중지: 다음에 다시 등록", by) for r in missing})
+                    self.statuses.update({r: VolumeStatus("usn", "모으기를 멈춤: 다음에 다시 모음", by) for r in missing})
                     continue          # 완료로 표시하지 않는다
                 try:
                     usn = self.catch_up(volume_root, info.journal_id, usn if registered else start, report, should_stop)
                 except JournalGap as gap:
-                    # 등록하는 사이 기록을 잃었다(아주 큰 변경): 다음에 다시 등록
-                    self.statuses.update({r: VolumeStatus("usn", f"{gap}: 다음에 다시 등록", by) for r in roots})
+                    # 등록하는 사이 기록을 잃었다(아주 큰 변경): 다음에 다시 모음
+                    self.statuses.update({r: VolumeStatus("usn", f"{gap}: 다음에 다시 모음", by) for r in roots})
                     continue
                 if report.stopped:
                     continue
@@ -529,16 +529,16 @@ class NtfsNames:
                 self.index.import_mft(volume_root, roots, records, report, should_stop, progress)
                 return "mft"
             except HelperDenied as error:
-                note = f"{error} 폴더 순회로 등록했습니다."
+                note = f"{error} 폴더를 하나씩 훑어 모았습니다."
             except (HelperFailed, OSError) as error:
                 log.warning("MFT registration failed: %s", error)
-                note = f"{error} 폴더 순회로 등록했습니다."
+                note = f"{error} 폴더를 하나씩 훑어 모았습니다."
             for root in roots:
                 self.statuses[root] = VolumeStatus("usn", note, "walk")
         elif method == "ntfs":
             for root in roots:
                 # 앱 시작·범위 추가처럼 사용자가 등록을 누르지 않은 때: UAC 없이 폴더 순회로 ('다시 등록'을 누르면 MFT)
-                self.statuses[root] = VolumeStatus("usn", "권한 요청 없이 폴더 순회로 등록함('다시 등록'을 누르면 MFT)", "walk")
+                self.statuses[root] = VolumeStatus("usn", "'다시 모으기'를 누르면 관리자 권한을 묻고 빠르게 모음", "walk")
         if walk is not None:
             walk(roots)
         return "walk"
@@ -649,7 +649,7 @@ class NtfsNames:
             try:
                 self.catch_up(state["root"], state["journal_id"], state["usn"], report, should_stop)
             except JournalGap as gap:
-                self.index.mark_incomplete(state["root"], f"{gap}: 다시 등록")
+                self.index.mark_incomplete(state["root"], f"{gap}: 다시 모음")
                 lost.append(state["root"])
             except (Unsupported, OSError) as error:
                 log.warning("USN poll failed for %s: %s", state["root"], error)

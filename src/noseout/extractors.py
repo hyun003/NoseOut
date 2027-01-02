@@ -709,7 +709,7 @@ def _webp_pixels(file: BinaryIO) -> int | None:
 
 def _copies(image: Image.Image) -> float:
     """연 그림을 풀어 세우고 RGB로 바꾸는 동안 가장 많이 쓰는 메모리가, 픽셀마다 4바이트인 RGB 그림 몇 장만큼인가. 형식마다 잰 값이다
-    (docs/architecture.md 2.4.14)."""
+    (docs/architecture.md 2.4.17)."""
     if image.format == "AVIF":
         return 2.8
     if image.format == "HEIF":                       # 방향은 푸는 쪽이 세워서 준다

@@ -682,6 +682,8 @@ def test_finding_by_date_alone_counts_as_searching(home, lab, clock):  # noqa: F
 def waking(home, lab, clock):  # noqa: F811
     """harbour를 찾았는데 엔진이 꺼져 있어 켜지기를 기다리는 창. `gate`를 열면 `lab.launch`에 적힌 대로 켜진다."""
     it = home()
+    it.app._offer_examples = lambda: None           # 빈 칸의 예시를 확인하는 것도 엔진에 보낸다: 여기서는 검색만 본다
+    it.app.examples.want([])
     it.ask("lighthouse")
     assert wait_for(lambda: it.window.content_state == "done")
     clock(LATER)
@@ -805,3 +807,54 @@ def test_lost_engine_is_still_a_loss(lab, service):  # noqa: F811
     service.search(1, "lighthouse")
     assert [request for request, _ in service.out["failed"]] == [1] and isinstance(lab.engines[0], LabEngine)
     assert np.isfinite(service.used_at)
+
+
+# 예시와 이 PC의 빠르기 (첫 실행)
+
+
+def test_checking_an_example_neither_wakes_nor_uses_it(lab, slept, clock):  # noqa: F811
+    """예시는 사람이 찾는 것이 아니다. 셈해 둔 예시는 꺼진 채로도 확인하고, 모르는 것은 없다고 답한 뒤 켜지면 다시 본다."""
+    answers = []
+    slept.probed.connect(lambda number, found: answers.append((number, found)))
+    used, slept.probing = slept.used_at, 1
+    slept.probe(1, "harbour")
+    assert answers == [(1, False)] and slept.resting and lab.launches == 1 and slept.used_at == used
+    slept.wake()
+    assert wait_for(lambda: not slept.resting)
+    slept.probing = 2
+    slept.probe(2, "harbour")
+    clock(LATER)
+    slept.rest()
+    assert slept.resting
+    slept.probing = 3
+    slept.probe(3, "harbour")
+    assert answers == [(1, False), (2, True), (3, True)] and lab.launches == 2
+
+
+def test_examples_come_back_once_it_is_on(home, lab, clock):  # noqa: F811
+    it = home()
+    it.app._offer_examples = lambda: None           # 파일을 센 뒤에 권할 것을 바꾸지 않게
+    it.window.hide()
+    clock(LATER)
+    assert wait_for(lambda: it.app.search.resting)
+    gate = threading.Event()
+    lab.on_launch = lambda: gate.wait(10)
+    it.app.examples.want(["harbour"])
+    it.window.show()
+    assert wait_for(lambda: it.app.examples._known.get("harbour") is False and lab.launches == 2)
+    gate.set()
+    assert wait_for(lambda: it.app.examples.shown == ["harbour"])
+
+
+@pytest.mark.parametrize("fails", [0, 3])
+def test_the_pace_is_measured_once_it_is_on(lab, slept, monkeypatch, fails):  # noqa: F811
+    """10분 넘게 지나 폴더를 고르는 창을 처음 열었다: 꺼 둔 엔진에 묻지 않고, 켜서 잰다. 켜지 못하면 모른다고 답한다."""
+    told = []
+    slept.paced.connect(told.append)
+    monkeypatch.setattr(services.pace, "probe", lambda embedder: 0.5 if not embedder.closed else None)
+    lab.launch = [EXITED] * fails
+    slept.measure()
+    assert told == [] and wait_for(lambda: told)
+    assert told == ([None] if fails else [0.5]) and slept.resting == bool(fails)
+    slept.measure()
+    assert wait_for(lambda: len(told) == 2) and told[1] == told[0]

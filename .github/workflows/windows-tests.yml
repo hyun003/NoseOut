@@ -8,15 +8,27 @@ on:
 permissions:
   contents: read
 
+# PR은 새로 푸시하면 앞의 실행을 멈춘다. main은 커밋마다 따로 돈다: 한 묶음이면 앞 실행이 끝나기를 기다리고(20분까지 기다렸다),
+# 기다리는 동안 또 병합되면 가운데 커밋은 시험하지 않고 취소된다.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  pytest:
-    name: pytest (Windows, Python 3.14)
+  # 시험 파일을 묶음으로 나눠 동시에 돌린다. 나누는 법은 scripts/ci_split.py에 있다.
+  group:
+    name: pytest ${{ matrix.group }}
     runs-on: windows-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false   # 한 묶음이 실패해도 나머지 결과를 끝까지 본다
+      matrix:
+        group: [ocr, first, second]
+    # 묶음마다 제 이름의 값만 채운다. 마지막 확인이 읽는다.
+    outputs:
+      ocr: ${{ steps.tests.outputs.ocr }}
+      first: ${{ steps.tests.outputs.first }}
+      second: ${{ steps.tests.outputs.second }}
     env:
       # 콘솔 출력에만 적용한다. PYTHONUTF8을 켜면 파일·하위 프로세스의 기본 인코딩까지 바뀌어 실제 Windows와 달라진다.
       PYTHONIOENCODING: utf-8
@@ -32,9 +44,11 @@ jobs:
           python-version: "3.14"
 
       # OCR 테스트는 한국어 Windows를 전제로 한다. 러너에는 영어 OCR만 있어 Windows 기능으로 한국어 OCR을 더한다.
+      # OCR이 나오는 시험 파일은 모두 ocr 묶음에 있으므로 거기에만 설치한다.
       - name: Add Korean OCR to Windows
+        if: matrix.group == 'ocr'
         shell: powershell
-        timeout-minutes: 25   # 보통 9분쯤 걸린다
+        timeout-minutes: 25   # 9~17분 걸린다. 대부분 Windows Update에서 내려받기를 기다리는 시간이다(CBS.log로 확인)
         run: Add-WindowsCapability -Online -Name 'Language.OCR~~~ko-KR~0.0.1.0'
 
       - name: Install dependencies
@@ -50,4 +64,23 @@ jobs:
       # 모델·엔진·FFmpeg는 내려받지 않는다. 그래서 건너뛴 테스트와 이유는 -ra 요약에 나온다.
       # 설치 시험은 고정한 Inno Setup(약 14MB)만 받는다.
       - name: Run tests
-        run: python -m pytest -q -ra -o faulthandler_timeout=300
+        id: tests
+        run: python -m pytest -q -ra -o faulthandler_timeout=300 -p scripts.ci_split --group ${{ matrix.group }}
+
+  # 이 확인 하나만 보면 된다. 모든 묶음이 통과했고 모든 시험 파일이 한 번씩 돌았을 때만 통과한다.
+  # always(): 묶음이 실패·취소되면 이 작업이 건너뛰어지는데, 건너뛴 확인은 통과로 보일 수 있다. 그래서 늘 돌고 스스로 실패한다.
+  pytest:
+    name: pytest (Windows, Python 3.14)
+    needs: group
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check every group and test file
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci_split.py

@@ -424,7 +424,7 @@ def test_app_indexes_code_folders_and_follows_changes(qt, tmp_path, monkeypatch)
     try:
         assert sorted(os.path.normcase(r) for r in application.watch.roots) == [os.path.normcase(str(repo.parent))]
         application.start_indexing([])                                     # 코드 폴더만 있어도 색인한다
-        assert wait_for(lambda: "색인을 마쳤습니다" in application.folders.state.text(), 15), \
+        assert wait_for(lambda: "다 읽었습니다" in application.folders.state.text(), 15), \
             application.folders.state.text()
         db = base / "code.sqlite"
         assert code_state(db, "net.py") == "done" and not (base / "index.sqlite").exists()

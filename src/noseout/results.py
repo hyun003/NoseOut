@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QStyledItemDelegate
 
 from . import look
@@ -96,8 +96,8 @@ def paint_strip(painter: QPainter, rect: QRect, moments: list[Moment], duration:
     """시간 막대: 나온 구간을 실제 길이로 칠하고, 짧은 구간도 보이게 최소 폭을 둔다."""
     painter.fillRect(rect, QColor(colors.chosen_strip if chosen else colors.strip))
     if colors.strip_edge:
-        painter.setPen(QColor(colors.chosen_ink if chosen else colors.strip_edge))
-        painter.drawRect(rect.adjusted(0, 0, -1, -1))
+        painter.setPen(QColor(colors.chosen_line if chosen else colors.strip_edge))
+        look.frame(painter, rect)
     for start, end in spans(moments, duration, rect.width()):
         painter.fillRect(QRect(rect.x() + start, rect.y(), end - start, rect.height()), QColor(colors.found))
 
@@ -132,6 +132,14 @@ def bring_in(text: str, marks: list[tuple[int, int]], metrics: QFontMetrics, wid
         if metrics.horizontalAdvance("…" + text[cut: start + size]) <= room:
             break
     return "…" + text[cut:], [(at - cut + 1, length) for at, length in marks]
+
+
+def badge_font(text: str, width: int) -> QFont:
+    """작은 그림의 칸에 쓰는 글자(DOCX, HWPX). 칸은 그림에 맞춘 크기라, 글자가 커져 넘치면 들어갈 만큼만 줄인다."""
+    font = look.font(look.SMALL)
+    while font.pixelSize() > 8 and QFontMetrics(font).horizontalAdvance(text) > width:
+        font.setPixelSize(font.pixelSize() - 1)
+    return font
 
 
 def _marked_line(painter: QPainter, rect: QRect, row: Row, color: str, colors: look.Look, chosen: bool) -> None:
@@ -182,16 +190,17 @@ class _Delegate(QStyledItemDelegate):
             painter.drawPixmap(rect.topLeft(), cover(row.thumb, rect.size(), ratio))
             return
         painter.setPen(QColor(colors.chosen_line if chosen else colors.line))
-        painter.drawRect(rect.adjusted(0, 0, -1, -1))
+        look.frame(painter, rect)
         painter.setPen(QColor(colors.chosen_ink if chosen else colors.sub))
-        painter.setFont(look.font(look.SMALL))
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, row.badge)
+        font = badge_font(row.badge, rect.width() - 6)
+        painter.setFont(font)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, QFontMetrics(font).elidedText(row.badge, Qt.TextElideMode.ElideRight, rect.width() - 6))
 
 
 class _ListDelegate(_Delegate):
     def sizeHint(self, _option, index):  # noqa: N802
         row = index.data(ROW)
-        return QSize(100, look.HEAD if index.data(INDEX) < 0 else look.ROW_SAID if row is not None and row.at else look.ROW)
+        return QSize(100, look.row_height(look.HEAD if index.data(INDEX) < 0 else look.ROW_SAID if row is not None and row.at else look.ROW))
 
     def paint(self, painter, option, index):
         row, number, colors = index.data(ROW), index.data(INDEX), self.view.colors
@@ -253,7 +262,7 @@ class _ListDelegate(_Delegate):
 
 class _TileDelegate(_Delegate):
     def sizeHint(self, _option, _index):  # noqa: N802
-        return QSize(*look.TILE)
+        return QSize(*look.tile())
 
     def paint(self, painter, option, index):
         row, colors = index.data(ROW), self.view.colors
@@ -273,14 +282,14 @@ class _TileDelegate(_Delegate):
             paint_strip(painter, QRect(picture.x(), picture.bottom() - look.STRIP // 2 + 1, width, look.STRIP // 2),
                         row.moments, row.duration, colors, chosen)
         name, line = look.font(bold=True), look.font(look.SMALL)
-        first = QRect(picture.x(), picture.bottom() + 5, width, 18)
+        first = QRect(picture.x(), picture.bottom() + 5, width, look.tile_line())
         painter.setFont(name)
         painter.setPen(QColor(colors.chosen_ink if chosen else colors.ink))
         painter.drawText(first, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                          QFontMetrics(name).elidedText(row.title, Qt.TextElideMode.ElideMiddle, width))
         painter.setFont(line)
         painter.setPen(QColor(colors.chosen_ink if chosen else colors.sub))
-        painter.drawText(first.translated(0, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+        painter.drawText(first.translated(0, look.tile_line()), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                          QFontMetrics(line).elidedText(row.right or row.badge, Qt.TextElideMode.ElideRight, width))
         painter.restore()
 
@@ -300,6 +309,7 @@ class ResultList(QListWidget):
         super().__init__()
         self.colors = look.LIGHT
         self.touched = False
+        self._scale = look.text_scale()
         self.note = ""            # 비었을 때 그 자리에 보일 안내
         self._room = (0, 0)       # 고른 줄을 그 자리에 두려고 목록의 위아래에 더 둔 빈 곳(px) (keep_at)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -310,7 +320,7 @@ class ResultList(QListWidget):
             self.setViewMode(QListWidget.ViewMode.IconMode)
             self.setResizeMode(QListWidget.ResizeMode.Adjust)
             self.setMovement(QListWidget.Movement.Static)
-            self.setGridSize(QSize(*look.TILE))
+            self.setGridSize(QSize(*look.tile()))
         self.setItemDelegate(_TileDelegate(self) if tiles else _ListDelegate(self))
         self.itemClicked.connect(lambda item: item.data(INDEX) != HEAD and self.picked.emit())
 
@@ -370,6 +380,11 @@ class ResultList(QListWidget):
 
     def paint_with(self, colors: look.Look, touched: bool) -> None:
         self.colors, self.touched = colors, touched
+        if self._scale != look.text_scale():         # Windows의 텍스트 크기가 바뀌었다: 줄의 높이를 다시 잰다
+            self._scale = look.text_scale()
+            if self.viewMode() == QListWidget.ViewMode.IconMode:
+                self.setGridSize(QSize(*look.tile()))
+            self.scheduleDelayedItemsLayout()
         self.viewport().update()
 
     def keyPressEvent(self, event):  # noqa: N802

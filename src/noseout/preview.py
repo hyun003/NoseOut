@@ -16,10 +16,11 @@ import time
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPixmap, QPolygon, QTextCursor, QTextOption
-from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea,
+from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QScrollArea,
                                QSizePolicy, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from . import look, rules, stats
+from .controls import Button, Words
 from .loading import Answer, FrameReader, Job, Loader
 from .results import clock, find_words, held_enter, paint_strip, spans
 from .searcher import Moment, look_at, shown_at
@@ -78,12 +79,20 @@ class TimeBar(QWidget):
         self.moments: list[Moment] = []
         self.duration = 0.0
         self.position = 0.0
-        self.setFixedHeight(look.STRIP_WIDE + 28)
+        self._fit()
         self.setMinimumWidth(120)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setAccessibleName("시간 막대")
         self.setMouseTracking(True)
         self._labels: list[tuple[QRect, int]] = []
+
+    def _fit(self) -> None:
+        self.setFixedHeight(look.STRIP_WIDE + 10 + look.px(18))      # 막대 아래에 시각 한 줄
+
+    def paint_with(self, colors: look.Look) -> None:
+        self.colors = colors
+        self._fit()
+        self.update()
 
     def show_moments(self, moments: list[Moment], duration: float) -> None:
         self.moments, self.duration, self.position = list(moments), duration, 0.0
@@ -137,7 +146,7 @@ class TimeBar(QWidget):
             width = metrics.horizontalAdvance(moment_label(self.moments[index], self.duration)) + 4
             left, right = bounds[index]
             x = min(max(0, (left + right - width) // 2), max(0, self.width() - width))
-            rect = QRect(x, self.strip().bottom() + 6, width, 18)
+            rect = QRect(x, self.strip().bottom() + 6, width, look.px(18))
             if not any(rect.adjusted(-6, 0, 6, 0).intersects(other) for other, _ in placed):
                 placed.append((rect, index))
         return placed
@@ -200,7 +209,7 @@ class PlayButton(QAbstractButton):
         ink = QColor(self.colors.ink)
         if self.hasFocus():
             painter.setPen(ink)
-            painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+            look.frame(painter, self.rect())
         if self.playing:
             painter.fillRect(QRect(6, 5, 4, 12), ink)
             painter.fillRect(QRect(12, 5, 4, 12), ink)
@@ -287,9 +296,8 @@ class MediaView(QWidget):
         inside.addWidget(self.bar)
         self.sentences = SentenceList()
         self.sentences.chosen.connect(self.go)
-        self.note = QLabel()
+        self.note = Words()
         self.note.setObjectName("sub")
-        self.note.setWordWrap(True)
         self.note.setContentsMargins(look.PAD, 0, look.PAD, look.GAP)
         self.layout_.addWidget(self.screen, 1)
         self.layout_.addWidget(below)
@@ -493,9 +501,9 @@ class MediaView(QWidget):
             self.go(to)
 
     def paint_with(self, colors: look.Look) -> None:
-        self.bar.colors = self.play_button.colors = colors
+        self.play_button.colors = colors
+        self.bar.paint_with(colors)
         self.sentences.paint_with(colors)
-        self.bar.update()
         self.play_button.update()
 
 
@@ -597,10 +605,9 @@ class Preview(QWidget):
         self.words: list[str] = []
         self.number = 0               # 마지막으로 고른 결과의 번호: 늦게 온 답은 버린다
         self._playable = None         # 확인이 끝나면 재생기를 열 결과
-        self.message = QLabel()
-        self.message.setWordWrap(True)
+        self.message = Words()
         self.message.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        self.open_button = QPushButton("기본 프로그램으로 열기")
+        self.open_button = Button("기본 프로그램으로 열기")
         self.open_button.setObjectName("plain")
         self.open_button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.open_button.clicked.connect(self.open_requested)
@@ -628,9 +635,8 @@ class Preview(QWidget):
         for page in (self.says, self.area, self.text, self.code, self.media):
             self.stack.addWidget(page)
         self.path = PathLine()
-        self.place = QLabel()             # 파일의 어디인지와, 일부만 읽었으면 그 까닭. 경로에 붙이면 긴 경로에서 가려진다
+        self.place = Words()              # 파일의 어디인지와, 일부만 읽었으면 그 까닭. 경로에 붙이면 긴 경로에서 가려진다
         self.place.setObjectName("sub")
-        self.place.setWordWrap(True)
         self.place.setContentsMargins(look.PAD, 0, look.PAD, 9)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(1, 0, 0, 0)
@@ -653,9 +659,11 @@ class Preview(QWidget):
         self.colors = colors
         self.media.paint_with(colors)
         self.path.setFont(look.font())
-        self.place.setFont(look.font())
+        self.place.setFont(look.font(look.SMALL))
+        self.message.setFont(look.font())
+        self.path._fit()
         self.code.setFont(look.code_font())
-        self.text.setFont(look.font(14))
+        self.text.setFont(look.font())
         if self.hit is not None and self.stack.currentWidget() in (self.text, self.code):
             self._mark(self.stack.currentWidget())
 

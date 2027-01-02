@@ -84,7 +84,7 @@ class GlobalHotkey(QObject, QAbstractNativeEventFilter):
     @staticmethod
     def _failure(text: str) -> str:
         code = ctypes.get_last_error()   # 1409 = ERROR_HOTKEY_ALREADY_REGISTERED
-        return (f"단축키 {text}를 등록하지 못했습니다"
+        return (f"단축키 {text}를 쓸 수 없습니다"
                 + (" (다른 프로그램이 이미 사용 중)" if code in (0, 1409) else f" (오류 {code})") + ".")
 
     def change(self, text: str) -> bool:

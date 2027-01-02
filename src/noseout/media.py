@@ -100,7 +100,7 @@ def ready(tool: str) -> str | None:
 def _tool(name: str) -> str:
     path = ready(name)
     if not path:
-        raise ExtractError(f"{name} {parts.NO_TOOL}")
+        raise ExtractError(f"{name} {parts.BUSY_TOOL if find(name) and parts.busy(parts.PARTS['ffmpeg'], ROOT) else parts.NO_TOOL}")
     return path
 
 

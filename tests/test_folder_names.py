@@ -9,7 +9,7 @@ from pathlib import Path  # noqa: E402
 import pytest  # noqa: E402
 from PySide6.QtCore import QUrl  # noqa: E402
 
-from noseout import app, crawler, prefs, services  # noqa: E402
+from noseout import app, firstrun, crawler, prefs, services  # noqa: E402
 from test_review_fixes import FakeEmbedder  # noqa: E402
 from test_ui import qt  # noqa: E402,F401
 
@@ -63,11 +63,10 @@ def test_every_list_refuses_and_later_changes_are_saved(application, tmp_path, b
     assert app.Settings.read(path).theme == "dark"
 
 
-def test_first_setup_refuses(qt, broken, monkeypatch):  # noqa: F811
-    told = []
-    monkeypatch.setattr(app.QMessageBox, "warning", lambda _parent, _title, text: told.append(text))
-    dialog = app.SetupDialog([], "C:\\")
-    assert not dialog.add_folder(broken) and dialog.chosen() == [] and "깨진 글자" in told[0]
+def test_first_setup_refuses(qt, broken):  # noqa: F811
+    dialog = firstrun.SetupDialog([], "C:\\", lambda *a: None, app.check_folder)
+    assert not dialog.add_folder(broken) and dialog.chosen() == []
+    assert "깨진 글자" in dialog.problem.text() and not dialog.problem.isHidden()      # 창을 따로 띄우지 않고 그 자리에
 
 
 def test_text_that_cannot_be_stored_is_an_ordinary_save_failure(application, tmp_path):

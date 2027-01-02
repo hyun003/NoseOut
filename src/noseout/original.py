@@ -76,7 +76,7 @@ def _opened(path: str) -> Iterator[tuple[BinaryIO, os.stat_result]]:
     with open(path, "rb", opener=_shared) as file:
         now = os.fstat(file.fileno())
         if not stat.S_ISREG(now.st_mode) or not _is_at(file, path):
-            raise Changed("파일이 없거나 링크·정션으로 바뀌었습니다")
+            raise Changed("파일이 없거나 다른 곳으로 이어 주는 연결로 바뀌었습니다")
         if rules.is_placeholder(now):
             raise Changed("내용이 클라우드에만 있습니다")       # 읽으면 내려받게 된다
         yield file, now
