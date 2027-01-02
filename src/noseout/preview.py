@@ -21,7 +21,7 @@ from PySide6.QtGui import (QAccessible, QAccessibleAnnouncementEvent, QColor, QF
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QScrollArea,
                                QSizePolicy, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from . import keywords, look, pathkey, rules, stats
+from . import keywords, look, office, office_view, pathkey, rules, stats
 from .controls import Button, Words, say_changed
 from .loading import Answer, FrameReader, Job, Loader
 from .results import Written, clock, held_enter, paint_strip, pressed, some_of, spans, whole_letters
@@ -271,7 +271,7 @@ def found_in(part: Part) -> str:
     if hit.segment in ("page", "page_image") and hit.loc is not None:
         return f"{int(hit.loc)}쪽"
     if hit.segment == "chunk":
-        return f"{int(hit.loc)}번째 부분" if hit.loc and hit.loc > 1 else "첫 부분"
+        return office.place_of(hit.info.get("places"), hit.loc) or (f"{int(hit.loc)}번째 부분" if hit.loc and hit.loc > 1 else "첫 부분")
     return {"image": "그림에서 찾음", "ocr": "글자에서 찾음"}.get(hit.segment, "이름에서 찾음")
 
 
@@ -1101,6 +1101,7 @@ class Preview(QWidget):
         self.spot = None              # 쪽이나 부분을 보여 줄 것: 결과 자신, 또는 키워드의 줄을 눌렀으면 그 키워드로 찾은 것
         self.words: list[str] = []
         self.number = 0               # 마지막으로 고른 결과의 번호: 늦게 온 답은 버린다
+        self._drawn: tuple[office_view.Shown, int] | None = None      # 지금 그려 둔 시트와 슬라이드, 찾은 조각
         self._playable = None         # 확인이 끝나면 재생기를 열 결과
         self.message = Words()
         self.message.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
@@ -1167,7 +1168,11 @@ class Preview(QWidget):
         self.path._fit()
         self.code.setFont(look.code_font())
         self.text.setFont(look.font())
-        if self.hit is not None and self.stack.currentWidget() in (self.text, self.code):
+        if self.hit is not None and self._drawn is not None:       # 표의 선과 이름의 색은 글에 들어 있다
+            at = self.text.verticalScrollBar().value()
+            self._show_office(*self._drawn)
+            self.text.verticalScrollBar().setValue(at)
+        elif self.hit is not None and self.stack.currentWidget() in (self.text, self.code):
             view = self.stack.currentWidget()
             self._mark(view, Written(view.toPlainText()))
 
@@ -1179,7 +1184,7 @@ class Preview(QWidget):
         self.number += 1
         if self.loader is not None:
             self.loader.latest = self.number
-        self.hit = self.spot = self._playable = None
+        self.hit = self.spot = self._playable = self._drawn = None
         self.media.close_file()
         self.media.show_lines([], [])
         self.area.picture.clear()
@@ -1219,13 +1224,15 @@ class Preview(QWidget):
             self._say("이 파일이 있는 폴더를 지금 열 수 없습니다. 드라이브를 뺐거나 이름이 바뀌었을 수 있습니다.")
         elif hit.kind == "code" and body:
             self._show_code(hit, body)
+        elif hit.kind == "doc" and body and rules.extension(hit.path) in rules.OFFICE_EXTENSIONS:
+            self.settle.start()
         elif hit.kind == "doc" and body:
             self._show_text(body)
         elif hit.kind in ("image", "screenshot", "pdf", "audio", "video") and not getattr(hit, "is_dir", False):
             self.settle.start()
         else:
             self._say(self._about(hit))
-            if rules.extension(hit.path) in rules.HANGUL_EXTENSIONS and not getattr(hit, "is_dir", False):
+            if rules.extension(hit.path) in rules.HANGUL_EXTENSIONS | rules.OFFICE_EXTENSIONS and not getattr(hit, "is_dir", False):
                 self.settle.start()
         if turned is not None:
             self._turn_to(turned)
@@ -1242,7 +1249,12 @@ class Preview(QWidget):
         self.spot = self.hit.parts[number].hit
         self.places.mark(self.spot)
         self._show_place()
-        if self.hit.kind == "doc" and self.spot.body:
+        if self.hit.kind == "doc" and self.spot.body and rules.extension(self.hit.path) in rules.OFFICE_EXTENSIONS:
+            self.number += 1
+            if self.loader is not None:
+                self.loader.latest = self.number
+            self._load()
+        elif self.hit.kind == "doc" and self.spot.body:
             self._show_text(self.spot.body, terms(self.hit.parts[number].word))
         elif self.hit.kind == "pdf":
             self.number += 1
@@ -1263,8 +1275,8 @@ class Preview(QWidget):
             where = f"{total}쪽 중 {int(hit.loc)}쪽" if total else f"{int(hit.loc)}쪽"
         elif hit.kind == "pdf" and pages:
             where = f"{pages}쪽 중 1쪽"
-        elif hit.segment == "chunk" and hit.loc and hit.loc > 1:
-            where = f"{int(hit.loc)}번째 부분"
+        elif hit.segment == "chunk" and hit.loc:
+            where = office.place_of((getattr(hit, "info", None) or {}).get("places"), hit.loc) or (f"{int(hit.loc)}번째 부분" if hit.loc > 1 else "")
         elif hit.segment == "cells" and hit.loc:
             where = f"{int(hit.loc)}번째 셀"
         note = (getattr(hit, "info", None) or {}).get("note") if getattr(hit, "body", None) else None
@@ -1306,12 +1318,12 @@ class Preview(QWidget):
         ratio = self.devicePixelRatioF()
         size = QSize(max(320, round(self.stack.width() * ratio)), max(320, round(self.stack.height() * ratio)))
         what = {"pdf": "pdf", "audio": "check", "video": "check"}.get(hit.kind, "picture")
-        if rules.extension(hit.path) in rules.HANGUL_EXTENSIONS:
-            what = "why"
+        if rules.extension(hit.path) in rules.HANGUL_EXTENSIONS | rules.OFFICE_EXTENSIONS:
+            what = "office" if getattr(hit, "body", None) else "why"
         if what == "pdf":
             size.setWidth(min(2400, round(size.width() * 1.25)))
         at = self.spot
-        page = int(at.loc) if at.loc is not None and at.segment in ("page", "page_image") else 1
+        page = int(at.loc) if at.loc is not None and at.segment in ("page", "page_image", "chunk") else 1
         self._jobs.emit(Job(self.number, what, hit.path, size, page, words=self.words, found=look.on_paper(self.colors),
                             lined=bool(self.colors.found_line), several=bool(getattr(hit, "parts", None)), index=self.index))
 
@@ -1324,6 +1336,8 @@ class Preview(QWidget):
         elif answer.problem:
             self.media.close_file()
             self._say(answer.problem, offer_open=True)
+        elif answer.job.what == "office":
+            self._show_office(answer.shown, answer.job.page)
         elif answer.job.what == "check":
             self._play(self.hit, answer)
         else:
@@ -1356,6 +1370,29 @@ class Preview(QWidget):
         found = self._mark(self.text, written)
         self.stack.setCurrentWidget(self.text)
         self._reveal(self.text, written.find(list(first)) or found)
+
+    def _show_office(self, shown: office_view.Shown, chunk: int) -> None:
+        """시트와 슬라이드. 찾은 자리의 이름이 맨 위에 오게 하고, 찾은 말이 그 아래 보이지 않는 곳에 있으면 거기까지 내린다."""
+        hit = self.spot
+        if not any(number == chunk for sheet in shown.sheets for number, _ in sheet.lines):       # 그 사이 색인이 바뀌었다
+            shown = office_view.arrange([(chunk, hit.body or "")], (hit.info or {}).get("places") or [])
+        self._drawn = shown, chunk
+        places = office_view.draw(self.text.document(), shown, self.colors)
+        text = self.text.toPlainText()
+        written = Written(text)
+        found = self._mark(self.text, written)
+        self.stack.setCurrentWidget(self.text)
+        start, end = places.get(chunk, (0, 0))
+        first = next((part.word for part in self.hit.parts if part.hit is hit), None) if hit is not self.hit else None
+        found = (written.find(terms(first)) if first else []) or found
+        marks = [mark for mark, (at, _) in zip(found, utf16(text, found)) if start <= at < end]
+        cursor = QTextCursor(self.text.document())
+        cursor.setPosition(start)
+        self.text.setTextCursor(cursor)
+        bar = self.text.verticalScrollBar()
+        bar.setValue(bar.value() + self.text.cursorRect().top() - look.PAD)
+        if marks:
+            self._reveal(self.text, marks)
 
     def _show_code(self, hit, body: str) -> None:
         numbered = hit.segment == "lines" and hit.loc is not None

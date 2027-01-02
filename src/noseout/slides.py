@@ -91,14 +91,13 @@ class _Slide:
             raise Full
 
     def places(self, number: int) -> list[Place]:
-        label = f"슬라이드 {number}" + (" (숨김)" if self.hidden else "")
         # 제목을 먼저 적는다: 파일에는 그린 차례로 들어 있다
         shapes = sorted((shape for shape in self.shapes if shape.role not in FURNITURE and shape.lines), key=lambda shape: shape.role not in TITLES)
         lines = [line for shape in shapes if not (len(shape.lines) == 1 and shape.lines[0].rstrip(".") in GUIDES) for line in shape.lines]
         title = office.label(next((line for shape in shapes if shape.role in TITLES for line in shape.lines), lines[0] if lines else ""))
-        found = [Place(label, title, [Line(line) for line in lines])] if lines else []
+        found = [Place(office.named("슬라이드", str(number), self.hidden), title, [Line(line) for line in lines])] if lines else []
         if self.notes:
-            found.append(Place(f"{label} · 발표자 메모", title, [Line(line) for line in self.notes]))
+            found.append(Place(office.named("슬라이드", str(number), self.hidden, notes=True), title, [Line(line) for line in self.notes]))
         return found
 
 

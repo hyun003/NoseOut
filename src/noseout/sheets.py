@@ -411,7 +411,7 @@ def _notes(book: _Book, sheet: Sheet, left: int) -> int:
 
 def _places(book: _Book, sheet: Sheet) -> list[Place]:
     named = bool(sheet.name) and not _PLAIN_NAME.fullmatch(sheet.name)
-    label = f"시트 {sheet.name}" + (" (숨김)" if sheet.hidden else "")
+    label = office.named("시트", sheet.name, sheet.hidden)
     found = []
     if sheet.rows or sheet.notes or named:
         lines = _lines(book, sheet)
@@ -420,7 +420,7 @@ def _places(book: _Book, sheet: Sheet) -> list[Place]:
         if not lines and not named:
             found.clear()
     if sheet.notes:
-        found.append(Place(f"{label} · 메모", sheet.name, [Line(note) for note in sheet.notes]))
+        found.append(Place(office.named("시트", sheet.name, sheet.hidden, notes=True), sheet.name, [Line(note) for note in sheet.notes]))
     return found
 
 

@@ -991,7 +991,7 @@ class Indexer:
                 text = extractors.read_text(file)
         title = Path(source.path).stem
         info = {"chars": str(len(text))} | ({"note": note} if note else {})       # 일부만 읽었다: 미리보기가 그 까닭을 보인다
-        return self._pieces(file_id, step, [(piece, prompts.document(piece, title)) for piece in extractors.chunks(text)], info)
+        return self._pieces(file_id, step, [(piece, prompts.document(piece, title), piece) for piece in extractors.chunks(text)], info)
 
     def _office(self, file_id: int, source: Original, step: tuple[int, int] | None) -> str:
         """엑셀과 파워포인트. 나눠 읽는 동안에는 꺼낸 글을 들고 있는다: 수십만 줄짜리 표를 단계마다 처음부터 다시 풀지 않는다."""
@@ -1003,13 +1003,13 @@ class Indexer:
         found, name = self._unfolded[1], Path(source.path).stem
         info = {"chars": str(found.chars), "places": found.places} | ({"note": found.note} if found.note else {})
         result = self._pieces(file_id, step, [(piece.text, prompts.document(piece.spoken, f"{name} · {piece.title}" if piece.title else name)
-                                               if piece.spoken else None) for piece in found.pieces], info)
+                                               if piece.spoken else None, office.own_text(piece.text)) for piece in found.pieces], info)
         if not result.startswith("partial"):
             self._unfolded = None, None
         return result
 
-    def _pieces(self, file_id: int, step: tuple[int, int] | None, pieces: list[tuple[str, str | None]], info: dict) -> str:
-        """`pieces`: (글, 엔진에 보낼 글). 뒤의 것이 없으면 낱말로만 찾는다."""
+    def _pieces(self, file_id: int, step: tuple[int, int] | None, pieces: list[tuple[str, str | None, str]], info: dict) -> str:
+        """`pieces`: (글, 엔진에 보낼 글, 목록에 보일 글). 엔진에 보낼 글이 없으면 낱말로만 찾는다."""
         if not pieces and step is None:
             self.store.clear_content(file_id)
             self.store.finish(file_id, "skipped", "no text")
@@ -1022,7 +1022,7 @@ class Indexer:
         by_index = dict(zip(worded, vectors))
         self._replace(file_id, start, stop, end)
         for i in range(start, stop):
-            self.store.add_segment(file_id, "chunk", "text", loc=i + 1, excerpt=search_text.excerpt(pieces[i][0]),
+            self.store.add_segment(file_id, "chunk", "text", loc=i + 1, excerpt=search_text.excerpt(pieces[i][2]),
                                    text=pieces[i][0], vector=by_index.get(i))
         info = {"chunks": str(end), **info}
         keyword_only = (stop - start) - len(worded)

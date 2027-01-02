@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import errno
 import io
+import json
 import logging
 import os
 import posixpath
@@ -224,6 +225,12 @@ def reference(attributes: dict[str, str]) -> str:
     return next((value for name, value in attributes.items() if name.endswith(":id")), "")
 
 
+def named(kind: str, name: str, hidden: bool, notes: bool = False) -> str:
+    """결과와 미리보기에 보일 자리: "슬라이드 3", "시트 예산 (숨김)", "슬라이드 4 (메모)"."""
+    marks = ", ".join(mark for mark, said in (("숨김", hidden), ("메모", notes)) if said)
+    return f"{kind} {name}" + (f" ({marks})" if marks else "")
+
+
 def label(text: str) -> str:
     text = " ".join(text.split())
     return text if len(text) <= MAX_LABEL else text[:MAX_LABEL - 1] + "…"
@@ -303,6 +310,15 @@ def _spoken(line: Line) -> str:
 def own_text(text: str) -> str:
     """조각에서 되풀이한 머리글을 뺀 글."""
     return text.partition("\n\n")[2] or text
+
+
+def listed(places: str | None) -> list:
+    """색인에서 읽은 자리의 목록."""
+    try:
+        found = json.loads(places or "[]")
+    except ValueError:
+        return []
+    return found if isinstance(found, list) else []
 
 
 def place_of(places: object, chunk: float | None) -> str | None:

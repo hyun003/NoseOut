@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QStyledItemDelegate, QSystemTrayIcon, QVBoxLayout, QWidget, QToolButton)
 
 from . import captures, code as code_files, controls, devices, engine
-from . import (erase, firstrun, hangul, hotkey, logs, look, narrowing, opener, pace, parts, paths, places, prefs, recent, rules, runtime_setup, scope,
+from . import (erase, firstrun, hangul, hotkey, logs, look, narrowing, office, opener, pace, parts, paths, places, prefs, recent, rules, runtime_setup, scope,
                speech, start, stats, tight, updates, uses, when_line, when_what)
 from .controls import (Button, Copyable, Facts, Flow, Fold, Keys, Link, Page, PathList, Pick, Row as SettingRow, Switch, UndoLine, Words, button, buttons,
                        fit_to_screen, heading, into_view, line, on_press, scrolling, tab_order, words)
@@ -307,8 +307,8 @@ def location(hit) -> str:
         return f"{int(hit.loc)}쪽"
     if hit.segment in ("audio", "frame", "speech", "capture"):
         return clock(open_target(hit)[1])              # 여는 곳과 같은 시각
-    if hit.segment == "chunk" and hit.loc > 1:
-        return f"{int(hit.loc)}번째 부분"
+    if hit.segment == "chunk":
+        return office.place_of(hit.info.get("places"), hit.loc) or (f"{int(hit.loc)}번째 부분" if hit.loc > 1 else "")
     return ""
 
 
