@@ -10,6 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 import requests  # noqa: E402
+from PySide6.QtCore import QMetaObject, Qt  # noqa: E402
 
 from noseout import app, captures, prefs, services, watcher, when_what  # noqa: E402
 from noseout.indexer import check_versions  # noqa: E402
@@ -301,6 +302,8 @@ def home(qt, lab, tmp_path, monkeypatch, clock):  # noqa: F811
     def make(**options):
         made.append(Home(qt, tmp_path, **options))
         assert wait_for(lambda: made[-1].window.engine_ready)
+        # 창이 열리며 보낸 wake까지 끝난 뒤에 준다: 시험이 시계를 먼저 돌리면 그때부터 다시 10분을 세어 쉬지 않는다
+        QMetaObject.invokeMethod(made[-1].app.search, "rest", Qt.ConnectionType.BlockingQueuedConnection)
         return made[-1]
 
     yield make
