@@ -67,12 +67,15 @@ class Asked:
     words: tuple[str, ...] = ()                         # 따로 찾을 것. 둘보다 적으면 나누지 않는다
     plain: tuple[str, ...] = ()                         # 날짜와 종류를 쓰지 않을 때 따로 찾을 것. words와 차례대로 짝이다
     sentence: str = ""                                  # 쉼표 없이 쓴 글. 통째로 두는 글("1,000원")이면 비었다
+    undated: tuple[str, ...] = ()                       # 날짜만 뺐을 때와 종류만 뺐을 때 따로 찾을 것 (Reading.undated, unkinded). words와 차례대로 짝이고,
+    unkinded: tuple[str, ...] = ()                      # 뺀 낱말은 그것을 쓴 키워드로 돌아간다. 둘 다 알아들었고 나눌 때만 있다
 
-    def find(self, narrowed: bool, joined: bool) -> Find | None:
-        """`narrowed`: 날짜와 종류로 좁힌다. `joined`: 한 문장으로 찾는다."""
+    def find(self, narrowed: bool, joined: bool, without: str = "") -> Find | None:
+        """`narrowed`: 날짜와 종류로 좁힌다. `joined`: 한 문장으로 찾는다. `without`: 좁히되 그것만 뺀다("date", "kind")."""
         if len(self.words) < 2:
             return Find((), (), self.sentence, alone=True) if self.sentence else None
-        return Find((), (), self.sentence) if joined else Find(self.plain[:MOST], self.words[:MOST] if narrowed else (), more=len(self.words) > MOST)
+        words = {"date": self.undated, "kind": self.unkinded}.get(without, self.words)
+        return Find((), (), self.sentence) if joined else Find(self.plain[:MOST], words[:MOST] if narrowed else (), more=len(self.words) > MOST)
 
 
 def count(number: int) -> str:
@@ -178,30 +181,44 @@ def read(text: str, now: datetime | None = None) -> Asked:
     if len(parts) < 2:
         sentence = parts[0] if parts and parts[0] != " ".join(text.split()) else ""
         return Asked(None if several else when_what.read(sentence or text, now), sentence=sentence)
-    words, reading = (parts, None) if several else _conditions(parts, now)
+    words, reading, undated, unkinded = (parts, None, parts, parts) if several else _conditions(parts, now)
     first: dict[str, int] = {}                      # 같은 것은 처음 것만. 조건을 뗀 다음에 견준다
     for number, word in enumerate(words):
         if word:
             first.setdefault(search_text.normalized(word).casefold(), number)
     kept = tuple(first.values())
     if len(kept) < 2:
-        return _alone(parts, words, reading, now)
-    chosen = tuple(words[number] for number in kept)
-    return Asked(replace(reading, rest=" ".join(chosen)) if reading else None, chosen, tuple(parts[number] for number in kept), " ".join(parts))
+        return _alone(parts, words, reading, undated, unkinded, now)
+    chosen, without_date, without_kind = (tuple(some[number] for number in kept) for some in (words, undated, unkinded))
+    apart = reading is not None and reading.undated is not None
+    return Asked(_rested(reading, chosen, without_date, without_kind), chosen, tuple(parts[number] for number in kept), " ".join(parts),
+                 without_date if apart else (), without_kind if apart else ())
 
 
-def _alone(parts: list[str], words: list[str], reading: when_what.Reading | None, now: datetime | None) -> Asked:
+def _rested(reading: when_what.Reading | None, words, undated, unkinded) -> when_what.Reading | None:
+    """남은 말을 이 낱말들로 한 것. 날짜나 종류 하나만 뺐을 때의 남은 말도 함께 바꾼다: 그대로 두면 나누기 전에 읽은 글이 남는다."""
+    if reading is None:
+        return None
+    return replace(reading, rest=" ".join(words), undated=reading.undated and replace(reading.undated, rest=" ".join(undated)),
+                   unkinded=reading.unkinded and replace(reading.unkinded, rest=" ".join(unkinded)))
+
+
+def _alone(parts: list[str], words: list[str], reading: when_what.Reading | None, undated: list[str], unkinded: list[str], now: datetime | None) -> Asked:
     """찾을 것이 하나뿐이거나 조건뿐이다: 쉼표 없이 친 것으로 바꾼다. 찾을 것이 먼저이고 날짜, 종류의 차례다("바다 올해 영상")."""
     at = next((number for number, word in enumerate(words) if word), None)
-    rest = []
-    for number, (part, word) in enumerate(zip(parts, words)):
-        if number != at and (left := " ".join(search_text.normalized(part).replace(word, " ", 1).split()) if word else part):
-            rest.append(left)
+
+    def others(some: list[str]) -> list[str]:
+        """그 하나 말고 적은 것. 되풀이해 적은 그 말은 뺀다."""
+        left = [" ".join(search_text.normalized(part).replace(word, " ", 1).split()) if word else part for part, word in zip(some, words)]
+        return [one for number, one in enumerate(left) if number != at and one]
+
+    rest = others(parts)
     rest.sort(key=lambda part: not _dates(part)[0])
     sentence = " ".join([*([parts[at]] if at is not None else []), *rest]) if reading is not None else parts[at]
     alone = when_what.read(sentence, now)
     if reading is not None and (alone is None or (alone.start, alone.end, alone.by, alone.kind) != (reading.start, reading.end, reading.by, reading.kind)):
-        alone = replace(reading, rest=words[at] if at is not None else "")
+        first = [] if at is None else [at]
+        alone = _rested(reading, [words[number] for number in first], *([*(some[number] for number in first), *others(some)] for some in (undated, unkinded)))
     return Asked(alone, (words[at],) if at is not None else (), (parts[at],) if at is not None else (), sentence)
 
 
@@ -230,25 +247,35 @@ def _beside(parts: list[str], dated: list[tuple[int, bool]]) -> list[str]:
     return out
 
 
-def _conditions(parts: list[str], now: datetime | None) -> tuple[list[str], when_what.Reading | None]:
-    """(조각마다 조건을 뗀 말, 날짜와 종류). 조건뿐이던 조각은 빈 글이다."""
+def _conditions(parts: list[str], now: datetime | None) -> tuple[list[str], when_what.Reading | None, list[str], list[str]]:
+    """(조각마다 조건을 뗀 말, 날짜와 종류, 조각마다 종류만 뗀 말, 날짜만 뗀 말). 조건뿐이던 조각은 빈 글이다."""
     # 이어서 한 문장으로 읽어 본다: "지난달 바다, 강아지 사진". 조각의 사이는 낱말처럼 남겨 두어 어느 조각의 것인지 안다
     whole = when_what.read(f" {_MARK} ".join(parts), now)
     if whole is not None and whole.dated:
         words = [_as_written(word, part, whole.kind) for word, part in zip(whole.rest.split(_MARK), parts)]
         if whole.rest.count(_MARK) == len(parts) - 1 and any(words) and not any(word and _only_kind(word) for word in words):
-            return words, whole
+            left, last = whole.rest.split(_MARK), when_what._unasked(" ".join(search_text.normalized(parts[-1]).split()))
+            kind, _, before = when_what._head(last)
+            left[-1] += f" {when_what._bare(kind, last[len(before):].strip(), left[-1])}"            # 종류를 말한 곳은 맨 끝이다
+            undated = whole.undated.rest.split(_MARK) if whole.undated is not None else left
+            if len(undated) != len(parts):
+                undated = parts
+            return words, whole, [_as_written(word, part, whole.kind) for word, part in zip(undated, parts)], [_as_written(word, part, None) for word, part in zip(left, parts)]
     # 조각마다 읽는다: "작년 영상, 바다". 종류가 둘이면("사진, 영상") 어느 것인지 알 수 없다
     read_as = [_condition(part, now) for part in parts]
     found = [one for one in read_as if one is not None]
     dated = [one for one in found if one.dated]
     kinds = {one.kind for one in found if one.kind is not None}
     if not found or len(dated) > 1 or len(kinds) > 1:
-        return parts, None
+        return parts, None, parts, parts
     first, kind = (dated or found)[0], next(iter(kinds), None)
-    if kind is not first.kind:
-        first = replace(first, kind=kind, label=f"{first.label} · {kind.label}", key=f"{first.key} {kind.label}")
-    return [part if one is None else one.rest for part, one in zip(parts, read_as)], first
+    if kind is not first.kind:                      # 날짜와 종류를 다른 조각에 적었다: "작년, 바다, 강아지, 영상". 하나씩 뺄 수 있는 것은 같다
+        key = f"{first.key} {kind.label}"
+        first = replace(first, kind=kind, label=f"{first.label} · {kind.label}", key=key,
+                        undated=when_what.Reading("", kind.label, f"{key} -날짜", kind=kind), unkinded=replace(first, key=f"{key} -종류"))
+    undated = [part if one is None or one.dated and one.undated is None else (one.undated or one).rest for part, one in zip(parts, read_as)]
+    unkinded = [part if one is None or not one.dated else (one.unkinded or one).rest for part, one in zip(parts, read_as)]
+    return [part if one is None else one.rest for part, one in zip(parts, read_as)], first, undated, unkinded
 
 
 def _as_written(word: str, part: str, kind: when_what.Kind | None) -> str:

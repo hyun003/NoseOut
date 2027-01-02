@@ -154,6 +154,51 @@ def test_turning_the_condition_off_leaves_the_words_as_written():
     assert read.find(False, True) == keywords.Find((), (), "지난달 바다 강아지 사진")
 
 
+@pytest.mark.parametrize("text, undated, unkinded", [
+    ("지난달 바다, 강아지 사진", ("지난달 바다", "강아지"), ("바다", "강아지 사진")),
+    ("강아지, 지난달 바다 사진", ("강아지", "지난달 바다"), ("강아지", "바다 사진")),
+    ("지난달 바다 사진, 강아지 사진", ("지난달 바다", "강아지"), ("바다 사진", "강아지 사진")),
+    ("어제 받은 바다, 강아지 PDF", ("어제 받은 바다", "강아지"), ("바다", "강아지 PDF")),
+    ("지난달 바다, 강아지 찍은 사진", ("지난달 바다", "강아지 찍은"), ("바다", "강아지 사진")),
+    ("지난달 바다, 1,000원 사진 찾아줘", ("지난달 바다", "1,000원"), ("바다", "1,000원 사진")),
+    ("작년 바다, 강아지, 영상", ("작년 바다", "강아지"), ("바다", "강아지")),
+    # 조건만 적은 조각은 찾을 말이 아니다: 모두 껐을 때와 같다
+    ("작년 영상, 바다, 강아지", ("바다", "강아지"), ("바다", "강아지")),
+    ("작년, 영상, 바다, 강아지", ("바다", "강아지"), ("바다", "강아지")),
+])
+def test_leaving_out_the_date_or_the_kind_gives_its_word_back_to_the_keyword_it_was_written_in(text, undated, unkinded):
+    """뺀 낱말은 그것을 쓴 키워드로 돌아간다. 남은 말은 늘 키워드를 이은 것이고, 나누기 전에 읽은 글이 남지 않는다."""
+    read = keywords.read(text, NOW)
+    heard = read.reading
+    assert heard.rest == " ".join(read.words)
+    for name, left, words in (("date", heard.undated, undated), ("kind", heard.unkinded, unkinded)):
+        find = read.find(True, False, name)
+        assert find == keywords.Find(read.plain, words) and left.rest == " ".join(words)
+        assert keywords._MARK not in left.rest and (left.dated, left.kind is not None) == (name == "kind", name == "date")
+        assert read.find(True, True, name) == read.find(True, True)                  # 한 문장이면 무엇을 빼도 쓴 글 그대로이고, 좁힌 것은 남은 말로 찾는다
+    assert (heard.undated.label, heard.unkinded.label) == (heard.kind.label, heard.label.replace(f" · {heard.kind.label}", ""))
+
+
+@pytest.mark.parametrize("text, same", [("작년 영상, 바다", "바다 작년 영상"), ("영상, 올해, 바다", "바다 올해 영상"), ("지난달 바다, 바다 사진", "지난달 바다 사진"), ("작년, 영상", "작년 영상"),
+                                        ("2026년, 3월 사진, 바다", "바다 2026년 3월 사진")])
+def test_one_thing_to_find_leaves_out_a_condition_as_without_commas(text, same):
+    """Reading의 ==는 하나만 뺀 것을 견주지 않으므로 남은 말을 바로 본다."""
+    read, plain = keywords.read(text, NOW).reading, when_what.read(same, NOW)
+    assert (read.undated.rest, read.unkinded.rest) == (plain.undated.rest, plain.unkinded.rest)
+
+
+def test_a_condition_read_otherwise_than_without_commas_keeps_no_old_words():
+    """하나만 남았는데 쉼표를 빼고 읽으면 다른 조건이 되는 말: 나눠 읽은 조건을 쓰고, 하나만 뺀 것의 남은 말도 거기서 만든다."""
+    read = keywords.read("작년 봄사진, 찍은", NOW)
+    assert read.find(True, False).alone and when_what.read(read.sentence, NOW).by != read.reading.by
+    assert (read.reading.rest, read.reading.undated.rest, read.reading.unkinded.rest) == ("찍은", "찍은 작년 봄", "찍은 사진")
+
+
+def test_five_are_still_five_without_one_condition():
+    read = keywords.read("지난달 하나, 둘째, 셋째, 넷째, 다섯째, 여섯째 사진", NOW)
+    assert read.find(True, False, "date") == keywords.Find(read.plain[:5], ("지난달 하나", "둘째", "셋째", "넷째", "다섯째"), more=True)
+
+
 def test_only_the_first_five_are_searched():
     read = keywords.read("하나, 둘째, 셋째, 넷째, 다섯째, 여섯째, 일곱째", NOW)
     find = read.find(False, False)

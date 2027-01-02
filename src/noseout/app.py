@@ -1342,7 +1342,7 @@ class SearchWindow(QWidget):
         said = f"{self.count.text()}를 찾았습니다." if self.hits else self.status.text()
         if self.hits and self.content_state in ("waiting", "error"):
             said = f"{said} {self.status.text()}"
-        told = self.capture or self.text, self.when.reading, said
+        told = self.capture or self.text, self.when.meant, said         # 나누고 잇거나 조건을 뺀 것은 같은 말이어도 다른 검색이다
         if said and told != self._told:
             self._told = told
             controls.announce(self.box, said)
@@ -1383,8 +1383,9 @@ class SearchWindow(QWidget):
             self.debounce.start()
 
     def _send_typed(self) -> None:
-        """입력이 멎었다. 찾을 말이 그대로면(조합하던 글자가 확정됐을 뿐이면) 다시 찾지 않는다."""
-        if self.capture is None and self.box.query() == self._asked and self.content_state != "error":
+        """입력이 멎었다. 찾을 말과 그것을 찾는 법이 그대로면(조합하던 글자가 확정됐을 뿐이면) 다시 찾지 않는다."""
+        query = self.box.query()
+        if self.capture is None and query == self._asked and self.when.means(query) == self._read_as and self.content_state != "error":
             return
         self._send()
 

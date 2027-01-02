@@ -136,6 +136,70 @@ def test_dates_and_kinds_are_turned_off_as_before(window):
     assert window.sent[-1][1] == Find(("지난달 바다", "강아지 영상")) and window.when.reading is None and line(window)[1] == "켜기"
 
 
+def test_the_date_or_the_kind_is_left_out_of_every_keyword(window):
+    """조건을 하나 빼면 그 낱말은 그것을 쓴 키워드로 돌아가고, 다른 조건은 모든 키워드에 그대로 걸린다."""
+    type_in(window, "지난달 바다, 강아지 영상")
+    plain = ("지난달 바다", "강아지 영상")
+    QTest.mouseClick(window.when.parts["date"], Qt.MouseButton.LeftButton)
+    assert window.sent[-1][1] == Find(plain, ("지난달 바다", "강아지")) and window.when.reading.rest == "지난달 바다 강아지"
+    assert not window.when.reading.dated and window.when.reading.kind.label == "영상"
+    QTest.mouseClick(window.when.parts["date"], Qt.MouseButton.LeftButton)
+    QTest.mouseClick(window.when.parts["kind"], Qt.MouseButton.LeftButton)
+    assert window.sent[-1][1] == Find(plain, ("바다", "강아지 영상")) and window.when.reading.dated and window.when.reading.kind is None
+    window.when.switch_join()                                            # 뺀 채로 한 문장으로
+    assert window.sent[-1][1] == Find((), (), "지난달 바다 강아지 영상") and window.when.reading.rest == "바다 강아지 영상"
+    window.when.switch_join()
+    window.when.drop("date")                                             # 둘 다 뺀 것은 끈 것과 같다
+    assert window.sent[-1][1] == Find(plain) and window.when.reading is None and line(window)[1] == "켜기"
+    window.when.switch()
+    assert window.sent[-1][1] == Find(plain, ("바다", "강아지")) and not window.when.dropped
+
+
+def test_the_rows_mark_the_words_used_after_leaving_one_out(window):
+    type_in(window, "지난달 바다, 강아지 영상")
+    window.when.drop("date")
+    answer(window, film(words=["지난달 바다", "강아지"], places=((10,), (14,))))
+    assert window.narrow_words == app.search_words("지난달 바다 강아지") and app.keywords._MARK not in "".join(window.narrow_words)
+
+
+def test_enter_does_not_open_what_was_found_before_one_was_left_out(window, monkeypatch):
+    opened = []
+    monkeypatch.setattr(app.opener, "open_result", lambda path, *_: opened.append(path))
+    type_in(window, "지난달 바다, 강아지 영상")
+    answer(window, film(words=["바다", "강아지"], places=((10,), (14,))))
+    window.when.drop("kind")
+    window.open_selected()
+    assert opened == []
+    answer(window, film(r"C:\d\뺀 것.mp4", words=["바다", "강아지 영상"], places=((10,), (14,))))
+    window.open_selected()
+    assert opened == [r"C:\d\뺀 것.mp4"]
+
+
+def test_a_condition_written_alone_is_not_said_to_become_a_word(window):
+    """"작년 영상, 바다, 강아지"에서 "작년"을 빼도 찾을 말은 둘 그대로다. 도구 설명이 보통 검색어로 찾는다고 하지 않는다."""
+    for text, returns in (("작년 영상, 바다, 강아지", False), ("작년 바다, 강아지 영상", True), ("작년 영상, 바다", True), ("작년 바다 영상", True)):
+        type_in(window, text)
+        assert all(part.isVisible() and ("보통 검색어로" in part.toolTip()) == returns for part in window.when.parts.values()), text
+
+
+@pytest.mark.parametrize("change", ["off", "date", "joined"])
+def test_typing_the_same_words_anew_starts_over(window, change):
+    """모두 골라 같은 말을 다시 붙여 넣었다: 끄거나 뺀 것과 한 문장으로 찾기로 한 것을 잊고, 화면도 그대로 따른다."""
+    text = "지난달 바다, 강아지 영상"
+    type_in(window, text)
+    first = window.sent[-1]
+    {"off": window.when.switch, "date": lambda: window.when.drop("date"), "joined": window.when.switch_join}[change]()
+    assert window.sent[-1] != first or window.when.reading.rest != "바다 강아지"
+    window.box.selectAll()
+    window.box.insert(text)
+    window.debounce.stop()
+    window._send_typed()
+    assert window.sent[-1] == first and window.when.reading is window.when.heard and line(window)[-1] in ("한 문장으로 찾기", "한 문장")
+    count = len(window.sent)
+    window._send_typed()                                                 # 그 뒤에는 그대로다
+    assert len(window.sent) == count
+
+
 @pytest.mark.parametrize("width", [395, 430, 560, 960])
 def test_a_narrow_line_keeps_the_dates_and_both_buttons(window, qt, width):  # noqa: F811
     window.resize(width, 460)
@@ -149,6 +213,8 @@ def test_a_narrow_line_keeps_the_dates_and_both_buttons(window, qt, width):  # n
                 assert not widget.isVisible() or (widget.geometry().right() <= when.width() and widget.width() >= widget.sizeHint().width())
             assert when.join.isVisible() and when.join.accessibleName() == ("따로 찾기" if when.find.sentence else "한 문장으로 찾기")
             assert when.split.isVisible() or "찾았습니다" in when.join.toolTip()
+            for part in when.parts.values():                         # 날짜와 종류는 줄더라도 무엇인지 알 수 있다
+                assert not part.isVisible() or part.shown()[:2] == part.word[:2] and when.rect().contains(part.geometry())
 
 
 def test_enter_waits_for_the_answer_after_the_press(window, monkeypatch):
@@ -575,6 +641,26 @@ def test_dragging_moves_the_player_at_intervals_and_stops_where_let_go(window, t
     view.bar.dragged.emit(10.0)
     window.escape()                                                       # 끄는 도중에 닫아도 남는 것이 없다
     assert not view.following.isActive() and view._dragged is None
+
+
+def test_a_bar_changed_while_dragging_ends_the_drag_there(window, tmp_path):
+    """끄는 사이 새 결과가 와 막대가 키워드마다의 것에서 하나로 바뀌었다. 숨은 막대에는 놓았다는 것이 오지 않는다: 시각이 손에 묶인 채 남지 않는다."""
+    path = tone(tmp_path / "녹음.wav", 60)
+    type_in(window, THREE)
+    answer(window, film(path, ((2, 37), (40,), (44,)), kind="audio", duration=60))
+    window.move_selection(1)
+    view = window.preview.media
+    assert wait_for(lambda: view._ready and abs(position(window) - 39) < .2, 10)
+    strip = view.each.strip()
+    mouse(view.each, "press", strip.x() + 20, strip.center().y())
+    mouse(view.each, "move", strip.x() + strip.width() / 2, strip.center().y())
+    assert view.following.isActive()
+    view.refresh([Moment(50, 53, "audio")], [], [], None)
+    assert view.bar is view.single and not view.following.isActive() and view._dragged is None and view.bar.position == pytest.approx(30, abs=.5)
+    mouse(view.each, "release", strip.x() + 20, strip.center().y())
+    assert view.bar.position == pytest.approx(30, abs=.5)
+    view.single.seek.emit(50.0)
+    assert wait_for(lambda: abs(position(window) - 50) < .2 and abs(view.bar.position - 50) < .2, 5)
 
 
 def test_a_file_found_only_by_name_opens_where_it_was_moved_to(window, tmp_path, monkeypatch):

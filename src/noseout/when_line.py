@@ -72,11 +72,12 @@ class Part(Button):
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.hide()
 
-    def say(self, word: str, short: str, dropped: bool) -> None:
+    def say(self, word: str, short: str, dropped: bool, returns: bool = True) -> None:
+        """`returns`: 빼면 그 낱말이 검색어로 돌아간다. 쉼표로 나눴는데 그 조각에 날짜와 종류뿐이면("작년 영상, 바다, 강아지") 찾을 말이 늘지 않는다."""
         self.word, self.short, self.dropped = word, short, dropped
         self.setText(word)
         self.setAccessibleName(f"{self.what} 조건 {word} {'다시 넣기' if dropped else '빼기'}")
-        self.setToolTip(f"{word}: {self.what}로 좁히기" if dropped else f"{word}: {self.what}로 좁히지 않고 보통 검색어로 찾기")
+        self.setToolTip(f"{word}: {self.what}로 좁히기" if dropped else f"{word}: {self.what}로 좁히지 않고 {'보통 검색어로 ' if returns else ''}찾기")
         self.updateGeometry()
         self.update()
 
@@ -162,11 +163,12 @@ class WhenLine(QWidget):
     def _used(self, asked: keywords.Asked, dropped: frozenset[str], text: str) -> tuple[when_what.Reading | None, keywords.Find | None]:
         """이 검색어를 찾는 데 쓸 날짜와 종류, 나눠 찾는 법."""
         reading = asked.reading
+        without = next(iter(dropped), "")
         if reading is None or reading.key == self.off or len(dropped) == 2:
             reading = None
-        elif dropped:
-            reading = reading.undated if "date" in dropped else reading.unkinded
-        return reading, asked.find(reading is not None, text == self.joined)
+        elif without:
+            reading = {"date": reading.undated, "kind": reading.unkinded}[without]
+        return reading, asked.find(reading is not None, text == self.joined, without)
 
     @property
     def reading(self) -> when_what.Reading | None:
@@ -210,8 +212,9 @@ class WhenLine(QWidget):
         self._show()
 
     def start_over(self) -> None:
-        """다른 말로 바꿨다: 끈 것을 잊는다. 다음에 찾을 때(hear) 보인다."""
-        self.off = None
+        """다른 말로 바꿨다: 끄거나 뺀 것, 한 문장으로 찾기로 한 것을 잊는다. 다음에 찾을 때(hear) 보인다."""
+        self.off = self.joined = None
+        self.dropped = frozenset()
 
     def stale(self, text: str) -> bool:
         """날이 바뀌어 "어제"가 다른 날이 되었는가."""
@@ -262,8 +265,9 @@ class WhenLine(QWidget):
         on, apart = self.reading is not None, heard is not None and heard.undated is not None and heard.key != self.off
         if apart:
             self.label.hide()
-            self.parts["date"].say(heard.unkinded.label, heard.unkinded.short, "date" in self.dropped)
-            self.parts["kind"].say(heard.kind.label, heard.kind.label, "kind" in self.dropped)
+            asked, one = self.asked, len(self.asked.words) < 2
+            self.parts["date"].say(heard.unkinded.label, heard.unkinded.short, "date" in self.dropped, one or asked.undated != asked.words)
+            self.parts["kind"].say(heard.kind.label, heard.kind.label, "kind" in self.dropped, one or asked.unkinded != asked.words)
         elif heard is not None and any(part.hasFocus() for part in self.parts.values()):
             self.button.setFocus()
         for part in self.parts.values():
@@ -331,6 +335,16 @@ class WhenLine(QWidget):
         self.join.setToolTip("" if said else self.split.text())
         self.split.setVisible(said)
         self.join.setVisible(joining)
+
+    def least(self) -> int:
+        """나눠 찾았을 때, 말을 모두 줄여 적어도 단추들이 잘리지 않을 폭. 끄고 켜거나 나누고 이어도 같다: 누른 단추가 그 자리에 있어야 한다."""
+        if self.divided is None:
+            return 0
+        widths = [self.join.width_of("한 문장")]
+        if self.heard is not None:
+            widths.append(self.button.short_width())
+            widths += [part.minimumSizeHint().width() for part in self.parts.values()] if self.heard.undated is not None else [0]
+        return self.layout().contentsMargins().left() + sum(widths) + self.layout().spacing() * (len(widths) - 1)
 
     def resizeEvent(self, event):  # noqa: N802
         super().resizeEvent(event)

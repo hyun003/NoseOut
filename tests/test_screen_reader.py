@@ -147,3 +147,38 @@ def test_the_number_waits_for_the_names_too(window, said):  # noqa: F811
     window.show_name_results(window.request, "회의", [FakeHit(r"C:\d\회의.txt", "doc", "name", 1.0, "")])
     wait_out(window)
     assert said == ["파일 2개를 찾았습니다."]
+
+
+def test_keywords_searched_apart_are_read_once_when_all_have_come(window, said):  # noqa: F811
+    """키워드마다 따로 찾는 동안에는 말하지 않는다. 글자로 먼저 찾은 것(엔진이 켜지는 동안)과 다 찾은 것의 수가 같으면 한 번뿐이고, 한 문장으로 바꾸면 다른 검색이다."""
+    text = "바다, 강아지"
+    type_in(window, text)
+    window.show_name_results(window.request, text, [])
+    wait_out(window)
+    assert said == []                                       # 키워드마다 찾는 중이다
+    answer(window, text, 3)
+    window._render()
+    wait_out(window)
+    wait_out(window)
+    assert said == ["파일 3개를 찾았습니다."]
+    window._send(asked=False)
+    answer(window, text, 4)
+    wait_out(window)
+    assert len(said) == 1
+    window.when.switch_join()
+    wait_out(window)
+    assert len(said) == 1                                   # 새 답이 오기 전에는 앞의 수를 말하지 않는다
+    answer(window, text, 3)
+    wait_out(window)
+    assert said == ["파일 3개를 찾았습니다."] * 2
+
+
+def test_the_number_is_read_again_when_a_condition_is_left_out(window, said):  # noqa: F811
+    text = "작년 바다, 강아지 영상"
+    type_in(window, text)
+    answer(window, text, 2)
+    wait_out(window)
+    window.when.drop("date")
+    answer(window, text, 2)
+    wait_out(window)
+    assert len(said) == 2 and said[0] == said[1]
