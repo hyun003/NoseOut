@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QStyledItemDelegate, QSystemTrayIcon, QVBoxLayout, QWidget, QToolButton)
 
 from . import captures, code as code_files, devices, engine
-from . import (erase, firstrun, hangul, hotkey, keywords, logs, look, narrowing, opener, pace, parts, paths, places, prefs, rules, runtime_setup, scope,
+from . import (erase, firstrun, hangul, hotkey, logs, look, narrowing, opener, pace, parts, paths, places, prefs, rules, runtime_setup, scope,
                speech, start, stats, updates, when_line, when_what)
 from .controls import (Button, Copyable, Flow, Fold, Keys, Link, Page, PathList, Pick, Row as SettingRow, Switch, UndoLine, Words, button, buttons,
                        fit_to_screen, heading, into_view, line, on_press, scrolling, tab_order, words)
@@ -47,7 +47,7 @@ from .searcher import doubtful, look_at, shown_at, terms
 from .services import (CaptureService, IndexService, NameSearchService, NameService, SearchService, StatsService, check_file,
                        check_folder, check_name_folder, said)
 from .watcher import WatchService
-from . import pathkey, spelling
+from . import keywords, pathkey, spelling
 from .engine import _pc_seconds
 
 log = logging.getLogger("noseout")
@@ -319,11 +319,11 @@ def held(hit) -> str:
 
 
 def open_target(hit) -> tuple[int | None, float | None]:
-    """(쪽, 초): opener.open_result에 넘길 값. 여러 키워드가 함께 나오는 곳이 있으면 그 시각이다."""
-    if getattr(hit, "spots", None):
-        return None, look_at(hit, duration_of(hit))
+    """(쪽, 초): opener.open_result에 넘길 값."""
     if hit.loc is not None and hit.segment in ("page", "page_image"):
         return int(hit.loc), None
+    if getattr(hit, "spots", None):                  # 여러 키워드가 함께 나오는 곳
+        return None, look_at(hit, duration_of(hit))
     if hit.loc is not None and hit.segment in ("audio", "frame", "speech", "capture"):
         return None, float(hit.loc)
     return None, None
