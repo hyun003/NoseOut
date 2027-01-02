@@ -87,7 +87,7 @@ def test_cards_are_remembered_one_by_one(pc, tmp_path):
     chooser = settled(tmp_path)
     assert results(chooser) == {RADEON.title: "room", ARC.title: "wrong"} and not chooser.choice.lasting
     said = chooser.said()
-    assert f"그래픽카드({RADEON.title})의 메모리가 모자랍니다." in said and f"그래픽카드({ARC.title})의 계산이 맞지 않습니다." in said
+    assert f"그래픽카드({RADEON.title})의 메모리가 모자랍니다." in said and f"그래픽카드({ARC.title})의 계산이 맞지 않습니다. 드라이버를 업데이트하면" in said
     engines = len(pc.engines)
     chooser = settled(tmp_path)                        # 달라진 것이 없으면 목록만 본다
     assert len(pc.engines) == engines and results(chooser)[RADEON.title] == "room"

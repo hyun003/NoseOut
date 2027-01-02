@@ -667,12 +667,13 @@ def _reasons(seen) -> list[str]:
     """쓰지 못한 까닭을 그래픽카드마다 그 이름으로. CUDA와 Vulkan으로 두 번 보이는 카드는 나중 것만."""
     if not seen:
         return ["쓸 수 있는 그래픽카드가 없습니다."]
+    updatable = ("wrong", "failed")          # 드라이버 이야기가 그 카드 바로 뒤에 오게 맨 나중에 말한다
     last = {(one.title, one.shared): one for one in seen}
     said = [{"slow": "{로} 읽는 것보다 낫습니다.", "room": "{의} 메모리가 모자랍니다.", "memory": "PC의 메모리가 모자라 {를} 쓰지 않습니다.",
              "wrong": "{의} 계산이 맞지 않습니다.", "failed": "{를} 쓰지 못했습니다.", "gone": "{가} 연결되어 있지 않습니다.",
              "unsure": "{의} 계산이 맞는지 확인하지 못했습니다."}[one.result].format_map({josa: _name(*key, josa) for josa in "로의를가"})
-            for key, one in last.items() if one.result != "right"]
-    if any(one.result in ("wrong", "failed") for one in last.values()):
+            for key, one in sorted(last.items(), key=lambda item: item[1].result in updatable) if one.result != "right"]
+    if any(one.result in updatable for one in last.values()):
         said.append("드라이버를 업데이트하면 쓸 수 있을지도 모릅니다.")
     return said
 
