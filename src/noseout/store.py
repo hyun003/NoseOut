@@ -159,14 +159,17 @@ class IndexStore:
                 if len(paths) > 1:
                     self.join([at[path] for path in paths], spelling.living(paths))
 
-    # 내용 구간을 한 번에 읽는 단위. 두 번 든 파일을 합칠 때 이 단위로 온전한 쪽을 남긴다
-    _READ_TOGETHER = (("page", "page_image"), ("chunk",), ("image",), ("ocr",), ("frame",), ("audio",), ("lines", "cells"))
+    # 내용 구간을 한 번에 읽는 단위와, files.info에서 그것을 말하는 것. 두 번 든 파일을 합칠 때 이 단위로 온전한 쪽을 통째로 남긴다
+    _READ_TOGETHER = {("page", "page_image"): ("pages", "scanned_pages", "ocr"), ("chunk",): ("chunks", "chars", "note"), ("image",): (),
+                      ("ocr",): ("ocr", "ocr_chars"), ("frame",): ("frames",), ("audio",): ("sound_windows",), ("lines", "cells"): ("lines", "cells")}
 
     def join(self, ids: list[int], path: str) -> int:
-        """한 파일을 적은 여러 행을 하나로 합치고 그 번호를 준다(커밋은 부르는 쪽의 몫이다). 글, 장면, 소리, 받아쓴 글마다 더 온전한 쪽을 남긴다.
-        읽은 내용은 그것을 읽은 때의 파일(크기, 고친 때, 번호)이 같은 행끼리만 섞는다. 옮기기만 하므로 벡터와 단어 색인은 바이트까지 그대로다."""
+        """한 파일을 적은 여러 행을 하나로 합치고 그 번호를 준다(커밋은 부르는 쪽의 몫이다). 글, 장면, 소리, 글자 인식, 받아쓴 글마다 더 많이 읽은
+        쪽을 통째로 남긴다. 읽은 내용은 그것을 읽은 때의 파일(크기, 고친 때, 번호)이 같은 행끼리만 섞고, 그때가 다른데 지금 파일을 볼 수 없으면
+        합치지 않는다. 다 읽지 않은 행의 것이 더 많으면 어느 쪽이 온전한지 알 수 없으므로, 많은 쪽을 두고 지금 파일로 다시 읽게 한다.
+        옮기기만 하므로 벡터와 단어 색인은 바이트까지 그대로다."""
         rows = self.db.execute(f"""SELECT id, size, mtime, inode, state, info, COALESCE(indexed_at, 0), path,
-                                   (SELECT COUNT(*) FROM segments WHERE file = files.id AND kind != 'name') AS content
+                                   (SELECT COUNT(*) FROM segments WHERE file = files.id AND kind != 'name') AS content, detail
                                    FROM files WHERE id IN ({','.join('?' * len(ids))})""", ids).fetchall()
         try:
             now = os.stat(scope.long_path(path), follow_symlinks=False)
@@ -174,6 +177,8 @@ class IndexStore:
         except OSError:
             now = None
         versions = {row[1:4] for row in rows}
+        if now is None and len(versions) > 1:
+            return next((row[0] for row in rows if row[7] == pathkey.plain(path)), ids[0])
         version = now if now in versions else max(versions, key=lambda v: max((row[8] > 0, row[6]) for row in rows if row[1:4] == v))
 
         def worth(row) -> tuple:
@@ -183,23 +188,33 @@ class IndexStore:
             return order, int(json.loads(row[5] or "{}").get("read_to", 0)), content, row[6], row[0]
 
         same = sorted((row for row in rows if row[1:4] == version), key=worth, reverse=True)
-        keep, info = same[0][0], json.loads(same[0][5] or "{}")
+        keep, info, again = same[0][0], json.loads(same[0][5] or "{}"), False
+
+        def amount(row, kinds: tuple[str, ...]) -> tuple:
+            """그 종류를 얼마나 읽었나: 읽은 자리, 글자를 인식했는가(글자가 없던 그림도 인식한 것이다), 구간."""
+            at, count = self.db.execute(f"SELECT COUNT(DISTINCT loc), COUNT(*) FROM segments WHERE file = ? AND kind IN ({','.join('?' * len(kinds))})",
+                                        (row[0], *kinds)).fetchone()
+            told = json.loads(row[5] or "{}")
+            return at, "ocr" in self._READ_TOGETHER[kinds] and ("ocr_chars" in told or count > 0 and "ocr" not in told), count
+
+        for kinds, told in self._READ_TOGETHER.items():
+            best = max(same, key=lambda row: amount(row, kinds))          # 같으면 앞의 것
+            if best is same[0]:
+                continue
+            marks, theirs = ",".join("?" * len(kinds)), json.loads(best[5] or "{}")
+            self._erasing()
+            self.db.execute(f"DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file = ? AND kind IN ({marks}))", (keep, *kinds))
+            self.db.execute(f"DELETE FROM segments WHERE file = ? AND kind IN ({marks})", (keep, *kinds))
+            self.db.execute(f"UPDATE segments SET file = ? WHERE file = ? AND kind IN ({marks})", (keep, best[0], *kinds))
+            info = {name: value for name, value in info.items() if name not in told} | \
+                   {name: theirs[name] for name in (*told, "duration") if name in theirs}
+            again = again or not all(row[4] == "done" and row[9] is None for row in (same[0], best))       # detail: 읽다 그만둔 까닭
         for other in same[1:]:
-            theirs = json.loads(other[5] or "{}")
-            for kinds in self._READ_TOGETHER:
-                marks = ",".join("?" * len(kinds))
-                count = f"SELECT COUNT(*) FROM segments WHERE file = ? AND kind IN ({marks})"
-                mine, more = (self.db.execute(count, (file, *kinds)).fetchone()[0] for file in (keep, other[0]))
-                if more > mine and (not mine or same[0][4] != "done"):        # 다 읽은 것을 덜 읽은 것으로 바꾸지 않는다
-                    self._erasing()
-                    self.db.execute(f"DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file = ? AND kind IN ({marks}))", (keep, *kinds))
-                    self.db.execute(f"DELETE FROM segments WHERE file = ? AND kind IN ({marks})", (keep, *kinds))
-                    self.db.execute(f"UPDATE segments SET file = ? WHERE file = ? AND kind IN ({marks})", (keep, other[0], *kinds))
-                    told = {"frame": ("frames", "duration"), "audio": ("sound_windows", "duration")}.get(kinds[0], ())
-                    info.update({name: theirs[name] for name in told if name in theirs})
             self._take_transcript(keep, other[0])
         if info != json.loads(same[0][5] or "{}"):
             self.db.execute("UPDATE files SET info = ? WHERE id = ?", (json.dumps(info, ensure_ascii=False), keep))
+        if again:
+            self.db.execute("UPDATE files SET state = 'pending', detail = NULL WHERE id = ?", (keep,))
         for row in rows:
             if row[0] != keep:
                 self.remove_file(row[0])
@@ -212,10 +227,12 @@ class IndexStore:
             return
 
         def worth(file: int) -> tuple:
+            """받아쓴 만큼(초, 비운 구간은 빼고)이 먼저다."""
             row = self.transcript(file)
             if row is None:
                 return ()
-            return ({"done": 3, "partial": 2, "failed": 1}.get(row[0], 0), -len(self.gaps(file)) if self.has_gaps() else 0, row[1], len(self.lines(file)))
+            left_out = sum(stop - start for start, stop, *_ in self.gaps(file)) if self.has_gaps() else 0
+            return row[1] - left_out, {"done": 3, "partial": 2, "failed": 1}.get(row[0], 0), len(self.lines(file))
 
         if worth(other) > worth(keep):
             self._erasing()

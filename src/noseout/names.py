@@ -359,7 +359,7 @@ class NameIndex:
         if not hold:
             gone += self._drop_outside(here)
             for excluded in here.excluded_surely:
-                gone += self._delete_under(excluded, include_self=True)
+                gone += self._delete_under(excluded, include_self=True, keep=[p for p in self._spellings(excluded) if here.verdict(p) != places.ERASE])
             if gone or before != now:
                 gone += sum(map(self._drop_twins, outer))
         # 제외해서 목록에 없는 폴더를 적어 둔다. 제외를 풀면 USN에는 그 폴더의 기록이 없으므로 이 목록을 보고 걷는다(reveal).
@@ -868,6 +868,12 @@ class NameIndex:
         if report.stopped:
             self._commit(force=True)       # 넣은 것은 남기되(검색됨) 지우기는 하지 않는다: 완료로 보지 않는다
             return
+        for twin in [p for excluded in self.exclusions for p in self._spellings(excluded) if self._twin(p)]:
+            above = self._select("SELECT path FROM entries", os.path.dirname(twin))
+            if above and above[0] != os.path.dirname(twin):
+                continue                   # 영어 대소문자만 다른 것은 하나만 담는데, 그 위 폴더로 이제 다른 쪽이 들었다
+            for where, which in _whole(twin):
+                self.db.execute(f"INSERT OR IGNORE INTO mft_seen SELECT path FROM entries WHERE {where} AND substr(path, 1, {len(twin)}) = ?", (*which, twin))
         removed = 0
         for root in usable:
             if not self._root_usable(root, report):
@@ -962,8 +968,8 @@ class NameIndex:
         """거기 없는 것의 이름을 지운다. 고른 폴더째 사라졌거나 디스크가 바뀌었으면 지우지 않는다."""
         if not self._still(root, report):
             return False
-        if self.hold and os.path.lexists(scope.long_path(path)):
-            return True                    # 범위에서 뺐을 뿐 그대로 있다
+        if (self.hold or self._twin(path)) and os.path.lexists(scope.long_path(path)):
+            return True                    # 범위에서 뺐거나 함께 가려졌을 뿐 그대로 있다
         report.removed += self._remove(path)
         return True
 
@@ -1075,7 +1081,7 @@ class NameIndex:
                      if row[6] == current or disk.goes_with(row[6], current)}
             pairs = self._pair(listing, known)
             kept = unstatable | passed if self.hold else unstatable        # 있지만 읽지 못한 것, 아직 되돌릴 수 있는 것은 둔다
-            left = [path for path in known if pathkey.key(path) not in kept]
+            left = [path for path in known if (key := pathkey.key(path)) not in kept and not (key in passed and self._twin(path))]
             if left and not self._still(root, report):
                 return
             self._settled(current)
@@ -1210,11 +1216,18 @@ class NameIndex:
 
     def _remove(self, path: str, disk: spelling.Spelling | None = None) -> int:
         """행 하나와(폴더면) 그 아래 전체를 지운다. 대소문자를 구별하는 폴더에 표기만 다른 것이 따로 있으면 그것은 남긴다."""
-        disk, length = disk or spelling.Spelling(), len(path)
-        spellings = {p for where, which in _whole(path) for (p,) in self.db.execute(f"SELECT DISTINCT substr(path, 1, {length}) FROM entries WHERE {where}", which)}
-        removed = self._delete_under(path, include_self=True, keep=[p for p in spellings if not disk.goes_with(p, path)])
+        disk = disk or spelling.Spelling()
+        removed = self._delete_under(path, include_self=True, keep=[p for p in self._spellings(path) if not disk.goes_with(p, path)])
         self._dirty += removed
         return removed
+
+    def _spellings(self, path: str) -> set[str]:
+        """그 경로가 목록에 적힌 표기들. 거의 늘 하나뿐이라, 표기가 다른 것이 있을 때만 디스크를 보게 된다."""
+        return {p for where, which in _whole(path) for (p,) in self.db.execute(f"SELECT DISTINCT substr(path, 1, {len(path)}) FROM entries WHERE {where}", which)}
+
+    def _twin(self, path: str) -> bool:
+        """제외한 폴더와 표기만 다른 폴더(대소문자를 구별하는 폴더)의 것인가. 함께 가려질 뿐 이름은 남긴다: 내용과 같은 판정이다(places.Range.verdict)."""
+        return scope.excluded(path, self.exclusions) and self.range.verdict(path) == places.KEEP
 
     def _delete_under(self, path: str, include_self: bool = False, keep: list[str] = ()) -> int:
         count, more = 0, "".join(f" AND substr(path, 1, {len(path)}) != ?" for _ in keep)

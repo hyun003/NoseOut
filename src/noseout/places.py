@@ -173,8 +173,8 @@ class Range:
 
     @property
     def excluded_surely(self) -> list[str]:
-        """제외한 폴더의 지금 꼴들. 여기 든 것은 지운다."""
-        return list({key(p): p for p in self._excluded[0]}.values())
+        """제외한 폴더의 지금 꼴들. 여기 든 것은 지운다. 대소문자만 다른 두 폴더를 모두 제외했을 수 있어 표기가 다르면 모두 준다."""
+        return list(dict.fromkeys(self._excluded[0]))
 
     @property
     def excluded_forms(self) -> list[str]:

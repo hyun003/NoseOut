@@ -335,6 +335,194 @@ def test_each_kind_of_content_is_taken_from_the_side_that_has_it(tmp_path):
         assert (about["frames"], about["sound_windows"]) == ("4", "3")
 
 
+def joined(store) -> int:
+    """두 번 든 것을 정리한 뒤의 그 행. 지운 것의 낱말과 문장이 남지 않았는지도 본다."""
+    store.db.execute("DELETE FROM meta WHERE key LIKE 'path_keys.%'")
+    store.ensure_path_index()
+    (file,), = store.db.execute("SELECT id FROM files").fetchall()
+    for table, rows_of in (("fts", "segments"), ("lines_fts", "lines")):
+        if rows_of == "segments" or store.has_transcripts():
+            assert store.db.execute(f"SELECT COUNT(*) FROM {table} WHERE rowid NOT IN (SELECT id FROM {rows_of})").fetchone() == (0,)
+    assert store.db.execute("PRAGMA foreign_key_check").fetchall() == []
+    return file
+
+
+def of_kind(store, file: int, *kinds: str) -> list:
+    """그 종류의 구간 모두: 번호, 자리, 글, 벡터의 바이트, 단어 색인의 글."""
+    return store.db.execute(f"""SELECT s.id, s.kind, s.loc, s.loc_end, s.excerpt, s.vec, f.body FROM segments s LEFT JOIN fts f ON f.rowid = s.id
+                                WHERE s.file = ? AND s.kind IN ({','.join('?' * len(kinds))}) ORDER BY s.id""", (file, *kinds)).fetchall()
+
+
+@pytest.mark.parametrize("other", ["done", "partial", "failed", "pending"])
+@pytest.mark.parametrize("state", ["done", "partial", "failed"])
+def test_scenes_and_sound_are_compared_one_by_one(tmp_path, state, other):
+    """장면은 한쪽이, 소리는 다른 쪽이 더 많다. 종류마다 많은 쪽을 통째로 남기고 섞지 않는다."""
+    root = (tmp_path / "data").resolve()
+    root.mkdir()
+    file = root / "école.mp4"
+    file.write_bytes(b"video")
+    for at, (one, two) in enumerate([((4, 1), (1, 5)), ((1, 5), (4, 1)), ((4, 5), (1, 1)), ((1, 1), (4, 5)), ((4, 2), (3, 2)), ((0, 2), (3, 0))]):
+        for first in (0, 1):
+            with IndexStore(tmp_path / f"{at}{first}.sqlite") as store:
+                store.ensure_path_index()
+                sides = [(one, state, root / "École.mp4"), (two, other, file)][::1 if first else -1]
+                ids = [video(store, file, now, *counts, spelled=spelled, indexed=100.0 + n) for n, (counts, now, spelled) in enumerate(sides)]
+                had = [[of_kind(store, id_, kind) for id_ in ids] for kind in ("frame", "audio")]
+                left, unsure = joined(store), False
+                for kind, both in zip(("frame", "audio"), had):
+                    most = max(map(len, both))
+                    assert of_kind(store, left, kind) in [one for one in both if len(one) == most], (one, two, first, kind)
+                    unsure = unsure or all(now != "done" for one, (_, now, _) in zip(both, sides) if len(one) == most)
+                if "done" in (state, other):          # 다 읽지 않은 쪽의 것이 더 많았으면 어느 쪽이 온전한지 모른다: 지금 파일로 다시 읽는다
+                    assert store.db.execute("SELECT state FROM files").fetchone() == ("pending" if unsure else "done",), (one, two, first)
+                if state == other == "done":
+                    assert [store.info(left)[name] for name in ("frames", "sound_windows")] == [str(max(map(len, both))) for both in had]
+
+
+@pytest.mark.parametrize("state, detail", [("partial", None), ("done", "kept previous index, re-reading failed: x")])
+def test_what_cannot_be_told_complete_is_read_again(tmp_path, monkeypatch, state, detail):
+    """다 읽은 행보다 읽다 만 행의 장면이 더 많다. 많은 쪽을 두고, 다음 색인이 지금 파일을 다시 읽는다."""
+    root = (tmp_path / "data").resolve()
+    root.mkdir()
+    file = root / "école.mp4"
+    file.write_bytes(b"video")
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        indexer = Indexer(store, CountingEmbedder())
+        store.ensure_transcripts()
+        video(store, file, "done", 1, 5, spoken=SPOKEN, spelled=root / "École.mp4")
+        other = video(store, file, state, 4, 1)
+        store.db.execute("UPDATE files SET detail = ? WHERE id = ?", (detail, other))
+        left = joined(store)
+        said = store.lines(left), store.gaps(left)
+        assert len(of_kind(store, left, "frame")) == 4 and len(of_kind(store, left, "audio")) == 5 and len(said[0]) == 2 and len(said[1]) == 1
+
+        def read(self, file_id, source, *_):
+            self.store.clear_content(file_id)
+            for at in range(2):
+                self.store.add_segment(file_id, "frame", "none", loc=at * 3.0)
+            self.store.finish(file_id, "done", info={"frames": "2", "sound_windows": "1", "duration": "60.0"})
+            return "done"
+
+        monkeypatch.setattr(Indexer, "_content", read)
+        assert indexer.sync([root]).planned == 1 and indexer.sync([root]).planned == 0
+        assert len(of_kind(store, left, "frame")) == 2 and (store.lines(left), store.gaps(left)) == said
+
+
+@pytest.mark.parametrize("more_first", [True, False])
+@pytest.mark.parametrize("kind, block", [("pdf", "page"), ("doc", "chunk"), ("code", "lines")])
+def test_the_side_with_more_text_is_kept_whole(tmp_path, kind, block, more_first):
+    root = (tmp_path / "data").resolve()
+    root.mkdir()
+    file = root / "école.txt"
+    file.write_text("x", encoding="utf-8")
+    now = os.stat(file)
+    sides = [("많은쪽", 5), ("적은쪽", 2)][::1 if more_first else -1]
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        store.ensure_path_index()
+        ids = {}
+        for (word, count), spelled in zip(sides, (root / "École.txt", file)):
+            ids[word] = made = store.upsert_file(str(spelled), kind, now.st_size, now.st_mtime, now.st_ino, now.st_dev, old=None)
+            for at in range(count):
+                store.add_segment(made, block, "text", loc=at + 1, excerpt=word, text=f"{word} {at}", vector=[at + count] * 768)
+            store.finish(made, "done")
+        want = of_kind(store, ids["많은쪽"], block)
+        assert of_kind(store, joined(store), block) == want
+        assert found(store, "많은쪽") and not found(store, "적은쪽")
+
+
+@pytest.mark.parametrize("read_first", [True, False])
+@pytest.mark.parametrize("kind", ["screenshot", "pdf"])
+def test_letters_read_from_a_picture_are_kept(tmp_path, kind, read_first):
+    """한쪽은 글자 인식기가 준비되지 않아 그림만 읽었다. 글자를 읽은 쪽을 남기고, 다시 읽으라는 표시는 남기지 않는다."""
+    root = (tmp_path / "data").resolve()
+    root.mkdir()
+    file = root / "école.png"
+    file.write_bytes(b"x")
+    now = os.stat(file)
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        store.ensure_path_index()
+        for at, (letters, spelled) in enumerate([(read_first, root / "École.png"), (not read_first, file)]):
+            made = store.upsert_file(str(spelled), kind, now.st_size, now.st_mtime, now.st_ino, now.st_dev, old=None)
+            for page in (1, 2) if kind == "pdf" else (None,):
+                text = "파란고래" if letters else None
+                store.add_segment(made, "page_image" if page else "image", "image", loc=page, text=text if page else None, vector=[1.0] * 768)
+                if letters and not page:
+                    store.add_segment(made, "ocr", "text", text=text)
+            store.finish(made, "done", info=({"ocr_chars": "4"} if kind == "screenshot" else {"pages": "2"}) if letters else {"ocr": "not ready"})
+            store.db.execute("UPDATE files SET indexed_at = ? WHERE id = ?", (100.0 + at, made))
+        left = joined(store)
+        assert found(store, "파란고래") == [str(file)] and "ocr" not in store.info(left)
+        assert len(of_kind(store, left, "image", "page_image")) == (2 if kind == "pdf" else 1)
+        assert store.db.execute("SELECT state FROM files").fetchone() == ("done",)
+
+
+@pytest.mark.parametrize("more_first", [True, False])
+@pytest.mark.parametrize("more, less", [
+    (("done", 60.0, []), ("partial", 30.0, [])),
+    (("done", 60.0, []), ("done", 60.0, [(20.0, 40.0)])),
+    (("done", 60.0, [(0.0, 5.0), (20.0, 25.0)]), ("done", 60.0, [(20.0, 50.0)])),
+    (("partial", 50.0, []), ("failed", 10.0, [(5.0, 10.0)])),
+    (("failed", 50.0, [(45.0, 50.0)]), ("partial", 10.0, [])),
+    (("done", 60.0, []), ("skipped", 0.0, []))])
+def test_what_was_said_is_taken_from_the_side_that_heard_more(tmp_path, more, less, more_first):
+    """받아쓴 글은 문장, 단어 색인, 다시 받아쓸 구간까지 한쪽의 것이다."""
+    root = (tmp_path / "data").resolve()
+    root.mkdir()
+    file = root / "école.mp4"
+    file.write_bytes(b"video")
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        store.ensure_path_index()
+        store.ensure_transcripts()
+        store.db.execute(SPEECH_GAPS)
+        for side, spelled in zip([more, less][::1 if more_first else -1], (root / "École.mp4", file)):
+            made, (state, read_to, gaps) = video(store, file, "done", 2, 2, spelled=spelled), side
+            store.begin_transcript(made, "m", 60.0)
+            for at in range(3):
+                store.add_line(made, at * 3.0, at * 3.0 + 2, "많은쪽" if side is more else "적은쪽", [1.0] * 768)
+            for start, stop in gaps:
+                store.set_gap(made, start, stop, 1, 5.0)
+            store.set_transcript(made, state, read_to)
+        left = joined(store)
+        assert store.transcript(left)[:2] == more[:2] and [gap[:2] for gap in store.gaps(left)] == more[2]
+        assert [text for *_, text in store.lines(left)] == ["많은쪽"] * 3
+        assert store.db.execute("SELECT COUNT(*) FROM lines").fetchone() == (3,) == store.db.execute("SELECT COUNT(*) FROM lines_fts").fetchone()
+        assert store.db.execute("SELECT COUNT(*) FROM speech_gaps").fetchone() == (len(more[2]),)
+
+
+def test_three_rows_of_one_file(tmp_path):
+    root = (tmp_path / "data").resolve()
+    root.mkdir()
+    file = root / "éÉcole.mp4"
+    file.write_bytes(b"video")
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        store.ensure_path_index()
+        ids = [video(store, file, "done", *counts, spelled=root / name) for counts, name in (((2, 9), "ÉÉcole.mp4"), ((7, 1), "ééCOLE.mp4"), ((3, 3), "éÉcole.mp4"))]
+        want = of_kind(store, ids[1], "frame") + of_kind(store, ids[0], "audio")
+        left = joined(store)
+        assert of_kind(store, left, "frame") + of_kind(store, left, "audio") == want
+        assert store.info(left)["frames"] == "7" and store.info(left)["sound_windows"] == "9"
+
+
+def test_rows_of_different_times_are_not_joined_when_the_file_cannot_be_seen(tmp_path, monkeypatch):
+    """어느 행이 지금 파일의 것인지 알 수 없으면 둘 다 둔다. 볼 수 있게 되면 그때 지금 것을 남긴다."""
+    from noseout import store as stores
+    root = (tmp_path / "data").resolve()
+    root.mkdir()
+    file = root / "école.mp4"
+    file.write_bytes(b"video")
+    with IndexStore(tmp_path / "index.sqlite") as store:
+        store.ensure_path_index()
+        old = video(store, file, "done", 9, 3, spelled=root / "École.mp4", indexed=900.0)
+        store.db.execute("UPDATE files SET size = 1 WHERE id = ?", (old,))
+        now = video(store, file, "done", 2)
+        before, real = content(store), os.stat
+        with monkeypatch.context() as patch:
+            patch.setattr(stores.os, "stat", lambda path, *args, **more: (_ for _ in ()).throw(PermissionError()) if "cole.mp4" in str(path) else real(path, *args, **more))
+            assert store.join([old, now], str(file)) == now and len(rows(store)) == 2 and content(store) == before
+        want = content(store, now)
+        assert joined(store) == now and content(store) == want
+
+
 def test_a_double_of_an_older_version_of_the_file_is_not_mixed_in(tmp_path):
     """파일이 바뀌기 전에 읽은 장면을 지금의 파일에 붙이지 않는다."""
     root = (tmp_path / "data").resolve()

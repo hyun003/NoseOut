@@ -186,6 +186,85 @@ def test_names_from_the_file_table_keep_both(tmp_path, twins):
         assert {path: after.get(path) for path in before if "." in path and not path.isascii()} == {path: when for path, when in before.items() if not path.isascii()}
 
 
+def file_table(root: Path) -> tuple[str, list]:
+    """`root` 아래를 모두 담은 가짜 파일 목록(MFT): (볼륨, 기록들)."""
+    records, numbers, top = [], {root.drive + "\\": ntfs.ROOT_RECORD | 1 << 48}, root.drive + "\\"
+    for path in [*[*reversed(root.parents)][1:], root, *sorted(root.rglob("*"), key=lambda path: len(path.parts))]:
+        numbers[str(path)] = 100 + len(records)
+        records.append(ntfs.Record(numbers[str(path)], numbers[str(path.parent)], 0, 0, 0x10 if path.is_dir() else 0x20, path.name))
+    return top, records
+
+
+@pytest.mark.parametrize("gone, left", [("É", "é"), ("é", "É"), ("A", "a"), ("a", "A")])
+@pytest.mark.parametrize("below", ["", "sub"])
+def test_names_of_a_twin_stay_when_the_other_is_excluded(tmp_path, gone, left, below):
+    """제외한 바로 그 폴더의 이름만 지운다. 표기만 다른 폴더의 이름은 가려질 뿐이고, 그 뒤에 무엇으로 맞추어도 남는다."""
+    root = case_sensitive((tmp_path / "data").resolve())
+    for name in (gone, left):
+        (root / name / "sub").mkdir(parents=True)
+        (root / name / "sub" / "memo.txt").write_text("x", encoding="utf-8")
+    (root / "other.txt").write_text("x", encoding="utf-8")
+    hidden, twin = root / gone / below, root / left / below           # Path끼리는 대소문자를 가리지 않고 견준다. 아래에서는 글로 본다
+    with names.NameIndex(tmp_path / "names.sqlite") as index:
+        index.scan([root], [])
+        whole = listed(index)
+        keep = [path for path in whole if not (path + "\\").startswith(f"{hidden}\\")]
+        assert len(whole) == (7 if not gone.isascii() else 4)           # 이름 목록에는 영어 대소문자만 다른 것 가운데 하나만 들어간다
+        index.set_scope([root], [hidden])
+        assert listed(index) == keep
+        assert index.search("memo", roots=[str(root)], exclusions=[str(hidden)]) == []
+        index.scan([root], [hidden])
+        assert listed(index) == keep
+        index.apply([str(twin / "memo.txt"), str(hidden / "memo.txt"), str(hidden), str(twin)], [str(root)])
+        index.refresh_folders([str(twin), str(hidden), str(twin.parent), str(root)], names.ScanReport())
+        index.fill_dates([str(twin), str(root)])
+        assert listed(index) == keep
+        volume, records = file_table(root)
+        index.import_mft(volume, [str(root)], [records], names.ScanReport(), listable=lambda path: True)
+        assert listed(index) == keep or gone.isascii() and below
+        index.set_scope([root], [])
+        index.reveal(names.ScanReport())
+        assert listed(index) == whole or gone.isascii() and len(listed(index)) == 4
+
+
+@pytest.mark.parametrize("gone, left", [("É", "é"), ("é", "É")])
+def test_names_of_what_is_really_excluded_are_all_erased(tmp_path, gone, left):
+    """둘 다 제외했거나, 표기만 다른 폴더가 디스크에서 없어졌으면 남기지 않는다."""
+    root = case_sensitive((tmp_path / "data").resolve())
+    for name in (gone, left):
+        (root / name).mkdir()
+        (root / name / f"{name}-memo.txt").write_text("x", encoding="utf-8")
+    with names.NameIndex(tmp_path / "names.sqlite") as index:
+        for both in ([root / gone, root / left], [root / left, root / gone]):
+            index.scan([root], [])
+            assert len(listed(index)) == 4
+            index.set_scope([root], both)
+            assert listed(index) == []
+        index.scan([root], [])
+        index.scan([root], [root / gone])
+        assert listed(index) == [str(root / left), str(root / left / f"{left}-memo.txt")]
+        (root / left / f"{left}-memo.txt").unlink()
+        (root / left).rmdir()
+        index.scan([root], [root / gone])
+        assert listed(index) == []
+
+
+def test_excluding_a_folder_asks_the_disk_only_about_other_spellings(tmp_path, monkeypatch):
+    """큰 폴더를 제외해도 파일마다 디스크를 보지 않는다."""
+    root = (tmp_path / "data").resolve()
+    (root / "École").mkdir(parents=True)
+    for at in range(50):
+        (root / "École" / f"{at}.txt").write_text("x", encoding="utf-8")
+    asked = []
+    monkeypatch.setattr(spelling.Spelling, "apart", lambda self, one, other, real=spelling.Spelling.apart: asked.append(one) or real(self, one, other))
+    for excluded, most in (("École", 0), ("école", 2)):
+        with names.NameIndex(tmp_path / f"{most}.sqlite") as index:
+            index.scan([root], [])
+            asked.clear()
+            index.set_scope([root], [root / excluded])
+            assert listed(index) == [] and len(asked) <= most
+
+
 def test_changes_to_both_files_are_noticed(tmp_path, twins):
     """감시가 두 파일을 함께 알려 오거나, 한 이름이 다른 이름으로 바뀌었다. 나중 것을 앞의 것으로 여기지 않는다."""
     now = [0.0]

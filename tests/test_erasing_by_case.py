@@ -178,13 +178,14 @@ def test_excluding_one_folder_does_not_erase_its_twin(lab, gone, left):
     lab.write(f"둘/{gone}/a.txt", "qgonegonegone1")
     lab.write(f"둘/{left}/b.txt", "qkeepkeepkeep2")
     lab.read([lab.root])
+    named = lab.names([lab.root])
     hidden, kept, sent = [lab.root / "둘" / gone], str(lab.root / "둘" / left / "b.txt"), len(lab.engine.sent)
     report = lab.narrow([lab.root], hidden)
     assert report["removed"] == 1 and report["next"] is None
     lab.read([lab.root], hidden)                          # 그 뒤에 훑어도
     lab.narrow([lab.root], hidden)
     assert lab.stored() == {kept} and traces(lab.data, ["qgonegonegone1"]) == {} and traces(lab.data, ["qkeepkeepkeep2"])
-    lab.names([lab.root], hidden)
+    assert lab.names([lab.root], hidden) == named & {kept}
     (lab.root / "둘" / gone / "a.txt").unlink()
     lab.read([lab.root])
     assert lab.stored() == {kept} and len(lab.engine.sent) == sent
