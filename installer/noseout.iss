@@ -952,7 +952,7 @@ begin
   CloseHandle(Handle);
 end;
 
-// 이름이 틀과 꼭 맞는가. 틀에서 <h32>는 16진수 32자, <r8>은 a-z0-9_ 8자, <u10>은 A-Z0-9 10자, <d6>은 숫자 6자 이상이다.
+// 이름이 틀과 꼭 맞는가. 틀에서 <h32>는 16진수 32자, <r8>은 a-z0-9_ 8자, <a15>는 A-Za-z0-9 15자, <u10>은 A-Z0-9 10자, <d6>은 숫자 6자 이상이다.
 // Windows의 *와 ?는 짧은 이름(8.3)이나 없는 글자와도 맞으므로 파일을 고르는 데 쓰지 않는다.
 function Fits(const Name, Shape: String): Boolean;
 var
@@ -979,6 +979,8 @@ begin
       Allowed := '0123456789abcdef'
     else if Kind = 'r' then
       Allowed := '0123456789abcdefghijklmnopqrstuvwxyz_'
+    else if Kind = 'a' then
+      Allowed := '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
     else
       Allowed := '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
     Count := 0;
@@ -3346,13 +3348,17 @@ begin
 end;
 
 // 설정 폴더에 앱이 만드는 이름. 이름이 맞아도 IsMade가 내용까지 확인한 것만 지운다. 이 틀이 src와 맞는지는 tests/test_installer.py가 확인한다.
-// 쉼표로 나눈 것은 함께 있어야 쓸 수 있는 묶음이라 모두 지우거나 모두 남긴다.
+// 색인과 딸린 파일은 함께 있어야 쓸 수 있는 묶음이라 모두 지우거나 모두 남긴다. 설정과 지우기 표시를 먼저 두어, 그 뒤의 것을 볼 때 이 폴더가
+// 앱의 것인지 이미 알게 한다.
 const
-  DataFiles = 'index.sqlite|index.sqlite-wal|index.sqlite-shm|index.sqlite-journal|index.sqlite.reading|' +
+  DataFiles = 'settings.json|settings.json.<r8>.tmp|settings.json.bad|settings.json.bad-<d1>|' +
+    'erase-all.json|erase-all.json.<r8>.tmp|' +
+    'index.sqlite|index.sqlite-wal|index.sqlite-shm|index.sqlite-journal|index.sqlite.reading|' +
     'code.sqlite|code.sqlite-wal|code.sqlite-shm|code.sqlite-journal|code.sqlite.reading|' +
-    'names.sqlite|names.sqlite-wal|names.sqlite-shm|names.sqlite-journal|' +
-    'settings.json|settings.json.<r8>.tmp|settings.json.bad|settings.json.bad-<d1>|' +
+    'names.sqlite|names.sqlite-wal|names.sqlite-shm|names.sqlite-journal|etilqs_<a15>|' +
     'app.log|app.log.1|app.log.2|app.lock|startup-error.log|migrated-from-DigUpWin.json';
+  WorkingFolders = 'noseout-audio-<r8>|noseout-video-<r8>|noseout-pdf-<r8>|noseout-check-<r8>';
+  HalfMoved = '.migrating-<d1>-<h8>';      // 예전 이름의 폴더에서 옮겨 오다 꺼져 설정 폴더 옆에 남은 복사본(paths.py)
 
 // 앱의 색인인가: SQLite 파일이고 앱의 표가 있다. 방금 만든 색인은 표가 아직 -wal에만 있을 수 있다.
 function IsIndex(const Path: String): Boolean;
@@ -3374,13 +3380,22 @@ begin
   end;
 end;
 
-// 이름이 DataFiles와 맞는 파일을 정말 앱이 만들었는가. Certain은 이 폴더에 앱의 색인이나 설정이 있다는 것이 이미 확인되었는가이다.
+// 앱의 기록인가(logs.py): 첫 줄의 표지, 또는 표지가 없던 때의 줄 모양.
+function IsLog(const Head: AnsiString): Boolean;
+begin
+  Result := Starts(Head, 'NoseOut log 2'#13) or Starts(Head, 'NoseOut log 2'#10) or
+    FitsAny(Copy(Head, 1, Pos(',', Head) + 4), '<d4>-<d2>-<d2> <d2>:<d2>:<d2>,<d3> ') and
+    FitsAny(Copy(Head, Pos(',', Head) + 5, 5), 'INFO |WARNI|ERROR|CRITI|DEBUG');
+end;
+
+// 이름이 DataFiles와 맞는 파일을 정말 앱이 만들었는가. Certain은 이 폴더에 앱의 색인, 설정, 지우기 표시가 있다는 것이 이미 확인되었는가이다.
 // 비어 있거나 깨진 파일은 그때만 앱의 것으로 본다.
 function IsMade(const Dir, Name: String; const Certain: Boolean): Boolean;
 var
   Head: AnsiString;
   Index: String;
   Blank: Boolean;
+  Size: Int64;
   P: Integer;
 begin
   Head := Bytes(Dir + '\' + Name, 0, 65536);
@@ -3389,6 +3404,9 @@ begin
   if P > 0 then begin
     Index := Copy(Name, 1, P + 6);
     Result := IsIndex(Dir + '\' + Index);
+    // 모두 지우다가 꺼졌으면 색인은 없거나 비어 있고 딸린 파일만 남는다
+    if not Result and Certain then
+      Result := not Exists(Dir + '\' + Index) or (FileSize64(Dir + '\' + Index, Size) and (Size = 0));
     if not Result or (Name = Index) then
       Exit;
     case Copy(Name, P + 7, 10) of
@@ -3403,38 +3421,59 @@ begin
     // 깨져서 따로 둔 것과 쓰다 만 것은 끝까지 적혀 있지 않을 수 있다
     if not Result and (Name <> 'settings.json') then
       Result := (Blank and Certain) or (Starts(Head, '{') and (Pos('"folders": ', Head) > 0));
-  end else if Pos('app.log', Name) = 1 then
-    Result := (Blank and Certain) or FitsAny(Copy(Head, 1, Pos(',', Head) + 4), '<d4>-<d2>-<d2> <d2>:<d2>:<d2>,<d3> ') and
-      FitsAny(Copy(Head, Pos(',', Head) + 5, 5), 'INFO |WARNI|ERROR|CRITI|DEBUG')
+  end else if Pos('erase-all.json', Name) = 1 then
+    Result := (Blank and Certain) or Starts(Head, '{"old": ')
+  else if Pos('etilqs_', Name) = 1 then
+    // SQLite가 색인을 다시 쓸 때의 사본. 내용은 색인의 조각이라 모양이 없지만, SQLite는 만들 때 숨김과 임시 표시를 함께 붙인다
+    Result := (GetFileAttributes(Dir + '\' + Name) and $102) = $102
+  else if Pos('app.log', Name) = 1 then
+    Result := (Blank and Certain) or IsLog(Head)
   else if Name = 'app.lock' then begin       // QLockFile: 첫 줄은 프로세스 번호, 둘째 줄은 앱 이름
     P := Pos(#10, Head);
     Result := (Blank and Certain) or ((P > 1) and Fits(Trim(Copy(Head, 1, P - 1)), '<d1>') and (Length(Head) > P));
   end else if Name = 'startup-error.log' then
-    Result := Starts(Head, 'Microsoft Visual C++ runtime missing') or Starts(Head, 'runtime setup failed')
+    Result := (Blank and Certain) or IsLog(Head) or Starts(Head, 'Microsoft Visual C++ runtime missing') or Starts(Head, 'runtime setup failed') or
+      (Starts(Head, 'Traceback (most recent call last):') and (Pos('run_app.py', Head) > 0))
   else
     Result := Starts(Head, '{') and (Pos('"verified": ', Head) > 0) and (Pos('"old_folder_kept": ', Head) > 0);
 end;
 
-// 소리·장면·PDF를 읽을 때 만드는 임시 폴더(workdir.py)인가. 모르는 파일이 하나라도 있으면 아니다. 표식이 없으면(옛 버전) 파일마다 머리를 본다.
-function IsWorking(const Folder, Shapes: String): Boolean;
+// 소리·장면·PDF를 읽을 때 만드는 임시 폴더(workdir.py)에서 앱이 만든 파일을 고른다. 표식이 온전하면 이름과 머리가 맞는 것만 고르고 모르는 파일은 둔다.
+// 표식이 없거나 비어 있으면(옛 버전, 만들자마자 꺼진 것) 모르는 파일이 하나라도 있을 때 아무것도 고르지 않는다.
+procedure PickWorking(const Dir, Folder, Shapes: String; var Group, Keys: String);
 var
   Find: TFindRec;
   Head: AnsiString;
+  Marked, Known: Boolean;
 begin
-  Result := OnlyHas(Folder, 'noseout-working|' + Shapes) and not IsEmpty(Folder);
-  if not Result or (Bytes(Folder + '\noseout-working', 0, 100) = 'NoseOut working folder'#10) then
+  Group := '';
+  Keys := '';
+  Marked := Bytes(Dir + '\' + Folder + '\noseout-working', 0, 100) = 'NoseOut working folder'#10;
+  if not Marked and not OnlyHas(Dir + '\' + Folder, 'noseout-working|' + Shapes) then
     Exit;
-  if FindFirst(Folder + '\*', Find) then
+  if FindFirst(Dir + '\' + Folder + '\*', Find) then
     try
       repeat
-        if (Find.Name <> '.') and (Find.Name <> '..') then begin
-          Head := Bytes(Folder + '\' + Find.Name, 0, 16);
-          Result := Result and (Starts(Head, 'RIFF') or StartsBytes(Head, 'FFD8FF') or StartsBytes(Head, '89504E47'));
+        if (Find.Attributes and (FILE_ATTRIBUTE_DIRECTORY or $400)) <> 0 then
+          Continue;
+        Head := Bytes(Dir + '\' + Folder + '\' + Find.Name, 0, 16);
+        if Find.Name = 'noseout-working' then
+          Known := Marked or (Head = '')
+        else
+          Known := FitsAny(Find.Name, Shapes) and ((Marked and (Head = '')) or Starts(Head, 'RIFF') or StartsBytes(Head, 'FFD8FF') or StartsBytes(Head, '89504E47'));
+        if Known then begin
+          Group := Group + '|' + Folder + '\' + Find.Name;
+          Keys := Keys + '|' + MarkOf(Dir + '\' + Folder + '\' + Find.Name);
+        end else if not Marked then begin
+          Group := '';
+          Break;
         end;
       until not FindNext(Find);
     finally
       FindClose(Find);
     end;
+  Group := Copy(Group, 2, Length(Group));
+  Keys := Copy(Keys, 2, Length(Keys));
 end;
 
 // 설정 폴더에서 앱이 만든 것으로 확인된 파일을 묶음마다 한 줄로(이름을 |로 나눠) 모은다. Marks는 같은 차례다.
@@ -3445,12 +3484,13 @@ var
   Folders, Names: TStringList;
   Kinds, Shapes: TArrayOfString;
   Group, Keys, Last, Kind, Mark: String;
+  Certain: Boolean;
   I, K: Integer;
-
 begin
   Groups.Clear;
   Marks.Clear;
   Result := False;
+  Certain := False;
   Folders := TStringList.Create;
   Names := TStringList.Create;
   try
@@ -3461,7 +3501,7 @@ begin
           repeat
             if ((Find.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and Fits(Find.Name, Kinds[K]) then begin
               Mark := MarkOf(Dir + '\' + Find.Name);
-              if (Mark <> '') and IsMade(Dir, Lowercase(Find.Name), Result) then begin
+              if (Mark <> '') and IsMade(Dir, Lowercase(Find.Name), Certain) then begin
                 Kind := Kinds[K];
                 if Pos('.sqlite', Kind) > 0 then
                   Kind := Copy(Kind, 1, Pos('.sqlite', Kind))
@@ -3476,6 +3516,7 @@ begin
                 end;
                 Last := Kind;
                 Result := Result or (Pos('.sqlite', Kinds[K]) > 0) or (Kinds[K] = 'settings.json');
+                Certain := Result or Certain or (Kinds[K] = 'erase-all.json');
               end;
             end;
           until not FindNext(Find);
@@ -3486,22 +3527,13 @@ begin
     Shapes := ['<h32>.wav', '<h32>.wav|frame-<h32>-<d6>.jpg', 'page-<d1>.png', 'control.png|control.wav'];
     for K := 0 to GetArrayLength(Kinds) - 1 do begin
       ListFolders(Dir, 'noseout-' + Kinds[K] + '-<r8>', Folders);
-      for I := 0 to Folders.Count - 1 do
-        if IsWorking(Dir + '\' + Folders[I], Shapes[K]) and FindFirst(Dir + '\' + Folders[I] + '\*', Find) then
-          try
-            Group := '';
-            Keys := '';
-            repeat
-              if (Find.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then begin
-                Group := Group + '|' + Folders[I] + '\' + Find.Name;
-                Keys := Keys + '|' + MarkOf(Dir + '\' + Folders[I] + '\' + Find.Name);
-              end;
-            until not FindNext(Find);
-            Groups.Add(Copy(Group, 2, Length(Group)));
-            Marks.Add(Copy(Keys, 2, Length(Keys)));
-          finally
-            FindClose(Find);
-          end;
+      for I := 0 to Folders.Count - 1 do begin
+        PickWorking(Dir, Folders[I], Shapes[K], Group, Keys);
+        if Group <> '' then begin
+          Groups.Add(Group);
+          Marks.Add(Keys);
+        end;
+      end;
     end;
     PickRuntimeCopies(Dir, 'runtime', Groups, Marks);
   finally
@@ -3514,6 +3546,7 @@ function RemoveSettings(const Dir: String): Boolean;
 var
   Groups, Marks, Paths, Keys: TStringList;
   Parts: TArrayOfString;
+  Ours: Boolean;
   I, K: Integer;
 begin
   Result := True;
@@ -3522,7 +3555,7 @@ begin
   Paths := TStringList.Create;
   Keys := TStringList.Create;
   try
-    FindSettings(Dir, Groups, Marks);
+    Ours := FindSettings(Dir, Groups, Marks);
     for I := 0 to Groups.Count - 1 do begin
       Paths.Clear;
       Keys.Clear;
@@ -3534,6 +3567,12 @@ begin
         Keys.Add(Parts[K]);
       Result := DeleteTogether(Dir, Paths, Keys) and Result;     // 표: 설정과 색인
     end;
+    // 만들자마자 꺼져 비어 있는 임시 폴더
+    if Ours then begin
+      ListFolders(Dir, WorkingFolders, Paths);
+      for I := 0 to Paths.Count - 1 do
+        RemoveEmpty(Dir + '\' + Paths[I]);
+    end;
   finally
     Groups.Free;
     Marks.Free;
@@ -3542,6 +3581,16 @@ begin
   end;
   RemoveEmpty(Dir + '\runtime');
   RemoveEmpty(Dir);
+end;
+
+// 예전 이름의 폴더에서 옮겨 오다 꺼져 설정 폴더 옆에 남은 복사본. 그 안에도 색인이 들어 있다.
+procedure ListHalfMoved(const Folders: TStringList);
+var
+  I: Integer;
+begin
+  ListFolders(ExtractFileDir(DataDir), ExtractFileName(DataDir) + HalfMoved, Folders);
+  for I := 0 to Folders.Count - 1 do
+    Folders[I] := ExtractFileDir(DataDir) + '\' + Folders[I];
 end;
 
 // 지우고 나면 폴더에 무엇이 남는가. 하나라도 남으면 폴더가 없어지지 않는다.
@@ -3558,7 +3607,7 @@ begin
         if (Find.Name = '.') or (Find.Name = '..') then
           Continue;
         if IsFolder(Find, Dir + '\' + Folder + Find.Name) then
-          Result := IsEmpty(Dir + '\' + Folder + Find.Name) and (Find.Name <> 'runtime') or
+          Result := IsEmpty(Dir + '\' + Folder + Find.Name) and not FitsAny(Folder + Find.Name, 'runtime|' + WorkingFolders) or
             KeepsSomething(Dir, Folder + Find.Name + '\', Groups)
         else begin
           Ours := False;
@@ -3806,6 +3855,8 @@ end;
 procedure TellLeft;
 var
   Folders: String;
+  Copies: TStringList;
+  I: Integer;
 begin
   if HasFiles(AppDir) and (Pos(#10 + AppDir + #13, ToldLeft + #13) = 0) then
     Folders := #13#10 + AppDir;
@@ -3813,6 +3864,14 @@ begin
     Folders := Folders + #13#10 + DataDir;
   if RemoveOld and not IsLink(OldDataDir) and HasFiles(OldDataDir) and (Pos(#10 + OldDataDir + #13, ToldLeft + #13) = 0) then
     Folders := Folders + #13#10 + OldDataDir;
+  if RemoveData and not IsLink(DataDir) then begin
+    Copies := TStringList.Create;
+    ListHalfMoved(Copies);
+    for I := 0 to Copies.Count - 1 do
+      if HasFiles(Copies[I]) and (Pos(#10 + Copies[I] + #13, ToldLeft + #13) = 0) then
+        Folders := Folders + #13#10 + Copies[I];
+    Copies.Free;
+  end;
   if Folders = '' then
     Exit;
   Log('남긴 파일이 있음:' + Folders);
@@ -3882,6 +3941,7 @@ var
   Paths, Sums: TStringList;
   Version, Left, Mark: String;
   Clean: Boolean;
+  I: Integer;
 begin
   if CurUninstallStep = usAppMutexCheck then begin
     if not EnsureClosed(RemoveReason, UninstallSilent) then
@@ -3930,6 +3990,14 @@ begin
       TellLinkedSettings
     else if RemoveData and not RemoveSettings(DataDir) then
       Left := Left + #13#10 + DataDir;
+    if RemoveData and not IsLink(DataDir) then begin
+      Paths := TStringList.Create;
+      ListHalfMoved(Paths);
+      for I := 0 to Paths.Count - 1 do
+        if not RemoveSettings(Paths[I]) then
+          Left := Left + #13#10 + Paths[I];
+      Paths.Free;
+    end;
     if RemoveOld and not RemoveOldSettings then
       Left := Left + #13#10 + OldDataDir;
     ToldLeft := Left;

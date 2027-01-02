@@ -10,11 +10,13 @@ import functools
 import hashlib
 import importlib.util
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -59,7 +61,7 @@ def test_version_is_written_in_one_place():
 
 def fits(name: str, shapes: str) -> bool:
     """[Code]의 FitsAny와 같은 규칙."""
-    kinds = {"h": "[0-9a-f]", "r": "[a-z0-9_]", "u": "[A-Z0-9]", "d": "[0-9]"}
+    kinds = {"h": "[0-9a-f]", "r": "[a-z0-9_]", "a": "[A-Za-z0-9]", "u": "[A-Z0-9]", "d": "[0-9]"}
     for shape in shapes.split("|"):
         parts = re.split(r"<(\w)(\d+)>", shape)
         pattern = re.escape(parts[0])
@@ -75,13 +77,13 @@ def test_removing_settings_covers_every_file_the_app_creates():
     source = "\n".join(p.read_text(encoding="utf-8") for p in (ROOT / "src" / "noseout").glob("*.py"))
     names = set(re.findall(r'(?:base|home|home\(\)) / "([\w-]+\.[\w.-]+)"', source))
     assert {"index.sqlite", "code.sqlite", "names.sqlite", "settings.json", "app.log", "app.lock",
-            "startup-error.log"} <= names
+            "startup-error.log", "erase-all.json"} <= names
     names |= {f"{name}{end}" for name in names if name.endswith(".sqlite") for end in ("-wal", "-shm")}
     names |= {"index.sqlite.reading", "code.sqlite.reading", "app.log.1", "app.log.2", "settings.json.bad",
-              "settings.json.bad-2", "settings.json.ab12cd_9.tmp"}
+              "settings.json.bad-2", "settings.json.ab12cd_9.tmp", "erase-all.json.ab12cd_9.tmp", "etilqs_aB3dE6gH9jK2mN5"}
     shapes = constant("DataFiles")
     assert {n for n in names if not fits(n, shapes)} == set()
-    for mine in ("settings.json.backup.tmp", "settings.json.bad-mine", "index.sqlite-backup", "app.log.bak", "my.sqlite"):
+    for mine in ("settings.json.backup.tmp", "settings.json.bad-mine", "index.sqlite-backup", "app.log.bak", "my.sqlite", "etilqs_mine"):
         assert not fits(mine, shapes), mine
 
 
@@ -314,43 +316,63 @@ def put(root: Path, *names: str) -> None:
 
 @functools.cache
 def made_by_the_app() -> dict[str, bytes]:
-    """앱의 코드로 만든 설정과 색인. 제거 프로그램은 이름이 아니라 내용을 보고 앱의 것인지 안다."""
+    """앱의 코드로 만든 설정 폴더의 파일. 제거 프로그램은 이름이 아니라 내용을 보고 앱의 것인지 안다."""
+    from noseout import erase, logs, paths
     from noseout.app import Settings
     from noseout.names import NameIndex
+    from noseout.reading import ReadingNote
     from noseout.store import IndexStore
 
     with tempfile.TemporaryDirectory() as folder:
-        base = Path(folder)
-        Settings().save(base / "settings.json")
-        IndexStore(base / "index.sqlite").close()
+        base, old = Path(folder) / "new", Path(folder) / "old"
+        old.mkdir()
+        Settings().save(old / "settings.json")
+        assert paths.migrate(old, base)                        # 옮긴 기록
+        index = IndexStore(base / "index.sqlite")
+        index.ensure_transcripts()
+        index.ensure_erasing()
+        assert erase.wipe(index.db, index.path) == ""          # 지운 것을 정리해 다시 쓴 색인
+        index.close()
         NameIndex(base / "names.sqlite").close()
+        ReadingNote().begin(base / "index.sqlite", r"C:\문서\a.pdf", 1, 2.0)
+        erase.begin(base, False)
+        logs.failed_to_start(base, "runtime setup failed: x")
+        log = logs.LogFile(base)
+        log.emit(logging.LogRecord("noseout", logging.INFO, "", 0, "started", None, None))
+        log.close()
         made = {path.name: path.read_bytes() for path in base.iterdir()}
-    made["code.sqlite"] = made["index.sqlite"]
+    made["code.sqlite"], made["code.sqlite.reading"] = made["index.sqlite"], made["index.sqlite.reading"]
     return made
 
 
 def real(name: str) -> bytes:
     """앱이 설정 폴더와 numpy.libs에 그 이름으로 만드는 파일의 내용"""
     base = name.rsplit("/", 1)[-1]
-    for start, data in made_by_the_app().items():
-        if base == start or start == "settings.json" and base.startswith(start):
-            return data
+    made = made_by_the_app()
+    for start in (base, *(start for start in ("settings.json", "erase-all.json", "app.log") if base.startswith(start))):
+        if start in made:
+            return made[start]
     if base.startswith("msvcp140-"):
         return (Path(os.environ["SystemRoot"]) / "System32/msvcp140.dll").read_bytes()
-    for end, data in {"-wal": b"\x37\x7f\x06\x82", "-shm": b"\x18\xe2\x2d\0", "-journal": b"\xd9\xd5\x05\xf9", ".wav": b"RIFF", ".jpg": b"\xff\xd8\xff",
-                      ".png": b"\x89PNG", ".reading": b'{"path": "C:\\\\a.pdf", "size": 1, "mtime": 2.0}',
-                      workdir.MARK: workdir.MARK_TEXT, "app.lock": b"1234\nNoseOut\nPC\n",
-                      "startup-error.log": b"runtime setup failed: x\n", "DigUpWin.json": b'{"from": "C", "verified": "sha256", "old_folder_kept": true}'}.items():
-        if base.endswith(end):
-            return data
-    assert base.startswith("app.log"), name
-    return b"2026-10-31 12:34:56,789 INFO started\n"
+    if base.startswith("etilqs_"):
+        return b"\0" * 4096
+    return next(data for end, data in {
+        "-wal": b"\x37\x7f\x06\x82", "-shm": b"\x18\xe2\x2d\0", "-journal": b"\xd9\xd5\x05\xf9", ".wav": b"RIFF",
+        ".jpg": b"\xff\xd8\xff", ".png": b"\x89PNG", workdir.MARK: workdir.MARK_TEXT, "app.lock": b"1234\nNoseOut\nPC\n"}.items() if base.endswith(end))
 
 
 def put_real(root: Path, *names: str) -> None:
     for name in names:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_bytes(real(name))
+        if "etilqs_" in name:
+            mark_hidden(root / name, 0x102)
+
+
+def mark_hidden(file: Path, attributes: int) -> None:
+    import ctypes
+
+    assert ctypes.windll.kernel32.SetFileAttributesW(str(file), attributes)
 
 
 def put_mine(root: Path, *names: str) -> None:
@@ -1193,10 +1215,10 @@ def test_removing_everything_deletes_only_what_the_app_made(kit, place):
     put_real(place, ALIAS)
     (place / f".ffmpeg-download-{part}").mkdir()
     (place / f".ffmpeg-download-{part}/ffmpeg.zip").write_bytes(BEGINS + b"x" * 1000)
-    put_real(DATA, "settings.json", "settings.json.bad-2", "index.sqlite", "index.sqlite-wal", "code.sqlite", "names.sqlite", "app.log",
-             "app.log.1", "app.lock", f"runtime/msvcp140-{part}.dll", f"noseout-audio-abcd1234/{part}.wav",
+    put_real(DATA, "settings.json", "settings.json.bad-2", "index.sqlite", "index.sqlite-wal", "code.sqlite", "names.sqlite",
+             "erase-all.json", "etilqs_aB3dE6gH9jK2mN5", "app.log", "app.log.1", "app.lock", f"runtime/msvcp140-{part}.dll", f"noseout-audio-abcd1234/{part}.wav",
              "noseout-audio-abcd1234/noseout-working", "noseout-pdf-abcd1234/page-1.png", "migrated-from-DigUpWin.json", "startup-error.log",
-             "index.sqlite.reading", "index.sqlite-shm", "settings.json.ab12cd_9.tmp")
+             "index.sqlite.reading", "index.sqlite-shm", "settings.json.ab12cd_9.tmp", "erase-all.json.ab12cd_9.tmp")
     # 이름이 비슷할 뿐인 사용자의 파일
     folder = next(name for name in DOWNLOADED if name.endswith("/ffmpeg.exe")).rsplit("/", 2)[0]
     mine_here = ["내 메모.txt", ".ffmpeg-download-mine/a.mp4", f".ffmpeg-download-{part}/내 영상.mp4", f"{folder}/bin/내 도구.exe", f"{folder}/doc/메모.html",
@@ -1873,7 +1895,10 @@ def test_index_in_use_is_left_whole(kit, place):
 
 
 MINE = {"index.sqlite": b"SQLite format 3\0" + b"\0" * 100, "settings.json": b'{"product": "Other", "hotkey": "Ctrl+A", "exclusions": []}',
-        "app.log": b"my own notes", "names.sqlite": b"names", "app.lock": b"mine", "index.sqlite-wal": b"wal"}
+        "app.log": b"my own notes", "names.sqlite": b"names", "app.lock": b"mine", "index.sqlite-wal": b"wal",
+        "app.log.1": b"NoseOut log 2026", "startup-error.log": b"Traceback (most recent call last):\n  my.py", "index.sqlite.reading": b"my books",
+        "erase-all.json": b'{"mine": 1}', "erase-all.json.ab12cd_9.tmp": b"x", "etilqs_aB3dE6gH9jK2mN5": b"SQLite format 3\0mine",
+        "noseout-pdf-ab12cd_9/page-1.png": b"my picture", "noseout-pdf-ab12cd_9/noseout-working": b"mine"}
 
 
 @installs
@@ -1881,8 +1906,8 @@ def test_files_that_only_have_the_same_names_are_not_settings(kit, place):
     """이름이 같아도 앱의 표가 든 색인, 앱의 설정, 앱의 기록이 아니면 묻지도 지우지도 않는다."""
     kit.install(kit.setup_new, folder=place)
     for folder in (DATA, OLD):
-        folder.mkdir(parents=True)
         for name, data in MINE.items():
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_bytes(data)
     removal = Removal(kit, place)
     assert removal.question.kind == BOX and removal.question.part("지우기") is None      # 바로 "제거했습니다"
@@ -1891,6 +1916,78 @@ def test_files_that_only_have_the_same_names_are_not_settings(kit, place):
     kit.install(kit.setup_new, folder=place)
     assert kit.uninstall(place, "/REMOVEDATA", "/TESTREMOVEOLD") == 0
     assert tree(DATA) == tree(OLD) == MINE
+    # 진짜 설정과 이름 목록이 곁에 있어도 그것만 지운다
+    others = {name: data for name, data in MINE.items() if name not in ("settings.json", "names.sqlite")}
+    for folder in (DATA, OLD):
+        put_real(folder, "settings.json", "names.sqlite", "code.sqlite", "code.sqlite-wal")
+    kit.install(kit.setup_new, folder=place)
+    assert kit.uninstall(place, "/REMOVEDATA", "/TESTREMOVEOLD") == 0
+    assert tree(DATA) == tree(OLD) == others
+
+
+def rewriting(folder: Path) -> Path:
+    """앱과 같은 방법으로 색인을 다시 쓰는 도중에 SQLite가 만든 사본. 끝나면 SQLite가 지우므로 그 전에 베낀다(전원이 나가면 남는 것)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in ("etilqs", "db"):
+        (folder.parent / name).mkdir(exist_ok=True)
+    code = """if True:
+        import shutil, sqlite3, sys
+        from pathlib import Path
+        from noseout import erase
+        made, db, kept = map(Path, sys.argv[1:])
+        erase.temp_files_here(made)
+        db = sqlite3.connect(db)
+        db.executescript("CREATE TABLE t(x); WITH n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 9000) INSERT INTO t SELECT randomblob(900) FROM n")
+        def copy():
+            for file in made.glob("etilqs_*"):
+                if file.stat().st_size and not (kept / file.name).exists():
+                    shutil.copy2(file, kept / file.name)
+            return 0
+        db.set_progress_handler(copy, 1000)
+        db.execute("VACUUM")
+        db.set_progress_handler(None, 0)
+        assert not list(made.glob("etilqs_*"))
+    """
+    subprocess.run([sys.executable, "-c", code, str(folder.parent / "etilqs"), str(folder.parent / "db" / "a.sqlite"), str(folder)], check=True,
+                   env=os.environ | {"PYTHONPATH": str(ROOT / "src")})
+    for name in ("etilqs", "db"):
+        shutil.rmtree(folder.parent / name)
+    found = list(folder.glob("etilqs_*"))
+    assert len(found) == 1
+    return found[0]
+
+
+@installs
+def test_what_an_unfinished_erase_left_is_removed(kit, place, tmp_path):
+    """'저장된 내용 모두 지우기'나 색인을 다시 쓰는 일이 끝나기 전에 꺼진 뒤 제거한다: 지우겠다고 한 것은 하나도 남지 않고, 사용자의 파일은 남는다."""
+    kit.install(kit.setup_new, folder=place)
+    half = DATA.with_name(f"{DATA.name}.migrating-123-00aa11bb")
+    beside = DATA.with_name(f"{DATA.name}.migrating-mine")
+    working = "noseout-video-ab12cd_9"
+    try:
+        put_real(DATA, "erase-all.json", "index.sqlite-wal", "index.sqlite-shm", "index.sqlite.reading", f"{working}/noseout-working",
+                 f"{working}/{'0a' * 16}.wav", f"{working}/frame-{'0a' * 16}-000001.jpg")     # 색인은 먼저 지워졌다
+        for name in ("code.sqlite", "app.log", "noseout-audio-ab12cd_9/noseout-working", f"{working}/{'0b' * 16}.wav"):
+            (DATA / name).parent.mkdir(exist_ok=True)
+            (DATA / name).touch()                            # 지울 권한이 없어 비우기만 했거나 만들자마자 꺼졌다
+        (DATA / "noseout-pdf-ab12cd_9").mkdir()
+        copied = rewriting(tmp_path / "kept")
+        shutil.copy2(copied, DATA / copied.name)
+        put(DATA, f"{working}/내 영상.mp4")
+        put_real(half, "index.sqlite", "settings.json")
+        put(half, "mine.txt")
+        put_real(beside, "index.sqlite")
+        put_real(OLD, "settings.json", "index.sqlite")
+        (OLD / "app.log").write_bytes(b"2026-10-31 12:34:56,789 INFO started\n")                 # 기록에 표지가 없던 버전
+        (OLD / "startup-error.log").write_bytes(b'Traceback (most recent call last):\n  File "run_app.py", line 34, in <module>\n')
+        assert kit.uninstall(place, "/REMOVEDATA", "/TESTREMOVEOLD") == 0
+        assert set(everything(DATA)) == {f"{working}/", f"{working}/내 영상.mp4"} and not OLD.exists()
+        assert set(tree(half)) == {"mine.txt"} and set(tree(beside)) == {"index.sqlite"}
+        told = uninstall_log(kit).split("남긴 파일이 있음:")[1]
+        assert str(DATA) in told and str(half) in told
+    finally:
+        shutil.rmtree(half, ignore_errors=True)
+        shutil.rmtree(beside, ignore_errors=True)
 
 
 @installs

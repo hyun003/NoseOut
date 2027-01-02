@@ -7,7 +7,7 @@ import math
 from dataclasses import dataclass
 from typing import Callable, Iterable
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAccessible, QAccessibleEvent, QColor, QFontMetrics, QKeySequence, QPainter, QPen, QTextLayout, QTextOption
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QKeySequenceEdit, QLabel, QLayout, QLayoutItem, QListWidget, QPushButton, QScrollArea, QSizePolicy,
                                QTextEdit, QVBoxLayout, QWidget)
@@ -420,6 +420,19 @@ class Undo:
     act: Callable[[], bool]                  # 되돌린다. 못 했으면 False
     after: QWidget | None = None             # 모두 되돌린 뒤 키보드의 자리가 갈 곳
     what: object = None                      # 부른 쪽이 알아보는 표
+    more: str = ""                           # 덧붙여 알릴 말
+
+
+def into_view(widget: QWidget) -> None:
+    """방금 누른 것의 아래에 나온 글이 화면 밖이면 보이게 민다. 자리는 글이 놓인 뒤에야 정해진다."""
+    def move() -> None:
+        area = widget.parentWidget()
+        while area is not None and not isinstance(area, QScrollArea):
+            area = area.parentWidget()
+        if area is not None and widget.isVisible():
+            area.ensureWidgetVisible(widget, 0, 12)
+
+    QTimer.singleShot(0, widget, move)
 
 
 class UndoLine(QWidget):
@@ -438,13 +451,15 @@ class UndoLine(QWidget):
         on_press(self.button, lambda: self.done[-1] if self.done else None, self._undo)
         self.hide()
 
-    def offer(self, text: str, act: Callable[[], bool], after: QWidget | None = None, what: object = None) -> None:
-        self.done.append(Undo(text, act, after, what))
+    def offer(self, text: str, act: Callable[[], bool], after: QWidget | None = None, what: object = None, more: str = "") -> None:
+        self.done.append(Undo(text, act, after, what, more))
         self._show()
+        into_view(self)
 
     def tell(self, text: str) -> None:
         """알리기만 한다. 되돌릴 것이 남아 있으면 그대로 둔다."""
         self._show(text)
+        into_view(self)
 
     def keep(self, wanted: Callable[[Undo], bool]) -> None:
         """더는 되돌릴 것이 아닌 일(다시 넣은 폴더)을 뺀다."""
@@ -459,7 +474,7 @@ class UndoLine(QWidget):
 
     def _show(self, said: str = "") -> None:
         last = self.done[-1] if self.done else None
-        text = last.text if last else ""
+        text = " ".join(part for part in (last.text, last.more) if part) if last else ""
         if len(self.done) > 1:
             text += f" 되돌리기를 누를 때마다 마지막 것부터 하나씩 돌아옵니다({len(self.done):,}번)."
         self.text.setText("\n".join(part for part in (said, text) if part))

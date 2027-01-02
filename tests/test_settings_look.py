@@ -55,6 +55,46 @@ def fits(dialog) -> None:
 
 
 @pytest.mark.parametrize("scale", SCALES)
+def test_what_a_press_says_below_the_button_is_in_view(narrow, tmp_path, scale):
+    """가장 작은 창에서도, 제외한 뒤의 안내와 모두 지우기의 결과가 누른 단추 아래의 화면 밖에 숨지 않는다."""
+    def seen(widget):
+        page = one.preferences.pages.currentWidget()
+        top = widget.mapTo(page.viewport(), QPoint(0, 0)).y()
+        return widget.isVisible() and top >= 0 and top + widget.height() <= page.viewport().height()
+
+    (tmp_path / "문서" / "비밀").mkdir(parents=True)
+    one = narrow("scope", scale, folders=[str(tmp_path / "문서")])
+    page = one.preferences.pages.currentWidget()
+    page.verticalScrollBar().setValue(one.folders.exclude_button.mapTo(page.widget(), QPoint(0, 0)).y() + one.folders.exclude_button.height()
+                                      - page.viewport().height())
+    assert one.folders.add_exclusion(str(tmp_path / "문서" / "비밀"))
+    settle()
+    assert app.WILL_ERASE in one.folders.excluded.undo.text.text() and seen(one.folders.excluded.undo)
+    one.preferences.show_tab("status")
+    settle()
+    page = one.preferences.pages.currentWidget()
+    page.verticalScrollBar().setValue(page.verticalScrollBar().maximum())
+    window = one.preferences
+    window.follow_erase()
+    window.forget()
+    window.show_erasing("저장된 내용을 지우는 중입니다…", busy=True)
+    settle()
+    assert seen(window.erase_note)
+    window.failure_reason.setText("위의 내용이 길어진다 " * 60)
+    window.failure_reason.show()
+    settle()
+    assert seen(window.erase_note)
+    window.show_erasing("저장된 내용을 모두 지웠습니다. " * 3)
+    settle()
+    assert seen(window.erase_note)
+    window._unfollow()
+    page.verticalScrollBar().setValue(0)
+    window.show_erasing("디스크에 빈 자리가 모자랍니다.")                    # 저절로 바뀐 안내는 읽던 곳을 움직이지 않는다
+    settle()
+    assert page.verticalScrollBar().value() == 0
+
+
+@pytest.mark.parametrize("scale", SCALES)
 @pytest.mark.parametrize("part, field", [("included", "folders"), ("coding", "code_folders"), ("picked", "extra_files")])
 def test_a_long_name_without_spaces_does_not_widen_the_page(narrow, scale, part, field):
     """뺐다는 안내에 든 긴 이름은 가운데에서도 접힌다. 되돌리기 단추가 창 밖으로 밀려나지 않는다."""

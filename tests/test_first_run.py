@@ -432,10 +432,10 @@ class Meaning(FakeEmbedder):
 @pytest.fixture
 def searching(home, monkeypatch):
     """검색 엔진까지 있는 앱: 실제 검색과 같은 길로 찾는다."""
-    def begin(self):
+    def start(self):           # 이름이 같아야 찾기 스레드에서 불린다. 다르면 화면 스레드가 연 색인을 찾기 스레드가 쓰지 못할 때가 있다
         self.embedder = Meaning()
         self._open()
-    monkeypatch.setattr(services.SearchService, "start", begin)
+    monkeypatch.setattr(services.SearchService, "start", start)
     monkeypatch.setattr(examples, "REST", 0)          # 느린 PC에서는 쉬는 동안이 시험보다 길다. 쉬는 것은 test_start가 본다
     return home
 
@@ -887,7 +887,7 @@ def test_the_query_gets_the_keys_when_a_line_goes_away(lines):
 def scans(one):
     """이름을 모을 범위로 넘긴 것들."""
     seen = []
-    one.name_scan_with.connect(lambda folders, exclusions, code, names, options: seen.append((list(folders), list(code), list(names), options["held"])))
+    one.name_scan_with.connect(lambda folders, exclusions, code, names, options: seen.append((list(folders), list(code), list(names), options["hold"])))
     return seen
 
 
@@ -910,8 +910,8 @@ def test_removing_a_folder_can_be_undone_without_reading_again(home):
     section, seen = one.folders.included, scans(one)
     section.list.setCurrentRow(0)
     section.remove_button.click()
-    assert one.settings.folders == [str(home.places["사진"])] and section.undo.isVisible() and section.undo.text.text() == "문서 폴더를 뺐습니다."
-    assert (seen[-1][0], seen[-1][3]) == ([str(home.places["사진"])], [docs])          # 범위에서는 빠지지만 이름은 아직 지우지 않는다
+    assert one.settings.folders == [str(home.places["사진"])] and section.undo.isVisible() and section.undo.text.text() == "문서 폴더를 뺐습니다. 설정 창을 닫으면 읽어 둔 내용도 지웁니다."
+    assert (seen[-1][0], seen[-1][3]) == ([str(home.places["사진"])], True)          # 범위에서는 빠지지만 이름은 아직 지우지 않는다
     assert wait_for(lambda: docs not in one.name_search.roots)
     section.undo.button.click()
     assert one.settings.folders == [docs, str(home.places["사진"])] and not section.undo.isVisible()
@@ -922,7 +922,7 @@ def test_removing_a_folder_can_be_undone_without_reading_again(home):
     section.list.setCurrentRow(0)
     section.remove_button.click()
     one.preferences.close_button.click()
-    assert (seen[-1][0], seen[-1][3]) == ([str(home.places["사진"])], []) and not section.undo.isVisible()
+    assert (seen[-1][0], seen[-1][3]) == ([str(home.places["사진"])], False) and not section.undo.isVisible()
 
 
 @pytest.mark.parametrize("part, field", [("coding", "code_folders"), ("naming", "name_folders"), ("excluded", "exclusions"), ("picked", "extra_files")])

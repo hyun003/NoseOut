@@ -232,8 +232,9 @@ def ensure_for_frozen_app(home: Path, notify: Callable[[str], None] = show_error
                 "그래도 그대로이면 Microsoft Visual C++ v14 Redistributable (x64)를 다시 받아 설치하거나 복구하세요.\n"
                 f"{REDIST_URL}\n\n지금 안내 페이지를 열까요?")
     try:
-        home.mkdir(parents=True, exist_ok=True)
-        (home / "startup-error.log").write_text(reason + "\n", encoding="utf-8")
+        from . import logs
+
+        logs.failed_to_start(home, reason)
     except OSError:
         pass
     notify(text)

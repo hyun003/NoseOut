@@ -186,6 +186,14 @@ def send(target, message: dict) -> None:
     target.flush()
 
 
+def _plain(error: Exception) -> str:
+    """앱이 기록에 적을 까닭. 다른 오류의 글에는 사용자의 경로가 들 수 있어 종류와 번호만 보낸다."""
+    if isinstance(error, BadParts):
+        return f"BadParts: {error}"
+    code = getattr(error, "winerror", None) or getattr(error, "errno", None)
+    return type(error).__name__ + (f" ({code})" if code else "")
+
+
 def main(argv: list[str]) -> int:
     """--engine <폴더> --model <파일> --threads <수>, 이 셋만."""
     source = os.fdopen(os.dup(0), "rb", buffering=0)
@@ -203,7 +211,7 @@ def main(argv: list[str]) -> int:
         check_parts(folder, model)
         engine = Engine(folder, model, min(64, max(1, int(argv[5]))))
     except Exception as error:  # noqa: BLE001
-        send(target, {"error": f"{type(error).__name__}: {error}", "parts": isinstance(error, (BadParts, FileNotFoundError))})
+        send(target, {"error": _plain(error), "parts": isinstance(error, (BadParts, FileNotFoundError))})
         return 1
     send(target, {"ready": True})
     serve(source, target, engine)

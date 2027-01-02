@@ -20,7 +20,7 @@ pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
 from PySide6.QtCore import QUrl  # noqa: E402
 from PySide6.QtNetwork import QNetworkProxy  # noqa: E402
 
-from noseout import fetch, media, parts, stash  # noqa: E402
+from noseout import erase, fetch, media, parts, stash  # noqa: E402
 from parts_shop import CONTENT, Shop, cut, junction, qt, sha, shop, status, tarred, zipped  # noqa: E402,F401
 
 windows_only = pytest.mark.skipif(os.name != "nt", reason="Windows file locks")
@@ -451,6 +451,28 @@ def test_what_an_older_version_was_receiving_goes_on(shop, key):
     (part.stash(shop.root) / "download").write_bytes(shop.goods[f"/{key}"][:some])
     parts.discard(part, shop.root)
     assert not leftovers(shop)
+
+
+@pytest.mark.parametrize("same", [True, False], ids=["settings in the app folder", "settings elsewhere"])
+def test_erasing_everything_stored_keeps_the_parts(shop, tmp_path, same):
+    """'저장된 내용 모두 지우기'는 받은 부품과 받다가 멈춘 것(기록까지)을 남기고, 이어서 받을 수 있다. 설정 폴더가 앱 폴더와 같아도 그렇다."""
+    shop.get("ffmpeg")
+    half(shop, shop.goods["/engine"][:300], "engine")
+    shutil.copytree(parts.PARTS["engine"].stash(shop.root), tmp_path / "older")           # 기록이 없던 버전이 남긴 것
+    (tmp_path / "older" / "record").unlink()
+    shutil.move(tmp_path / "older", parts.PARTS["model"].stash(shop.root))
+    before = everything(shop.root)
+    assert any(name.endswith("/record") for name in before) and len(before) > 4
+    base = shop.root if same else tmp_path / "settings"
+    base.mkdir(exist_ok=True)
+    for name in ("index.sqlite", "app.log", "settings.json.bad", "etilqs_aB3dE6gH9jK2mN5"):
+        (base / name).write_bytes(b"x")
+    erase.begin(base, True)
+    assert erase.resume(base) == erase.Outcome([])
+    assert everything(shop.root) == before and (same or not everything(base))
+    assert parts.part_received(parts.PARTS["engine"], shop.root) == 300
+    shop.get("engine")
+    assert shop.has("engine") == CONTENT["engine"]
 
 
 # 사용자의 파일을 바꾸지 않기

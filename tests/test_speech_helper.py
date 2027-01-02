@@ -235,3 +235,11 @@ def test_real_engine_hears_nothing_in_noise_and_words_in_speech(test_data):
     text = "".join(word for _, _, word in words)
     assert len(text) > 10 and any("가" <= ch <= "힣" for ch in text)
     assert all(0 <= a <= b <= duration + 1 for a, b, _ in words) and [w[0] for w in words] == sorted(w[0] for w in words)
+
+
+def test_reasons_sent_to_the_app_hold_no_path():
+    """앱은 도우미가 보낸 까닭을 기록에 적는다. 오류의 글에는 사용자의 폴더가 든다."""
+    missing = FileNotFoundError(2, "No such file", r"C:\Users\홍길동\model.gguf")
+    for error in (missing, OSError(r"Could not find module 'C:\Users\홍길동\x.dll'"), RuntimeError(r"C:\Users\홍길동")):
+        assert "홍길동" not in helper._plain(error) and type(error).__name__ in helper._plain(error)
+    assert helper._plain(missing) == "FileNotFoundError (2)" and "expected file" in helper._plain(helper.BadParts("the model is not the expected file"))
