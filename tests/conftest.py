@@ -46,6 +46,18 @@ def no_real_startup_entries(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_clipboard(monkeypatch):
+    """어떤 시험도 쓰는 사람의 클립보드를 바꾸지 않는다. 넣은 것은 이 목록에 남는다. 진짜로 넣는 시험(test_real_clipboard.py)은 러너에서만 돈다."""
+    try:
+        from noseout import uses
+    except ImportError:
+        return None
+    copied = []
+    monkeypatch.setattr(uses, "put", lambda contents, owner=0: copied.append(contents) or True)
+    return copied
+
+
+@pytest.fixture(autouse=True)
 def no_real_transcription(monkeypatch):
     """앱을 띄우는 테스트가 이 PC에 받아 둔 받아쓰기 엔진을 돌리지 않는다. 받아쓰기 테스트는 가짜 엔진을 주고 되돌린다."""
     try:

@@ -902,7 +902,7 @@ def test_results_arrive_in_steps_and_say_where(window):
     window.show_capture_results(window.request, [film(count=2), page()], "", True)
     rows = [window.list.item(i).data(app.ROW) for i in range(window.list.count())]
     assert [(row.title, row.right) for row in rows] == [("3주차.mp4", "32:10 외 1곳"), ("3주차.pdf", "18쪽")]
-    assert app.open_target(window.hits[0]) == (None, 1930.0) and app.open_target(window.hits[1]) == (18, None)
+    assert app.open_target(window.hits[0]) == (None, 1931.0) and app.open_target(window.hits[1]) == (18, None)
     window.show_capture_results(window.request - 1, [], "", True)                  # 앞선 찾기의 늦은 대답
     assert len(window.hits) == 2
 

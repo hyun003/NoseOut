@@ -34,6 +34,8 @@ jobs:
       PYTHONIOENCODING: utf-8
       # 작은 가짜 앱으로 만든 설치 파일을 러너에 실제로 설치·업데이트·제거한다. 앱도 모델도 넣지 않는다.
       NOSEOUT_INSTALLER_TESTS: "1"
+      # 러너의 클립보드, 키보드, 마우스로 복사하고 탐색기에 붙여 넣고 끌어다 놓는다.
+      NOSEOUT_CLIPBOARD_TESTS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
