@@ -563,12 +563,20 @@ def test_what_was_thrown_away_is_swept_before_a_folder_is_erased(home, monkeypat
     assert wait_for(lambda: home.gone(home.rare["go"]), 25)
 
 
-def test_what_was_thrown_away_is_swept_before_quitting_erases(home, monkeypatch):  # noqa: F811
-    made = home.start()
-    alive, seen, real = holding(home.base) if (home.base / "index.sqlite").exists() else weakref.ref(Knot()), [], made.indexing.note.hold
-    monkeypatch.setattr(made.indexing.note, "hold", lambda: (seen.append(alive() is None), real())[1])
+def test_quitting_stops_everything_first_and_then_sweeps(home, monkeypatch):  # noqa: F811
+    """치우는 동안 엔진에 더 보내지 않게 멈추라는 신호가 먼저이고, 스레드들이 끝나며 파일을 지우기 전에 치운다."""
+    made = home.start(("keep", "go"))
+    home.index(made)
+    alive, seen = holding(home.base), []
+
+    def note(name, real):
+        return lambda *a: (seen.append((name, alive() is None)), real(*a))[1]
+
+    monkeypatch.setattr(made.indexing, "begin_quit", note("stop", made.indexing.begin_quit))
+    monkeypatch.setattr(made.names, "request_stop", note("stop", made.names.request_stop))
+    monkeypatch.setattr(made.window, "shutdown", note("wait", made.window.shutdown))
     made.quit()
-    assert seen == [True] and not made.sweeper.timer.isActive()
+    assert seen[:3] == [("stop", False), ("stop", False), ("wait", True)] and not made.sweeper.timer.isActive()
     for _ in range(5):
         qt_events()
     assert not made.sweeper.timer.isActive()                                # 끄는 동안 다시 켜지지 않는다

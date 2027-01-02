@@ -5753,8 +5753,6 @@ class App(QObject):
         if self.setup is not None:
             self.setup.counting.close()
             self.setup.hide()
-        self.sweeper.stop()
-        self.sweeper.everything()    # 아래에서 파일을 지운다
         # 여기서부터 프로세스가 끊겨도(Windows 종료 포함) 읽던 파일 탓이 아니다. 파일을 지우는 일이라 디스크가 느리면 기다리지 않는다
         closing = {"note": _aside(self.indexing.note.hold)}
         closing["note"].join(1)
@@ -5769,6 +5767,9 @@ class App(QObject):
         for timer in (self._stats_timer, self._erase_timer, self._refresh_timer, self._rest_timer, self._speech_refresh, self._speech_look, self._names_timer,
                       self._poll_timer):
             timer.stop()
+        # 멈추라는 신호를 모두 보낸 뒤에 치운다: 먼저 하면 그동안 엔진에 더 보낸다. 스레드들이 끝나며 임시 파일을 지우기 전이다
+        self.sweeper.stop()
+        self.sweeper.everything()
         # 먼저 모두에게 끝내라고 한 다음 기다린다. 서비스는 제 스레드가 끝날 때 스스로 닫는다(App.__init__의 thread.finished)
         services = {"search": self.search_thread, "capture": self.capture_thread, "names": self.name_thread,
                     "name search": self.name_search_thread, "stats": self.stats_thread}
